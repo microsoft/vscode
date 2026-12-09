@@ -10,27 +10,31 @@ import { Disposable, DisposableStore, toDisposable } from '../../../../base/comm
 import type { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { URI } from '../../../../base/common/uri.js';
 import { TestInstantiationService } from '../../../instantiation/test/common/instantiationServiceMock.js';
 import { ISharedProcessService } from '../../../ipc/electron-browser/services.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { InMemoryStorageService, IStorageService } from '../../../storage/common/storage.js';
 import { IConfigurationService } from '../../../configuration/common/configuration.js';
+import { IDefaultAccountService } from '../../../defaultAccount/common/defaultAccount.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
 import { ILabelService } from '../../../label/common/label.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustEnablementService, IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../workspace/common/workspaceTrust.js';
+import { IAssignmentService } from '../../../assignment/common/assignment.js';
 import { AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
 import { EditorWindowRemoteAgentHostService } from '../../browser/remoteAgentHostServiceImpl.js';
 import { IAgentHostResourceService } from '../../common/agentHostResourceService.js';
-import { IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostsEnabledSettingId } from '../../common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostsEnabledSettingId } from '../../common/remoteAgentHostService.js';
 import { type IProtocolTransport } from '../../common/state/sessionTransport.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 import { AHP_UNSUPPORTED_PROTOCOL_VERSION, JsonRpcErrorCodes, isJsonRpcRequest, type JsonRpcRequest, type ProtocolMessage } from '../../common/state/sessionProtocol.js';
 import { type IWSLAgentHostConfig, type IWSLConnectResult, type IWSLConnectProgress, type IWSLRemoteAgentHostMainService } from '../../common/wslRemoteAgentHost.js';
 import { IWSLRelayClientFactory, WSLRelayClientFactory, WSLRemoteAgentHostService } from '../../electron-browser/wslRemoteAgentHostServiceImpl.js';
+import { IRequestService } from '../../../request/common/request.js';
 
 class TestProtocolTransport extends Disposable implements IProtocolTransport {
 	private readonly _onMessage = this._register(new Emitter<ProtocolMessage>());
@@ -126,6 +130,8 @@ class MockWSLMainService extends Disposable implements IWSLRemoteAgentHostMainSe
 	listRunningDistros(): Promise<string[]> {
 		return this.runningDistros;
 	}
+
+	async terminateDistro(): Promise<void> { }
 
 	async connect(config: IWSLAgentHostConfig): Promise<IWSLConnectResult> {
 		this.connectCalls.push(config);
@@ -224,7 +230,7 @@ function asChannel(target: object): IChannel {
 }
 
 suite('WSLRemoteAgentHostService (renderer)', () => {
-	const disposables = new DisposableStore();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let mainService: MockWSLMainService;
 	let instantiationService: TestInstantiationService;
 	let remoteAgentHostService: EditorWindowRemoteAgentHostService;
@@ -242,7 +248,9 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		transports = [];
 
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IRequestService, { resolveProxy: async () => undefined });
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IDefaultAccountService, { policyData: null, onDidChangePolicyData: Event.None });
 		instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(ILabelService, {
@@ -261,6 +269,10 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 			override getTrustedUris() { return []; }
 		});
 		instantiationService.stub(IWorkspaceTrustRequestService, new class extends mock<IWorkspaceTrustRequestService>() { });
+		instantiationService.stub(IAssignmentService, new class extends mock<IAssignmentService>() {
+			override readonly onDidRefetchAssignments = Event.None;
+			override async getCurrentExperiments() { return undefined; }
+		});
 		instantiationService.stub(ISharedProcessService, {
 			getChannel: () => asChannel(mainService),
 		} as Partial<ISharedProcessService>);
@@ -286,8 +298,17 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		service = disposables.add(instantiationService.createInstance(WSLRemoteAgentHostService));
 	});
 
-	teardown(() => disposables.clear());
-	ensureNoDisposablesAreLeakedInTestSuite();
+	test('registers a distro persistently without explicitly connecting', () => {
+		service.cacheDistro({ distro: 'Ubuntu', name: 'Ubuntu' });
+		service.cacheDistro({ distro: 'Ubuntu', name: 'Work Ubuntu' });
+		assert.deepStrictEqual({
+			cached: service.getCachedDistros(),
+			entries: remoteAgentHostService.configuredEntries.map(entry => entry.name),
+			connectCalls: mainService.connectCalls,
+			transports: transports.length,
+		}, { cached: [{ distro: 'Ubuntu', name: 'Work Ubuntu' }], entries: ['Work Ubuntu'], connectCalls: [], transports: 0 });
+	});
+
 
 	async function connect(config: IWSLAgentHostConfig = { distro: 'Ubuntu', name: 'Ubuntu' }): Promise<void> {
 		const promise = service.connect(config);
@@ -349,6 +370,30 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		assert.deepStrictEqual(mainService.connectCalls, [{ distro: 'Ubuntu', name: 'Ubuntu', userInitiated: true }]);
 	});
 
+	for (const userJoins of [false, true]) {
+		test(`an automatic connect to a stopped distro ${userJoins ? 'starts it when a user reconnects' : 'fails'} while its running-distro check is pending`, async () => {
+			const runningDistros = new DeferredPromise<string[]>();
+			mainService.runningDistros = runningDistros.p;
+			// With auto-connect, registering a distro (as Connect in Remote Environments does) dials it automatically.
+			service.cacheDistro({ distro: 'Ubuntu', name: 'Ubuntu' });
+			remoteAgentHostService.reconnect('wsl:Ubuntu', false);
+			if (userJoins) {
+				remoteAgentHostService.reconnect('wsl:Ubuntu', true);
+			}
+			const outcome = remoteAgentHostService.waitForConnection('wsl:Ubuntu').then(() => 'connected', (error: Error) => error.message);
+			runningDistros.complete([]);
+			const listeners = disposables.add(new DisposableStore());
+			while (transports.length === 0 && !await Promise.race([outcome.then(() => true), Event.toPromise(remoteAgentHostService.onDidChangeConnections, listeners).then(() => false)])) {
+				// Wait until the connect either creates a transport or fails.
+			}
+			await transports[0]?.completeInitialize();
+
+			assert.deepStrictEqual({ outcome: await outcome, connectCalls: mainService.connectCalls }, userJoins
+				? { outcome: 'connected', connectCalls: [{ distro: 'Ubuntu', name: 'Ubuntu', remoteAgentHostCommand: undefined, userInitiated: true }] }
+				: { outcome: `WSL distro 'Ubuntu' is not running.`, connectCalls: [] });
+		});
+	}
+
 	test('replaces a retained main-process relay before the first renderer protocol client', async () => {
 		const retained = await mainService.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
 		mainService.initializedRelays.add(retained.connectionId);
@@ -406,6 +451,30 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		});
 	});
 
+	test('disconnect keeping the entry stops dialing the distro until a user reconnect', async () => {
+		await connect();
+		const snapshot = () => ({
+			cached: service.getCachedDistros().map(cached => cached.distro),
+			entries: remoteAgentHostService.configuredEntries.map(getEntryAddress),
+			disconnected: service.isDisconnected('Ubuntu'),
+			connections: service.connections.length,
+		});
+
+		await service.disconnect('Ubuntu', { keepEntry: true });
+		const afterDisconnect = snapshot();
+		const reconnect = service.reconnect('Ubuntu', 'Ubuntu');
+		while (transports.length < 2) {
+			await Event.toPromise(remoteAgentHostService.onDidChangeConnections);
+		}
+		await transports[1].completeInitialize();
+		await reconnect;
+
+		assert.deepStrictEqual({ afterDisconnect, afterReconnect: snapshot() }, {
+			afterDisconnect: { cached: ['Ubuntu'], entries: [], disconnected: true, connections: 0 },
+			afterReconnect: { cached: ['Ubuntu'], entries: ['wsl:Ubuntu'], disconnected: false, connections: 1 },
+		});
+	});
+
 	test('builds a replacement when the main process closes the renderer handle during recovery', async () => {
 		await connect();
 		mainService.closeActiveConnection();
@@ -456,7 +525,8 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		});
 	});
 
-	test('releases a late replacement relay after the protocol client is disposed', async () => {
+	test('releases a late replacement relay after the protocol client is disposed', () => runWithFakedTimers({}, async () => {
+		// The relay reconnects after the default real-time backoff; advance it in virtual time.
 		const initial = await mainService.connect({ distro: 'Ubuntu', name: 'Ubuntu' });
 		const replacement = new DeferredPromise<IWSLConnectResult>();
 		mainService.deferredReconnect = replacement;
@@ -479,5 +549,5 @@ suite('WSLRemoteAgentHostService (renderer)', () => {
 		await lateRelease;
 
 		assert.deepStrictEqual(mainService.releaseRelayCalls, [initial.connectionId, 'late-relay']);
-	});
+	}));
 });

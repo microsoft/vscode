@@ -26,6 +26,8 @@ import { AgentHostGitService } from '../../node/agentHostGitService.js';
 import { AgentHostReviewService } from '../../node/agentHostReviewService.js';
 import { buildReviewedRefName } from '../../common/agentHostReviewService.js';
 import { createSessionDataService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
+import { createTestSessionStateStore } from './chatMetadataTestHelpers.js';
+import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
@@ -69,12 +71,12 @@ suite.skip('AgentHostReviewService (real git)', () => {
 			getSessionGitState: () => undefined,
 			getMaterializedWorktreeMeta: () => undefined,
 			setFolderGitState: async () => { },
-			resolveSessionBaseBranchName: async () => undefined,
+			resolveSessionBaseBranchRef: async () => undefined,
 			setSessionGitHubState: async () => { },
 			recordSessionMerge: async () => { },
 			attachSessionGitHubPullRequest: async () => { },
 		};
-		return store.add(new AgentHostReviewService(stateManager, gitService, sessionDataService, gitStateService, logService, createTestChatOwnershipService(stateManager)));
+		return store.add(new AgentHostReviewService(stateManager, gitService, sessionDataService, createTestSessionStateStore(store.add(new AgentHostDatabase(':memory:')), sessionDataService), gitStateService, logService, createTestChatOwnershipService(stateManager)));
 	}
 
 	setup(() => {

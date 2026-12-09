@@ -10,10 +10,16 @@ import { getIconsStyleSheet } from '../../../../platform/theme/browser/iconsStyl
 import { IThemingParticipant, IThemingRegistry, Extensions as ThemingExtensions } from '../../../../platform/theme/common/themeService.js';
 import { generateColorThemeCSS } from '../../../services/themes/browser/colorThemeCss.js';
 import { ColorThemeData } from '../../../services/themes/common/colorThemeData.js';
+import { registerColors as registerTerminalAnsiColors } from '../../../contrib/terminal/common/terminalColorRegistry.js';
 
 // Register shared product tokens before generating and caching any fixture theme CSS.
 import '../../../common/agentsColors.js';
 import '../../../common/agentsSizes.js';
+import '../../../contrib/chat/browser/widget/input/modelPicker/modelPickerColors.js';
+import '../../../contrib/welcomeGettingStarted/browser/gettingStartedColors.js';
+
+// Production registers the terminal ANSI palette from the terminal contribution, which fixtures don't load.
+registerTerminalAnsiColors();
 
 const themingRegistry = Registry.as<IThemingRegistry>(ThemingExtensions.ThemingContribution);
 const mockEnvironmentService: IEnvironmentService = Object.create(null);

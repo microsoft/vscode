@@ -17,6 +17,8 @@ import { SessionStatus, buildChatUri, buildDefaultChatUri, withSessionGitState, 
 import { AgentHostReviewService } from '../../node/agentHostReviewService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { createNoopGitService, createSessionDataService, TestSessionDatabase } from '../common/sessionTestHelpers.js';
+import { createTestSessionStateStore } from './chatMetadataTestHelpers.js';
+import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 
 function createNoopGitStateService(): IAgentHostGitStateService {
@@ -28,17 +30,21 @@ function createNoopGitStateService(): IAgentHostGitStateService {
 		getSessionGitState: () => undefined,
 		getMaterializedWorktreeMeta: () => undefined,
 		setFolderGitState: async () => { },
-		resolveSessionBaseBranchName: async () => undefined,
+		resolveSessionBaseBranchRef: async () => undefined,
 		setSessionGitHubState: async () => { },
 		recordSessionMerge: async () => { },
 		attachSessionGitHubPullRequest: async () => { },
 	};
 }
 
+function dataServiceFor() {
+	return createSessionDataService(new TestSessionDatabase());
+}
+
 suite('AgentHostReviewService', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('uses the source chat database and Git state for folder review changes', async () => {
+	test('uses the source chat Git state without opening a database for folder review changes', async () => {
 		const session = 'mock:/session';
 		const chat = buildChatUri(session, 'peer');
 		const folderOwner = buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId(['file:///chat']));
@@ -72,6 +78,7 @@ suite('AgentHostReviewService', () => {
 		const chatGitState: ISessionGitState = {
 			branchName: 'chat-feature',
 			baseBranchName: 'chat-main',
+			baseBranchRef: 'refs/remotes/origin/chat-main',
 		};
 		const gitStateService: IAgentHostGitStateService = {
 			_serviceBrand: undefined,
@@ -81,7 +88,7 @@ suite('AgentHostReviewService', () => {
 			getSessionGitState: owner => owner === chat ? chatGitState : undefined,
 			getMaterializedWorktreeMeta: () => undefined,
 			setFolderGitState: async () => { },
-			resolveSessionBaseBranchName: async () => undefined,
+			resolveSessionBaseBranchRef: async () => undefined,
 			setSessionGitHubState: async () => { },
 			recordSessionMerge: async () => { },
 			attachSessionGitHubPullRequest: async () => { },
@@ -107,21 +114,23 @@ suite('AgentHostReviewService', () => {
 			stateManager,
 			gitService,
 			dataService,
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataService),
 			gitStateService,
 			logService,
 			createTestChatOwnershipService(stateManager),
 		));
 
 		await service.setReviewState(buildBranchChangesetUri(folderOwner), ['file:///chat/file.ts'], true);
-		await service.getReviewedPaths(folderOwner, URI.parse('file:///chat'), 'chat-main');
+		await service.getReviewedPaths(folderOwner, URI.parse('file:///chat'), 'refs/remotes/origin/chat-main');
 
 		assert.deepStrictEqual({
 			openedDatabases,
 			baseBranches,
 			reviewedRefsAreShared: new Set(reviewedRefs).size === 1,
 		}, {
-			openedDatabases: [chat],
-			baseBranches: ['chat-main', 'chat-main'],
+			openedDatabases: [],
+			// getReviewedPaths finds no reviewed ref, so it never resolves the baseline.
+			baseBranches: ['refs/remotes/origin/chat-main'],
 			reviewedRefsAreShared: false,
 		});
 	});
@@ -164,7 +173,8 @@ suite('AgentHostReviewService', () => {
 		const service = disposables.add(new AgentHostReviewService(
 			stateManager,
 			gitService,
-			createSessionDataService(new TestSessionDatabase()),
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 			createNoopGitStateService(),
 			new NullLogService(),
 			createTestChatOwnershipService(stateManager),
@@ -176,6 +186,61 @@ suite('AgentHostReviewService', () => {
 			ref: buildReviewedRefName(`${AgentSession.id(session)}-workspace-${getWorkingDirectoryScopeId([workingDirectory.toString()])}`),
 			commit: 'legacy-commit',
 		}]);
+	});
+
+	test('does not resolve the baseline when nothing was reviewed', async () => {
+		const session = 'mock:/session';
+		const workingDirectory = URI.file('/workspace');
+		const folderOwner = buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId([workingDirectory.toString()]));
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		stateManager.createSession({
+			resource: session,
+			provider: 'mock',
+			title: 'Session',
+			status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(),
+			modifiedAt: new Date(0).toISOString(),
+			workingDirectories: [workingDirectory.toString()],
+			defaultChat: buildDefaultChatUri(session),
+		});
+		const gitCalls: string[] = [];
+		const gitService = createNoopGitService();
+		gitService.getRepositoryRoot = async resource => {
+			gitCalls.push('getRepositoryRoot');
+			return resource;
+		};
+		gitService.resolveBranchBaselineCommit = async () => {
+			gitCalls.push('resolveBranchBaselineCommit');
+			return 'baseline';
+		};
+		gitService.revParse = async (_root, expression) => {
+			gitCalls.push(`revParse ${expression}`);
+			return expression === 'baseline^{tree}' ? 'baseline-tree' : undefined;
+		};
+		gitService.captureWorkingTreeAsTree = async () => {
+			gitCalls.push('captureWorkingTreeAsTree');
+			return 'working-tree';
+		};
+		const service = disposables.add(new AgentHostReviewService(
+			stateManager,
+			gitService,
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
+			createNoopGitStateService(),
+			new NullLogService(),
+			createTestChatOwnershipService(stateManager),
+		));
+
+		const reviewedPaths = await service.getReviewedPaths(folderOwner, workingDirectory, 'main');
+
+		assert.deepStrictEqual({ reviewedPaths: [...reviewedPaths], gitCalls }, {
+			reviewedPaths: [],
+			gitCalls: [
+				'getRepositoryRoot',
+				`revParse ${buildReviewedRefName(`${AgentSession.id(session)}-workspace-${getWorkingDirectoryScopeId([workingDirectory.toString()])}`)}`,
+				`revParse ${buildReviewedRefName(AgentSession.id(session))}`,
+			],
+		});
 	});
 
 	test('copies multi-root folder-scoped review refs without loaded source state', async () => {
@@ -194,7 +259,8 @@ suite('AgentHostReviewService', () => {
 		const service = disposables.add(new AgentHostReviewService(
 			stateManager,
 			gitService,
-			createSessionDataService(new TestSessionDatabase()),
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 			createNoopGitStateService(),
 			new NullLogService(),
 			createTestChatOwnershipService(stateManager),
@@ -235,7 +301,8 @@ suite('AgentHostReviewService', () => {
 		const service = disposables.add(new AgentHostReviewService(
 			stateManager,
 			gitService,
-			createSessionDataService(new TestSessionDatabase()),
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 			createNoopGitStateService(),
 			new NullLogService(),
 			createTestChatOwnershipService(stateManager),
@@ -259,7 +326,8 @@ suite('AgentHostReviewService', () => {
 		const service = disposables.add(new AgentHostReviewService(
 			stateManager,
 			gitService,
-			createSessionDataService(new TestSessionDatabase()),
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 			createNoopGitStateService(),
 			new NullLogService(),
 			createTestChatOwnershipService(stateManager),
@@ -286,7 +354,8 @@ suite('AgentHostReviewService', () => {
 		const service = disposables.add(new AgentHostReviewService(
 			stateManager,
 			gitService,
-			createSessionDataService(new TestSessionDatabase()),
+			dataServiceFor(),
+			createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 			createNoopGitStateService(),
 			new NullLogService(),
 			createTestChatOwnershipService(stateManager),
@@ -312,7 +381,8 @@ suite('AgentHostReviewService', () => {
 			const service = disposables.add(new AgentHostReviewService(
 				stateManager,
 				gitService,
-				createSessionDataService(new TestSessionDatabase()),
+				dataServiceFor(),
+				createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), dataServiceFor()),
 				createNoopGitStateService(),
 				new NullLogService(),
 				createTestChatOwnershipService(stateManager),

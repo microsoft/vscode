@@ -18,9 +18,10 @@ import { defineSessionPersistenceTests } from './sessionPersistenceSuite.js';
 import { defineFileOperationsTests } from './fileOperationsSuite.js';
 import { defineHostFeaturesTests } from './hostFeaturesSuite.js';
 import { defineMultiChatTests } from './multiChatSuite.js';
+import { defineMultipleChatProvidersTests } from './multipleChatProvidersSuite.js';
+import { defineChatMoveTests } from './chatMoveSuite.js';
 import { defineMcpPluginTests } from './mcpPluginSuite.js';
 import { defineMcpSideChannelTests } from './mcpSideChannelSuite.js';
-import { defineProviderCheckpointTests } from './providerCheckpointSuite.js';
 import { defineProviderErrorTests } from './providerErrorSuite.js';
 import { defineCopilotRuntimeMcpTests } from './copilotRuntimeMcpSuite.js';
 import { defineStateOperationsTests } from './stateOperationsSuite.js';
@@ -189,10 +190,11 @@ function defineSuite(config: IAgentHostE2EProviderConfig, options: IDefineOption
 		// peer turns and capability advertisement are provider-dependent
 		// (parity). The registrars self-select on `context.tier`.
 		defineMultiChatTests(context);
+		defineMultipleChatProvidersTests(context);
+		defineChatMoveTests(context);
 		defineChangesetTests(context);
 		defineMcpPluginTests(context);
 		defineMcpSideChannelTests(context);
-		defineProviderCheckpointTests(context);
 		defineProviderErrorTests(context);
 		defineServerToolsTests(context);
 		defineCustomizationDiscoveryTests(context);

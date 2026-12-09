@@ -34,7 +34,7 @@ import { ITunnelService } from '../../../../platform/tunnel/common/tunnel.js';
 import { WebviewPortMappingManager } from '../../../../platform/webview/common/webviewPortMapping.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
 import { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
-import { decodeAuthority, webviewGenericCspSource, webviewRootResourceAuthority } from '../common/webview.js';
+import { decodeAuthority, webviewGenericCspSource, webviewMouseActivityEvent, webviewRootResourceAuthority } from '../common/webview.js';
 import { loadLocalResource, WebviewResourceResponse } from './resourceLoading.js';
 import { WebviewThemeDataProvider } from './themeing.js';
 import { areWebviewContentOptionsEqual, IWebviewElement, WebviewContentOptions, WebviewExtensionDescription, WebviewInitInfo, WebviewMessageReceivedEvent, WebviewOptions } from './webview.js';
@@ -53,6 +53,7 @@ namespace WebviewState {
 
 	export class Initializing {
 		readonly type = Type.Initializing;
+		focusOnReady = false;
 
 		constructor(
 			public pendingMessages: Array<{
@@ -93,8 +94,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	private _windowId: number | undefined = undefined;
 	private get window() { return typeof this._windowId === 'number' ? getWindowById(this._windowId)?.window : undefined; }
 
-	private _encodedWebviewOriginPromise?: Promise<string>;
 	private _encodedWebviewOrigin: string | undefined;
+	private readonly _mountDisposables = this._register(new DisposableStore());
+	/** The element passed to the latest `mountTo`, which holds the iframe once its pending mount attaches it. */
+	private _mountContainer: HTMLElement | undefined;
 
 	protected get platform(): string { return 'browser'; }
 
@@ -111,7 +114,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 	});
 
-	private readonly _expectedServiceWorkerVersion = 6; // Keep this in sync with the version in service-worker.js
+	private readonly _expectedServiceWorkerVersion = 8; // Keep this in sync with the version in service-worker.js
 
 	private _element: HTMLIFrameElement | undefined;
 	protected get element(): HTMLIFrameElement | undefined { return this._element; }
@@ -167,6 +170,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 	public extension: WebviewExtensionDescription | undefined;
 	private readonly _options: WebviewOptions;
+	public get options(): WebviewOptions { return this._options; }
 
 	constructor(
 		initInfo: WebviewInitInfo,
@@ -245,6 +249,10 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			this._onDidWheel.fire(event);
 		}));
 
+		this._register(this.on('did-mouse-move', ({ screenX, screenY }) => {
+			this.window?.dispatchEvent(new CustomEvent(webviewMouseActivityEvent, { detail: { screenX, screenY } }));
+		}));
+
 		this._register(this.on('did-find', ({ didFind }) => {
 			this._hasFindResult.fire(didFind);
 		}));
@@ -279,6 +287,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			]);
 			contextMenuService.showContextMenu({
 				menuId: MenuId.WebviewContext,
+				getActions: this._options.getContextMenuActions,
 				menuActionOptions: { shouldForwardArgs: true },
 				contextKeyService,
 				getActionsContext: (): WebviewActionContext => ({ ...data.context, webview: this.providedViewType }),
@@ -350,6 +359,7 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 		this.element?.remove();
 		this._element = undefined;
+		this._mountContainer = undefined;
 
 		this.resetHostChannel();
 		this._mountId = undefined;
@@ -425,7 +435,14 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		element.className = `webview ${options.customClasses || ''}`;
 		element.sandbox.add('allow-scripts', 'allow-same-origin', 'allow-forms', 'allow-pointer-lock', 'allow-downloads');
 
-		const allowRules = ['cross-origin-isolated', 'autoplay', 'local-network-access'];
+		const allowRules = ['cross-origin-isolated', 'autoplay'];
+		if (options.allowFullscreen) {
+			allowRules.push('fullscreen');
+		}
+		const supportedFeatures = (element as HTMLIFrameElement & { featurePolicy?: { features(): string[] } }).featurePolicy?.features();
+		if (supportedFeatures?.includes('local-network-access')) {
+			allowRules.push('local-network-access');
+		}
 		if (!isFirefox) {
 			allowRules.push('clipboard-read', 'clipboard-write');
 		}
@@ -477,17 +494,32 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		this.element!.setAttribute('src', `${this.webviewContentEndpoint(encodedWebviewOrigin)}/${fileName}?${queryString}`);
 	}
 
+	protected hashParentOrigin(parentOrigin: string): Promise<string> {
+		return parentOriginHash(parentOrigin, this.origin);
+	}
+
 	public mountTo(element: HTMLElement, targetWindow: CodeWindow) {
 		if (!this.element) {
 			return;
 		}
 
+		this._mountDisposables.clear();
+		this.element.remove();
+		this._mountContainer = element;
 		this._windowId = targetWindow.vscodeWindowId;
 		this._mountId = generateUuid();
-		this._encodedWebviewOriginPromise = parentOriginHash(targetWindow.origin, this.origin).then(id => this._encodedWebviewOrigin = id);
-		this._encodedWebviewOriginPromise.then(encodedWebviewOrigin => {
-			if (!this._disposed) {
+		const mountId = this._mountId;
+		const originPromise = this.hashParentOrigin(targetWindow.origin).then(id => {
+			if (this._mountId === mountId) {
+				this._encodedWebviewOrigin = id;
+			}
+			return id;
+		});
+		originPromise.then(encodedWebviewOrigin => {
+			if (!this._disposed && this._mountId === mountId) {
 				this._initElement(encodedWebviewOrigin, this.extension, this._options, targetWindow);
+				this.perfMark('mounted');
+				element.appendChild(this.element!);
 			}
 		});
 		this._registerMessageHandler(targetWindow);
@@ -497,21 +529,18 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 		}
 
 		for (const eventName of [EventType.MOUSE_DOWN, EventType.MOUSE_MOVE, EventType.DROP]) {
-			this._register(addDisposableListener(element, eventName, () => {
+			this._mountDisposables.add(addDisposableListener(element, eventName, () => {
 				this._stopBlockingIframeDragEvents();
 			}));
 		}
 
 		for (const node of [element, targetWindow]) {
-			this._register(addDisposableListener(node, EventType.DRAG_END, () => {
+			this._mountDisposables.add(addDisposableListener(node, EventType.DRAG_END, () => {
 				this._stopBlockingIframeDragEvents();
 			}));
 		}
 
 		element.id = this.id; // This is used by aria-flow for accessibility order
-
-		this.perfMark('mounted');
-		element.appendChild(this.element);
 	}
 
 	private resetHostChannel(): void {
@@ -565,12 +594,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 
 				this.element?.classList.add('ready');
 
-				if (this._state.type === WebviewState.Type.Initializing) {
-					this._state.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
-				}
+				const previousState = this._state;
 				this._state = WebviewState.Ready;
-
 				this._readyListener.clear();
+
+				if (previousState.type === WebviewState.Type.Initializing) {
+					previousState.pendingMessages.forEach(({ channel, data, resolve }) => resolve(this.doPostMessage(channel, data)));
+					if (previousState.focusOnReady && targetWindow.document.activeElement === this._mountContainer && targetWindow.document.hasFocus()) {
+						this._doFocus();
+					}
+				}
 			}
 		});
 		this._readyListener.value = subscription;
@@ -654,10 +687,16 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 	}
 
 	public reinitializeAfterDismount(): void {
+		// The iframe has no parent until a pending mount attaches it, so remount into the mount's container instead.
+		const container = this._mountContainer;
+		if (!container) {
+			return;
+		}
+
 		this._state = new WebviewState.Initializing([]);
 		this.resetHostChannel();
 
-		this.mountTo(this.element!.parentElement!, getWindow(this.element));
+		this.mountTo(container, getWindow(container));
 		this.style();
 		this.reload();
 	}
@@ -712,6 +751,8 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 				allowMultipleAPIAcquire: !!this._content.options.allowMultipleAPIAcquire,
 				allowScripts: allowScripts,
 				allowForms: this._content.options.allowForms ?? allowScripts, // For back compat, we allow forms by default when scripts are enabled
+				includeHorizontalScrollbarInContentHeight: this._options.includeHorizontalScrollbarInContentHeight,
+				allowFullscreen: !!this._options.allowFullscreen,
 			},
 			state: this._content.state,
 			cspSource: webviewGenericCspSource,
@@ -1007,6 +1048,22 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			return;
 		}
 
+		const container = this._mountContainer;
+		if (container && this._state.type === WebviewState.Type.Initializing) {
+			// Focusing the iframe before its initial navigation finishes loses focus to the document body.
+			this._state.focusOnReady = true;
+			if (!container.hasAttribute('tabindex')) {
+				container.tabIndex = -1;
+			}
+			container.focus({ preventScroll: true });
+			return;
+		}
+
+		if (container && !container.ownerDocument.hasFocus()) {
+			// Element focus goes through the workbench's window activation; contentWindow.focus() alone does not.
+			container.ownerDocument.body.focus();
+		}
+
 		try {
 			this.element.contentWindow?.focus();
 		} catch {
@@ -1032,11 +1089,6 @@ export class WebviewElement extends Disposable implements IWebviewElement, Webvi
 			if (this.window?.document.activeElement && this.window.document.activeElement !== this.element && this.window.document.activeElement?.tagName !== 'BODY') {
 				return;
 			}
-
-			// It is possible for the webview to be contained in another window
-			// that does not have focus. As such, also focus the body of the
-			// webview's window to ensure it is properly receiving keyboard focus.
-			this.window?.document.body?.focus();
 
 			this._send('focus', undefined);
 		});

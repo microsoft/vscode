@@ -22,7 +22,7 @@ import { ICommandService } from '../../../../platform/commands/common/commands.j
 import { hasConfigurationVariable } from '../../../../platform/configuration/common/configurationVariables.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { IMcpServerIdentity } from '../../../../platform/mcp/common/allowedMcpServers.js';
+import { IMcpServerIdentity, McpServerPolicyValues } from '../../../../platform/mcp/common/allowedMcpServers.js';
 import { IAllowedMcpServersService } from '../../../../platform/mcp/common/mcpManagement.js';
 import { ILogger, ILoggerService } from '../../../../platform/log/common/log.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../platform/notification/common/notification.js';
@@ -48,57 +48,7 @@ import { ContributionEnablementState, IEnablementModel } from '../../chat/common
 import { MCP } from './modelContextProtocol.js';
 import { McpApps } from './modelContextProtocolApps.js';
 import { UriTemplate } from '../../../../base/common/uriTemplate.js';
-
-type ServerBootData = {
-	supportsLogging: boolean;
-	supportsPrompts: boolean;
-	supportsResources: boolean;
-	toolCount: number;
-	serverName: string;
-	serverVersion: string;
-};
-type ServerBootClassification = {
-	owner: 'connor4312';
-	comment: 'Details the capabilities of the MCP server';
-	supportsLogging: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports logging' };
-	supportsPrompts: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports prompts' };
-	supportsResources: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server supports resource' };
-	toolCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of tools the server advertises' };
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-type ElicitationTelemetryData = {
-	serverName: string;
-	serverVersion: string;
-};
-
-type ElicitationTelemetryClassification = {
-	owner: 'connor4312';
-	comment: 'Triggered when elictation is requested';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server' };
-	serverVersion: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The version of the MCP server' };
-};
-
-export type McpServerInstallData = {
-	serverName: string;
-	source: 'gallery' | 'local';
-	scope: string;
-	success: boolean;
-	error?: string;
-	hasInputs: boolean;
-};
-
-export type McpServerInstallClassification = {
-	owner: 'connor4312';
-	comment: 'MCP server installation event tracking';
-	serverName: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The name of the MCP server being installed' };
-	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation source (gallery or local)' };
-	scope: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Installation scope (user, workspace, etc.)' };
-	success: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether installation succeeded' };
-	error?: { classification: 'CallstackOrException'; purpose: 'FeatureInsight'; comment: 'Error message if installation failed' };
-	hasInputs: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the server requires input configuration' };
-};
+import { ElicitationTelemetryClassification, ElicitationTelemetryData, hashMcpTelemetryValue, ServerBootClassification, ServerBootData } from './mcpTelemetry.js';
 
 type ServerBootState = {
 	state: string;
@@ -533,12 +483,11 @@ export class McpServer extends Disposable implements IMcpServer {
 		this._policyBlock = derived<McpConnectionState.Error | undefined>(this, reader => {
 			this._policyEpoch.read(reader);
 			const connection = this._connection.read(reader);
-			if (connection) {
-				// Authoritative: the connection carries the fully resolved launch.
-				return this._evaluatePolicy(this._identityFromLaunch(connection.launchDefinition));
-			}
 			const definition = this._fullDefinitions.read(reader).server;
 			const resolved = this._resolvedPolicyIdentity.read(reader);
+			if (connection) {
+				return this._evaluatePolicy({ ...this._identityFromLaunch(connection.launchDefinition), policyValues: resolved?.identity.policyValues });
+			}
 			if (resolved && definition && McpServerDefinition.equals(resolved.definition, definition)) {
 				return this._evaluatePolicy(resolved.identity);
 			}
@@ -750,7 +699,8 @@ export class McpServer extends Disposable implements IMcpServer {
 				const definition = this._fullDefinitions.get().server;
 				const identity = definition && this._identityFromLaunch(definition.launch);
 				const canResolveAgain = !errorOnUserInteraction && this._resolvedPolicyIdentity.get()
-					&& identity && McpServer._hasUnresolvedVariables(identity) && !this._evaluatePolicy(identity, 'definition');
+					&& identity && (McpServer._hasUnresolvedVariables(identity) || this._allowedMcpServersService.getServerPolicyVariableValues().length > 0)
+					&& !this._evaluatePolicy(identity, 'definition');
 				// Keep cached metadata blocked while an interactive retry resolves the current inputs.
 				if (!canResolveAgain) {
 					return preStartBlock;
@@ -804,7 +754,19 @@ export class McpServer extends Disposable implements IMcpServer {
 					return { state: McpConnectionState.Kind.Stopped };
 				}
 
-				const resolvedPolicyIdentity = { definition: connection.definition, identity: this._identityFromLaunch(connection.launchDefinition) };
+				const values = this._allowedMcpServersService.getServerPolicyVariableValues();
+				let policyValues: McpServerPolicyValues;
+				try {
+					policyValues = values.length ? await connection.resolvePolicyVariables(values) : {};
+				} catch (error) {
+					connection.dispose();
+					throw error;
+				}
+				if (this._store.isDisposed) {
+					connection.dispose();
+					return { state: McpConnectionState.Kind.Stopped };
+				}
+				const resolvedPolicyIdentity = { definition: connection.definition, identity: { ...this._identityFromLaunch(connection.launchDefinition), policyValues } };
 				transaction(tx => {
 					this._resolvedPolicyIdentity.set(resolvedPolicyIdentity, tx);
 					this._connection.set(connection, tx);
@@ -816,7 +778,8 @@ export class McpServer extends Disposable implements IMcpServer {
 			}
 
 			// Check the local resolved connection: reactive policy enforcement may already have cleared `_connection`.
-			const resolvedBlock = this._evaluatePolicy(this._identityFromLaunch(connection.launchDefinition));
+			const policyValues = this._resolvedPolicyIdentity.get()?.identity.policyValues ?? {};
+			const resolvedBlock = this._evaluatePolicy({ ...this._identityFromLaunch(connection.launchDefinition), policyValues });
 			if (resolvedBlock) {
 				this._connection.set(undefined, undefined); // dispose the just-resolved connection
 				return resolvedBlock;
@@ -835,7 +798,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					const serverInfo = connection.handler.get()?.serverInfo;
 					if (serverInfo) {
 						this._telemetryService.publicLog2<ElicitationTelemetryData, ElicitationTelemetryClassification>('mcp.elicitationRequested', {
-							serverName: serverInfo.name,
+							serverName: await hashMcpTelemetryValue(serverInfo.name),
 							serverVersion: serverInfo.version,
 						});
 					}
@@ -844,7 +807,7 @@ export class McpServer extends Disposable implements IMcpServer {
 					r.dispose();
 					return r.value;
 				}
-			});
+			}, policyValues);
 
 			const policyBlock = this._policyBlock.get();
 			if (policyBlock) {
@@ -1237,13 +1200,13 @@ export class McpServer extends Disposable implements IMcpServer {
 			updatePrompts(tx);
 			const toolUpdate = updateTools(tx);
 
-			toolUpdate.then(tools => {
+			toolUpdate.then(async tools => {
 				this._telemetryService.publicLog2<ServerBootData, ServerBootClassification>('mcp/serverBoot', {
 					supportsLogging: !!handler.capabilities.logging,
 					supportsPrompts: !!handler.capabilities.prompts,
 					supportsResources: !!handler.capabilities.resources,
 					toolCount: tools.data.length,
-					serverName: handler.serverInfo.name,
+					serverName: await hashMcpTelemetryValue(handler.serverInfo.name),
 					serverVersion: handler.serverInfo.version,
 				});
 			});
@@ -1336,25 +1299,25 @@ export class McpTool implements IMcpTool {
 		this.visibility = _definition.visibility ?? (McpToolVisibility.Model | McpToolVisibility.App);
 	}
 
-	async call(params: Record<string, unknown>, context?: IMcpToolCallContext, token?: CancellationToken): Promise<MCP.CallToolResult> {
+	async call(params: Record<string, unknown>, context?: IMcpToolCallContext, token?: CancellationToken, requestMeta?: MCP.RequestMetaObject): Promise<MCP.CallToolResult> {
 		if (context) { this._server.runningToolCalls.add(context); }
 		try {
-			return await this._callWithProgress(params, undefined, context, token);
+			return await this._callWithProgress(params, undefined, context, requestMeta, token);
 		} finally {
 			if (context) { this._server.runningToolCalls.delete(context); }
 		}
 	}
 
-	async callWithProgress(params: Record<string, unknown>, progress: ToolProgress, context?: IMcpToolCallContext, token?: CancellationToken): Promise<MCP.CallToolResult> {
+	async callWithProgress(params: Record<string, unknown>, progress: ToolProgress, context?: IMcpToolCallContext, token?: CancellationToken, requestMeta?: MCP.RequestMetaObject): Promise<MCP.CallToolResult> {
 		if (context) { this._server.runningToolCalls.add(context); }
 		try {
-			return await this._callWithProgress(params, progress, context, token);
+			return await this._callWithProgress(params, progress, context, requestMeta, token);
 		} finally {
 			if (context) { this._server.runningToolCalls.delete(context); }
 		}
 	}
 
-	_callWithProgress(params: Record<string, unknown>, progress: ToolProgress | undefined, context?: IMcpToolCallContext, token = CancellationToken.None, allowRetry = true): Promise<MCP.CallToolResult> {
+	_callWithProgress(params: Record<string, unknown>, progress: ToolProgress | undefined, context: IMcpToolCallContext | undefined, requestMeta: MCP.RequestMetaObject | undefined, token = CancellationToken.None, allowRetry = true): Promise<MCP.CallToolResult> {
 		// serverToolName is always set now, but older cache entries (from 1.99-Insiders) may not have it.
 		const name = this._definition.serverToolName ?? this._definition.name;
 		const progressToken = progress ? generateUuid() : undefined;
@@ -1372,7 +1335,10 @@ export class McpTool implements IMcpTool {
 				}));
 			}
 
-			const meta: Record<string, unknown> = { progressToken };
+			const meta: MCP.RequestMetaObject = { ...requestMeta };
+			if (progressToken) {
+				meta.progressToken = progressToken;
+			}
 			if (context?.chatSessionResource) {
 				meta['vscode.conversationId'] = chatSessionResourceToId(context.chatSessionResource);
 			}
@@ -1408,12 +1374,12 @@ export class McpTool implements IMcpTool {
 				// Handle URL elicitation required error
 				if (err instanceof MpcResponseError && err.code === MCP.URL_ELICITATION_REQUIRED && allowRetry) {
 					await this._handleElicitationErr(err, context, token);
-					return this._callWithProgress(params, progress, context, token, false);
+					return this._callWithProgress(params, progress, context, requestMeta, token, false);
 				}
 
 				const state = this._server.connectionState.get();
 				if (allowRetry && state.state === McpConnectionState.Kind.Error && state.shouldRetry) {
-					return this._callWithProgress(params, progress, context, token, false);
+					return this._callWithProgress(params, progress, context, requestMeta, token, false);
 				} else {
 					throw err;
 				}

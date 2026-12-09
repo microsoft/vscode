@@ -8,6 +8,7 @@ import { IPolicyData } from '../../../base/common/defaultAccount.js';
 import { ExtraKnownMarketplacesConfigDict, IExtraKnownMarketplaceEntry, extraKnownMarketplacesToConfigDict } from '../../../base/common/managedSettings.js';
 import { IManagedSettingPolicyDefinition, IManagedSettingsPolicyDefinitions, ManagedSettingValue, ManagedSettingsData } from '../../../base/common/policy.js';
 import { IStringDictionary } from '../../../base/common/collections.js';
+import { parse, ParseError } from '../../../base/common/json.js';
 import { isEmptyObject, isObject, isString } from '../../../base/common/types.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
@@ -17,9 +18,27 @@ export type { ManagedSettingsData } from '../../../base/common/policy.js';
 
 export type RawManagedSettingsData = Readonly<Record<string, unknown>>;
 
-/** Whether a raw managed-settings document contains at least one top-level setting. */
+/** Whether `key` is `block` or one of its nested keys. */
+function isManagedSettingInBlock(key: string, block: string): boolean {
+	return key === block || key.startsWith(`${block}.`);
+}
+
+/**
+ * The harness permission controls and informational organization communication do not contribute
+ * general presence-based governance.
+ */
+export function isManagedSettingGovernanceActive(key: string): boolean {
+	return !HARNESS_PERMISSION_KEYS.some(control => isManagedSettingInBlock(key, control)) && !isManagedSettingInBlock(key, communicationBlockKey);
+}
+
+/** Detect raw governance without counting the harness permission controls or their containing object. */
 export function hasRawManagedSettings(data: RawManagedSettingsData | undefined): boolean {
-	return data !== undefined && Object.keys(data).length > 0;
+	return data !== undefined && Object.entries(data).some(([key, value]) => {
+		if (key === vscodeBlockKey && isManagedSettingsObject(value) && HARNESS_PERMISSION_KEYS.some(control => Object.hasOwn(value, control.slice(vscodeBlockKey.length + 1)))) {
+			return Object.keys(value).some(key => isManagedSettingGovernanceActive(`${vscodeBlockKey}.${key}`));
+		}
+		return isManagedSettingGovernanceActive(key);
+	});
 }
 
 /** Windows registry root for GitHub Copilot policies. */
@@ -33,6 +52,12 @@ export const GITHUB_COPILOT_MACOS_BUNDLE_ID = 'com.github.copilot';
 
 /** MDM key for the V0 managed setting. */
 export const COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY = 'permissions.disableBypassPermissionsMode';
+
+/** Managed setting that disables the Assisted permission mode. */
+export const COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY = 'permissions.disableAssistedPermissionsMode';
+
+/** Managed setting for the starting permission mode of new sessions (`manual`, `assisted`, or `allow-all`). */
+export const COPILOT_DEFAULT_PERMISSIONS_MODE_KEY = 'permissions.defaultMode';
 
 /** Runtime-owned rule lists that the Local harness cannot enforce. */
 export const COPILOT_PERMISSION_RULES_KEYS = ['permissions.ask', 'permissions.allow', 'permissions.deny'] as const;
@@ -66,6 +91,60 @@ export const COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY = 'forceRemoteSettingsRef
 
 /** Enterprise escape hatch for automatic Copilot harness routing in VS Code. */
 export const COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY = 'vscode.temporaryDefaultToLocalHarness';
+
+/** Temporary managed permission for Local, Claude, and Codex harnesses; only false prohibits them. */
+export const COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY = 'vscode.temporaryAllowLocalHarness';
+
+/**
+ * Managed permission list for the third-party harnesses (carried as a JSON-encoded array of
+ * {@link ManagedThirdPartyHarness} IDs). Absent = managed-settings presence disables both; a
+ * present list permits exactly the harnesses it names, so `[]` denies both. Entries that are not
+ * a known ID are ignored. A listed harness is only exempt from the presence block: it is still
+ * ungoverned by Copilot runtime managed settings.
+ */
+export const COPILOT_ALLOWED_HARNESSES_KEY = 'vscode.allowedHarnesses';
+
+/** The VS Code-specific managed preferences block. */
+const vscodeBlockKey = 'vscode';
+
+/** Harness permissions, which are consumed on their own and never count as managed governance. */
+const HARNESS_PERMISSION_KEYS: readonly string[] = [COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY, COPILOT_ALLOWED_HARNESSES_KEY];
+
+/** A third-party harness that {@link COPILOT_ALLOWED_HARNESSES_KEY} can permit. */
+export type ManagedThirdPartyHarness = 'claude' | 'codex';
+
+const MANAGED_THIRD_PARTY_HARNESSES: readonly string[] = ['claude', 'codex'] satisfies ManagedThirdPartyHarness[];
+
+function isManagedThirdPartyHarness(value: unknown): value is ManagedThirdPartyHarness {
+	return typeof value === 'string' && MANAGED_THIRD_PARTY_HARNESSES.includes(value);
+}
+
+/** An effective {@link COPILOT_ALLOWED_HARNESSES_KEY} list. */
+export interface IAllowedHarnesses {
+	/** The permitted harnesses. Duplicate entries are harmless. */
+	readonly harnesses: readonly ManagedThirdPartyHarness[];
+	/** Whether the list has entries that are not a known harness ID, which are ignored. */
+	readonly hasUnrecognizedEntries: boolean;
+}
+
+/**
+ * Parse an effective {@link COPILOT_ALLOWED_HARNESSES_KEY} value. Entries other than an exact
+ * harness ID are ignored rather than invalidating the list, so a list can name a harness that only
+ * newer hosts know without older hosts denying the ones they do know. Returns `undefined` for
+ * a value that is not a JSON array, which permits nothing.
+ */
+export function parseAllowedHarnesses(value: ManagedSettingValue): IAllowedHarnesses | undefined {
+	if (typeof value !== 'string') {
+		return undefined;
+	}
+	const errors: ParseError[] = [];
+	const entries: unknown = parse(value, errors, { disallowComments: true, allowTrailingComma: false });
+	if (errors.length > 0 || !Array.isArray(entries)) {
+		return undefined;
+	}
+	const harnesses = entries.filter(isManagedThirdPartyHarness);
+	return { harnesses, hasUnrecognizedEntries: harnesses.length !== entries.length };
+}
 
 /** Policy-only configuration projection of the Local harness escape hatch. */
 export const TemporaryDefaultToLocalHarnessSettingId = 'chat.temporaryDefaultToLocalHarness';
@@ -115,8 +194,21 @@ export const COPILOT_SANDBOX_DENIED_PATHS_KEY = 'sandbox.userPolicy.filesystem.d
 /** Managed-settings key that restricts developer tool access from the sandbox. */
 export const COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY = 'sandbox.allowDevToolAccess';
 
+/**
+ * Organization help page that clients link to wherever they would otherwise only tell users to
+ * contact their administrator. Informational only: it never restricts behavior or counts as
+ * governance. Read it through {@link getManagedSupportUrl}, which validates it.
+ */
+export const COPILOT_COMMUNICATION_SUPPORT_URL_KEY = 'communication.support.url';
+
 /** Auto startup default, read as one atomic value across managed delivery channels. */
 export const COPILOT_AUTO_TIER_KEY = 'autoTier';
+
+/**
+ * Agent Host Copilot runtime's Fusion tier (`standard`, `high`, `max`, `unmanaged`). Its presence in any channel
+ * supersedes {@link COPILOT_AUTO_TIER_KEY} for that runtime, which owns the tier's routing.
+ */
+export const COPILOT_FUSION_TIER_KEY = 'fusionTier';
 
 /**
  * Managed-settings controls consumed by the delivery pipeline itself rather than by a
@@ -124,12 +216,15 @@ export const COPILOT_AUTO_TIER_KEY = 'autoTier';
  */
 export const MANAGED_SETTINGS_CONTROL_DEFINITIONS: IManagedSettingsPolicyDefinitions = {
 	...Object.fromEntries(COPILOT_PERMISSION_RULES_KEYS.map(key => [key, { type: 'string' as const }])),
-	'permissions.defaultMode': { type: 'string' },
-	'permissions.disableAssistedPermissionsMode': { type: 'boolean' },
+	[COPILOT_DEFAULT_PERMISSIONS_MODE_KEY]: { type: 'string' },
+	[COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY]: { type: 'boolean' },
 	[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: { type: 'string' },
 	'permissions.limitTo': { type: 'string' },
 	'permissions.model': { type: 'string' },
 	[COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY]: { type: 'boolean' },
+	[COPILOT_STRICT_MARKETPLACES_KEY]: { type: 'string' },
+	[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: { type: 'boolean' },
+	[COPILOT_ALLOWED_HARNESSES_KEY]: { type: 'string' },
 	[COPILOT_SANDBOX_ENABLED_KEY]: { type: 'boolean' },
 	[COPILOT_SANDBOX_MCP_SERVERS_KEY]: { type: 'boolean' },
 	[COPILOT_SANDBOX_LSP_SERVERS_KEY]: { type: 'boolean' },
@@ -144,6 +239,8 @@ export const MANAGED_SETTINGS_CONTROL_DEFINITIONS: IManagedSettingsPolicyDefinit
 	[COPILOT_SANDBOX_DENIED_PATHS_KEY]: { type: 'string' },
 	[COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY]: { type: 'boolean' },
 	[COPILOT_AUTO_TIER_KEY]: { type: 'string' },
+	[COPILOT_FUSION_TIER_KEY]: { type: 'string' },
+	[COPILOT_COMMUNICATION_SUPPORT_URL_KEY]: { type: 'string' },
 	// Observe these only for whole-block source selection; Local does not implement their capture semantics.
 	'telemetry.capture.prompts': { type: 'boolean' },
 	'telemetry.capture.responses': { type: 'boolean' },
@@ -175,6 +272,32 @@ export const COPILOT_MODEL_KEY = 'permissions.model';
 export const COPILOT_TOP_LEVEL_MODEL_KEY = 'model';
 
 /**
+ * Managed-settings key for how the organization's default model ({@link COPILOT_TOP_LEVEL_MODEL_KEY})
+ * ranks against the user's own preferences when a new chat starts. Read it through
+ * {@link getManagedModelDefaultMode}.
+ */
+export const COPILOT_MODEL_DEFAULT_MODE_KEY = 'modelDefaultMode';
+
+/**
+ * The {@link COPILOT_MODEL_DEFAULT_MODE_KEY} values. None is a model lock: users can still switch
+ * models within a chat.
+ *
+ * - `enforced`: new chats start on the organization's model, ahead of any personal preference.
+ * - `soft`: new chats start on the user's saved `chat.defaultModel`, else the organization's model.
+ * - `last-used`: new chats start on the user's saved `chat.defaultModel`, else the model they last
+ *   picked deliberately, else the organization's model.
+ *
+ * An absent or unrecognized value is `enforced`.
+ */
+export type ManagedModelDefaultMode = 'enforced' | 'soft' | 'last-used';
+
+/** The effective {@link ManagedModelDefaultMode}. Has no effect without an organization model. */
+export function getManagedModelDefaultMode(settings: ManagedSettingsData | undefined): ManagedModelDefaultMode {
+	const mode = settings?.[COPILOT_MODEL_DEFAULT_MODE_KEY];
+	return mode === 'soft' || mode === 'last-used' ? mode : 'enforced';
+}
+
+/**
  * Enterprise OTel managed-settings keys. These are the scalar leaves of the canonical
  * `telemetry` block from the cross-client managed-settings schema (see the CLI
  * `ManagedTelemetrySettings`); they flatten to dot-path bag keys via
@@ -189,6 +312,9 @@ export const COPILOT_OTEL_ENABLED_KEY = 'telemetry.enabled';
 
 /** Managed-settings key for the enterprise OTLP collector endpoint. */
 export const COPILOT_OTEL_ENDPOINT_KEY = 'telemetry.endpoint';
+
+/** Managed-settings key for the enterprise OTel file export destination. */
+export const COPILOT_OTEL_FILE_PATH_KEY = 'telemetry.filePath';
 
 /** Managed-settings key for the enterprise OTLP protocol (`http/json`, `http/protobuf`, or `grpc`). */
 export const COPILOT_OTEL_PROTOCOL_KEY = 'telemetry.protocol';
@@ -218,9 +344,19 @@ export const COPILOT_OTEL_HEADERS_KEY = 'telemetry.headers';
  */
 const telemetryBlockKey = 'telemetry';
 
-/** Whether a canonical bag key belongs to the telemetry block. */
-function isTelemetrySettingKey(key: string): boolean {
-	return key === telemetryBlockKey || key.startsWith(`${telemetryBlockKey}.`);
+/** The organization communication block, which, like telemetry, is selected whole from one channel. */
+const communicationBlockKey = 'communication';
+
+/**
+ * Blocks selected in their entirety from the highest-priority channel that supplies them, matching
+ * the runtime's composition: omitted leaves never inherit from a weaker managed source. A block key
+ * itself, with the value `{}`, is a presence marker for an empty block, not a policy setting.
+ */
+export const MANAGED_SETTINGS_WHOLE_BLOCK_KEYS: readonly string[] = [telemetryBlockKey, communicationBlockKey];
+
+/** The whole block a canonical bag key belongs to, if any. */
+export function getManagedSettingsWholeBlock(key: string): string | undefined {
+	return MANAGED_SETTINGS_WHOLE_BLOCK_KEYS.find(block => isManagedSettingInBlock(key, block));
 }
 
 const managedSettingValueCallbacks = new Map<string, (policyData: IPolicyData) => ManagedSettingValue | undefined>();
@@ -287,10 +423,38 @@ export class NullManagedSettingsService implements IManagedSettingsService {
 	}
 }
 
-/** Presence selects the runtime harness; interpreting permission values remains runtime-owned. */
-export function hasManagedPermissions(service: IManagedSettingsService): boolean {
-	const settings = service.getManagedSettings();
-	return Object.keys(settings).some(key => (key === 'permissions' || key.startsWith('permissions.')) && settings[key] !== undefined);
+/**
+ * The organization's support page from effective managed settings, or `undefined` when unset or
+ * invalid. Like the runtime, accepts only an absolute `http` or `https` URL with a host and no
+ * surrounding whitespace, so clients never render a dangerous link. Returns the URL as a string so
+ * that opening it preserves it exactly.
+ */
+export function getManagedSupportUrl(service: Pick<IManagedSettingsService, 'getManagedSettingValue'>): string | undefined {
+	const value = service.getManagedSettingValue(COPILOT_COMMUNICATION_SUPPORT_URL_KEY);
+	if (typeof value !== 'string' || value.trim() !== value) {
+		return undefined;
+	}
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return undefined;
+	}
+	return (url.protocol === 'https:' || url.protocol === 'http:') && url.hostname ? url.href : undefined;
+}
+
+/** Non-empty or malformed managed deny lists require runtime enforcement; rule interpretation remains runtime-owned. */
+export function hasManagedPermissionDenials(service: IManagedSettingsService): boolean {
+	const value = service.getManagedSettingValue('permissions.deny');
+	if (value === undefined) {
+		return false;
+	}
+	if (typeof value !== 'string') {
+		return true;
+	}
+	const errors: ParseError[] = [];
+	const rules: unknown = parse(value, errors, { disallowComments: true, allowTrailingComma: false });
+	return errors.length > 0 || !Array.isArray(rules) || rules.length > 0;
 }
 
 /** Whether an administrator has enabled the temporary Local harness escape hatch. */
@@ -298,22 +462,49 @@ export function isTemporaryDefaultToLocalHarnessEnabled(configurationService: IC
 	return configurationService.inspect<boolean>(TemporaryDefaultToLocalHarnessSettingId).policyValue === true;
 }
 
-/** Whether effective policy requires Agent Host, unless the administrator enables the Local escape hatch. */
+/** Whether effective policy requires Agent Host; explicit Local disablement overrides the temporary Local escape hatch. */
 export function requiresCopilotAgentHost(service: IManagedSettingsService, configurationService: IConfigurationService): boolean {
+	if (service.getManagedSettingValue(COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY) === false) {
+		return true;
+	}
 	const temporaryDefaultToLocal = configurationService?.inspect<boolean>(TemporaryDefaultToLocalHarnessSettingId).policyValue
 		?? service.getManagedSettingValue(COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY);
 	if (temporaryDefaultToLocal === true) {
 		return false;
 	}
-	return service.getManagedSettingValue(COPILOT_SANDBOX_ENABLED_KEY) === true || hasManagedPermissions(service);
+	return service.getManagedSettingValue(COPILOT_SANDBOX_ENABLED_KEY) === true || hasManagedPermissionDenials(service);
 }
 
 let managedModelValueCallback: ((policyData: IPolicyData) => ManagedSettingValue | undefined) | undefined;
 
-/** Trim a managed-settings model value, treating a blank/whitespace-only string as unset. */
+/**
+ * Copilot Fusion is the Copilot runtime's name for the virtual Auto model, so a managed `fusion` default selects
+ * Auto (github/copilot-agent-runtime#28619). Other values pass through unchanged.
+ */
+const COPILOT_FUSION_MODEL_ALIAS = 'fusion';
+
+/**
+ * Normalizes a managed default-model value: trims it, treats a blank or whitespace-only value as unset, and
+ * maps the Copilot Fusion alias to `auto`.
+ */
+export function normalizeManagedModelId(value: string | undefined): string | undefined {
+	const trimmed = value?.trim();
+	if (!trimmed) {
+		return undefined;
+	}
+	return trimmed.toLowerCase() === COPILOT_FUSION_MODEL_ALIAS ? 'auto' : trimmed;
+}
+
 function normalizeModelValue(value: ManagedSettingValue | undefined): string | undefined {
-	const trimmed = typeof value === 'string' ? value.trim() : undefined;
-	return trimmed ? trimmed : undefined;
+	return typeof value === 'string' ? normalizeManagedModelId(value) : undefined;
+}
+
+/**
+ * The organization's default model: the top-level {@link COPILOT_TOP_LEVEL_MODEL_KEY}, falling back to
+ * the legacy nested {@link COPILOT_MODEL_KEY} (each normalized by {@link normalizeManagedModelId}).
+ */
+export function getManagedDefaultModelId(settings: ManagedSettingsData | undefined): string | undefined {
+	return normalizeModelValue(settings?.[COPILOT_TOP_LEVEL_MODEL_KEY]) ?? normalizeModelValue(settings?.[COPILOT_MODEL_KEY]);
 }
 
 /**
@@ -325,12 +516,41 @@ function normalizeModelValue(value: ManagedSettingValue | undefined): string | u
  */
 export function managedModelValue(): (policyData: IPolicyData) => ManagedSettingValue | undefined {
 	if (!managedModelValueCallback) {
-		managedModelValueCallback = policyData => {
-			const topLevel = normalizeModelValue(policyData.managedSettings?.[COPILOT_TOP_LEVEL_MODEL_KEY]);
-			return topLevel ?? normalizeModelValue(policyData.managedSettings?.[COPILOT_MODEL_KEY]);
-		};
+		managedModelValueCallback = policyData => getManagedDefaultModelId(policyData.managedSettings);
 	}
 	return managedModelValueCallback;
+}
+
+/**
+ * `value` callback for the `chat.defaultModel` policy. Locks the setting to the organization's model
+ * only in `enforced` mode. In the other modes the setting stays editable, because the user's saved
+ * value is their personal default and outranks the organization's model; chat reads the
+ * organization's model from managed settings instead (see {@link getManagedModelDefaultMode}).
+ */
+export function managedDefaultModelPolicyValue(policyData: IPolicyData): ManagedSettingValue | undefined {
+	return getManagedModelDefaultMode(policyData.managedSettings) === 'enforced' ? managedModelValue()(policyData) : undefined;
+}
+
+/**
+ * `value` callback for the `chat.defaultConfiguration` policy: projects the managed
+ * {@link COPILOT_DEFAULT_PERMISSIONS_MODE_KEY} onto the setting's `approvals` property, as the
+ * JSON-encoded object the setting expects. Like the Copilot runtime, an unrecognized mode starts
+ * in Manual, as does a mode the explicit permission restrictions disable.
+ */
+export function managedDefaultConfigurationValue(policyData: IPolicyData): string | undefined {
+	const settings = policyData.managedSettings;
+	const mode = settings?.[COPILOT_DEFAULT_PERMISSIONS_MODE_KEY];
+	if (typeof mode !== 'string') {
+		return undefined;
+	}
+	// The `chat.defaultConfiguration` approval vocabulary.
+	let approvals = 'manual';
+	if (mode === 'assisted' && settings?.[COPILOT_DISABLE_ASSISTED_PERMISSIONS_MODE_KEY] !== true) {
+		approvals = 'assisted';
+	} else if (mode === 'allow-all' && settings?.[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY] !== 'disable') {
+		approvals = 'allowAll';
+	}
+	return JSON.stringify({ approvals });
 }
 
 /** Forces a boolean setting off while the user is governed by managed settings. */
@@ -338,18 +558,98 @@ export function managedSettingsDisabledValue(policyData: IPolicyData): boolean |
 	return policyData.managedSettingsActive === true ? false : undefined;
 }
 
-/**
- * `value` callback shared by the third-party agent harness policies (`Claude3PIntegration`,
- * `Codex3PIntegration`): forces the harness off when the account disables chat preview features,
- * or when the user is governed by managed settings at all.
- *
- * Managed settings are composed and enforced by the Copilot runtime and never reach the Claude or
- * Codex harnesses, so leaving them available would hand a governed user an ungoverned path around
- * every managed control the enterprise set.
- */
-export function thirdPartyAgentEnabledValue(policyData: IPolicyData): boolean | undefined {
-	return policyData.chat_preview_features_enabled === false ? false : managedSettingsDisabledValue(policyData);
+/** Whether the Agent Host must deny a harness that cannot enforce Copilot runtime managed settings. */
+export function isThirdPartyHarnessDeniedByManagedSettings(harness: ManagedThirdPartyHarness, managedSettings: ManagedSettingsData | undefined, managedSettingsActive: boolean): boolean {
+	if (managedSettings?.[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY] === false) {
+		return true;
+	}
+	const allowedHarnesses = managedSettings?.[COPILOT_ALLOWED_HARNESSES_KEY];
+	return allowedHarnesses === undefined ? managedSettingsActive : !parseAllowedHarnesses(allowedHarnesses)?.harnesses.includes(harness);
 }
+
+/**
+ * Device managed-settings keys VS Code reads: the native MDM watcher's control definitions plus every
+ * key a configuration policy declares under `managedSettings`. Keep this in sync when declaring a new
+ * policy key. Device keys VS Code does not read (runtime-only controls) never governed the client, so
+ * they must not govern the Agent Host either.
+ */
+const DEVICE_GOVERNANCE_KEYS: ReadonlySet<string> = new Set([
+	...Object.keys(MANAGED_SETTINGS_CONTROL_DEFINITIONS),
+	COPILOT_ALLOWED_MCP_SERVERS_KEY,
+	COPILOT_ALLOW_MANAGED_HOOKS_ONLY_KEY,
+	COPILOT_ALLOW_MANAGED_MCP_SERVERS_ONLY_KEY,
+	COPILOT_DENIED_MCP_SERVERS_KEY,
+	COPILOT_ENABLED_PLUGINS_KEY,
+	COPILOT_EXTRA_MARKETPLACES_KEY,
+	COPILOT_MODEL_DEFAULT_MODE_KEY,
+	COPILOT_MODEL_KEY,
+	COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_KEY,
+	COPILOT_TOP_LEVEL_MODEL_KEY,
+	COPILOT_OTEL_CAPTURE_CONTENT_KEY,
+	COPILOT_OTEL_CAPTURE_IDENTITY_KEY,
+	COPILOT_OTEL_ENABLED_KEY,
+	COPILOT_OTEL_ENDPOINT_KEY,
+	COPILOT_OTEL_FILE_PATH_KEY,
+	COPILOT_OTEL_HEADERS_KEY,
+	COPILOT_OTEL_LOCK_CAPTURE_CONTENT_KEY,
+	COPILOT_OTEL_PROTOCOL_KEY,
+	COPILOT_OTEL_RESOURCE_ATTRIBUTES_KEY,
+	COPILOT_OTEL_SERVICE_NAME_KEY,
+	COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY,
+]);
+
+/** One managed-settings channel as reported by the Copilot runtime's `managedSettings.resolve`. */
+export interface IManagedSettingsLayer {
+	readonly source: string;
+	readonly settings?: unknown;
+}
+
+/**
+ * Presence-based governance across the Copilot runtime's managed-settings channels, counted per channel
+ * the way the client counts its own: the device channel counts only keys VS Code reads, and any other
+ * channel counts any governance key.
+ */
+export function isManagedGovernanceActiveInLayers(layers: readonly IManagedSettingsLayer[]): boolean {
+	return layers.some(({ source, settings }) => {
+		if (!isManagedSettingsObject(settings)) {
+			return false;
+		}
+		if (source === 'device') {
+			return Object.keys(normalizeManagedSettings(settings)).some(key => DEVICE_GOVERNANCE_KEYS.has(key) && isManagedSettingGovernanceActive(key));
+		}
+		return hasRawManagedSettings(settings);
+	});
+}
+
+const thirdPartyAgentEnabledValueCallbacks = new Map<ManagedThirdPartyHarness, (policyData: IPolicyData) => boolean | undefined>();
+
+/**
+ * `value` callback for `Claude3PIntegration` and `Codex3PIntegration`: applies the account
+ * preview-features restriction and the harness permissions delivered by native MDM. The Agent
+ * Host decides managed-settings availability from server and file settings, but the Copilot
+ * runtime does not accept the `vscode` block from native MDM, so the client still applies those
+ * two keys when native MDM supplies them (their policies declare them `nativeMdmOnly`).
+ * Governance presence is left to the host.
+ *
+ * Memoized per harness so repeated calls return the same reference, matching the identity contract
+ * {@link managedSettingValue} relies on for `isSamePolicyDefinition`.
+ */
+export function thirdPartyAgentEnabledValue(harness: ManagedThirdPartyHarness): (policyData: IPolicyData) => boolean | undefined {
+	let callback = thirdPartyAgentEnabledValueCallbacks.get(harness);
+	if (!callback) {
+		callback = policyData => policyData.chat_preview_features_enabled === false
+			|| isThirdPartyHarnessDeniedByManagedSettings(harness, policyData.managedSettings, false)
+			? false : undefined;
+		thirdPartyAgentEnabledValueCallbacks.set(harness, callback);
+	}
+	return callback;
+}
+
+/** Harness permissions the client applies only when native MDM delivers them. */
+export const NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS: IManagedSettingsPolicyDefinitions = {
+	[COPILOT_TEMPORARY_ALLOW_LOCAL_HARNESS_KEY]: { type: 'boolean', nativeMdmOnly: true },
+	[COPILOT_ALLOWED_HARNESSES_KEY]: { type: 'string', nativeMdmOnly: true },
+};
 
 export const INativeManagedSettingsService = createDecorator<INativeManagedSettingsService>('nativeManagedSettingsService');
 
@@ -439,13 +739,14 @@ export function hasManagedSettingsDefinitions(policyDefinitions: IStringDictiona
  * coerced, so a key declared as `string` keeps its string value untouched.
  *
  * This keeps the server endpoint and native MDM delivery aligned on the same
- * declaration-driven key set and value types.
+ * declaration-driven key set and value types. With `resolutions`, a key declared
+ * `nativeMdmOnly` is kept only when native MDM supplied its effective value.
  */
-export function projectManagedSettings(values: ManagedSettingsData, definitions: IManagedSettingsPolicyDefinitions, onWarn?: (msg: string) => void): ManagedSettingsData {
+export function projectManagedSettings(values: ManagedSettingsData, definitions: IManagedSettingsPolicyDefinitions, onWarn?: (msg: string) => void, resolutions?: ReadonlyMap<string, IManagedSettingResolution>): ManagedSettingsData {
 	const projected: Record<string, ManagedSettingValue> = {};
 	for (const key in definitions) {
 		const value = values[key];
-		if (value === undefined) {
+		if (value === undefined || (resolutions && definitions[key].nativeMdmOnly && resolutions.get(key)?.source !== 'nativeMdm')) {
 			continue;
 		}
 		if (typeof value === definitions[key].type) {
@@ -505,12 +806,12 @@ export interface IManagedSettingResolution {
 
 /** The result of resolving managed settings across the delivery channels. */
 export interface IManagedSettingsPick {
-	/** The effective bag, excluding telemetry leaves found only in weaker managed sources. */
+	/** The effective bag, excluding whole-block leaves found only in weaker managed sources. */
 	readonly values: ManagedSettingsData;
 	/** Per-key provenance: how each key resolved and which channels were overridden. */
 	readonly resolutions: ReadonlyMap<string, IManagedSettingResolution>;
-	/** Telemetry keys supplied only by weaker blocks, retained for diagnostics but never applied. */
-	readonly suppressedTelemetry: ReadonlyMap<string, readonly IManagedSettingsContribution[]>;
+	/** Whole-block keys supplied only by weaker blocks, retained for diagnostics but never applied. */
+	readonly excludedBlockContributions: ReadonlyMap<string, readonly IManagedSettingsContribution[]>;
 	/** The channels that supplied at least one *winning* key, in precedence order. */
 	readonly activeSources: readonly ManagedSettingsChannel[];
 }
@@ -521,8 +822,9 @@ export interface IManagedSettingsPick {
  * Precedence (highest first): native MDM → server-delivered → file on disk. Unlike a single
  * authoritative source, the channels *are* merged key-by-key: for each key the highest-precedence
  * channel that supplies it wins, but a key that the higher channels never set is still filled in by
- * a lower channel. Telemetry instead selects the highest-priority block in its entirety, including
- * empty or unrecognized server/file object blocks; native delivery observes declared flat keys only.
+ * a lower channel. Telemetry and organization communication instead select the highest-priority
+ * block in its entirety, including empty or unrecognized server/file object blocks; native delivery
+ * observes declared flat keys only.
  * Omitted leaves cannot inherit from a weaker managed source.
  * Sandbox enablement is force-on-wins; bypass, access and credential authentication are deny-wins so UI consumers
  * cannot discard a sandbox restriction from another channel.
@@ -538,8 +840,8 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 
 	// Preserve delivery order for provenance even when a sandbox requirement wins from a later channel.
 	const resolutions = new Map<string, { value: ManagedSettingValue; source: ManagedSettingsChannel; contributions: IManagedSettingsContribution[] }>();
-	const suppressedTelemetry = new Map<string, IManagedSettingsContribution[]>();
-	let telemetrySource: ManagedSettingsChannel | undefined;
+	const excludedBlockContributions = new Map<string, IManagedSettingsContribution[]>();
+	const blockSources = new Map<string, ManagedSettingsChannel>();
 	for (const channel of MANAGED_SETTINGS_CHANNELS) {
 		const bag = bags[channel];
 		if (!bag) {
@@ -553,12 +855,14 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 				continue;
 			}
 			const existing = resolutions.get(key);
-			if (isTelemetrySettingKey(key)) {
-				telemetrySource ??= channel;
-				if (channel !== telemetrySource && !existing) {
-					const contributions = suppressedTelemetry.get(key) ?? [];
+			const block = getManagedSettingsWholeBlock(key);
+			if (block) {
+				const blockSource = blockSources.get(block) ?? channel;
+				blockSources.set(block, blockSource);
+				if (channel !== blockSource && !existing) {
+					const contributions = excludedBlockContributions.get(key) ?? [];
 					contributions.push({ channel, value });
-					suppressedTelemetry.set(key, contributions);
+					excludedBlockContributions.set(key, contributions);
 					continue;
 				}
 			}
@@ -586,7 +890,7 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 		// Build via Object.fromEntries (define-property semantics) rather than bracket assignment so
 		// an untrusted `__proto__` key can't corrupt the merged bag's prototype chain.
 		values: Object.fromEntries(entries),
-		suppressedTelemetry,
+		excludedBlockContributions,
 		resolutions,
 		// Preserve precedence order for a stable, readable report.
 		activeSources: MANAGED_SETTINGS_CHANNELS.filter(channel => activeSources.has(channel)),
@@ -674,6 +978,12 @@ function encodeExtraMarketplaces(value: unknown, onWarn?: (msg: string) => void)
 const STRUCTURED_MANAGED_SETTINGS: readonly IStructuredManagedSetting[] = [
 	...COPILOT_PERMISSION_RULES_KEYS.map(key => ({ key, encode: (value: unknown) => value })),
 	{
+		// Carried whatever its shape: an invalid value must still mask a weaker channel's list,
+		// which omitting it here would let through. `parseAllowedHarnesses` validates on read.
+		key: COPILOT_ALLOWED_HARNESSES_KEY,
+		encode: value => value,
+	},
+	{
 		key: COPILOT_SANDBOX_ALLOWED_HOSTS_KEY,
 		encode: encodeArray,
 	},
@@ -691,6 +1001,10 @@ const STRUCTURED_MANAGED_SETTINGS: readonly IStructuredManagedSetting[] = [
 	},
 	{
 		key: COPILOT_AUTO_TIER_KEY,
+		encode: value => value,
+	},
+	{
+		key: COPILOT_FUSION_TIER_KEY,
 		encode: value => value,
 	},
 	{
@@ -779,8 +1093,9 @@ function withNestedManagedKeyDeleted(obj: Record<string, unknown>, dottedKey: st
  *   `PolicyConfiguration` parses the JSON back into the object-typed setting on read.
  *   `extraKnownMarketplaces` is normalized from the schema's `{ [id]: { source, autoUpdate? } }`
  *   map to the policy-backed marketplace dict.
- * - Telemetry blocks with no representable leaves retain a JSON `{}` anchor under `telemetry`,
- *   so an empty or future-only block still takes precedence over lower managed sources.
+ * - Telemetry and organization communication blocks with no representable leaves retain a JSON
+ *   `{}` anchor under the block key, so an empty or future-only block still takes precedence over
+ *   lower managed sources.
  *
  * Malformed marketplace entries are dropped (with an optional warning via {@link onWarn}) rather
  * than throwing, so a bad enterprise settings file degrades gracefully instead of blocking startup.
@@ -791,10 +1106,12 @@ export function normalizeManagedSettings(parsed: Record<string, unknown>, onWarn
 	// `__proto__` key, matching a destructuring rest. Structured keys may be nested (e.g.
 	// `telemetry.resourceAttributes`), so removal clones only the touched path.
 	let scalarRest: Record<string, unknown> = { ...parsed };
-	const hasTelemetryBlock = Object.hasOwn(parsed, telemetryBlockKey) && isObject(parsed[telemetryBlockKey]);
-	if (!hasTelemetryBlock) {
-		// A scalar named telemetry is not a block (nor a serialized presence anchor in raw input).
-		delete scalarRest[telemetryBlockKey];
+	const presentBlocks = MANAGED_SETTINGS_WHOLE_BLOCK_KEYS.filter(block => Object.hasOwn(parsed, block) && isObject(parsed[block]));
+	for (const block of MANAGED_SETTINGS_WHOLE_BLOCK_KEYS) {
+		if (!presentBlocks.includes(block)) {
+			// A scalar named like a block is not a block (nor a serialized presence anchor in raw input).
+			delete scalarRest[block];
+		}
 	}
 	for (const setting of STRUCTURED_MANAGED_SETTINGS) {
 		scalarRest = withNestedManagedKeyDeleted(scalarRest, setting.key);
@@ -809,8 +1126,10 @@ export function normalizeManagedSettings(parsed: Record<string, unknown>, onWarn
 		}
 	}
 
-	if (hasTelemetryBlock && !Object.keys(result).some(isTelemetrySettingKey)) {
-		result[telemetryBlockKey] = '{}';
+	for (const block of presentBlocks) {
+		if (!Object.keys(result).some(key => isManagedSettingInBlock(key, block))) {
+			result[block] = '{}';
+		}
 	}
 
 	// Preserve future permission keys even when their values contain no scalar leaves.

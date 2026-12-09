@@ -13,7 +13,8 @@ import { TERMINAL_BACKGROUND_COLOR } from '../workbench/contrib/terminal/common/
 import '../workbench/api/browser/extensionHost.contribution.js';
 import '../workbench/browser/workbench.contribution.js';
 import '../workbench/contrib/modernUI/browser/media/notificationsDialogs.css';
-import { agentsPanelBackground } from './common/theme.js';
+import '../workbench/contrib/modernUI/browser/media/suggestWidget.css';
+import { agentsPanelBackground } from '../workbench/contrib/sessions/common/theme.js';
 import './common/sizes.js';
 import './contrib/providers/remoteAgentHost/browser/connectionDiagnostics.contribution.js';
 
@@ -66,7 +67,7 @@ import '../platform/actions/common/actions.contribution.js';
 import '../platform/undoRedo/common/undoRedoService.js';
 import '../platform/mcp/common/mcpResourceScannerService.js';
 import '../workbench/services/workspaces/common/editSessionIdentityService.js';
-import '../workbench/services/workspaces/common/canonicalUriService.js';
+import '../workbench/services/workspaces/common/workspaceFolderLocationService.js';
 import '../workbench/services/extensions/browser/extensionUrlHandler.js';
 import '../workbench/services/keybinding/common/keybindingEditing.js';
 import '../workbench/services/decorations/browser/decorationsService.js';
@@ -74,6 +75,7 @@ import '../workbench/services/dialogs/common/dialogService.js';
 import '../workbench/services/progress/browser/progressService.js';
 import '../workbench/services/editor/browser/codeEditorService.js';
 import '../workbench/services/preferences/browser/preferencesService.js';
+import '../workbench/services/agentsMode/browser/browserAgentsModeService.js';
 import '../workbench/services/configuration/common/jsonEditingService.js';
 import '../workbench/services/textmodelResolver/common/textModelResolverService.js';
 import '../workbench/services/editor/browser/editorService.js';
@@ -137,6 +139,7 @@ import '../workbench/services/textMate/browser/textMateTokenizationFeature.contr
 import '../workbench/services/treeSitter/browser/treeSitter.contribution.js';
 import '../workbench/services/userActivity/common/userActivityService.js';
 import '../workbench/services/userActivity/browser/userActivityBrowser.js';
+import '../workbench/services/lifecycle/common/unattendedRestart.js';
 import '../workbench/services/userAttention/browser/userAttentionBrowser.js';
 import '../workbench/services/editor/browser/editorPaneService.js';
 import '../workbench/services/editor/common/customEditorLabelService.js';
@@ -146,10 +149,11 @@ import '../workbench/services/chat/common/chatEntitlementService.js';
 import '../workbench/services/log/common/defaultLogLevels.js';
 import '../workbench/services/agentHost/common/agentHostResourceService.js';
 import '../platform/agentHost/browser/agentHostConnectionsService.js';
+import '../platform/agentHost/browser/remoteAgentHostLocationPreferenceService.js';
 import '../platform/agentHost/browser/agentHostEnablementService.js';
-import './services/agentHost/browser/agentHostCustomizationService.js';
 
 import { InstantiationType, registerSingleton } from '../platform/instantiation/common/extensions.js';
+import { ArtifactIntegrationRegistry, IArtifactIntegrationRegistry } from '../platform/artifactIntegrations/common/artifactIntegrationRegistry.js';
 import { GlobalExtensionEnablementService } from '../platform/extensionManagement/common/extensionEnablementService.js';
 import { IAllowedExtensionsService, IGlobalExtensionEnablementService } from '../platform/extensionManagement/common/extensionManagement.js';
 import { ContextViewService } from '../platform/contextview/browser/contextViewService.js';
@@ -181,6 +185,7 @@ import { ISessionsSetUpService, SessionsSetUpService } from './browser/sessionsS
 import { AgentHostMcpOAuthMetadataService, IAgentHostMcpOAuthMetadataService } from '../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
 
 registerSingleton(IUserDataSyncLogService, UserDataSyncLogService, InstantiationType.Delayed);
+registerSingleton(IArtifactIntegrationRegistry, ArtifactIntegrationRegistry, InstantiationType.Delayed);
 registerSingleton(IAllowedExtensionsService, AllowedExtensionsService, InstantiationType.Delayed);
 registerSingleton(IIgnoredExtensionsManagementService, IgnoredExtensionsManagementService, InstantiationType.Delayed);
 registerSingleton(IGlobalExtensionEnablementService, GlobalExtensionEnablementService, InstantiationType.Delayed);
@@ -231,7 +236,9 @@ import '../workbench/contrib/chat/browser/chat.shared.contribution.js';
 import '../workbench/contrib/mcp/browser/mcp.contribution.js';
 import '../workbench/contrib/chat/browser/chatSessions/chatSessions.contribution.js';
 import '../workbench/contrib/chat/browser/contextContrib/chatContext.contribution.js';
+import '../workbench/contrib/chatWindow/browser/chatWindow.contribution.js';
 import '../workbench/contrib/imageCarousel/browser/imageCarousel.contribution.js';
+import '../workbench/contrib/screenshotTool/browser/screenshotTool.contribution.js';
 
 // Voice Mode (voice UI actions, settings and context keys)
 import '../workbench/contrib/agentsVoice/browser/agentsVoice.contribution.js';
@@ -319,6 +326,9 @@ import '../workbench/contrib/webviewPanel/browser/webviewPanel.contribution.js';
 import '../workbench/contrib/webviewView/browser/webviewView.contribution.js';
 import '../workbench/contrib/customEditor/browser/customEditor.contribution.js';
 
+// Media Preview
+import '../workbench/contrib/mediaPreview/browser/mediaPreview.contribution.js';
+
 // External Uri Opener
 import '../workbench/contrib/externalUriOpener/common/externalUriOpener.contribution.js';
 
@@ -327,8 +337,11 @@ import { IExtensionsWorkbenchService } from '../workbench/contrib/extensions/com
 import { ExtensionsWorkbenchService } from '../workbench/contrib/extensions/browser/extensionsWorkbenchService.js';
 import { IExtensionRecommendationNotificationService } from '../platform/extensionRecommendations/common/extensionRecommendations.js';
 import { NullExtensionRecommendationNotificationService } from './services/extensionRecommendations/common/extensionRecommendationNotificationService.js';
+import { IExtensionRecommendationsService } from '../workbench/services/extensionRecommendations/common/extensionRecommendations.js';
+import { NullExtensionRecommendationsService } from './services/extensionRecommendations/common/extensionRecommendationsService.js';
 registerSingleton(IExtensionsWorkbenchService, ExtensionsWorkbenchService, InstantiationType.Eager /* Auto updates extensions */);
 registerSingleton(IExtensionRecommendationNotificationService, NullExtensionRecommendationNotificationService, InstantiationType.Delayed);
+registerSingleton(IExtensionRecommendationsService, NullExtensionRecommendationsService, InstantiationType.Delayed);
 
 // Output View
 import '../workbench/contrib/output/browser/output.contribution.js';
@@ -450,6 +463,9 @@ import '../workbench/contrib/dropOrPasteInto/browser/dropOrPasteInto.contributio
 // Edit Telemetry
 import '../workbench/contrib/editTelemetry/browser/editTelemetry.contribution.js';
 
+// AI Tool Usage
+import '../workbench/contrib/aiToolUsage/browser/aiToolUsage.contribution.js';
+
 // Opener
 import '../workbench/contrib/opener/browser/opener.contribution.js';
 
@@ -460,35 +476,44 @@ import '../workbench/contrib/opener/browser/opener.contribution.js';
 import './browser/paneCompositePartService.js';
 import './browser/parts/editorParts.js';
 import './browser/parts/sessionsParts.js';
+import './browser/parts/sessionsPartContent.registration.js';
 import './browser/parts/customViewGridParts.js';
 import './services/sessions/browser/sessionsWindowUsageService.js';
-import './services/sessions/browser/sessionsService.js';
-import './services/workspaceFolderLabel/browser/workspaceFolderLabelService.js';
+import './services/sessions/browser/sessionsServices.registration.js';
+import './services/workspaceFolderLabel/browser/workspaceFolderLabelService.registration.js';
 import './services/mcp/browser/mcpWorkspaceInstallTargetService.js';
-import './services/customView/browser/customViewService.js';
+import './services/customView/browser/customViewService.registration.js';
+import './services/activity/common/sessionActivityBarActivityService.registration.js';
 import './browser/parts/menubar.contribution.js';
 import './browser/layoutActions.js';
 
 import './contrib/accountMenu/browser/account.contribution.js';
 import './contrib/aiCustomizationTreeView/browser/aiCustomizationTreeView.contribution.js';
+import './contrib/chat/browser/chat.desktop.contribution.js';
 import './contrib/chat/browser/chat.contribution.js';
-import './contrib/chat/browser/btwSlashCommand.contribution.js';
+import './contrib/chat/browser/chatFolders.contribution.js';
+import './contrib/chat/browser/sharedChatInputComposer.contribution.js';
 import './contrib/chat/browser/requestOriginProvider.contribution.js';
 import './contrib/chat/browser/sideChatProvider.contribution.js';
+import './contrib/chat/browser/sideChatPane.contribution.js';
+import './contrib/chat/browser/newSideChatAction.js';
+import './contrib/chat/browser/sideChatActivityBar.contribution.js';
+import './browser/notificationsActivityBar.contribution.js';
+import './contrib/chatWindow/browser/chatWindow.contribution.js';
 import './contrib/sessionComparison/browser/sessionComparison.contribution.js';
 import './contrib/providers/agentHost/browser/exportDebugLogsAction.js';
-import './contrib/providers/agentHost/browser/agentHostSessionConfigPicker.js';
+import './contrib/providers/agentHost/browser/agentHostSessionConfigPicker.contribution.js';
+import './contrib/providers/agentHost/browser/agentHostPolicyContinuationPresenter.contribution.js';
 import './contrib/providers/agentHost/browser/agentHostForkActions.js';
 import './contrib/chat/browser/customizationsDebugLog.contribution.js';
 import './contrib/providers/copilotChatSessions/browser/copilotChatSessions.contribution.js';
 import './contrib/sessions/browser/sessions.contribution.js';
-import './services/sessions/browser/sessionsListModelService.js';
-import './services/sessions/browser/sessionGroupsService.js';
-import './services/sessions/browser/sessionComparisonService.js';
-import './services/sessions/browser/sessionSectionOrderService.js';
-import './services/agentHostFilter/browser/agentHostFilterService.js';
+import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import '../workbench/contrib/sessions/browser/openOn/sessionOpenOn.contribution.js';
+import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';
+import './contrib/changes/browser/changesRepositoryPicker.contribution.js';
 import './contrib/codeReview/browser/codeReview.contributions.js';
 import './contrib/files/browser/files.contribution.js';
 import './contrib/github/browser/github.contribution.js';
@@ -506,6 +531,8 @@ import './contrib/aquarium/browser/aquarium.contribution.js';
 import './contrib/policyBlocked/browser/policyBlocked.contribution.js';
 import '../workbench/services/policies/browser/managedSettingsUpdate.contribution.js';
 import './contrib/automations/browser/automations.contribution.js';
+import './contrib/automations/browser/automations.desktop.contribution.js';
+import './contrib/canvases/browser/windowCanvases.contribution.js';
 import './contrib/remoteSessions/browser/remoteSessions.contribution.js';
 import './contrib/customViewTest/browser/customViewTest.contribution.js';
 
@@ -515,6 +542,7 @@ import '../workbench/contrib/onboarding/browser/onboarding.contribution.js';
 import '../workbench/contrib/chat/browser/onboarding/modelPickerTryout.contribution.js';
 import '../workbench/contrib/codeEditor/browser/diffEditorTryout.contribution.js';
 import './contrib/onboardingTours/browser/onboardingTours.contribution.js';
+import './contrib/getStarted/browser/getStarted.contribution.js';
+import './contrib/worktreeSuggestion/browser/worktreeSuggestion.contribution.js';
 
-import './services/sessions/browser/sessionsManagementService.js';
 //#endregion

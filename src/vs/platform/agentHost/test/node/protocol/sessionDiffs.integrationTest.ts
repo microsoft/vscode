@@ -5,16 +5,18 @@
 
 import assert from 'assert';
 import * as cp from 'child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { timeout } from '../../../../../base/common/async.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getWorkingDirectoryScopeId } from '../../../common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri } from '../../../common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../common/changesetUri.js';
+import { ChangesetOperationTargetKind } from '../../../common/state/protocol/channels-changeset/commands.js';
 import { ListSessionsResult, SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { ChangesetContentChangedAction, SessionAddedParams, SessionSummaryChangedParams } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
-import { ROOT_STATE_URI, type SessionState } from '../../../common/state/sessionState.js';
+import { ChangesetStatus, ROOT_STATE_URI, type ChangesetState, type ChatState, type SessionState } from '../../../common/state/sessionState.js';
 import { defaultChatChannel } from '../hostDefaultChats.js';
 import {
 	dispatchTurnStarted,
@@ -86,7 +88,38 @@ const hasGit = (() => {
 		}
 	});
 
-	test('terminal-driven file edit lands in Branch and Session Changes', async function () {
+	/** Reads a changeset once any in-flight computation has settled. */
+	async function settledChangeset(channel: string): Promise<ChangesetState> {
+		const isPending = (status: ChangesetStatus) => status === ChangesetStatus.Computing || status === ChangesetStatus.Recomputing;
+		let snapshot = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!;
+		while (isPending((snapshot.state as ChangesetState).status)) {
+			const fromSeq = snapshot.fromSeq;
+			await client.waitForNotification(n =>
+				isActionNotification(n, 'changeset/statusChanged')
+				&& getActionEnvelope(n).channel === channel
+				&& getActionEnvelope(n).serverSeq > fromSeq
+				&& !isPending((getActionEnvelope(n).action as { readonly status: ChangesetStatus }).status),
+				getAgentHostE2ETestTimeout(10_000, 30_000),
+			);
+			snapshot = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!;
+		}
+		return snapshot.state as ChangesetState;
+	}
+
+	/** Waits until the chat that runs `turnId` completes it. */
+	async function waitForTurnComplete(turnId: string): Promise<void> {
+		await client.waitForNotification(n =>
+			isActionNotification(n, 'chat/turnComplete')
+			&& (getActionEnvelope(n).action as { readonly turnId?: string }).turnId === turnId,
+			getAgentHostE2ETestTimeout(10_000, 30_000),
+		);
+	}
+
+	const changesetFileNames = (state: ChangesetState) => state.files.map(file => (file.edit.after?.uri ?? file.edit.before?.uri)?.split('/').pop());
+
+	// Session Changes come only from tracked file-tool edits, so a terminal-driven
+	// edit reaches Branch Changes through Git but never Session Changes.
+	test('terminal-driven file edit lands in Branch Changes but not Session Changes', async function () {
 		this.timeout(getAgentHostE2ETestTimeout(15_000, 90_000));
 
 		// Create a session whose working directory is the tmp git repo.
@@ -112,9 +145,10 @@ const hasGit = (() => {
 
 		// Fire a turn that runs the `terminal-edit:<path>` mock prompt. The mock
 		// agent writes the file via fs.writeFile (no ToolResultFileEditContent),
-		// so the diff must come from the git-driven path.
+		// so only the git-driven Branch Changes can see it.
 		const editedFile = join(tmpRoot, 'from-terminal.txt');
 		dispatchTurnStarted(client, sessionUri, 'turn-1', `terminal-edit:${editedFile}`, 1);
+		await waitForTurnComplete('turn-1');
 
 		// Wait for a `changeset/contentChanged` action whose file list
 		// includes the edited file. On macOS, git's `--show-toplevel`
@@ -122,38 +156,27 @@ const hasGit = (() => {
 		// prefix; match by basename.
 		const fileUri = (edit: ChangesetContentChangedAction['files'][number]['edit']) =>
 			edit.after?.uri ?? edit.before?.uri;
-		const matchesEditedFile = (action: ChangesetContentChangedAction) =>
-			action.files.some(f => {
+		const notification = await client.waitForNotification(n => {
+			if (!isActionNotification(n, 'changeset/contentChanged') || getActionEnvelope(n).channel !== branchChangesetUri) {
+				return false;
+			}
+			return (getActionEnvelope(n).action as ChangesetContentChangedAction).files.some(f => {
 				const u = fileUri(f.edit);
 				return typeof u === 'string' && u.endsWith('/from-terminal.txt');
 			});
-		const waitForEditedFile = async (changeset: string) => {
-			const notification = await client.waitForNotification(n => {
-				if (!isActionNotification(n, 'changeset/contentChanged') || getActionEnvelope(n).channel !== changeset) {
-					return false;
-				}
-				return matchesEditedFile(getActionEnvelope(n).action as ChangesetContentChangedAction);
-			}, getAgentHostE2ETestTimeout(10_000, 30_000));
-			const action = getActionEnvelope(notification).action as ChangesetContentChangedAction;
-			return action.files.find(f => {
-				const u = fileUri(f.edit);
-				return typeof u === 'string' && u.endsWith('/from-terminal.txt');
-			});
-		};
-		const [branchFile, sessionFile] = await Promise.all([
-			waitForEditedFile(branchChangesetUri),
-			waitForEditedFile(sessionChangesetUri),
-		]);
+		}, getAgentHostE2ETestTimeout(10_000, 30_000));
+		const branchFile = (getActionEnvelope(notification).action as ChangesetContentChangedAction).files.find(f => fileUri(f.edit)?.endsWith('/from-terminal.txt'));
+		const sessionChangeset = await settledChangeset(sessionChangesetUri);
 		assert.deepStrictEqual({
 			branch: { before: branchFile?.edit.before, hasAfter: !!branchFile?.edit.after },
-			session: { before: sessionFile?.edit.before, hasAfter: !!sessionFile?.edit.after },
+			session: { status: sessionChangeset.status, files: changesetFileNames(sessionChangeset) },
 		}, {
 			branch: { before: undefined, hasAfter: true },
-			session: { before: undefined, hasAfter: true },
+			session: { status: ChangesetStatus.Ready, files: [] },
 		});
 	});
 
-	test('folder summary matches Session Changes and excludes pre-existing working-tree changes', async function () {
+	test('folder summary follows Session Changes and excludes terminal edits and pre-existing working-tree changes', async function () {
 		this.timeout(getAgentHostE2ETestTimeout(15_000, 90_000));
 		writeFileSync(join(tmpRoot, 'pre-existing.txt'), 'pre-existing change\n');
 		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-folder-summary' });
@@ -164,37 +187,24 @@ const hasGit = (() => {
 		});
 		const changeset = `${session}/changeset/session`;
 		await client.call('subscribe', { channel: session });
+		await client.call('subscribe', { channel: defaultChatChannel(session) });
 		await client.call('subscribe', { channel: changeset });
 		client.clearReceived();
 
-		dispatchTurnStarted(client, session, 'turn-folder-summary', `terminal-edit:${join(tmpRoot, 'session-edit.txt')}`, 1);
-		const content = await client.waitForNotification(n =>
-			isActionNotification(n, 'changeset/contentChanged')
-			&& getActionEnvelope(n).channel === changeset
-			&& (getActionEnvelope(n).action as ChangesetContentChangedAction).files.some(file => file.edit.after?.uri.endsWith('/session-edit.txt')),
-			getAgentHostE2ETestTimeout(10_000, 30_000),
-		);
-		const files = (getActionEnvelope(content).action as ChangesetContentChangedAction).files;
-		const summary = await client.waitForNotification(n =>
-			n.method === 'root/sessionSummaryChanged'
-			&& (n.params as SessionSummaryChangedParams).session === session
-			&& (n.params as SessionSummaryChangedParams).changes.changes?.files === 1,
-		);
+		const editedFile = join(tmpRoot, 'session-edit.txt');
+		dispatchTurnStarted(client, session, 'turn-folder-summary', `terminal-edit:${editedFile}`, 1);
+		await waitForTurnComplete('turn-folder-summary');
+		const sessionChangeset = await settledChangeset(changeset);
 		const listed = await client.call<ListSessionsResult>('listSessions', { channel: ROOT_STATE_URI });
-		const changes = {
-			additions: files[0].edit.diff?.added ?? 0,
-			deletions: files[0].edit.diff?.removed ?? 0,
-			files: 1,
-		};
 
 		assert.deepStrictEqual({
-			files: files.map(file => file.edit.after?.uri.split('/').pop()),
-			changes: (summary.params as SessionSummaryChangedParams).changes.changes,
-			listedChanges: listed.items.find(item => item.resource === session)?.changes,
+			edited: readFileSync(editedFile, 'utf8'),
+			session: { status: sessionChangeset.status, files: changesetFileNames(sessionChangeset) },
+			listedFiles: listed.items.find(item => item.resource === session)?.changes?.files ?? 0,
 		}, {
-			files: ['session-edit.txt'],
-			changes,
-			listedChanges: changes,
+			edited: 'edited-from-terminal\n',
+			session: { status: ChangesetStatus.Ready, files: [] },
+			listedFiles: 0,
 		});
 	});
 
@@ -234,19 +244,14 @@ const hasGit = (() => {
 		client.clearReceived();
 
 		dispatchTurnStarted(client, session, 'turn-worktree-summary', `terminal-edit:${join(worktree, 'session-edit.txt')}`, 1);
-		const waitForEditedFiles = async (changeset: string) => {
-			const notification = await client.waitForNotification(n =>
-				isActionNotification(n, 'changeset/contentChanged')
-				&& getActionEnvelope(n).channel === changeset
-				&& (getActionEnvelope(n).action as ChangesetContentChangedAction).files.some(file => file.edit.after?.uri.endsWith('/session-edit.txt')),
-				getAgentHostE2ETestTimeout(10_000, 30_000),
-			);
-			return (getActionEnvelope(notification).action as ChangesetContentChangedAction).files;
-		};
-		const [branchFiles, sessionFiles] = await Promise.all([
-			waitForEditedFiles(branchChangeset),
-			waitForEditedFiles(sessionChangeset),
-		]);
+		const branchNotification = await client.waitForNotification(n =>
+			isActionNotification(n, 'changeset/contentChanged')
+			&& getActionEnvelope(n).channel === branchChangeset
+			&& (getActionEnvelope(n).action as ChangesetContentChangedAction).files.some(file => file.edit.after?.uri.endsWith('/session-edit.txt')),
+			getAgentHostE2ETestTimeout(10_000, 30_000),
+		);
+		const branchFiles = (getActionEnvelope(branchNotification).action as ChangesetContentChangedAction).files;
+		const sessionChangesetState = await settledChangeset(sessionChangeset);
 		const fileStats = (files: ChangesetContentChangedAction['files']) => files.map(file => ({
 			name: (file.edit.after?.uri ?? file.edit.before?.uri)?.split('/').pop(),
 			additions: file.edit.diff?.added,
@@ -254,14 +259,14 @@ const hasGit = (() => {
 		})).sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
 		assert.deepStrictEqual({
 			branch: fileStats(branchFiles),
-			session: fileStats(sessionFiles),
+			session: changesetFileNames(sessionChangesetState),
 		}, {
 			branch: [
 				{ name: 'committed.txt', additions: 2, deletions: 0 },
 				{ name: 'seed.txt', additions: 3, deletions: 1 },
 				{ name: 'session-edit.txt', additions: 1, deletions: 0 },
 			],
-			session: [{ name: 'session-edit.txt', additions: 1, deletions: 0 }],
+			session: [],
 		});
 
 		const changes = branchFiles.reduce((total, file) => ({
@@ -282,6 +287,157 @@ const hasGit = (() => {
 		}, {
 			notified: changes,
 			listed: changes,
+		});
+	});
+});
+
+(hasGit ? suite : suite.skip)('Protocol WebSocket — changesets of each repository of a session of several', function () {
+
+	let server: IServerHandle;
+	let client: TestProtocolClient;
+	let tmpRoot: string;
+	let userDataDir: string;
+
+	suiteSetup(async function () {
+		this.timeout(getAgentHostE2ETestTimeout(15_000, 60_000));
+		userDataDir = mkdtempSync(join(tmpdir(), 'agent-host-proto-repositories-user-data-'));
+		server = await startServer({ userDataDir, env: { VSCODE_AGENT_HOST_MOCK_MULTIPLE_WORKING_DIRECTORIES: '1' } });
+	});
+
+	suiteTeardown(async function () {
+		this.timeout(getAgentHostE2ETestTimeout(20_000, 50_000));
+		await stopServer(server);
+		rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+	});
+
+	setup(async function () {
+		tmpRoot = mkdtempSync(join(tmpdir(), 'agent-host-proto-repositories-'));
+		client = new TestProtocolClient(server.port);
+		await client.connect();
+	});
+
+	teardown(function () {
+		client.close();
+		try {
+			rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		} catch {
+			// Best-effort, as a Windows file lock can outlive the test
+		}
+	});
+
+	function createRepository(name: string): string {
+		const root = join(tmpRoot, name);
+		const run = (...args: string[]) => cp.execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+		mkdirSync(root);
+		run('init', '-q', '-b', 'main');
+		run('config', 'user.name', 'Agent Host Test');
+		run('config', 'user.email', 'agent-host-test@example.com');
+		writeFileSync(join(root, 'README.md'), `# ${name}\n`);
+		run('add', '.');
+		run('commit', '-q', '-m', 'init');
+		return root;
+	}
+
+	interface IChangesetSnapshot {
+		readonly operations: readonly string[];
+		readonly files: readonly (string | undefined)[];
+	}
+
+	/** The changeset once it is computed and is as `expected`, or as it is after a while. */
+	async function readChangeset(channel: string, expected: IChangesetSnapshot): Promise<IChangesetSnapshot & { readonly uris: readonly string[] }> {
+		const isPending = (state: ChangesetState) => state.status === ChangesetStatus.Computing || state.status === ChangesetStatus.Recomputing;
+		const read = async () => {
+			const state = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as ChangesetState;
+			const uris = state.files.map(file => file.edit.after?.uri ?? file.edit.before?.uri ?? '').sort();
+			return { state, uris, snapshot: { operations: (state.operations ?? []).map(operation => operation.id).sort(), files: uris.map(uri => uri.split('/').pop()) } };
+		};
+		let result = await read();
+		for (let attempt = 0; (isPending(result.state) || JSON.stringify(result.snapshot) !== JSON.stringify(expected)) && attempt < 100; attempt++) {
+			await timeout(100);
+			result = await read();
+		}
+		return { ...result.snapshot, uris: result.uris };
+	}
+
+	const snapshotOf = ({ operations, files }: IChangesetSnapshot): IChangesetSnapshot => ({ operations, files });
+	const uncommittedOf = (session: string, root: string) => buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(session, getWorkingDirectoryScopeId([URI.file(root).toString()])));
+	const withCommit = (...files: string[]): IChangesetSnapshot => ({ operations: ['commit', 'discard-changes'], files });
+	const withoutCommit = (...files: string[]): IChangesetSnapshot => ({ operations: files.length ? ['discard-changes'] : [], files });
+
+	async function runTerminalEdit(session: string, turnId: string, file: string): Promise<void> {
+		dispatchTurnStarted(client, session, turnId, `terminal-edit:${file}`, 1);
+		await client.waitForNotification(n => isActionNotification(n, 'chat/turnComplete') && (getActionEnvelope(n).action as { readonly turnId?: string }).turnId === turnId, getAgentHostE2ETestTimeout(10_000, 30_000));
+	}
+
+	test('a session on a folder with repositories inside it lists their Uncommitted changes, and each repository offers Commit on its own', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(30_000, 120_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-nested-repository-commit' });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [URI.file(tmpRoot).toString()], config: { isolation: 'folder' } });
+		await client.call('subscribe', { channel: session });
+		const chat = defaultChatChannel(session);
+		await client.call('subscribe', { channel: chat });
+		for (const [turnId, root] of [['turn-frontend', frontend], ['turn-backend', backend]] as const) {
+			await runTerminalEdit(session, turnId, join(root, 'README.md'));
+		}
+		// The repositories inside the folder are found in the background
+		const catalogue = async () => ((await client.call<SubscribeResult>('subscribe', { channel: chat })).snapshot!.state as ChatState).changesets?.map(changeset => changeset.changeKind) ?? [];
+		let kinds = await catalogue();
+		for (let attempt = 0; !kinds.includes(ChangesetKind.Uncommitted) && attempt < 50; attempt++) {
+			await timeout(100);
+			kinds = await catalogue();
+		}
+
+		assert.deepStrictEqual({
+			listsUncommitted: kinds.includes(ChangesetKind.Uncommitted),
+			frontend: snapshotOf(await readChangeset(uncommittedOf(session, frontend), withCommit('README.md'))),
+			backend: snapshotOf(await readChangeset(uncommittedOf(session, backend), withCommit('README.md'))),
+			// The chat's has no Git state of its own, so offers no operation on the changes of every repository
+			all: snapshotOf(await readChangeset(buildUncommittedChangesetUri(chat), { operations: [], files: ['README.md', 'README.md'] })),
+		}, {
+			listsUncommitted: true,
+			frontend: withCommit('README.md'),
+			backend: withCommit('README.md'),
+			all: { operations: [], files: ['README.md', 'README.md'] },
+		});
+	});
+	test('a session of several folders gives the repository of a folder other than the first its own Uncommitted changes, with Commit and Discard, as Git changes them', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(60_000, 180_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-folder-repository-uncommitted' });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [frontend, backend].map(root => URI.file(root).toString()), config: { isolation: 'folder' } });
+		await client.call('subscribe', { channel: session });
+		await client.call('subscribe', { channel: defaultChatChannel(session) });
+		await runTerminalEdit(session, 'turn-frontend', join(frontend, 'README.md'));
+		await runTerminalEdit(session, 'turn-backend', join(backend, 'README.md'));
+		const [ofFrontend, ofBackend] = [uncommittedOf(session, frontend), uncommittedOf(session, backend)];
+		const steps: Record<string, { readonly frontend: IChangesetSnapshot; readonly backend: IChangesetSnapshot }> = {};
+		const record = async (step: string, frontendExpected: IChangesetSnapshot, backendExpected: IChangesetSnapshot) => {
+			steps[step] = { frontend: snapshotOf(await readChangeset(ofFrontend, frontendExpected)), backend: snapshotOf(await readChangeset(ofBackend, backendExpected)) };
+		};
+
+		await record('edited', withCommit('README.md'), withCommit('README.md'));
+		// A change made outside a turn
+		writeFileSync(join(backend, 'notes.md'), 'notes\n');
+		await record('editedOutsideTurn', withCommit('README.md'), withCommit('README.md', 'notes.md'));
+		// Discard one file of the second folder's repository
+		const notes = (await readChangeset(ofBackend, withCommit('README.md', 'notes.md'))).uris.find(uri => uri.endsWith('/notes.md'))!;
+		await client.call('invokeChangesetOperation', { channel: ofBackend, operationId: 'discard-changes', target: { kind: ChangesetOperationTargetKind.Resource, resource: notes } }, getAgentHostE2ETestTimeout(10_000, 30_000));
+		await record('discarded', withCommit('README.md'), withCommit('README.md'));
+		// A commit made outside the agent host
+		cp.execFileSync('git', ['commit', '-q', '-am', 'backend edit'], { cwd: backend, stdio: 'pipe' });
+		await record('committed', withCommit('README.md'), withoutCommit());
+
+		assert.deepStrictEqual({ steps, notesExists: existsSync(join(backend, 'notes.md')) }, {
+			steps: {
+				edited: { frontend: withCommit('README.md'), backend: withCommit('README.md') },
+				editedOutsideTurn: { frontend: withCommit('README.md'), backend: withCommit('README.md', 'notes.md') },
+				discarded: { frontend: withCommit('README.md'), backend: withCommit('README.md') },
+				committed: { frontend: withCommit('README.md'), backend: withoutCommit() },
+			},
+			notesExists: false,
 		});
 	});
 });

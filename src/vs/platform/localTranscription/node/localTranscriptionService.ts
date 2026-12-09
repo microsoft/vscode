@@ -8,7 +8,7 @@ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { dirname, join } from '../../../base/common/path.js';
-import { ensureFoundryLocalRuntime } from './foundryLocalRuntime.js';
+import { ensureFoundryLocalRuntime, type IFoundryLocalRuntimeDownload } from './foundryLocalRuntime.js';
 import {
 	ILocalTranscriptionModelStatus,
 	ILocalTranscriptionResult,
@@ -134,6 +134,26 @@ function transcriptSeparator(current: string, next: string): '' | ' ' {
 	return ' ';
 }
 
+// Nemotron 3.5's tokenizer_config.json declares these language markers as special tokens.
+const languageTokens = [
+	'ar-AR', 'bg-BG', 'cs-CZ', 'da-DK', 'de-DE', 'el-GR', 'en-GB', 'en-US', 'es-ES', 'es-US',
+	'et-EE', 'fi-FI', 'fr-CA', 'fr-FR', 'he-IL', 'hi-IN', 'hr-HR', 'hu-HU', 'it-IT', 'ja-JP',
+	'ko-KR', 'lt-LT', 'lv-LV', 'nb-NO', 'nl-NL', 'nn-NO', 'pl-PL', 'pt-BR', 'pt-PT', 'ro-RO',
+	'ru-RU', 'sk-SK', 'sl-SL', 'sv-SE', 'th-TH', 'tr-TR', 'uk-UA', 'vi-VN', 'zh-CN',
+].map(language => `<${language}>`);
+const languageTokenPattern = new RegExp(languageTokens.join('|'), 'g');
+
+function stripTranscriptLanguageTokens(text: string, interim = false): string {
+	const cleaned = text.replace(languageTokenPattern, '');
+	if (interim) {
+		const start = cleaned.lastIndexOf('<');
+		if (start !== -1 && languageTokens.some(token => token.startsWith(cleaned.slice(start)))) {
+			return cleaned.slice(0, start);
+		}
+	}
+	return cleaned;
+}
+
 /**
  * Append a non-final (interim) transcript chunk to the current partial text.
  * Foundry Local emits interim results for the in-progress segment as *deltas* —
@@ -144,9 +164,6 @@ function transcriptSeparator(current: string, next: string): '' | ' ' {
  * Mirrors the GitHub Copilot app's `appendVoiceTranscriptChunk`.
  */
 function appendTranscriptChunk(current: string, next: string): string {
-	if (!next.trim()) {
-		return current;
-	}
 	if (!current) {
 		return next.trimStart();
 	}
@@ -175,7 +192,7 @@ class TranscriptAccumulator {
 
 	/** Record a finalized segment, replacing an earlier revision of the same one. */
 	addFinal(text: string, startTime: number | null, endTime: number | null): void {
-		const normalized = text.trim();
+		const normalized = stripTranscriptLanguageTokens(text).trim();
 		if (!normalized) {
 			return;
 		}
@@ -250,7 +267,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	 * Where to download the native runtime from (product.dictationRuntime), or
 	 * `undefined` in dev builds where the SDK's own node_modules payload is used.
 	 */
-	private _runtimeDownload: { urlTemplate: string; version: string } | undefined;
+	private _runtimeDownload: IFoundryLocalRuntimeDownload | undefined;
 
 	/** The active streaming session, once `start()` has opened it. */
 	private _session: LiveAudioTranscriptionSession | undefined;
@@ -265,8 +282,8 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	/** Latest interim (not-yet-finalized) segment text. */
 	private _partialText = '';
 	/**
-	 * Set when the native streaming session fails mid-recording (its result
-	 * stream throws). `stop()` rethrows this so the renderer treats the session
+	 * Set when the native result stream fails during recording or finalization.
+	 * `stop()` rethrows this so the renderer treats the session
 	 * as failed instead of reporting the partial transcript as a success.
 	 */
 	private _runtimeError: Error | undefined;
@@ -321,7 +338,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 		this._onDidChangeModelStatus.fire(status);
 	}
 
-	async start(options: { cacheDir: string; model?: string; language?: string; proxyUrl?: string; noProxy?: string; proxyStrictSSL?: boolean; proxyAuthorization?: string; runtimeUrlTemplate?: string; runtimeVersion?: string }): Promise<void> {
+	async start(options: Parameters<ILocalTranscriptionService['start']>[0]): Promise<void> {
 		// Bridge VS Code's proxy settings into this process's environment before any
 		// first-use download, so both our own fetches and the native Foundry Local
 		// model download route through the configured proxy (they read the OS/env
@@ -330,9 +347,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 
 		// Record where the native runtime is published (from product.json). When
 		// unset (dev builds), the SDK's own node_modules payload is used instead.
-		this._runtimeDownload = options.runtimeUrlTemplate && options.runtimeVersion
-			? { urlTemplate: options.runtimeUrlTemplate, version: options.runtimeVersion }
-			: undefined;
+		this._runtimeDownload = options.runtimeDownload;
 
 		// Reset any prior session before starting a new one.
 		await this._disposeSession();
@@ -619,7 +634,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	 * that stops yielding results and never completes — without ever throwing —
 	 * would otherwise hang Stop forever with no error.
 	 */
-	private async _consume(session: LiveAudioTranscriptionSession, generation: number): Promise<void> {
+	private async _consume(session: Pick<LiveAudioTranscriptionSession, 'getStream'>, generation: number): Promise<void> {
 		const iterator = session.getStream()[Symbol.asyncIterator]();
 		try {
 			while (true) {
@@ -650,15 +665,15 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			}
 		} catch (err) {
 			// A native streaming/push failure (or the inactivity timeout above)
-			// terminates the stream. If it happened while recording (not during our
-			// own teardown), record it and surface an error status so the renderer
-			// tears the session down and informs the user; stop() also rethrows it
-			// rather than reporting a false success.
-			if (generation === this._generation && this._sessionActive) {
+			// terminates the stream. Retain failures through stop(), but ignore
+			// errors from sessions already detached for cancellation or disposal.
+			if (generation === this._generation && this._session === session) {
 				const error = err instanceof Error ? err : new Error(String(err));
 				this._runtimeError = error;
-				const errorCode = /\btimed out\b/.test(error.message) ? 'timeout' : 'runtime';
-				this._setStatus({ state: LocalTranscriptionModelState.Error, error: error.message, errorCode });
+				if (this._sessionActive) {
+					const errorCode = /\btimed out\b/.test(error.message) ? 'timeout' : 'runtime';
+					this._setStatus({ state: LocalTranscriptionModelState.Error, error: error.message, errorCode });
+				}
 			}
 		} finally {
 			// Mirror `for await...of`'s implicit cleanup on early break/throw so a
@@ -673,7 +688,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	/** Finalized transcript plus the current interim tail, joined naturally. */
 	private _cumulativeText(): string {
 		const finalized = this._accumulator.getText();
-		const partial = this._partialText;
+		const partial = stripTranscriptLanguageTokens(this._partialText, this._sessionActive);
 		if (!partial) {
 			return finalized;
 		}
@@ -726,8 +741,11 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 		if (this._openPromise) {
 			try {
 				await this._openPromise;
-			} catch {
-				// Load failed; status already reported as Error.
+			} catch (err) {
+				if (generation === this._generation) {
+					this._resetSessionState();
+					throw err;
+				}
 			}
 		}
 
@@ -743,6 +761,8 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			return text;
 		}
 
+		const consumePromise = this._consumePromise;
+		let stopError: Error | undefined;
 		try {
 			// Drain every queued append (buffered backlog + live chunks) so the
 			// final captured audio reaches native core before we stop — otherwise
@@ -757,21 +777,27 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			// Guarded so a wedged native stop can't hang the user's Stop click
 			// forever; `_disposeSession` still tears the session down afterwards.
 			await withTimeout(session.stop(), SESSION_TEARDOWN_TIMEOUT_MS, `Foundry Local session stop timed out after ${SESSION_TEARDOWN_TIMEOUT_MS}ms.`);
-		} catch {
-			// Best-effort: fall through to whatever transcript we accumulated.
+		} catch (err) {
+			stopError = err instanceof Error ? err : new Error(String(err));
 		}
-		if (this._consumePromise) {
+		if (consumePromise) {
 			try {
-				await this._consumePromise;
+				await consumePromise;
 			} catch { /* consumer swallows its own errors */ }
 		}
 
-		// The native stream failed mid-recording: fail the stop rather than
+		if (generation !== this._generation) {
+			return '';
+		}
+
+		// The native session failed: fail the stop rather than
 		// reporting the partial transcript as a successful dictation result.
-		const runtimeError = this._runtimeError;
-		if (runtimeError && generation === this._generation) {
+		const runtimeError = this._runtimeError ?? stopError;
+		if (runtimeError) {
 			await this._disposeSession();
-			this._resetSessionState();
+			if (generation === this._generation) {
+				this._resetSessionState();
+			}
 			throw runtimeError;
 		}
 
@@ -781,7 +807,9 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			this._onDidTranscribe.fire({ text, isFinal: true, finalizedText: text });
 		}
 		await this._disposeSession();
-		this._resetSessionState();
+		if (generation === this._generation) {
+			this._resetSessionState();
+		}
 		return text;
 	}
 

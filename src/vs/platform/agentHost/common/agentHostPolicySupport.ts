@@ -68,12 +68,12 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region MCP
 
-	// The workbench filters forwarded collections, but independent runtime discovery does not
-	// consult VS Code MCP access. #328241
+	// Workbench filtering covers MCP collections and MCP-policy-disabled extension tools, not independent runtime discovery. #328241
 	ChatMCP: { status: 'partial' },
-	// Workbench server starts apply these restrictions, but VS Code-only values are not reverse-
-	// forwarded to runtime discovery. Runtime-native managed-setting enforcement, including
-	// host-supplied servers and built-in exemptions, still needs execution verification. #328241
+	// Workbench server starts and client-forwarded servers (including extension-contributed ones)
+	// are filtered by the workbench, while runtime-discovered servers are not (VS Code-only values
+	// are not reverse-forwarded to runtime discovery). Runtime-native managed-setting enforcement,
+	// including host-supplied servers and built-in exemptions, still needs execution verification. #328241
 	ChatAllowedMcpServers: { status: 'partial' },
 	ChatDeniedMcpServers: { status: 'partial' },
 	ChatAllowManagedMcpServersOnly: { status: 'partial' },
@@ -87,24 +87,27 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 
 	// #region Plugins, customizations, and hooks
 
+	// Governs the workbench discovery surface; legacy marketplaces remain available.
+	ChatCustomizationMarketplace: { status: 'enforced' },
+	// The effective setting gates renderer operations and is mirrored to the host's Connector gate.
+	ChatCopilotConnectors: { status: 'enforced' },
 	// The workbench filters the plugins it synchronizes, but runtime configuration discovery and Claude's
 	// native plugin scan find plugins independently. Not yet tracked.
 	ChatPluginsEnabled: { status: 'partial' },
 	// Policy-disabled plugins are synchronized as a global customization decision, not an immutable
 	// policy floor: more specific session/workspace decisions can override it.
 	ChatEnabledPlugins: { status: 'partial' },
-	// Shared marketplace discovery and installation honor these settings. VS Code-only values do
+	// Shared marketplace discovery and installation honor this setting. VS Code-only values do
 	// not reach runtime-owned marketplace operations, whose enforcement needs separate verification.
-	// Extra marketplaces are additive; strict marketplaces do not disable already-installed plugins.
+	// Extra marketplaces are additive.
 	ChatExtraMarketplaces: { status: 'partial' },
-	ChatStrictMarketplaces: { status: 'partial' },
-	// The workbench filters synchronized customizations only for the boolean form, and the VS Code-only
-	// value does not govern independent runtime discovery. Forwarded user and workspace skills and agents,
-	// and all forwarded MCP servers, bypass plugin delivery so runtime-native lockdown can apply to them;
-	// that runtime enforcement, and lockdown of standalone instructions, still need execution verification.
+	// The workbench filters synchronized customizations only for the boolean form. Runtime managed settings
+	// govern independent discovery, including executable Copilot extensions, but VS Code-only policy values
+	// do not reach those paths and standalone instructions still lack equivalent runtime coverage.
 	ChatStrictPluginOnlyCustomization: { status: 'partial' },
-	// Documented as Local-only; Agent Host enables runtime file hooks regardless.
-	ChatHooks: { status: 'notEnforced' },
+	// Copilot sessions leave out repository, user, plugin and custom agent hooks. Hooks that the organization's own
+	// Copilot managed policy sets, or that come with plugins it requires, still run; Local stops required plugins' hooks.
+	ChatHooks: { status: 'partial' },
 	// Shared prompt discovery filters hooks, but VS Code-only values do not govern runtime file
 	// hooks. Runtime-native enforcement and its effect on SDK callbacks remain unverified here.
 	ChatAllowManagedHooksOnly: { status: 'partial' },
@@ -123,25 +126,34 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	// Disables all AI features in the workbench, including Agent Host sessions.
 	ChatApprovedAccountOrganizations: { status: 'enforced' },
 	ChatDefaultModel: { status: 'enforced' },
+	// New Copilot sessions in both windows seed their mode and approvals from the effective value; the runtime still applies its own managed default.
+	ChatDefaultConfiguration: { status: 'enforced' },
 	ChatEditorPreferCopilotHarness: { status: 'enforced' },
 	ChatTemporaryDefaultToLocalHarness: { status: 'enforced' },
+	ChatAgentHostGitHubEnvironments: { status: 'enforced' },
+	// Policy-backed configuration gates both workbench presentation and the mirrored Agent Host root setting.
+	ChatCanvases: { status: 'enforced' },
 	// Mirrored into the root config of every host.
 	CopilotSessionSync: { status: 'enforced' },
+	// Policy-backed configuration gates the sessions list's requests and the mirrored host permission, which
+	// rejects decisions requests from clients while off.
+	ChatSessionsDecisionModels: { status: 'enforced' },
 
 	// #endregion
 
 	// #region Agent Host process configuration
 
-	// Other-provider availability is outside this Copilot-only inventory. These are not certified
-	// process-denial controls: inherited environment/root configuration can still register a provider.
+	// These client policies are outside this Copilot-only inventory and are separate from the
+	// host's managed-settings check for third-party harness availability.
 	Claude3PIntegration: { status: 'notApplicable' },
 	Codex3PIntegration: { status: 'notApplicable' },
 	// Directly controls Copilot's custom-shell creation.
 	ChatAgentHostCustomTerminalTool: { status: 'enforced' },
-	// Explicit false clears destinations initially, but separately configured destinations or the
-	// DB recorder can re-enable host telemetry in resolveAgentHostOTelConfig.
-	CopilotOtelEnabled: { status: 'partial' },
-	// Forwarded exporter type can be overridden by inherited OTLP protocol in the host consumer.
+	// For the local Copilot Agent Host, explicit false clears destinations and DB activation.
+	// This does not certify remote hosts or independently fetched runtime policy.
+	CopilotOtelEnabled: { status: 'enforced' },
+	// Managed file type plus outfile composition is enforced. Active collector configurations and
+	// file type without a managed outfile remain partial because inherited OTLP protocol can win.
 	CopilotOtelProtocol: { status: 'partial' },
 	// Policy-priority forwarding and host consumption; remote hosts do not receive them.
 	CopilotOtelEndpoint: { status: 'enforced' },
@@ -177,6 +189,10 @@ export const agentHostPolicySupport: Readonly<Record<string, IAgentHostPolicySup
 	ExtensionGalleryServiceUrl: { status: 'enforced' },
 	EnableFeedback: { status: 'enforced' },
 	UpdateMode: { status: 'enforced' },
+	UpdateRestartWhenIdle: { status: 'enforced' },
+	// Windows setup, the Linux DEB/RPM scripts, and the `copilot` command on every platform read the
+	// policy themselves, so it applies to shells of every session type.
+	CopilotCliCommand: { status: 'enforced' },
 
 	// #endregion
 

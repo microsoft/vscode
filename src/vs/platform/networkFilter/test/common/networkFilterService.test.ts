@@ -5,7 +5,6 @@
 
 import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ConfigurationTarget } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
@@ -16,22 +15,15 @@ import { AgentNetworkDomainSettingId } from '../../common/settings.js';
 
 suite('AgentNetworkFilterService', () => {
 
-	let disposables: DisposableStore;
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	let configService: TestConfigurationService;
 
 	setup(() => {
-		disposables = new DisposableStore();
 		configService = new TestConfigurationService();
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, []);
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, []);
 	});
-
-	teardown(() => {
-		disposables.dispose();
-	});
-
-	ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function createService(): Promise<AgentNetworkFilterService> {
 		const service = new AgentNetworkFilterService(configService);
@@ -287,6 +279,50 @@ suite('AgentNetworkFilterService', () => {
 				false,
 			]);
 		});
+
+		for (const { name, sandboxEnabled } of [
+			{ name: 'network filter', sandboxEnabled: false },
+			{ name: 'browser sandbox', sandboxEnabled: true },
+		]) {
+			test(`blocks reserved localhost subdomains under ${name} rules`, async () => {
+				const deniedDomains = ['localhost', '127.0.0.1', '[::1]', '::1'];
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, !sandboxEnabled);
+				configService.setUserConfiguration(AgentNetworkDomainSettingId.DeniedNetworkDomains, sandboxEnabled ? [] : deniedDomains);
+				const service = await createService();
+				const restrictions: ISandboxNetworkRestrictions | undefined = sandboxEnabled
+					? { sandboxEnabled: true, allowNetwork: true, allowedDomains: [], deniedDomains }
+					: undefined;
+				const urls = [
+					'http://attacker.localhost:3000/',
+					'http://a.b.localhost:3000/',
+					'http://127.0.0.1.localhost:3000/',
+					'http://localhost.localhost:3000/',
+					'http://EVIL.LOCALHOST:3000/',
+					'http://evil.LOCALHOST.:3000/',
+				];
+
+				assert.deepStrictEqual({
+					enabled: service.isEnabled(restrictions),
+					subdomains: urls.map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+					controls: [
+						'http://localhost:3000/',
+						'http://127.0.0.1:3000/',
+						'http://[::1]:3000/',
+						'http://[::ffff:127.0.0.1]:3000/',
+					].map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+					unrelated: [
+						'https://example.com/',
+						'http://notlocalhost:3000/',
+						'http://localhost.example.com:3000/',
+					].map(url => service.isUriAllowed(URI.parse(url), restrictions)),
+				}, {
+					enabled: true,
+					subdomains: [false, false, false, false, false, false],
+					controls: [false, false, false, false],
+					unrelated: [true, true, true],
+				});
+			});
+		}
 
 		test('blocks parser-differential authorities denied by policy', async () => {
 			configService.setUserConfiguration(AgentNetworkDomainSettingId.AllowedNetworkDomains, ['github.com']);

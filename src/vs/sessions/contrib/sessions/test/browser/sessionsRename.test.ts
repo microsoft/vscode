@@ -5,36 +5,66 @@
 
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { DeferredPromise } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IMenuService, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { NewChatInSessionsWindowAction } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionAction.js';
+import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { MenuService } from '../../../../../platform/actions/common/menuService.js';
+import { getFlatContextMenuActions } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
+import { AGENT_HOST_ENABLED_CONTEXT_KEY } from '../../../../../platform/agentHost/common/agentHostEnablementService.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { IAction, Separator } from '../../../../../base/common/actions.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
+import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { IInputOptions, IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IViewsService } from '../../../../../workbench/services/views/common/viewsService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
-import { ARCHIVE_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID } from '../../../../common/sessionCommands.js';
-import { SessionView } from '../../../../browser/parts/sessionView.js';
-import { IAgentHostFilterService } from '../../../../services/agentHostFilter/common/agentHostFilter.js';
-import { ISessionsPartService } from '../../../../services/sessions/browser/sessionsPartService.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { IActiveSession, ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
-import { ChatInteractivity, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
+import { ARCHIVE_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { SESSIONS_LIST_INBOX_TABS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
+import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
+import { ISessionsListPresentation, SessionNameKind } from '../../../../../workbench/contrib/sessions/browser/sessionsListPresentation.js';
+import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
+import { ISessionHost, SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ChatInteractivity, IChat, ISession, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { SessionsChatAccessibilityHelp } from '../../../chat/browser/sessionsChatAccessibilityHelp.js';
-import { SessionsFlatList, SessionsGrouping, SessionsList, SessionsSorting } from '../../browser/views/sessionsList.js';
+import { SessionsList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { SessionsFlatList } from '../../../../../workbench/contrib/sessions/browser/views/sessionsFlatList.js';
+import { SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListHelpers.js';
 import { createListHarness, createTestSession, TestCommandService, TestSessionsManagementService } from './sessionsListTestUtils.js';
 import '../../browser/sessionsActions.js';
 import '../../browser/views/sessionsViewActions.js';
+import '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
+import { ITestSessionWithChat, stubMissingSessionHostsFromSessionsService, stubPaneHost, testGridPane, stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 class TestQuickInputService extends mock<IQuickInputService>() {
 	result: string | undefined;
@@ -110,16 +140,22 @@ suite('Sessions rename', () => {
 				inputBoxHeight: inputBoxStyle.height,
 			};
 			const compactDescription = row.querySelector<HTMLElement>('.session-compact-hover-description');
+			const toolbar = row.querySelector<HTMLElement>('.session-title-toolbar');
 			assert.ok(compactDescription);
+			assert.ok(toolbar);
+			row.classList.add('hovered');
 			assert.deepStrictEqual({
 				titleRowHeight: mainWindow.getComputedStyle(titleRow).height,
 				inputAlignedWithIcon: centerInRow(inputBox) === iconCenter,
 				compactDescriptionDisplay: mainWindow.getComputedStyle(compactDescription).display,
+				hoveredToolbarDisplay: mainWindow.getComputedStyle(toolbar).display,
 			}, {
 				titleRowHeight: '16px',
 				inputAlignedWithIcon: true,
 				compactDescriptionDisplay: 'none',
+				hoveredToolbarDisplay: 'none',
 			});
+			row.classList.remove('hovered');
 			input.value = ' Renamed ';
 			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
 
@@ -453,6 +489,38 @@ suite('Sessions rename', () => {
 			});
 		});
 
+		test('preserves inline rename focus across Inbox tab rerenders', () => {
+			const { session } = createTestSession('Session');
+			const harness = createListHarness(disposables, [session], instantiationService => {
+				const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+				void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+				const contextKeys = disposables.add(new ContextKeyService(configuration));
+				instantiationService.stub(IContextKeyService, contextKeys);
+				ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+			});
+			harness.instantiationService.stub(ISessionsListModelService, 'getInboxState', () => undefined);
+			const container = harness.createContainer();
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			assert.strictEqual(list.beginRenameSession(session), true);
+			const input = container.querySelector<HTMLInputElement>('.session-title-input input');
+			assert.ok(input);
+			input.value = 'Draft';
+			input.setSelectionRange(1, 3);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			list.refresh();
+			const rerenderedInput = container.querySelector<HTMLInputElement>('.session-title-input input');
+			assert.deepStrictEqual({
+				draft: rerenderedInput?.value,
+				focused: mainWindow.document.activeElement === rerenderedInput,
+				selection: [rerenderedInput?.selectionStart, rerenderedInput?.selectionEnd],
+			}, { draft: 'Draft', focused: true, selection: [1, 3] });
+		});
+
 		test('chat title double-click renames inline with aligned input text', () => {
 			const baseSession = createTestSession('Session').session;
 			const mainChat = baseSession.mainChat.get();
@@ -497,11 +565,18 @@ suite('Sessions rename', () => {
 				inputHeight: inputStyle.height,
 				inputBoxHeight: inputBoxStyle.height,
 			};
+			const row = input.closest<HTMLElement>('.monaco-list-row');
+			const toolbar = row?.querySelector<HTMLElement>('.session-title-toolbar');
+			assert.ok(row && toolbar);
+			row.classList.add('hovered');
+			const hoveredToolbarDisplay = mainWindow.getComputedStyle(toolbar).display;
+			row.classList.remove('hovered');
 			input.value = ' Renamed peer ';
 			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
 
 			assert.deepStrictEqual({
 				inputGeometry,
+				hoveredToolbarDisplay,
 				renamedChats: harness.managementService.renamedChats,
 				inputClosed: container.querySelector('.session-chat-title-input input') === null,
 			}, {
@@ -510,8 +585,72 @@ suite('Sessions rename', () => {
 					inputHeight: '20px',
 					inputBoxHeight: '22px',
 				},
+				hoveredToolbarDisplay: 'none',
 				renamedChats: [{ session, chatResource: peerChat.resource, title: 'Renamed peer' }],
 				inputClosed: true,
+			});
+		});
+
+		test('phone layout gives the space reserved for row actions to the rename input', () => {
+			const baseSession = createTestSession('Session').session;
+			const mainChat = baseSession.mainChat.get();
+			const peerChat = new class extends mock<IChat>() {
+				override readonly resource = URI.parse('test-chat:///phone-peer');
+				override readonly workspace = constObservable(undefined);
+				override readonly title = constObservable('Peer chat');
+				override readonly updatedAt = constObservable(new Date());
+				override readonly status = constObservable(SessionStatus.Completed);
+				override readonly description = constObservable(undefined);
+				override readonly interactivity = constObservable(ChatInteractivity.Full);
+				override readonly isArchived = constObservable(false);
+				override readonly isRead = constObservable(true);
+				override readonly capabilities = constObservable({ canRename: true, canArchive: true, canDelete: true });
+			}();
+			const session: ISession = {
+				...baseSession,
+				chats: constObservable([mainChat, peerChat]),
+				mainChat: constObservable(mainChat),
+			};
+			const harness = createListHarness(disposables, [session]);
+			const container = harness.createContainer();
+			container.classList.add('agent-sessions-workbench', 'phone-layout');
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+				onChatOpen: () => { },
+			}));
+			list.layout(300, 400);
+			const rowLayout = (itemSelector: string, reservedSelector: string) => {
+				const item = container.querySelector<HTMLElement>(itemSelector);
+				const reserved = item?.querySelector<HTMLElement>(reservedSelector);
+				const toolbar = item?.querySelector<HTMLElement>('.session-title-toolbar');
+				assert.ok(reserved && toolbar);
+				return {
+					toolbarDisplay: mainWindow.getComputedStyle(toolbar).display,
+					reservedPaddingRight: mainWindow.getComputedStyle(reserved).paddingRight,
+				};
+			};
+			const cancelRename = (inputSelector: string) => container.querySelector<HTMLInputElement>(inputSelector)?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+
+			const idle = {
+				session: rowLayout('.session-item', '.session-main'),
+				chat: rowLayout('.session-chat-item', '.session-chat-title-row'),
+			};
+			assert.strictEqual(list.beginRenameSession(session), true);
+			const renamingSession = rowLayout('.session-item.renaming', '.session-main');
+			cancelRename('.session-title-input input');
+			assert.strictEqual(list.beginRenameChat({ session, chat: peerChat }), true);
+			const renamingChat = rowLayout('.session-chat-item.renaming', '.session-chat-title-row');
+			cancelRename('.session-chat-title-input input');
+
+			assert.deepStrictEqual({ idle, renamingSession, renamingChat }, {
+				idle: {
+					session: { toolbarDisplay: 'block', reservedPaddingRight: '96px' },
+					chat: { toolbarDisplay: 'block', reservedPaddingRight: '44px' },
+				},
+				renamingSession: { toolbarDisplay: 'none', reservedPaddingRight: '0px' },
+				renamingChat: { toolbarDisplay: 'none', reservedPaddingRight: '0px' },
 			});
 		});
 
@@ -561,6 +700,260 @@ suite('Sessions rename', () => {
 				beforeFocus: undefined,
 				whileFocused: [session.sessionId],
 				afterBlur: undefined,
+			});
+		});
+	});
+
+	suite('list presentation', () => {
+		function createPresentationHarness() {
+			const baseSession = createTestSession('Session').session;
+			const mainChat = baseSession.mainChat.get();
+			const peerChat = new class extends mock<IChat>() {
+				override readonly resource = URI.parse('test-chat:///peer');
+				override readonly workspace = constObservable(undefined);
+				override readonly title = constObservable('Peer chat');
+				override readonly updatedAt = constObservable(new Date());
+				override readonly status = constObservable(SessionStatus.Completed);
+				override readonly description = constObservable(undefined);
+				override readonly interactivity = constObservable(ChatInteractivity.Full);
+				override readonly isArchived = constObservable(false);
+				override readonly isRead = constObservable(true);
+				override readonly capabilities = constObservable({ canRename: true, canArchive: true, canDelete: true });
+			}();
+			const session: ISession = { ...baseSession, chats: constObservable([mainChat, peerChat]) };
+			const group = { id: 'group', name: 'Group', createdAt: 1 };
+			const harness = createListHarness(disposables, [session], { groups: [group] });
+			const renamedGroups: { groupId: string; name: string }[] = [];
+			harness.instantiationService.stub(ISessionGroupsService, 'renameGroup', (groupId: string, name: string) => {
+				renamedGroups.push({ groupId, name });
+			});
+			const pending = new Map<SessionNameKind, (value: string) => void | Promise<void>>();
+			const editName: ISessionsListPresentation['editName'] = (kind, _value, _editInline, accept) => {
+				pending.set(kind, accept);
+				return true;
+			};
+			harness.instantiationService.stub(ISessionsListPresentation, 'editName', editName);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			list.createSubgroup(group.id);
+			list.beginRenameGroup(group.id);
+			list.beginRenameSession(session);
+			list.beginRenameChat({ session, chat: peerChat });
+
+			return {
+				list,
+				async accept(value: string) {
+					assert.deepStrictEqual([...pending.keys()], ['newGroup', 'group', 'session', 'chat']);
+					for (const complete of pending.values()) {
+						await complete(value);
+					}
+				},
+				snapshot: () => ({
+					createdGroups: harness.createdGroups,
+					renamedGroups,
+					renamedSessions: harness.managementService.renamed.map(({ title }) => title),
+					renamedChats: harness.managementService.renamedChats.map(({ title }) => title),
+				}),
+			};
+		}
+
+		for (const { label, input, expected } of [
+			{ label: 'trims surrounding whitespace', input: ' \tRenamed title \n ', expected: 'Renamed title' },
+			{ label: 'rejects whitespace-only renames and defaults new group names', input: ' \t\n ', expected: undefined },
+			{ label: 'rejects empty renames and defaults new group names', input: '', expected: undefined },
+		]) {
+			test(label, async () => {
+				const harness = createPresentationHarness();
+
+				await harness.accept(input);
+
+				assert.deepStrictEqual(harness.snapshot(), {
+					createdGroups: [{ name: expected ?? 'New Group', sessionIds: [], parentId: 'group' }],
+					renamedGroups: expected ? [{ groupId: 'group', name: expected }] : [],
+					renamedSessions: expected ? [expected] : [],
+					renamedChats: expected ? [expected] : [],
+				});
+			});
+		}
+
+		test('creates groups, subgroups and groups of sessions in the Group editor where the window has it, also from the New menu that empty space offers', async () => {
+			const session = createTestSession('Session').session;
+			const group = { id: 'group', name: 'Group', createdAt: 1 };
+			// Registered here unless another suite of the run has
+			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
+				disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			}
+			const harness = createListHarness(disposables, [session], { groups: [group], pinnedSessionIds: new Set([session.sessionId]) });
+			const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+			for (const key of [SessionWorkspaceEditorAvailableContext, ChatContextKeys.enabled, SessionWorkspacesEnabledContext]) {
+				key.bindTo(contextKeyService).set(true);
+			}
+			harness.instantiationService.stub(IContextKeyService, contextKeyService);
+			harness.instantiationService.stub(IMenuService, disposables.add(harness.instantiationService.createInstance(MenuService)));
+			const inlineEdits: SessionNameKind[] = [];
+			harness.instantiationService.stub(ISessionsListPresentation, 'editName', ((kind: SessionNameKind) => { inlineEdits.push(kind); return true; }) as ISessionsListPresentation['editName']);
+			const menus: IContextMenuDelegate[] = [];
+			harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+			const errors: unknown[] = [];
+			harness.instantiationService.stub(INotificationService, 'error', (error: unknown) => { errors.push(error); });
+			// The editor creates the group the user names, unless it fails to open
+			let failure: Error | undefined;
+			harness.commandService.executeCommand = async <T>(commandId: string, ...args: unknown[]) => {
+				harness.commandService.calls.push({ commandId, args });
+				if (failure) {
+					throw failure;
+				}
+				return (commandId === NEW_SESSION_GROUP_COMMAND_ID ? { id: 'created', name: 'Named', createdAt: 2 } : undefined) as T;
+			};
+			let grouping = SessionsGrouping.Date;
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
+				grouping: () => grouping,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			const showEmptySpaceMenu = () => {
+				const shown = menus.length;
+				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);
+				return menus.length > shown ? menus[menus.length - 1].getActions() : [];
+			};
+
+			list.createGroupFromSessions([session]);
+			list.createSubgroup(group.id);
+			const emptySpaceActions = showEmptySpaceMenu();
+			await emptySpaceActions.find(action => action.id === NEW_SESSION_WORKSPACE_COMMAND_ID)?.run();
+			await emptySpaceActions.find(action => action.id === 'sessions.createGroup')?.run();
+			await timeout(0);
+			failure = new Error('Could not open the Group editor');
+			list.createSubgroup(group.id);
+			await timeout(0);
+			failure = undefined;
+			// Inbox lists no groups, but still offers New Workspace...
+			grouping = SessionsGrouping.Inbox;
+			const inboxEmptySpace = showEmptySpaceMenu().map(action => action.id === Separator.ID ? '---' : action.label);
+
+			assert.deepStrictEqual({
+				commands: harness.commandService.calls.map(({ commandId, args }) => ({ commandId, args })),
+				emptySpace: emptySpaceActions.map(action => action.id === Separator.ID ? '---' : action.label),
+				inboxEmptySpace,
+				errors: errors.map(error => error instanceof Error ? error.message : String(error)),
+				inlineEdits,
+				createdInline: harness.createdGroups,
+				pinChanges: harness.pinChanges,
+			}, {
+				// The list says it created the groups, for telemetry
+				commands: [
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
+				],
+				emptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				inboxEmptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...'],
+				// A failure to open the editor is reported, not left unhandled
+				errors: ['Could not open the Group editor'],
+				inlineEdits: [],
+				createdInline: [],
+				// Its sessions leave Pinned for the group created
+				pinChanges: [{ sessionId: session.sessionId, pinned: false }],
+			});
+		});
+
+		test('empty space offers the sessions header\'s New menu, with its items, order and separators, in both sidebar layouts', () => {
+			// Registered here unless another suite of the run has
+			if (!CommandsRegistry.getCommand(NEW_SESSION_ACTION_ID)) {
+				disposables.add(registerAction2(NewChatInSessionsWindowAction));
+			}
+			const menus = (separateNavigation: boolean, editorAvailable = true) => {
+				const harness = createListHarness(disposables, [createTestSession('Session').session]);
+				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
+					key.bindTo(contextKeyService).set(true);
+				}
+				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
+				harness.instantiationService.stub(IContextKeyService, contextKeyService);
+				const menuService = disposables.add(harness.instantiationService.createInstance(MenuService));
+				harness.instantiationService.stub(IMenuService, menuService);
+				const shown: IContextMenuDelegate[] = [];
+				harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { shown.push(delegate); });
+				const container = harness.createContainer();
+				const navigationContainer = mainWindow.document.createElement('div');
+				const listContainer = mainWindow.document.createElement('div');
+				container.append(navigationContainer, listContainer);
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, listContainer, {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer: separateNavigation ? navigationContainer : undefined,
+					onSessionOpen: () => { },
+				}));
+				(list as unknown as { showEmptySpaceContextMenu(anchor: HTMLElement): void }).showEmptySpaceContextMenu(mainWindow.document.body);
+				const labels = (actions: readonly IAction[]) => actions.map(action => action.id === Separator.ID ? '---' : action.label);
+				return {
+					emptySpace: labels(shown[0]?.getActions() ?? []),
+					newMenu: labels(Separator.join(...menuService.getMenuActions(Menus.SidebarSessionsNew, contextKeyService).map(([, actions]) => getFlatContextMenuActions([['', actions]])))),
+				};
+			};
+			const separate = menus(true);
+			const tree = menus(false);
+			// Without the Group editor, neither offers a workspace or a group
+			const noEditor = menus(true, false);
+
+			assert.deepStrictEqual({ separate: separate.emptySpace, tree: tree.emptySpace, noEditor: noEditor.emptySpace, sameAsNewMenu: [separate, tree, noEditor].every(({ emptySpace, newMenu }) => emptySpace.join('|') === newMenu.join('|')) }, {
+				separate: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				tree: ['New Session', 'New Quick Chat', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
+				noEditor: ['New Session', 'New Quick Chat', 'New Session in Folder...'],
+				sameAsNewMenu: true,
+			});
+		});
+
+		test('the separate Groups and Workspaces headers offer no group or workspace creation in their context menus where the window has the Group editor, whose toolbars do, and the Chats header offers neither a group nor a quick chat', () => {
+			const headerMenu = (editorAvailable: boolean, sectionId: string) => {
+				const harness = createListHarness(disposables, [createTestSession('Session').session]);
+				const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
+				for (const key of [ChatContextKeys.enabled, SessionWorkspacesEnabledContext, AGENT_HOST_ENABLED_CONTEXT_KEY, IsSessionsWindowContext]) {
+					key.bindTo(contextKeyService).set(true);
+				}
+				SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(editorAvailable);
+				harness.instantiationService.stub(IContextKeyService, contextKeyService);
+				harness.instantiationService.stub(IMenuService, disposables.add(harness.instantiationService.createInstance(MenuService)));
+				const menus: IContextMenuDelegate[] = [];
+				harness.instantiationService.stub(IContextMenuService, 'showContextMenu', (delegate: IContextMenuDelegate) => { menus.push(delegate); });
+				const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, harness.createContainer(), {
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					onSessionOpen: () => { },
+				}));
+				(list as unknown as { showSectionContextMenu(section: { id: string; label: string; sessions: ISession[] }, anchor: HTMLElement): void }).showSectionContextMenu({ id: sectionId, label: sectionId, sessions: [] }, mainWindow.document.body);
+				return (menus[0]?.getActions() ?? []).map(action => action.label).filter(label => /Group|Workspace|Quick Chat/.test(label));
+			};
+
+			assert.deepStrictEqual({
+				editor: { groups: headerMenu(true, GROUPS_SECTION_ID), workspaces: headerMenu(true, WORKSPACES_SECTION_ID), chats: headerMenu(true, QUICK_CHATS_SECTION_ID) },
+				// Without the editor, the Groups header's context menu still creates a group inline
+				noEditor: { groups: headerMenu(false, GROUPS_SECTION_ID), workspaces: headerMenu(false, WORKSPACES_SECTION_ID), chats: headerMenu(false, QUICK_CHATS_SECTION_ID) },
+			}, {
+				editor: { groups: [], workspaces: [], chats: [] },
+				noEditor: { groups: ['Create Group'], workspaces: ['Create Group'], chats: [] },
+			});
+		});
+
+		test('ignores prompted names after the list is disposed', async () => {
+			const harness = createPresentationHarness();
+			harness.list.dispose();
+
+			await harness.accept(' Renamed title ');
+
+			assert.deepStrictEqual(harness.snapshot(), {
+				createdGroups: [],
+				renamedGroups: [],
+				renamedSessions: [],
+				renamedChats: [],
 			});
 		});
 	});
@@ -673,15 +1066,16 @@ suite('Sessions rename', () => {
 			};
 			const activeChat = observableValue<IChat>('renameActiveChat', peerChat);
 			const focusedChat = observableValue<IChat | undefined>('renameFocusedChat', peerChat);
-			const activeSession = upcastPartial<IActiveSession>({
+			const activeSession = upcastPartial<ITestSessionWithChat>({
 				...session,
 				activeChat,
 			});
 			instantiationService.stub(IQuickInputService, quickInputService);
 			instantiationService.stub(ISessionsManagementService, managementService);
-			instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
-				override readonly activeSession = constObservable<IActiveSession | undefined>(activeSession);
+			stubSessionsService(instantiationService, new class extends mock<ISessionsService>() {
+				readonly activeSession = constObservable<ITestSessionWithChat | undefined>(activeSession);
 			}());
+			stubMissingSessionHostsFromSessionsService(instantiationService);
 			instantiationService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
 				override getFocusedSessionView(): SessionView {
 					return upcastPartial<SessionView>({ getSession: () => activeSession, getFocusedChat: () => focusedChat.get() });
@@ -819,41 +1213,46 @@ suite('Sessions rename', () => {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const commandService = new TestCommandService();
 			const sessionData = createTestSession('Existing');
-			const session = upcastPartial<IActiveSession>({ ...sessionData.session });
+			const session = upcastPartial<ITestSessionWithChat>({ ...sessionData.session });
 			let inlineRenameCalls = 0;
 			instantiationService.stub(ICommandService, commandService);
-			instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
-				override readonly activeSession = constObservable<IActiveSession | undefined>(session);
+			// The view of the pane that shows the session: the grid's active pane.
+			const viewHost = upcastPartial<ISessionHost>({ kind: SessionHostKind.Pane });
+			stubSessionsService(instantiationService, new class extends mock<ISessionsService>() {
+				readonly activeSession = constObservable<ITestSessionWithChat | undefined>(session);
+				override getPaneOfHost(host: ISessionHost) { return host === viewHost ? testGridPane(session) : undefined; }
+			});
+			stubMissingSessionHostsFromSessionsService(instantiationService);
+			const view = upcastPartial<SessionView>({
+				host: viewHost,
+				getSession: () => session,
+				startTitleEditing: () => {
+					inlineRenameCalls++;
+					return inlineRename ?? false;
+				},
 			});
 			instantiationService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
-				override getSessionView() {
-					if (inlineRename === undefined) {
-						return undefined;
-					}
-					return new class extends mock<SessionView>() {
-						override startTitleEditing(): boolean {
-							inlineRenameCalls++;
-							return inlineRename;
-						}
-					};
-				}
+				override getActiveSessionView() { return view; }
 			});
+			// The arguments of the header's menu: of a pane of the grid, or, for a session no pane of the grid shows, of a header
+			// elsewhere, such as a chat editor's.
+			const menuArgs = stubPaneHost(instantiationService, inlineRename === undefined ? { grid: false, session } : { grid: true, session, view });
 			const handler = CommandsRegistry.getCommand('sessions.sessionHeader.rename')?.handler;
 			assert.ok(handler);
-			return { handler, instantiationService, commandService, session, inlineRenameCalls: () => inlineRenameCalls };
+			return { handler, instantiationService, commandService, session, menuArgs, inlineRenameCalls: () => inlineRenameCalls };
 		}
 
 		test('renames inline in the header and only prompts when that is not possible', async () => {
 			const inline = createHeaderHarness(true);
-			await inline.handler(inline.instantiationService, inline.session);
+			await inline.handler(inline.instantiationService, ...inline.menuArgs);
 
 			// The header cannot show the title (e.g. the chat tabs row replaced it).
 			const headerUnavailable = createHeaderHarness(false);
-			await headerUnavailable.handler(headerUnavailable.instantiationService, headerUnavailable.session);
+			await headerUnavailable.handler(headerUnavailable.instantiationService, ...headerUnavailable.menuArgs);
 
 			// The session is not shown in the sessions part at all.
 			const noView = createHeaderHarness(undefined);
-			await noView.handler(noView.instantiationService, noView.session);
+			await noView.handler(noView.instantiationService, ...noView.menuArgs);
 
 			const withoutSession = createHeaderHarness(true);
 			await withoutSession.handler(withoutSession.instantiationService, undefined);
@@ -877,19 +1276,24 @@ suite('Sessions rename', () => {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(IEnvironmentService, { isBuilt: true, isExtensionDevelopment: false });
 			instantiationService.stub(IChatEntitlementService, { sentiment: { hidden: false } });
+			instantiationService.stub(ITelemetryService, NullTelemetryService);
+			instantiationService.stub(IChatViewFactory, { newSessionInput: undefined });
+			instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
 			let fallbackFocusCount = 0;
 			const fallbackView = new class extends mock<SessionView>() {
 				override focus(): void { fallbackFocusCount++; }
 			};
-			const activeSession = new class extends mock<IActiveSession>() {
+			const activeSession = new class extends mock<ITestSessionWithChat>() {
 				override readonly sessionId = 'active';
 			};
 			instantiationService.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() {
 				override getSessionView() { return fallbackView; }
+				override getActiveSessionView() { return fallbackView; }
 			});
-			instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
-				override readonly activeSession = constObservable<IActiveSession | undefined>(activeSession);
+			stubSessionsService(instantiationService, new class extends mock<ISessionsService>() {
+				readonly activeSession = constObservable<ITestSessionWithChat | undefined>(activeSession);
 			});
+			stubMissingSessionHostsFromSessionsService(instantiationService);
 			instantiationService.stub(IAgentHostFilterService, { selectedHost: undefined });
 			const configurationService = new TestConfigurationService();
 			instantiationService.stub(IConfigurationService, configurationService);
@@ -897,6 +1301,7 @@ suite('Sessions rename', () => {
 			const mainContainer = mainWindow.document.createElement('div');
 			mainContainer.classList.toggle('phone-layout', phoneLayout);
 			instantiationService.stub(IWorkbenchLayoutService, { mainContainer });
+			instantiationService.stub(ISessionsHostLayoutService, {});
 
 			mainWindow.document.body.appendChild(origin);
 			disposables.add({ dispose: () => origin.remove() });
@@ -916,51 +1321,19 @@ suite('Sessions rename', () => {
 			provider.onClose();
 
 			assert.deepStrictEqual({
-				hasDoubleClick: content.includes('double-click its title'),
-				hasContextMenu: content.includes('open its context menu'),
-				hasMainChatFocus: content.includes('main chat transcript or input'),
-				hasPeerChatFocus: content.includes('non-main chat') && content.includes('nested row'),
-				scopesChatRenameToAvailability: content.includes('When Rename is available for a non-main chat'),
-				hasInlineChatRenameInstructions: content.includes('focus its tab or nested row') && content.includes('double-click its title'),
-				hasSessionRenameKeybinding: content.includes(`<keybinding:${RENAME_SESSION_COMMAND_ID}>`),
-				hasInlineRenameInstructions: content.includes('press Enter to confirm or Escape to cancel'),
-				hasHeaderRenameInstructions: content.includes('edits the header title inline when it is visible and opens a prompt otherwise'),
-				hasChatRenameKeybinding: content.includes(`<keybinding:${RENAME_CHAT_COMMAND_ID}>`),
+				sessionRename: content.split('\n').find(line => line.startsWith('Focus a session row and invoke Rename')),
+				chatRename: content.split('\n').find(line => line.startsWith('Focus a non-main chat tab or nested row')),
 				hasArchiveKeybinding: content.includes(`<keybinding:${ARCHIVE_SESSION_COMMAND_ID}>`),
 				hasGlobalArchivedFilter: content.includes('Sessions list Filter menu') && content.includes('archived sessions and nested chats') && content.includes('A check mark means archived content is shown'),
 				hasPermanentDelete: content.includes('open its context menu and choose Delete'),
-				hasDevContainerAvailability: content.includes('Docker is available on the host') && content.includes('a local, SSH, Tunnel, or WSL folder contains a Dev Container configuration'),
-				hasRemoteDevContainerPrerequisite: content.includes('first connect to a host that supports Dev Container sessions'),
-				hasWslDevContainerPrerequisite: content.includes('Docker must be available in the WSL distribution'),
-				hasDevContainerModeSwitch: content.includes('Choose Use This Computer or Use Remote Host to switch back'),
-				hasDevContainerExecution: content.includes('Dev Container Agent Host sessions are enabled'),
-				hasNoBackgroundOption: content.includes('choose no background'),
-				hasPetAchievements: content.includes('View Achievements'),
-				hasSidebarCustomizations: content.includes('Focus Chat Customizations in the left sidebar'),
 				activeElement: mainWindow.document.activeElement,
 				fallbackFocusCount: fallbackFocusCount(),
 			}, {
-				hasDoubleClick: true,
-				hasContextMenu: true,
-				hasMainChatFocus: true,
-				hasPeerChatFocus: true,
-				scopesChatRenameToAvailability: true,
-				hasInlineChatRenameInstructions: true,
-				hasSessionRenameKeybinding: true,
-				hasInlineRenameInstructions: true,
-				hasHeaderRenameInstructions: true,
-				hasChatRenameKeybinding: true,
+				sessionRename: `Focus a session row and invoke Rename<keybinding:${RENAME_SESSION_COMMAND_ID}>, or choose Rename in its context menu. Enter confirms the new title; Escape cancels. From chat input or transcript, Rename edits the header or opens a prompt.`,
+				chatRename: `Focus a non-main chat tab or nested row and invoke Rename<keybinding:${RENAME_CHAT_COMMAND_ID}>. Enter confirms the new title; Escape cancels.`,
 				hasArchiveKeybinding: true,
 				hasGlobalArchivedFilter: true,
 				hasPermanentDelete: true,
-				hasDevContainerAvailability: true,
-				hasRemoteDevContainerPrerequisite: true,
-				hasWslDevContainerPrerequisite: true,
-				hasDevContainerModeSwitch: true,
-				hasDevContainerExecution: true,
-				hasNoBackgroundOption: true,
-				hasPetAchievements: true,
-				hasSidebarCustomizations: true,
 				activeElement: origin,
 				fallbackFocusCount: 0,
 			});

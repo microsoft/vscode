@@ -4,13 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import * as sinon from 'sinon';
 import { IContextMenuProvider } from '../../../../browser/contextmenu.js';
 import { addDisposableListener } from '../../../../browser/dom.js';
+import { mainWindow } from '../../../../browser/window.js';
 import { ActionBar } from '../../../../browser/ui/actionbar/actionbar.js';
 import { BaseActionViewItem } from '../../../../browser/ui/actionbar/actionViewItems.js';
-import { ActionWithDropdownActionViewItem } from '../../../../browser/ui/dropdown/dropdownActionViewItem.js';
+import { ActionWithDropdownActionViewItem, DropdownMenuActionViewItem } from '../../../../browser/ui/dropdown/dropdownActionViewItem.js';
 import { ToggleMenuAction, ToolBar } from '../../../../browser/ui/toolbar/toolbar.js';
-import { Action, IAction, Separator } from '../../../../common/actions.js';
+import { Action, IAction, Separator, SubmenuAction } from '../../../../common/actions.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../common/utils.js';
 
 class FixedWidthActionViewItem extends BaseActionViewItem {
@@ -52,7 +54,89 @@ suite('ToolBar', () => {
 	});
 
 	teardown(() => {
+		sinon.restore();
 		container.remove();
+	});
+
+	test('can opt in to skipping disabled actions during keyboard navigation', () => {
+		const results = [false, true].map(focusOnlyEnabledItems => {
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, { focusOnlyEnabledItems }));
+			const actions = [
+				store.add(new Action('first', 'First', undefined, false)),
+				store.add(new Action('second', 'Second')),
+				store.add(new Action('third', 'Third', undefined, false)),
+				store.add(new Action('fourth', 'Fourth')),
+			];
+			toolbar.setActions(actions);
+			const labels = [...toolbar.getElement().querySelectorAll<HTMLElement>('.action-label')];
+			const tabStops = labels.map(label => label.tabIndex);
+			toolbar.focus(1);
+			labels[1].dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'ArrowRight', keyCode: 39, bubbles: true }));
+			return { tabStops, focused: labels.indexOf(mainWindow.document.activeElement as HTMLElement) };
+		});
+		assert.deepStrictEqual(results, [
+			{ tabStops: [0, -1, -1, -1], focused: 2 },
+			{ tabStops: [-1, 0, -1, -1], focused: 3 },
+		]);
+	});
+
+	test('only updates current dropdown contexts after repeated responsive overflow', () => {
+		let availableWidth = 400;
+		const actions = [
+			store.add(new Action('first', 'First')),
+			new SubmenuAction('submenu', 'Submenu', [store.add(new Action('child', 'Child'))]),
+		];
+		const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+			responsiveBehavior: { enabled: true, kind: 'all', actionMinWidth: 24, reserveMinWidth: false, getAvailableWidth: () => availableWidth },
+		}));
+		toolbar.setActions(actions);
+		const removedViewItems: sinon.SinonSpy[] = [];
+		for (let index = 0; index < 5; index++) {
+			const submenu = toolbar.getItemViewItem(1);
+			assert.ok(submenu instanceof DropdownMenuActionViewItem);
+			const submenuContext = sinon.spy(submenu, 'setActionContext');
+			availableWidth = 24;
+			toolbar.relayout();
+			const overflow = toolbar.getItemViewItem(0);
+			assert.ok(overflow instanceof DropdownMenuActionViewItem);
+			const overflowContext = sinon.spy(overflow, 'setActionContext');
+			availableWidth = 400;
+			toolbar.relayout();
+			removedViewItems.push(submenuContext, overflowContext);
+		}
+		const current = toolbar.getItemViewItem(1);
+		assert.ok(current instanceof DropdownMenuActionViewItem);
+		const currentContext = sinon.spy(current, 'setActionContext');
+		const context = { response: 'current' };
+		toolbar.context = context;
+		assert.deepStrictEqual({
+			removedContextUpdates: removedViewItems.map(spy => spy.callCount),
+			currentContextUpdates: currentContext.args,
+			renderedActions: [toolbar.getItemAction(0)?.id, toolbar.getItemAction(1)?.id],
+		}, {
+			removedContextUpdates: new Array(10).fill(0),
+			currentContextUpdates: [[context]],
+			renderedActions: ['first', 'submenu'],
+		});
+	});
+
+	test('clears removed overflow context and actions when replacing the toolbar actions', () => {
+		const secondary = store.add(new Action('secondary', 'Secondary'));
+		const toolbar = store.add(new ToolBar(container, contextMenuProvider));
+		toolbar.setActions([], [secondary]);
+		const overflow = toolbar.getItemViewItem(0);
+		assert.ok(overflow instanceof DropdownMenuActionViewItem);
+		const action = overflow.action;
+		assert.ok(action instanceof ToggleMenuAction);
+		const setContext = sinon.spy(overflow, 'setActionContext');
+		toolbar.setActions([store.add(new Action('replacement', 'Replacement'))]);
+		toolbar.context = { response: 'next' };
+		assert.deepStrictEqual({
+			removedContextUpdates: setContext.callCount,
+			removedMenuActions: action.menuActions,
+			renderedActions: toolbar.getItemsLength(),
+			hasOverflow: toolbar.hasOverflow(),
+		}, { removedContextUpdates: 0, removedMenuActions: [], renderedActions: 1, hasOverflow: false });
 	});
 
 	test('preserves the secondary-actions trigger position through responsive relayouts', () => {
@@ -933,4 +1017,225 @@ suite('ToolBar', () => {
 			});
 		}
 	}
+
+	suite('overflowsLast', () => {
+
+		function createToolBar(ids: readonly string[], getAvailableWidth: () => number, overflowFrom: 'start' | 'end' = 'start', minItems = 0, overflowsLast = true): ToolBar {
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+				actionViewItemProvider: action => new FixedWidthActionViewItem(action, action instanceof Separator ? 10 : 20, action.id !== 'cssHidden'),
+				responsiveBehavior: {
+					enabled: true,
+					kind: 'all',
+					minItems,
+					overflowFrom,
+					overflowsLast: overflowsLast ? action => action.id === 'new' : undefined,
+					getActionMinWidth: action => action.id === 'new' ? 36 : 22,
+					getAvailableWidth,
+				},
+			}));
+			toolbar.setActions(ids.map(id => id === Separator.ID ? new Separator() : store.add(new Action(id, id))));
+			return toolbar;
+		}
+
+		function snapshot(toolbar: ToolBar) {
+			const items = Array.from({ length: toolbar.getItemsLength() }, (_, index) => index)
+				.filter(index => mainWindow.getComputedStyle(toolbar.getItemElement(index)!).display !== 'none')
+				.map(index => toolbar.getItemAction(index)!);
+			const overflow = items.find(action => action instanceof ToggleMenuAction);
+			return {
+				items: items.map(action => action.id),
+				overflow: overflow?.menuActions.map(action => action.id) ?? [],
+			};
+		}
+
+		function relayoutAt(toolbar: ToolBar, setWidth: (width: number) => void, widths: readonly number[]) {
+			return widths.map(width => {
+				setWidth(width);
+				toolbar.relayout();
+				return { width, ...snapshot(toolbar) };
+			});
+		}
+
+		function sweep(toolbar: ToolBar, setWidth: (width: number) => void) {
+			const widths = [...Array.from({ length: 120 }, (_, index) => 120 - index), ...Array.from({ length: 120 }, (_, index) => index + 1)];
+			const transitions: { width: number; items: string[]; overflow: string[] }[] = [];
+			for (const state of relayoutAt(toolbar, setWidth, widths)) {
+				const last = transitions.at(-1);
+				if (!last || JSON.stringify([last.items, last.overflow]) !== JSON.stringify([state.items, state.overflow])) {
+					transitions.push(state);
+				}
+			}
+			return transitions;
+		}
+
+		for (const overflowFrom of ['start', 'end'] as const) {
+			test(`hides the separator next to the protected action instead of overflowing it (overflowFrom: ${overflowFrom})`, () => {
+				let availableWidth = 300;
+				const toolbar = createToolBar(['new', Separator.ID, 'other'], () => availableWidth, overflowFrom);
+				const all = { items: ['new', Separator.ID, 'other'], overflow: [] };
+				const newOnly = { items: ['new', ToggleMenuAction.ID], overflow: ['other'] };
+				const collapsed = { items: [ToggleMenuAction.ID], overflow: ['new', Separator.ID, 'other'] };
+				assert.deepStrictEqual(relayoutAt(toolbar, width => availableWidth = width, [300, 79, 64, 63, 64, 79, 80]), [
+					{ width: 300, ...all },
+					{ width: 79, ...newOnly },
+					{ width: 64, ...newOnly },
+					{ width: 63, ...collapsed },
+					{ width: 64, ...newOnly },
+					{ width: 79, ...newOnly },
+					{ width: 80, ...all },
+				]);
+			});
+
+			test(`hides the separator before the protected action while the group before it is hidden (overflowFrom: ${overflowFrom})`, () => {
+				let availableWidth = 300;
+				const toolbar = createToolBar(['other', Separator.ID, 'new'], () => availableWidth, overflowFrom);
+				const all = { items: ['other', Separator.ID, 'new'], overflow: [] };
+				const newOnly = { items: ['new', ToggleMenuAction.ID], overflow: ['other'] };
+				const collapsed = { items: [ToggleMenuAction.ID], overflow: ['other', Separator.ID, 'new'] };
+				assert.deepStrictEqual(relayoutAt(toolbar, width => availableWidth = width, [300, 79, 64, 63, 64, 79, 80]), [
+					{ width: 300, ...all },
+					{ width: 79, ...newOnly },
+					{ width: 64, ...newOnly },
+					{ width: 63, ...collapsed },
+					{ width: 64, ...newOnly },
+					{ width: 79, ...newOnly },
+					{ width: 80, ...all },
+				]);
+			});
+		}
+
+		test('shows a separator only between visible groups when hiding and restoring around the protected action', () => {
+			let availableWidth = 300;
+			const toolbar = createToolBar(['a', Separator.ID, 'new', 'b'], () => availableWidth);
+			const all = { items: ['a', Separator.ID, 'new', 'b'], overflow: [] };
+			const withoutA = { items: ['new', 'b', ToggleMenuAction.ID], overflow: ['a'] };
+			const newOnly = { items: ['new', ToggleMenuAction.ID], overflow: ['a', Separator.ID, 'b'] };
+			const collapsed = { items: [ToggleMenuAction.ID], overflow: ['a', Separator.ID, 'new', 'b'] };
+			assert.deepStrictEqual(relayoutAt(toolbar, width => availableWidth = width, [300, 105, 90, 89, 64, 63, 64, 89, 90, 105, 106]), [
+				{ width: 300, ...all },
+				{ width: 105, ...withoutA },
+				{ width: 90, ...withoutA },
+				{ width: 89, ...newOnly },
+				{ width: 64, ...newOnly },
+				{ width: 63, ...collapsed },
+				{ width: 64, ...newOnly },
+				{ width: 89, ...newOnly },
+				{ width: 90, ...withoutA },
+				{ width: 105, ...withoutA },
+				{ width: 106, ...all },
+			]);
+		});
+
+		test('keeps the stock behavior while no protected action is shown', () => {
+			let availableWidth = 120;
+			const setWidth = (width: number) => availableWidth = width;
+			const ids = ['a', Separator.ID, 'b'];
+			const withOption = sweep(createToolBar(ids, () => availableWidth, 'start', 0, true), setWidth);
+			const withoutOption = sweep(createToolBar(ids, () => availableWidth, 'start', 0, false), setWidth);
+			assert.deepStrictEqual(withOption, withoutOption);
+		});
+
+		test('ignores a primary action hidden by style when restoring and placing separators', () => {
+			let availableWidth = 120;
+			const toolbar = createToolBar(['cssHidden', Separator.ID, 'new', 'b'], () => availableWidth);
+			const all = { items: ['new', 'b'], overflow: [] };
+			const newOnly = { items: ['new', ToggleMenuAction.ID], overflow: ['b'] };
+			const collapsed = { items: [ToggleMenuAction.ID], overflow: ['new', 'b'] };
+			assert.deepStrictEqual(sweep(toolbar, width => availableWidth = width), [
+				{ width: 120, ...all },
+				{ width: 65, ...newOnly },
+				{ width: 63, ...collapsed },
+				{ width: 64, ...newOnly },
+				{ width: 66, ...all },
+			]);
+		});
+
+		test('passes separators to getOverflowAction in stock mode', () => {
+			const overflowActionIds: string[] = [];
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+				actionViewItemProvider: action => new FixedWidthActionViewItem(action, action instanceof Separator ? 10 : 20),
+				responsiveBehavior: {
+					enabled: true,
+					kind: 'all',
+					minItems: 0,
+					getAvailableWidth: () => 1,
+					getOverflowAction: action => {
+						overflowActionIds.push(action.id);
+						return action;
+					},
+				},
+			}));
+			toolbar.setActions([store.add(new Action('a', 'a')), new Separator(), store.add(new Action('b', 'b'))]);
+			toolbar.relayout();
+			assert.deepStrictEqual(overflowActionIds.includes(Separator.ID), true);
+		});
+
+		test('is ignored with a positive minItems', () => {
+			let availableWidth = 1;
+			const setWidth = (width: number) => availableWidth = width;
+			const ids = ['new', 'other'];
+			const states = (toolbar: ToolBar) => ({
+				minWidth: toolbar.getElement().style.minWidth,
+				states: relayoutAt(toolbar, setWidth, [1, 50, 300]),
+			});
+			const withOption = states(createToolBar(ids, () => availableWidth, 'start', 1, true));
+			const withoutOption = states(createToolBar(ids, () => availableWidth, 'start', 1, false));
+			assert.deepStrictEqual({ withOption, withoutOption }, {
+				withOption: withoutOption,
+				withoutOption: {
+					minWidth: '50px',
+					states: [
+						{ width: 1, items: ['other', ToggleMenuAction.ID], overflow: ['new'] },
+						{ width: 50, items: ['other', ToggleMenuAction.ID], overflow: ['new'] },
+						{ width: 300, items: ['new', 'other'], overflow: [] },
+					],
+				},
+			});
+		});
+
+		test('keeps a separator at a custom overflow menu position while the menu is not shown', () => {
+			let availableWidth = 300;
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+				actionViewItemProvider: action => new FixedWidthActionViewItem(action, action instanceof Separator ? 10 : 20),
+				getSecondaryActionsPosition: () => 1,
+				responsiveBehavior: {
+					enabled: true,
+					kind: 'all',
+					minItems: 0,
+					overflowFrom: 'start',
+					overflowsLast: action => action.id === 'new',
+					getActionMinWidth: action => action.id === 'new' ? 36 : 22,
+					getAvailableWidth: () => availableWidth,
+				},
+			}));
+			toolbar.setActions([store.add(new Action('other', 'other')), new Separator(), store.add(new Action('new', 'new'))]);
+			assert.deepStrictEqual(relayoutAt(toolbar, width => availableWidth = width, [300, 79, 300]), [
+				{ width: 300, items: ['other', Separator.ID, 'new'], overflow: [] },
+				{ width: 79, items: [ToggleMenuAction.ID, 'new'], overflow: ['other'] },
+				{ width: 300, items: ['other', Separator.ID, 'new'], overflow: [] },
+			]);
+		});
+
+		test('restores the action before a separator at a custom overflow menu position exactly when the separator fits again', () => {
+			let availableWidth = 300;
+			const toolbar = store.add(new ToolBar(container, contextMenuProvider, {
+				actionViewItemProvider: action => new FixedWidthActionViewItem(action, action instanceof Separator ? 10 : 20),
+				getSecondaryActionsPosition: () => 1,
+				responsiveBehavior: {
+					enabled: true,
+					kind: 'all',
+					minItems: 0,
+					overflowFrom: 'start',
+					overflowsLast: action => action.id === 'new',
+					getActionMinWidth: action => action.id === 'new' ? 36 : 22,
+					getAvailableWidth: () => availableWidth,
+				},
+			}));
+			toolbar.setActions([store.add(new Action('other', 'other')), new Separator(), store.add(new Action('new', 'new'))]);
+			assert.deepStrictEqual(relayoutAt(toolbar, width => availableWidth = width, [79, 80]), [
+				{ width: 79, items: [ToggleMenuAction.ID, 'new'], overflow: ['other'] },
+				{ width: 80, items: ['other', Separator.ID, 'new'], overflow: [] },
+			]);
+		});
+	});
 });

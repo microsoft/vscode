@@ -13,14 +13,38 @@ import { readSlashCommandResource, toSlashCommandResourceMeta } from '../../comm
 import { readChatInputState, withChatInputState } from '../../common/meta/agentHostChatInputState.js';
 import { createEditorInlineChatInstruction, createTerminalChatInstruction, readChatSurfaceMeta, withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
 import { readAgentCustomizationMeta, toAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
-import { readMcpServerControllingSetting, readMcpServerDisplayName, readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerDisplayNameMeta, withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../common/meta/mcpCustomizationMeta.js';
-import { getCommandArgumentHint, getCompletionAction, readCompletionAttachmentMeta, toCommandCompletionAttachmentMeta, toSkillCompletionAttachmentMeta } from '../../common/meta/agentCompletionAttachmentMeta.js';
-import { CustomizationType, MessageAttachmentKind, ToolCallStatus, hasReportedUsage, readSessionComparisonMetadata, readUsageInfoMeta, withSessionComparisonMetadata, type AgentCustomization, type ClientPluginCustomization, type ToolCallState, type UsageInfo } from '../../common/state/sessionState.js';
+import { readMcpRoutingServers, readMcpServerControllingSetting, readMcpServerDisplayName, readMcpServerSource, readMcpServerSourcePlugin, withMcpRoutingServers, withMcpServerControllingSettingMeta, withMcpServerDisplayNameMeta, withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { readSkillArgumentHint, withSkillArgumentHintMeta } from '../../common/meta/skillCustomizationMeta.js';
+import { getCommandArgumentHint, getCompletionAction, readCompletionAttachmentMeta, restoreLegacySkillAttachment, toCommandCompletionAttachmentMeta } from '../../common/meta/agentCompletionAttachmentMeta.js';
+import { CustomizationType, MessageAttachmentKind, ToolCallStatus, hasReportedUsage, readSessionComparisonMetadata, readUsageInfoMeta, withSessionComparisonMetadata, type AgentCustomization, type ClientPluginCustomization, type SkillCustomization, type ToolCallState, type UsageInfo } from '../../common/state/sessionState.js';
 import { McpServerStatus, type McpServerCustomization, type SessionModelInfo, type SimpleMessageAttachment } from '../../common/state/protocol/state.js';
 import { createAgentModelByokMeta, readAgentModelByokIdentifier } from '../../common/agentModelByokMeta.js';
 import { createAgentModelSourceMeta, readAgentModelSourceId } from '../../common/agentModelSource.js';
 import { URI } from '../../../../base/common/uri.js';
 import { hasClientPluginMcpDefaultCwd, hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd, toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
+import { readAgentToolOrigin, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
+import {
+	DebugPausedLocationNoteDisplayKind,
+	DebugSessionAttachmentDisplayKind,
+	DebugSessionConsoleAttachmentDisplayKind,
+	DebugVariableAttachmentDisplayKind,
+	getDebugSessionAttachmentMetadata,
+	getDebugVariableAttachmentMetadata,
+	isDebugPausedLocationNoteAttachment,
+	isDebugSessionAttachment,
+	isDebugSessionConsoleAttachment,
+	isDebugVariableAttachment,
+	toDebugSessionAttachmentMeta,
+	toDebugVariableAttachmentMeta,
+} from '../../common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	getTestResultAttachmentMetadata,
+	isTestResultAttachment,
+	isTestResultOutputAttachment,
+	toTestResultAttachmentMeta,
+} from '../../common/meta/testingAttachments.js';
 
 /** Wraps a `_meta` bag in a minimal {@link ToolCallState} so the reader sees the right source type. */
 function toolCall(meta: Record<string, unknown> | undefined): ToolCallState {
@@ -41,12 +65,45 @@ suite('Agent host _meta readers', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('round trips agent model preferences and ignores malformed optional values', () => {
+		const preferences = { 'vscode.models': ['missing', 'sonnet'], 'vscode.reasoningEffort': 'low', 'vscode.modelPolicy': 'required' as const };
+		assert.deepStrictEqual([
+			readAgentCustomizationMeta(agentCustomization(toAgentCustomizationMeta(preferences))),
+			readAgentCustomizationMeta(agentCustomization({ 'vscode.models': ['sonnet', 42], 'vscode.reasoningEffort': 42, 'vscode.modelPolicy': 'unknown' })),
+			readAgentCustomizationMeta(agentCustomization(undefined)),
+		], [preferences, {}, {}]);
+	});
+
+	test('round trips optional app tool origin and rejects malformed metadata', () => {
+		const tool = withAgentToolOrigin({ name: 'semantic_search', _meta: { unrelated: true } }, 'mcpApp');
+		assert.deepStrictEqual({
+			tool,
+			origins: [
+				readAgentToolOrigin(tool),
+				readAgentToolOrigin(undefined),
+				readAgentToolOrigin({ name: 'semantic_search' }),
+				...[undefined, null, {}, true, 'internal', 'future'].map(value => readAgentToolOrigin({ name: 'semantic_search', _meta: { 'vscode.chat.toolOrigin': value } })),
+			],
+		}, {
+			tool: { name: 'semantic_search', _meta: { unrelated: true, 'vscode.chat.toolOrigin': 'mcpApp' } },
+			origins: ['mcpApp', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+		});
+	});
+
 	test('validates the explicit native tool input contract', () => {
 		const key = 'vscode.toolInputContract';
 		assert.deepStrictEqual([
 			readToolCallMeta(toolCall(toToolCallMeta({ [key]: 'copilot-cli-v1' })))[key],
 			...[undefined, null, {}, true, 'copilot', 'future-v2'].map(value => readToolCallMeta(toolCall({ [key]: value }))[key]),
 		], ['copilot-cli-v1', undefined, undefined, undefined, undefined, undefined, undefined]);
+	});
+
+	test('validates what the path of a view call named', () => {
+		const key = 'vscode.viewedResourceType';
+		assert.deepStrictEqual([
+			...(['file', 'directory'] as const).map(value => readToolCallMeta(toolCall(toToolCallMeta({ [key]: value })))[key]),
+			...[undefined, null, {}, true, 'image', 'unknown'].map(value => readToolCallMeta(toolCall({ [key]: value }))[key]),
+		], ['file', 'directory', undefined, undefined, undefined, undefined, undefined, undefined]);
 	});
 
 	test('Copilot network restrictions round trip and reject malformed or absent metadata', () => {
@@ -145,6 +202,40 @@ suite('Agent host _meta readers', () => {
 		})?.role, 'judge');
 	});
 
+	test('validates registered MCP routing servers and preserves opaque chat metadata', () => {
+		const chat = 'ahp-chat://other-host/opaque-id';
+		const otherChat = 'ahp-chat://other-host/another-id';
+		const meta = withMcpRoutingServers(withMcpRoutingServers({ 'test.opaque': 'kept' }, otherChat, ['other']), chat, ['docs', 'mail']);
+		assert.deepStrictEqual({
+			roundTrip: readMcpRoutingServers(JSON.parse(JSON.stringify({ _meta: meta })), chat),
+			invalid: [undefined, null, 'docs', {}, ['docs', 1], ['']].map(value => readMcpRoutingServers({ _meta: { 'vscode.mcpRoutingServers': { [chat]: value } } }, chat)),
+			absent: readMcpRoutingServers(undefined, chat),
+			wrongChat: readMcpRoutingServers({ _meta: meta }, 'ahp-chat://other-host/missing'),
+			cleared: withMcpRoutingServers(meta, chat, []),
+		}, {
+			roundTrip: ['docs', 'mail'],
+			invalid: [[], [], [], [], [], []],
+			absent: [],
+			wrongChat: [],
+			cleared: { 'test.opaque': 'kept', 'vscode.mcpRoutingServers': { [otherChat]: ['other'], [chat]: [] } },
+		});
+	});
+
+	test('registered MCP routing servers are independent of mutable session metadata', () => {
+		const chat = 'ahp-chat://other-host/opaque-id';
+		const servers = ['docs'];
+		const session = { _meta: { 'vscode.mcpRoutingServers': { [chat]: servers } } };
+		const snapshot = readMcpRoutingServers(session, chat);
+		servers.push('mail');
+		assert.deepStrictEqual({
+			snapshot,
+			current: readMcpRoutingServers(session, chat),
+		}, {
+			snapshot: ['docs'],
+			current: ['docs', 'mail'],
+		});
+	});
+
 	test('validates MCP presentation metadata and preserves opaque entries', () => {
 		const server = (meta: Record<string, unknown> | undefined) => ({
 			type: CustomizationType.McpServer,
@@ -207,6 +298,31 @@ suite('Agent host _meta readers', () => {
 		});
 	});
 
+	test('validates skill argument hints and merges them into open metadata', () => {
+		const read = (meta: Record<string, unknown> | undefined) => readSkillArgumentHint({
+			type: CustomizationType.Skill,
+			id: 'skill',
+			uri: 'file:///skills/skill/SKILL.md',
+			name: 'skill',
+			_meta: meta,
+		} satisfies SkillCustomization);
+		const opaque = { 'test.opaque': 'kept' };
+
+		assert.deepStrictEqual({
+			hints: [
+				read(withSkillArgumentHintMeta(undefined, '<problem> [offline]')),
+				...[undefined, '', '  ', 1, {}, ['hint']].map(hint => read({ 'vscode.skill.argumentHint': hint })),
+				read(undefined),
+			],
+			merged: withSkillArgumentHintMeta(opaque, 'task'),
+			unchanged: [withSkillArgumentHintMeta(opaque, undefined) === opaque, withSkillArgumentHintMeta(opaque, ' ') === opaque],
+		}, {
+			hints: ['<problem> [offline]', undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+			merged: { 'test.opaque': 'kept', 'vscode.skill.argumentHint': 'task' },
+			unchanged: [true, true],
+		});
+	});
+
 	suite('readToolCallMeta', () => {
 		test('returns empty when no _meta', () => {
 			assert.deepStrictEqual(readToolCallMeta(toolCall(undefined)), {});
@@ -247,6 +363,15 @@ suite('Agent host _meta readers', () => {
 		test('drops an invalid toolKind and a malformed ui bag', () => {
 			const result = readToolCallMeta(toolCall({ toolKind: 'nope', ui: { channel: 'mcp://c' } }));
 			assert.deepStrictEqual(result, {});
+		});
+
+		test('reads a trimmed MCP server display name and drops invalid ones', () => {
+			assert.deepStrictEqual([' Slack ', '   ', 42, 'x'.repeat(257)].map(value => readToolCallMeta(toolCall({ 'vscode.mcpServerDisplayName': value }))), [
+				{ 'vscode.mcpServerDisplayName': 'Slack' },
+				{},
+				{},
+				{},
+			]);
 		});
 
 		test('reads valid tool-search candidates and drops malformed corpora', () => {
@@ -305,19 +430,50 @@ suite('Agent host _meta readers', () => {
 			});
 		});
 
-		test('round trips the namespaced Fusion description and drops malformed Fusion values', () => {
+		test('drops malformed Fusion model values', () => {
 			assert.deepStrictEqual({
-				valid: readAgentSystemNotificationMeta({ _meta: toAgentSystemNotificationMeta({ fusionDescription: 'Workflow description.' }) }).fusionDescription,
-				empty: readAgentSystemNotificationMeta({ _meta: toAgentSystemNotificationMeta({ fusionDescription: '' }) }).fusionDescription,
-				invalid: readAgentSystemNotificationMeta({ _meta: { 'vscode.chat.fusionDescription': 1 } }).fusionDescription,
 				emptyModel: readAgentSystemNotificationMeta({ _meta: { 'vscode.chat.fusionModel': '' } }).fusionModel,
 				invalidModel: readAgentSystemNotificationMeta({ _meta: { 'vscode.chat.fusionModel': 1 } }).fusionModel,
 			}, {
-				valid: 'Workflow description.',
-				empty: '',
-				invalid: undefined,
 				emptyModel: undefined,
 				invalidModel: undefined,
+			});
+		});
+
+		test('round trips the fallback model of a failed Fusion routing and drops malformed values', () => {
+			const fallbackModel = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).fusionFallbackModel;
+			assert.deepStrictEqual({
+				roundTrip: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded', fusionFallbackModel: 'claude-opus-5.5' })),
+				absent: fallbackModel(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.FusionProgress, fusionStatus: 'degraded' })),
+				emptyModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': '' }),
+				invalidModel: fallbackModel({ 'vscode.chat.fusionFallbackModel': 1 }),
+			}, {
+				roundTrip: 'claude-opus-5.5',
+				absent: undefined,
+				emptyModel: undefined,
+				invalidModel: undefined,
+			});
+		});
+
+		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
+			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick' } as const;
+			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
+			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
+			assert.deepStrictEqual({
+				keys: Object.keys(written),
+				roundTrip: read(written),
+				// Another host's metadata can have a key of the same plain name.
+				unnamespaced: read({ modelRouterDecision: decision }),
+				unknownReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, reason: 'guessed' } }),
+				noRoute: read({ 'vscode.chat.modelRouterDecision': { ...decision, route: '' } }),
+				notAnObject: read({ 'vscode.chat.modelRouterDecision': 'quick' }),
+			}, {
+				keys: ['kind', 'vscode.chat.modelRouterDecision'],
+				roundTrip: decision,
+				unnamespaced: undefined,
+				unknownReason: undefined,
+				noRoute: undefined,
+				notAnObject: undefined,
 			});
 		});
 	});
@@ -450,6 +606,18 @@ suite('Agent host _meta readers', () => {
 	});
 
 	suite('readAgentCustomizationMeta', () => {
+		test('round-trips absolute source URIs and ignores malformed optional provenance', () => {
+			const sourceUri = 'client-customizations:/bundle/agents/reviewer.agent.md';
+			assert.deepStrictEqual([
+				readAgentCustomizationMeta(agentCustomization(toAgentCustomizationMeta({ 'vscode.sourceUri': sourceUri, userInvocable: false }))),
+				...[undefined, null, false, 42, {}, '', 'relative/agent.md', '/agent.md'].map(value =>
+					readAgentCustomizationMeta(agentCustomization({ 'vscode.sourceUri': value, userInvocable: true }))),
+			], [
+				{ 'vscode.sourceUri': sourceUri, userInvocable: false },
+				...Array.from({ length: 8 }, () => ({ userInvocable: true })),
+			]);
+		});
+
 		test('reads only explicit, bounded Ask metadata', () => {
 			assert.deepStrictEqual([
 				readAgentCustomizationMeta(agentCustomization(toAgentCustomizationMeta({ 'vscode.chatMode': 'ask' }))),
@@ -475,11 +643,22 @@ suite('Agent host _meta readers', () => {
 			);
 		});
 
-		test('classifies a skill bag, dropping wrong-typed optional fields', () => {
+		test('does not use URI metadata to identify a skill completion', () => {
 			assert.deepStrictEqual(
 				readCompletionAttachmentMeta(attachment({ uri: 'file:///s/SKILL.md', name: 'mon', displayName: 'mon', description: 5 })),
-				{ kind: 'skill', uri: 'file:///s/SKILL.md', name: 'mon', displayName: 'mon' }
+				undefined
 			);
+		});
+
+		test('restores legacy persisted skills only at the explicit skill boundary', () => {
+			const legacy = { ...attachment({ uri: 'file:///s/SKILL.md', opaque: false }), displayKind: 'skill' };
+			assert.deepStrictEqual([
+				restoreLegacySkillAttachment(legacy),
+				restoreLegacySkillAttachment({ ...legacy, displayKind: 'command' }),
+				restoreLegacySkillAttachment({ ...legacy, _meta: { uri: 42 } }),
+			], [{
+				type: MessageAttachmentKind.Resource, uri: 'file:///s/SKILL.md', label: legacy.label, displayKind: 'skill', _meta: legacy._meta,
+			}, undefined, undefined]);
 		});
 
 		test('returns undefined for an unrecognized or empty bag', () => {
@@ -496,10 +675,6 @@ suite('Agent host _meta readers', () => {
 			const cmdWithHint = toCommandCompletionAttachmentMeta({ command: 'rename', isSkill: true, argumentHint: 'New name', description: undefined });
 			assert.deepStrictEqual(cmdWithHint, { command: 'rename', isSkill: true, argumentHint: 'New name' });
 			assert.deepStrictEqual(readCompletionAttachmentMeta(attachment(cmdWithHint)), { kind: 'command', command: 'rename', isSkill: true, argumentHint: 'New name' });
-
-			const skill = toSkillCompletionAttachmentMeta({ uri: 'file:///s/SKILL.md', name: 'mon', displayName: 'mon', description: undefined });
-			assert.deepStrictEqual(skill, { uri: 'file:///s/SKILL.md', name: 'mon', displayName: 'mon' });
-			assert.deepStrictEqual(readCompletionAttachmentMeta(attachment(skill)), { kind: 'skill', uri: 'file:///s/SKILL.md', name: 'mon', displayName: 'mon' });
 		});
 
 		test('getCommandArgumentHint reads the hint and ignores wrong-typed / absent bags', () => {
@@ -674,6 +849,114 @@ suite('Agent host _meta readers', () => {
 			assert.strictEqual(readClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server', URI.file('/workspace')), undefined);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 42 } }), 'server'), false);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server'), false);
+		});
+	});
+
+	suite('debug attachment metadata', () => {
+		test('round-trips debug session metadata and rejects malformed or absent values', () => {
+			const meta = { debugSessionId: 'sess-1', sessionType: 'node', sessionState: 'stopped', requestType: 'launch', hasConsoleOutput: true };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Program',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Program"',
+				_meta: toDebugSessionAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isSession: isDebugSessionAttachment(validAttachment),
+				isConsole: isDebugSessionConsoleAttachment({ displayKind: DebugSessionConsoleAttachmentDisplayKind }),
+				isNote: isDebugPausedLocationNoteAttachment({ displayKind: DebugPausedLocationNoteDisplayKind }),
+				readValid: getDebugSessionAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ debugSessionId: 's', sessionType: 'node' },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', requestType: 42 },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', hasConsoleOutput: 'yes' },
+				].map(value => getDebugSessionAttachmentMetadata(attachment({ 'vscode.agentHost.debugSession': value }))),
+			}, {
+				isSession: true,
+				isConsole: true,
+				isNote: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+
+		test('round-trips debug variable metadata and rejects malformed or absent values', () => {
+			const meta = { expression: 'user.id', value: '42', type: 'number' };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'user.id',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "user.id" of type number with value: 42',
+				_meta: toDebugVariableAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isVariable: isDebugVariableAttachment(validAttachment),
+				readValid: getDebugVariableAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					{ expression: 'x' },
+					{ expression: 'x', value: '1', type: 123 },
+					{ expression: 'x', value: '1', id: 123 },
+				].map(value => getDebugVariableAttachmentMetadata(attachment({ 'vscode.agentHost.debugVariable': value }))),
+			}, {
+				isVariable: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+	});
+
+	suite('testing attachment metadata', () => {
+		test('round-trips test result metadata and rejects malformed or absent values', () => {
+			const meta = {
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				passedCount: 14,
+				failedCount: 2,
+				skippedCount: 1,
+				state: 'failed',
+				hasOutput: true,
+			};
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername"',
+				_meta: toTestResultAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isResult: isTestResultAttachment(validAttachment),
+				isOutput: isTestResultOutputAttachment({ displayKind: TestResultOutputAttachmentDisplayKind }),
+				readValid: getTestResultAttachmentMetadata(validAttachment),
+				readMinimal: getTestResultAttachmentMetadata(attachment(toTestResultAttachmentMeta({ resultId: 'run-2', testLabel: 'Test Run' }))),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ resultId: 'run-1' },
+					{ testLabel: 'only-label' },
+					{ resultId: 'run-1', testLabel: 't', id: 123 },
+					{ resultId: 'run-1', testLabel: 't', testExtId: 123 },
+					{ resultId: 'run-1', testLabel: 't', passedCount: '1' },
+					{ resultId: 'run-1', testLabel: 't', failedCount: Number.NaN },
+					{ resultId: 'run-1', testLabel: 't', skippedCount: Number.POSITIVE_INFINITY },
+					{ resultId: 'run-1', testLabel: 't', state: true },
+					{ resultId: 'run-1', testLabel: 't', hasOutput: 'yes' },
+				].map(value => getTestResultAttachmentMetadata(attachment({ 'vscode.agentHost.testResult': value }))),
+			}, {
+				isResult: true,
+				isOutput: true,
+				readValid: meta,
+				readMinimal: { resultId: 'run-2', testLabel: 'Test Run' },
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+			});
 		});
 	});
 });

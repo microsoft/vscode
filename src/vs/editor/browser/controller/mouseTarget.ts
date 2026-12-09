@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IPointerHandlerHelper } from './mouseHandler.js';
+import { IPointerHandlerHelper, type IViewLineHitTestProvider } from './mouseHandler.js';
 import { IMouseTargetContentEmptyData, IMouseTargetMarginData, IMouseTarget, IMouseTargetContentEmpty, IMouseTargetContentText, IMouseTargetContentWidget, IMouseTargetMargin, IMouseTargetOutsideEditor, IMouseTargetOverlayWidget, IMouseTargetScrollbar, IMouseTargetTextarea, IMouseTargetUnknown, IMouseTargetViewZone, IMouseTargetContentTextData, IMouseTargetViewZoneData, MouseTargetType } from '../editorBrowser.js';
 import { ClientCoordinates, EditorMouseEvent, EditorPagePosition, PageCoordinates, CoordinatesRelativeToEditor } from '../editorDom.js';
 import { PartFingerprint, PartFingerprints } from '../view/viewPart.js';
@@ -22,7 +22,6 @@ import { PositionAffinity, TextDirection } from '../../common/model.js';
 import { InjectedText } from '../../common/modelLineProjectionData.js';
 import { Mutable } from '../../../base/common/types.js';
 import { Lazy } from '../../../base/common/lazy.js';
-import type { ViewLinesGpu } from '../viewParts/viewLinesGpu/viewLinesGpu.js';
 
 const enum HitTestResultType {
 	Unknown,
@@ -239,7 +238,7 @@ export class HitTestContext {
 	public readonly viewModel: IViewModel;
 	public readonly layoutInfo: EditorLayoutInfo;
 	public readonly viewDomNode: HTMLElement;
-	public readonly viewLinesGpu: ViewLinesGpu | undefined;
+	public readonly viewLineHitTestProvider: IViewLineHitTestProvider | undefined;
 	public readonly lineHeight: number;
 	public readonly stickyTabStops: boolean;
 	public readonly typicalHalfwidthCharacterWidth: number;
@@ -253,7 +252,7 @@ export class HitTestContext {
 		const options = context.configuration.options;
 		this.layoutInfo = options.get(EditorOption.layoutInfo);
 		this.viewDomNode = viewHelper.viewDomNode;
-		this.viewLinesGpu = viewHelper.viewLinesGpu;
+		this.viewLineHitTestProvider = viewHelper.viewLineHitTestProvider;
 		this.lineHeight = options.get(EditorOption.lineHeight);
 		this.stickyTabStops = options.get(EditorOption.stickyTabStops);
 		this.typicalHalfwidthCharacterWidth = options.get(EditorOption.fontInfo).typicalHalfwidthCharacterWidth;
@@ -724,6 +723,12 @@ export class MouseTargetFactory {
 			offset -= ctx.layoutInfo.lineNumbersWidth;
 
 			// On the line decorations
+			if (!res.isAfterLines && !request.target.classList.contains('cldr')) {
+				// No line decoration (see `LinesDecorationsOverlay`) is under the mouse, so behave like a click on the content left of the text
+				const lineNumber = pos.lineNumber;
+				const column = ctx.isRtl(lineNumber) ? ctx.viewModel.getLineMaxColumn(lineNumber) : ctx.viewModel.getLineMinColumn(lineNumber);
+				return request.fulfillContentEmpty(new Position(lineNumber, column), { isAfterLines: false });
+			}
 			return request.fulfillMargin(MouseTargetType.GUTTER_LINE_DECORATIONS, pos, res.range, detail);
 		}
 		return null;
@@ -770,14 +775,17 @@ export class MouseTargetFactory {
 				return request.fulfillContentEmpty(pos, detail);
 			}
 		} else {
-			if (ctx.viewLinesGpu) {
-				const lineNumber = ctx.getLineNumberAtVerticalOffset(request.mouseVerticalOffset);
-				if (ctx.viewModel.getLineLength(lineNumber) === 0) {
-					const lineWidth = ctx.getLineWidth(lineNumber);
-					const detail = createEmptyContentDataInLines(request.mouseContentHorizontalOffset - lineWidth);
-					return request.fulfillContentEmpty(new Position(lineNumber, 1), detail);
-				}
+			// The event targets the `.view-lines` container itself. This always happens with the GPU renderer,
+			// and with the DOM renderer at a sub-pixel edge of the lines, where the browser hit tests at whole
+			// pixels while the mouse offset still maps into a line. An empty line has no text to hit test
+			const lineNumber = ctx.getLineNumberAtVerticalOffset(request.mouseVerticalOffset);
+			if (ctx.viewModel.getLineLength(lineNumber) === 0) {
+				const lineWidth = ctx.getLineWidth(lineNumber);
+				const detail = createEmptyContentDataInLines(request.mouseContentHorizontalOffset - lineWidth);
+				return request.fulfillContentEmpty(new Position(lineNumber, 1), detail);
+			}
 
+			if (ctx.viewLineHitTestProvider) {
 				const lineWidth = ctx.getLineWidth(lineNumber);
 				const isRtl = ctx.isRtl(lineNumber);
 				if (isRtl) {
@@ -792,7 +800,7 @@ export class MouseTargetFactory {
 					return request.fulfillContentEmpty(pos, detail);
 				}
 
-				const position = ctx.viewLinesGpu.getPositionAtCoordinate(lineNumber, request.mouseContentHorizontalOffset);
+				const position = ctx.viewLineHitTestProvider.getPositionAtCoordinate(lineNumber, request.mouseContentHorizontalOffset);
 				if (position) {
 					const detail: IMouseTargetContentTextData = {
 						injectedText: null,

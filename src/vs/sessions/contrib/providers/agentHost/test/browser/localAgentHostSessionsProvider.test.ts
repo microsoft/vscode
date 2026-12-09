@@ -3,47 +3,63 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../../../../../platform/agentHost/common/githubPullRequestArtifact.js';
 import assert from 'assert';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { identityAgentHostResourceUriMapper, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { buildAnnotationsUri } from '../../../../../../platform/agentHost/common/annotationsUri.js';
+import { toAgentHostClientCustomization } from '../../../../../../workbench/contrib/chat/common/agentHostSessionCustomizations.js';
 import { getAgentHostChatId } from '../../../../../../platform/agentHost/common/agentHostChatIdentity.js';
-import { resolveSignedOutWindowGate, SignedOutWindowGate } from '../../../../../browser/sessionsAuthGate.js';
+import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
+import { resolveSignedOutWindowGate, SignedOutWindowGate } from '../../../../../../workbench/services/sessions/browser/sessionsAuthGate.js';
 import { withSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
+import { withChatSandboxState, withSessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import { spy, stub } from 'sinon';
 import { renderAsPlaintext } from '../../../../../../base/browser/markdownRenderer.js';
 import { DeferredPromise, raceCancellationError, raceTimeout, timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { CancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, errorHandler } from '../../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { DisposableMap, DisposableStore, ImmortalReference, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableValue, type IObservable } from '../../../../../../base/common/observable.js';
+import { DisposableMap, DisposableStore, ImmortalReference, MutableDisposable, toDisposable, type IReference } from '../../../../../../base/common/lifecycle.js';
+import { autorun, constObservable, derived, ISettableObservable, observableFromEvent, observableValue, runOnChange, type IObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
-import { ResourceMap } from '../../../../../../base/common/map.js';
-import { extUriIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
+import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
+import { basename, ExtUri, extUriIgnorePathCase, IExtUri, isEqual } from '../../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { AgentSession, CODEX_AGENT_PROVIDER_ID, type IAgentCanvasInfo, type IAgentCanvasOpenRequest, type IAgentCreateChatRequestOptions, type IAgentCreateSessionConfig, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentSession, CODEX_AGENT_PROVIDER_ID, type IAgentCanvasCloseRequest, type IAgentCanvasInfo, type IAgentCanvasOpenRequest, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata } from '../../../../../../platform/agentHost/common/agent.js';
+import { ChatProvidersConfigKey, ChatProvidersSettingId } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { agentSdkSetupStatusKey } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { AgentHostCodexAgentEnabledSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostCodexAgentEnabledSettingId, AgentHostPrewarmSessionsSettingId, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { getAgentHostExtensionInitializeResultMeta } from '../../../../../../platform/agentHost/common/agentHostExtensionProtocol.js';
-import { AgentHostAutonomousAutomationsCapabilityMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
+import { AgentHostAutonomousAutomationsCapabilityMetaKey, agentHostAutomationSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentHostAutomationsMeta.js';
+import { AgentHostCreateChatWorkspaceCapabilityMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { CODEX_ACCOUNT_META_KEY } from '../../../../../../platform/agentHost/common/codexAccount.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { BackgroundWorkKind, type BackgroundShellWork, type BackgroundSubagentWork, type BackgroundWork } from '../../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
 import { toCopilotBackgroundShellMeta } from '../../../../../../platform/agentHost/common/meta/copilotBackgroundWorkMeta.js';
-import type { ResolveSessionConfigResult, SessionConfigCompletionsResult, SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus, MessageKind, SessionLifecycle, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChangesetStatus, isAhpAutomationCatalogChannel, ResponsePartKind, SessionSourceControlOutcome, SessionStatus as ProtocolSessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, withMostRecentRelatedSessionPullRequest, withSessionCreationReference, withSessionExternal, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, withSessionMultiRootMetadata, withSessionSourceControlState, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChangesetState, type ChatState, type ChatSummary } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ResourceType, type ResolveSessionConfigResult, type SessionConfigCompletionsResult, type SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { AutomationRunOriginKind, AutomationRunStatus, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpServerStatus, MessageKind, SessionLifecycle, SessionOriginKind, type AgentCustomization, type AgentInfo, type AutomationState, type ChangesSummary, type ChatOrigin, type Customization, type RootState, type SessionActiveClient, type SessionConfigState, type SessionState, type ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AUTOMATION_CATALOG_URI, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChangesetStatus, isAhpAutomationCatalogChannel, ResponsePartKind, SessionSourceControlOutcome, SessionStatus as ProtocolSessionStatus, StateComponents, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, withMostRecentRelatedSessionPullRequest, withSessionCreationReference, withSessionExternal, withSessionEhcliAdoptable, withSessionGitHubState, withSessionGitState, readSessionMultiRootMetadata, withSessionMultiRootMetadata, withSessionScratchFolders, withSessionSourceControlState, withSessionWorkspaceless, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ChangesetState, type ChatState, type ChatSummary, type ComponentToState, withFolderScopeGitState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { SessionArtifactType, withSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { ActionType, NotificationType, type ActionEnvelope, type IRootConfigChangedAction, type ChatAction, type SessionAction, type TerminalAction, type INotification, type ClientAnnotationsAction, type SessionSummaryChangedParams } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
-import { AHP_SESSION_NOT_FOUND, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import { chatTurnComplete } from '../../../../../../platform/agentHost/test/common/chatActionBuilders.js';
+import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcErrorCodes, ProtocolError } from '../../../../../../platform/agentHost/common/state/sessionProtocol.js';
+import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, uncommittedChangesetDescription, uncommittedChangesetLabel } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
+import { withSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { toRemoteSessionMessageMetadata, withRemoteSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
-import { USE_WORKTREE_SETTING } from '../../../../../common/sessionConfig.js';
-import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { USE_WORKTREE_SETTING } from '../../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { IDialogService, IFileDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
@@ -53,49 +69,68 @@ import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } 
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
-import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { getTelemetryMigrationSessionId } from '../../../../../../platform/agentHost/common/agentTelemetryCorrelation.js';
+import { LEGACY_MIGRATION_RESTORE_TIMEOUT_MS } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostLegacyMigration.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
-import { VisibleSessions } from '../../../../../services/sessions/browser/visibleSessions.js';
+import { VisibleSessions } from '../../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatWidget, IChatWidgetService } from '../../../../../../workbench/contrib/chat/browser/chat.js';
 import { buildLocalSessionStateUri } from '../../../../../../workbench/contrib/chat/browser/copilotCliEventsUri.js';
-import { IChatService, type ChatSendResult, type IChatModelReference, type IChatSendRequestData, type IChatSendRequestOptions } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { IChatSessionsService, isIChatSessionFileChange2 } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
+import { ChatRequestQueueKind, IChatService, type ChatSendResult, type IChatModelReference, type IChatSendRequestData, type IChatSendRequestOptions } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { IChatSessionsService } from '../../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IChatWidgetHistoryService } from '../../../../../../workbench/contrib/chat/common/widget/chatWidgetHistoryService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { ChatModeKind } from '../../../../../../workbench/contrib/chat/common/constants.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
-import { ISessionChangeEvent, ISessionsProvider, type ISessionsProviderCreateSessionOptions } from '../../../../../services/sessions/common/sessionsProvider.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId } from '../../../../../services/sessions/common/session.js';
-import { getSessionGitHubReferences } from '../../../../github/common/sessionGitHubReferences.js';
-import { IActiveSession, ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../services/sessions/common/sessionsManagement.js';
-import { SessionsManagementService } from '../../../../../services/sessions/browser/sessionsManagementService.js';
-import { ISessionsService } from '../../../../../services/sessions/browser/sessionsService.js';
-import { ISessionsRecentWorkspacesService } from '../../../../../services/sessions/browser/sessionsRecentWorkspacesService.js';
-import { ISessionsProvidersService } from '../../../../../services/sessions/browser/sessionsProvidersService.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerSamplesEnabledSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../../../common/devContainerAgentHostService.js';
+import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
+import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
+import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
+import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { SessionsManagementService } from '../../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
+import { ISessionsService } from '../../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IFocusedSessionHostService, ISessionHostService } from '../../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { focusedSessionHostServiceOf, ITestSessionWithChat, sessionHostServiceOf, testGridPanes } from '../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { ISessionsRecentWorkspacesService } from '../../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
+import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { NewWorktreeChoice } from '../../../../../../workbench/contrib/sessions/browser/chat/newWorktreeChoice.js';
+import { NewChatWidget } from '../../../../../../workbench/contrib/sessions/browser/chat/newChatWidget.js';
+import { SharedChatInputComposer } from '../../../../../../workbench/contrib/sessions/browser/chat/sharedChatInputComposer.js';
+import { NewSessionWorktreeSendChoiceService } from '../../../../../../workbench/contrib/sessions/browser/chat/newSessionWorktreeSendChoice.js';
+import { ChatSubmitRequestHandlerService, IChatSubmitRequest } from '../../../../../../workbench/contrib/chat/browser/chatSubmitRequestHandlerService.js';
+import { mainWindow } from '../../../../../../base/browser/window.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerSamplesEnabledSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { IRemoteAgentHostService, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { devContainerSamples, devContainerSampleUri } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
-import { LocalAgentHostSessionsProvider } from '../../browser/localAgentHostSessionsProvider.js';
-import { AgentHostSessionAdapter, type IAgentHostAdapterOptions } from '../../browser/baseAgentHostSessionsProvider.js';
+import { IAgentHostMcpAppToolsService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
+import { LocalAgentHostSessionsProvider } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/localAgentHostSessionsProvider.js';
+import { AgentHostArtifactIntegrations } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostArtifactIntegrations.js';
+import { AgentHostSessionAdapter, type IAgentHostAdapterOptions } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.js';
 import { withSessionInitiator } from '../../../../../../platform/agentHost/common/meta/agentSessionInitiatorMeta.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
-import { IGitHubService } from '../../../../github/browser/githubService.js';
-import { GitHubPullRequestModel } from '../../../../github/browser/models/githubPullRequestModel.js';
-import { IPullRequestIconCache, PullRequestIconCache } from '../../../../github/browser/pullRequestIconCache.js';
-import { computePullRequestIcon, GitHubPullRequestState, type IGitHubPullRequest } from '../../../../github/common/types.js';
+import { IGitHubService } from '../../../../../../workbench/contrib/sessions/browser/github/githubService.js';
+import { GitHubPullRequestModel } from '../../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestModel.js';
+import { IPullRequestIconCache, PullRequestIconCache } from '../../../../../../workbench/contrib/sessions/browser/github/pullRequestIconCache.js';
+import { computePullRequestIcon, GitHubPullRequestState, type IGitHubPullRequest } from '../../../../../../workbench/contrib/sessions/common/github/types.js';
 import { IWorkbenchEnvironmentService } from '../../../../../../workbench/services/environment/common/environmentService.js';
-import { IAgentHostSessionsProvider } from '../../../../../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { IPathService } from '../../../../../../workbench/services/path/common/pathService.js';
+import { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
+import { TestCopilotHomeService } from '../../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import type { CanvasState } from '../../../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
+import { isIChatSessionFileChange2 } from '../../../../../../workbench/common/chatSessionFileChange.js';
+import { hasKey } from '../../../../../../base/common/types.js';
+import { stubChatViewSessionsListService } from '../../../../../../workbench/contrib/chat/test/common/chatViewSessionsListServiceTestUtils.js';
 
 // ---- Mock IAgentHostService -------------------------------------------------
 
@@ -125,6 +160,7 @@ function createVSCodeSessionConfigSchema(overrides: SessionConfigSchema['propert
 }
 
 class MockAgentHostService extends mock<IAgentHostService>() {
+	override resourceUris = identityAgentHostResourceUriMapper;
 	declare readonly _serviceBrand: undefined;
 
 	private _onDidAction = new Emitter<ActionEnvelope>();
@@ -159,8 +195,8 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	public dispatchedActions: { channel: string; action: SessionAction | ChatAction | TerminalAction | ClientAnnotationsAction | IRootConfigChangedAction; clientId: string; clientSeq: number }[] = [];
 	public failResolveSessionConfig = false;
 	public resolveSessionConfigResult: ResolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree' } };
-	public resolveSessionConfigRequests: { config?: Record<string, unknown>; workingDirectory?: URI }[] = [];
-	public resolveSessionConfigHandler: ((request: { config?: Record<string, unknown> }) => ResolveSessionConfigResult) | undefined;
+	public resolveSessionConfigRequests: { provider?: string; config?: Record<string, unknown>; workingDirectory?: URI }[] = [];
+	public resolveSessionConfigHandler: ((request: { provider?: string; config?: Record<string, unknown> }) => ResolveSessionConfigResult) | undefined;
 	public resolveSessionConfigBarrier: DeferredPromise<void> | undefined;
 	public onResolveSessionConfig: ((request: { config?: Record<string, unknown> }) => Promise<ResolveSessionConfigResult>) | undefined;
 	public branchCompletionRequests: IAgentSessionConfigCompletionsParams[] = [];
@@ -176,8 +212,23 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	public canvasDefinitions: readonly IAgentCanvasInfo[] = [];
 	public canvasListRequests: { session: URI; chat: URI }[] = [];
 	public canvasOpenRequests: { session: URI; chat: URI; request: IAgentCanvasOpenRequest }[] = [];
+	public canvasCloseRequests: { session: URI; chat: URI; request: IAgentCanvasCloseRequest }[] = [];
 	override async importSession(session: URI): Promise<void> {
 		this.importedSessions.push(session);
+	}
+	public movedSessions: { session: string; destination: string; after: string | undefined }[] = [];
+	override async moveSession(session: URI, destination: URI, after: URI | undefined): Promise<URI> {
+		this.movedSessions.push({ session: session.toString(), destination: destination.toString(), after: after?.toString() });
+		return destination;
+	}
+	public movedChats: { chat: string; destination: string }[] = [];
+	public moveChatError: Error | undefined;
+	override async moveChat(chat: URI, destination: AgentChatMoveDestination): Promise<URI> {
+		if (this.moveChatError) {
+			throw this.moveChatError;
+		}
+		this.movedChats.push({ chat: chat.toString(), destination: destination.kind === 'session' ? `${destination.session.toString()} after ${destination.after?.toString()}` : 'newSession' });
+		return destination.kind === 'session' ? destination.session : URI.parse('copilotcli:/new');
 	}
 	override async removeSessionArtifact(session: URI, artifactId: string): Promise<void> {
 		this.removedArtifacts.push({ session, artifactId });
@@ -186,8 +237,12 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 		this.canvasListRequests.push({ session, chat });
 		return this.canvasDefinitions;
 	}
-	override async openSessionCanvas(session: URI, request: IAgentCanvasOpenRequest, chat: URI): Promise<void> {
+	override async openSessionCanvas(session: URI, request: IAgentCanvasOpenRequest, chat: URI): Promise<AgentCanvasOpenResult> {
 		this.canvasOpenRequests.push({ session, chat, request });
+		return { kind: 'opened' };
+	}
+	override async closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void> {
+		this.canvasCloseRequests.push({ session, chat, request });
 	}
 	get rootStateListenerCount(): number { return this._rootStateListenerCount; }
 
@@ -249,29 +304,39 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 		this.disposedChats.push(chat);
 	}
 
+	public chatWorkspaceRequests: { chat: URI; workspace: IAgentCreateChatWorkspace }[] = [];
+	override async setChatWorkspace(chat: URI, workspace: IAgentCreateChatWorkspace): Promise<void> {
+		this.chatWorkspaceRequests.push({ chat, workspace });
+	}
+
 	public createdChats: { session: URI; chat: URI; options?: IAgentCreateChatRequestOptions }[] = [];
-	public onCreateChat: ((session: URI, chat: URI) => void) | undefined;
+	public onCreateChat: ((session: URI, chat: URI, options?: IAgentCreateChatRequestOptions) => void) | undefined;
 	override async createChat(session: URI, chat: URI, options?: IAgentCreateChatRequestOptions): Promise<void> {
 		this.createdChats.push({ session, chat, options });
 		const key = session.toString();
 		const existing = this._sessionStateValues.get(key) as SessionState | undefined;
 		if (existing && Array.isArray(existing.chats)) {
+			const requestedProvider = (options as { readonly provider?: string } | undefined)?.provider;
+			const source = (options?.fork?.source ?? options?.sideChat?.source)?.toString();
+			const provider = requestedProvider ?? existing.chats.find(summary => summary.resource === source)?.provider;
 			const newChat: ChatSummary = {
 				resource: chat.toString(),
 				title: options?.title ?? '',
 				status: ProtocolSessionStatus.Idle,
 				modifiedAt: new Date(0).toISOString(),
+				...(provider !== undefined ? { provider } : {}),
+				...(options?.sideChat ? { origin: { kind: ProtocolChatOriginKind.SideChat, chat: options.sideChat.source.toString(), turnId: options.sideChat.turnId, ...(options.sideChat.selection ? { selection: options.sideChat.selection } : {}) } } : {}),
 			};
 			this.setSessionState(AgentSession.id(session), AgentSession.provider(session)!, {
 				...existing,
 				chats: [...existing.chats, newChat],
 			});
 		}
-		this.onCreateChat?.(session, chat);
+		this.onCreateChat?.(session, chat, options);
 	}
 
 	public createdSessionUris: URI[] = [];
-	public createSessionConfigs: { model?: IAgentCreateSessionConfig['model']; config?: Record<string, unknown>; metadata?: Record<string, unknown>; workingDirectory?: URI }[] = [];
+	public createSessionConfigs: { agent?: IAgentCreateSessionConfig['agent']; model?: IAgentCreateSessionConfig['model']; config?: Record<string, unknown>; metadata?: Record<string, unknown>; workingDirectory?: URI }[] = [];
 	/**
 	 * Per-call hook used by tests to interleave operations across the
 	 * `createSession` await — e.g. to verify that no subscription is opened
@@ -285,14 +350,18 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	 * Each entry is `${op}:${uri}`.
 	 */
 	public wireOps: string[] = [];
+	/** Every `createSession` call's working directories. */
+	public createSessionWorkingDirectories: (readonly URI[] | undefined)[] = [];
 	override async createSession(config?: IAgentCreateSessionConfig): Promise<URI> {
 		const uri = config?.session ?? URI.parse('copilotcli:///auto-' + this._nextSeq);
 		this.createSessionConfigs.push({
+			...(config?.agent ? { agent: config.agent } : {}),
 			...(config?.model ? { model: config.model } : {}),
 			config: config?.config,
 			...(config?._meta ? { metadata: config._meta } : {}),
 			workingDirectory: config?.workingDirectories?.[0],
 		});
+		this.createSessionWorkingDirectories.push(config?.workingDirectories);
 		this.wireOps.push(`createSession:${uri.toString()}`);
 		this.createdSessionUris.push(uri);
 		const hook = this.onCreateSession;
@@ -310,7 +379,7 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	override async deleteDetachedWorktree(handle: string): Promise<void> { this.deletedDetachedWorktrees.push(handle); }
 	override async claimDetachedWorktree(handle: string): Promise<void> { this.claimedDetachedWorktrees.push(handle); }
 
-	override async resolveSessionConfig(request: { config?: Record<string, unknown>; workingDirectory?: URI }): Promise<ResolveSessionConfigResult> {
+	override async resolveSessionConfig(request: { provider?: string; config?: Record<string, unknown>; workingDirectory?: URI }): Promise<ResolveSessionConfigResult> {
 		this.resolveSessionConfigRequests.push(request);
 		if (this.onResolveSessionConfig) {
 			return this.onResolveSessionConfig(request);
@@ -395,6 +464,7 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 	private readonly _sessionStateEmitters = new Map<string, Emitter<SubscriptionState>>();
 	private readonly _sessionStateErrorEmitters = new Map<string, Emitter<Error>>();
 	private readonly _sessionStateValues = new Map<string, SubscriptionState | Error>();
+	private readonly _optimisticSessionStateValues = new Map<string, SubscriptionState>();
 	public sessionSubscribeCounts = new Map<string, number>();
 	public sessionUnsubscribeCounts = new Map<string, number>();
 
@@ -404,6 +474,27 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 			this._sessionStateValues.set(key, this.automationCatalog);
 		}
 		return this._getSubscription<T>(key);
+	}
+
+	override getSubscriptionUnmanaged<T extends StateComponents>(_kind: T, resource: URI): IAgentSubscription<ComponentToState[T]> | undefined {
+		const key = resource.toString();
+		const emitter = this._sessionStateEmitters.get(key);
+		const errorEmitter = this._sessionStateErrorEmitters.get(key);
+		if (!emitter || !errorEmitter) {
+			return undefined;
+		}
+		const self = this;
+		return {
+			get value() { return (self._optimisticSessionStateValues.get(key) ?? self._sessionStateValues.get(key)) as ComponentToState[T] | Error | undefined; },
+			get verifiedValue() {
+				const value = self._sessionStateValues.get(key);
+				return value instanceof Error ? undefined : value as ComponentToState[T] | undefined;
+			},
+			onDidChange: emitter.event as Event<ComponentToState[T]>,
+			onDidError: errorEmitter.event,
+			onWillApplyAction: Event.None,
+			onDidApplyAction: Event.None,
+		};
 	}
 
 	private _getSubscription<T>(key: string): IReference<IAgentSubscription<T>> {
@@ -424,7 +515,7 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 		}
 		const self = this;
 		const sub: IAgentSubscription<T> = {
-			get value() { return self._sessionStateValues.get(key) as T | Error | undefined; },
+			get value() { return (self._optimisticSessionStateValues.get(key) ?? self._sessionStateValues.get(key)) as T | Error | undefined; },
 			get verifiedValue() {
 				const value = self._sessionStateValues.get(key);
 				return value instanceof Error ? undefined : value as T | undefined;
@@ -457,13 +548,47 @@ class MockAgentHostService extends mock<IAgentHostService>() {
 		const resource = AgentSession.uri(provider, rawId);
 		const key = resource.toString();
 		const advertised = this._advertisedSessionState(resource, state);
+		this._optimisticSessionStateValues.delete(key);
 		this._sessionStateValues.set(key, advertised);
 		this._sessionStateEmitters.get(key)?.fire(advertised);
+	}
+
+	/** Forgets the state of a session, so that a new subscription to it reads none until {@link setSessionState}, as before the host sent it. */
+	clearSessionState(rawId: string, provider: string): void {
+		const key = AgentSession.uri(provider, rawId).toString();
+		this._optimisticSessionStateValues.delete(key);
+		this._sessionStateValues.delete(key);
+	}
+
+	/** Fires a state with `config` to every subscribed session of `provider`, as the host does on every update of a running session. */
+	fireRunningSessionStates(provider: string, config: SessionState['config']): void {
+		for (const [key, emitter] of this._sessionStateEmitters) {
+			if (URI.parse(key).scheme === provider) {
+				const value = this._sessionStateValues.get(key);
+				const state: SessionState = value && !(value instanceof Error) && hasKey(value, { chats: true })
+					? value
+					: { provider, title: 'Session', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [] };
+				emitter.fire({ ...state, config });
+			}
+		}
+	}
+
+	setOptimisticSessionState(rawId: string, provider: string, state: SessionState | undefined): void {
+		const resource = AgentSession.uri(provider, rawId);
+		const key = resource.toString();
+		if (state) {
+			const advertised = this._advertisedSessionState(resource, state);
+			this._optimisticSessionStateValues.set(key, advertised);
+			this._sessionStateEmitters.get(key)?.fire(advertised);
+		} else {
+			this._optimisticSessionStateValues.delete(key);
+		}
 	}
 
 	setSessionStateResource(resource: URI, state: SessionState): void {
 		const key = resource.toString();
 		const advertised = this._advertisedSessionState(resource, state);
+		this._optimisticSessionStateValues.delete(key);
 		this._sessionStateValues.set(key, advertised);
 		this._sessionStateEmitters.get(key)?.fire(advertised);
 	}
@@ -650,6 +775,16 @@ function createSchemaDefaultConfigurationService(): TestConfigurationService {
 	}();
 }
 
+class RefreshableProvider extends LocalAgentHostSessionsProvider {
+	refreshForTest(): Promise<void> { return this._refreshSessions(); }
+}
+
+function createRefreshableProvider(disposables: DisposableStore, agentHostService: MockAgentHostService, options?: Parameters<typeof createProvider>[3]): RefreshableProvider {
+	const provider = createProvider(disposables, agentHostService, undefined, { ...options, providerCtor: RefreshableProvider });
+	assert.ok(provider instanceof RefreshableProvider);
+	return provider;
+}
+
 class BackendSchemeTestProvider extends LocalAgentHostSessionsProvider {
 	protected override _backendSessionScheme(agentProvider: string): string {
 		return agentProvider === 'copilotcli' ? 'ahp-session' : agentProvider;
@@ -658,22 +793,45 @@ class BackendSchemeTestProvider extends LocalAgentHostSessionsProvider {
 
 function createProvider(disposables: DisposableStore, agentHostService: MockAgentHostService, contributions = [
 	{ type: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', description: 'test', icon: undefined },
-], options?: { sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<IActiveSession | undefined>; visibleSessions?: IObservable<readonly (IActiveSession | undefined)[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; providerCtor?: typeof LocalAgentHostSessionsProvider }): LocalAgentHostSessionsProvider {
+], options?: { chatSessionsService?: Partial<IChatSessionsService>; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; getChatModel?: (resource: URI) => IChatModel | undefined; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<ITestSessionWithChat | undefined>; visibleSessions?: IObservable<readonly (ITestSessionWithChat | undefined)[]>; windowSessions?: IObservable<readonly ITestSessionWithChat[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; sessionTools?: (resource: URI) => readonly ToolDefinition[]; mcpAppTools?: (resource: URI) => readonly ToolDefinition[]; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; untrustedUris?: readonly URI[]; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; telemetryService?: ITelemetryService; providerCtor?: typeof LocalAgentHostSessionsProvider; extUri?: IExtUri }): LocalAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
+	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
 	instantiationService.stub(IAgentHostService, agentHostService);
 	instantiationService.stub(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() {
 		private readonly _resources = new ResourceMap<URI>();
 		private readonly _changed = disposables.add(new Emitter<void>());
 		override readonly onDidChangeSessionResolution = this._changed.event;
+		private _batchDepth = 0;
+		private _batchDirty = false;
 		override findSessionResource(backend: URI): URI | undefined { return this._resources.get(backend); }
+		override batchSessionResolutionChanges<T>(fn: () => T): T {
+			this._batchDepth++;
+			try {
+				return fn();
+			} finally {
+				if (--this._batchDepth === 0 && this._batchDirty) {
+					this._batchDirty = false;
+					this._changed.fire();
+				}
+			}
+		}
 		override registerSessionResource(backend: URI, authority = 'local', provider = backend.scheme): URI {
 			const resource = backend.with({ scheme: authority === 'local' ? `agent-host-${provider}` : `remote-${authority}-${provider}` });
 			if (!this._resources.has(backend)) {
 				this._resources.set(backend, resource);
-				this._changed.fire();
+				if (this._batchDepth > 0) {
+					this._batchDirty = true;
+				} else {
+					this._changed.fire();
+				}
 			}
 			return resource;
+		}
+		override unregisterSessionResource(backend: URI): void {
+			if (this._resources.delete(backend)) {
+				this._changed.fire();
+			}
 		}
 		override getSessionResource(backend: URI): URI | undefined { return this._resources.get(backend); }
 	}());
@@ -686,7 +844,7 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 			if (options?.workspaceTrustError) {
 				throw options.workspaceTrustError;
 			}
-			return { uri, trusted: options?.workspaceTrusted ?? true };
+			return { uri, trusted: (options?.workspaceTrusted ?? true) && !options?.untrustedUris?.some(untrusted => untrusted.toString() === uri.toString()) };
 		}
 		override async setUrisTrust(uris: URI[], trusted: boolean): Promise<void> {
 			await options?.setUrisTrust?.(uris, trusted);
@@ -698,15 +856,18 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 		}
 	}());
 	instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: options?.isSessionsWindow ?? true } as IWorkbenchEnvironmentService);
+	stubChatViewSessionsListService(instantiationService);
 	instantiationService.stub(IFileDialogService, {});
 	instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: options?.confirmDelete ?? true }) });
 	instantiationService.stub(IChatSessionsService, {
 		getChatSessionContribution: (chatSessionType: string) => contributions.find(c => c.type === chatSessionType),
 		getAllChatSessionContributions: () => contributions,
 		getOrCreateChatSession: async () => ({ onWillDispose: () => ({ dispose() { } }), sessionResource: URI.from({ scheme: 'test' }), history: [], dispose() { } }),
+		...options?.chatSessionsService,
 	});
 	instantiationService.stub(IChatService, {
 		acquireOrLoadSession: options?.acquireOrLoadSession ?? (async () => undefined),
+		getSession: options?.getChatModel ?? (() => undefined),
 		sendRequest: options?.sendRequest ?? (async (): Promise<ChatSendResult> => ({ kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never })),
 	});
 	instantiationService.stub(IChatWidgetService, {
@@ -727,25 +888,34 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 	instantiationService.stub(ILogService, new NullLogService());
 	const storageService = options?.storageService ?? disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IStorageService, storageService);
-	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
+	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options?.extUri ?? extUriIgnorePathCase }));
 	instantiationService.stub(ISessionsRecentWorkspacesService, options?.recentWorkspacesService ?? upcastPartial<ISessionsRecentWorkspacesService>({
 		onDidChangeRecentWorkspaces: Event.None,
 		onDidRemoveRecentWorkspaces: Event.None,
 	}));
-	instantiationService.stub(ITelemetryService, NullTelemetryService);
+	instantiationService.stub(ITelemetryService, options?.telemetryService ?? NullTelemetryService);
 	instantiationService.stub(IProgressService, {});
 	instantiationService.stub(IGitHubService, options?.gitHubService ?? new class extends mock<IGitHubService>() {
 		override findPullRequestNumberByHeadBranch = async () => undefined;
 	}());
 	instantiationService.stub(IPullRequestIconCache, instantiationService.createInstance(PullRequestIconCache));
-	instantiationService.stub(IPathService, options?.pathService ?? new TestPathService(URI.file('/home/test')));
-	const activeSessionObs = options?.activeSession ?? constObservable<IActiveSession | undefined>(undefined);
-	const visibleSessionsObs = options?.visibleSessions ?? constObservable<readonly (IActiveSession | undefined)[]>([]);
+	const pathService = options?.pathService ?? new TestPathService(URI.file('/home/test'));
+	instantiationService.stub(IPathService, pathService);
+	instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(pathService.userHome({ preferLocal: true })));
+	const activeSessionObs = options?.activeSession ?? constObservable<ITestSessionWithChat | undefined>(undefined);
+	const visibleSessionsObs = options?.visibleSessions ?? constObservable<readonly (ITestSessionWithChat | undefined)[]>([]);
 	instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
-		override readonly activeSession: IObservable<IActiveSession | undefined> = activeSessionObs;
-		override readonly visibleSessions: IObservable<readonly (IActiveSession | undefined)[]> = visibleSessionsObs;
+		readonly activeSession: IObservable<ITestSessionWithChat | undefined> = activeSessionObs;
+		readonly windowSessions = options?.windowSessions ?? constObservable<readonly ITestSessionWithChat[]>([]);
+		readonly gridShown: IObservable<readonly (ITestSessionWithChat | undefined)[]> = visibleSessionsObs;
+		override readonly slotPanes = testGridPanes(this.gridShown);
 	}());
+	instantiationService.stub(ISessionHostService, sessionHostServiceOf(disposables, instantiationService.get(ISessionsService)));
+	instantiationService.stub(IFocusedSessionHostService, focusedSessionHostServiceOf(activeSessionObs));
 	instantiationService.stub(IAgentHostActiveClientService, new class extends mock<IAgentHostActiveClientService>() {
+		override acquireSessionTools = (resource: URI) => new ImmortalReference(constObservable(options?.sessionTools?.(resource) ?? []));
+		override areScopeRootsEqual = (first: readonly URI[] | undefined, second: readonly URI[]) =>
+			first !== undefined && first.length === second.length && first.every((root, index) => extUriIgnorePathCase.isEqual(root, second[index]));
 		override acquireScope = (sessionType: string, roots: readonly URI[]) => options?.activeClientScope?.(sessionType, roots) ?? ({
 			customizations: constObservable(options?.activeClient?.customizations ?? []),
 			customAgents: options?.activeClientAgents ?? constObservable([]),
@@ -756,6 +926,9 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 			activeClient: (clientId: string) => constObservable({ clientId, ...(options?.activeClient ?? { tools: [], customizations: [] }) }),
 			dispose: () => { },
 		});
+	}());
+	instantiationService.stub(IAgentHostMcpAppToolsService, new class extends mock<IAgentHostMcpAppToolsService>() {
+		override getToolDefinitions = (resource: URI) => constObservable(options?.mcpAppTools?.(resource) ?? []);
 	}());
 	instantiationService.stub(IDevContainerAgentHostService, options?.devContainerAgentHostService ?? new class extends mock<IDevContainerAgentHostService>() { }());
 	instantiationService.stub(ISessionsProvidersService, options?.sessionsProvidersService ?? new class extends mock<ISessionsProvidersService>() { }());
@@ -778,6 +951,7 @@ function createManagementService(disposables: DisposableStore, provider: ISessio
 	}());
 	instantiationService.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 	instantiationService.stub(IPathService, new TestPathService(URI.file('/home/test')));
+	instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(URI.file('/home/test')));
 	instantiationService.stub(IRemoteAgentHostService, new class extends mock<IRemoteAgentHostService>() { }());
 	instantiationService.stub(IWorkspaceTrustManagementService, {
 		getUriTrustInfo: async uri => ({ uri, trusted: true }),
@@ -800,14 +974,17 @@ function createTestLanguageModel(id: string): ILanguageModelChatMetadata {
 	};
 }
 
-async function waitForSessionConfig(provider: LocalAgentHostSessionsProvider, sessionId: string, predicate: (config: ResolveSessionConfigResult | undefined) => boolean): Promise<void> {
-	if (!provider.isSessionConfigResolving(sessionId).get() && predicate(provider.getSessionConfig(sessionId))) {
+/** Waits until the config of `session`'s main chat satisfies `predicate`. */
+async function waitForSessionConfig(provider: LocalAgentHostSessionsProvider, session: Pick<ISession, 'sessionId' | 'mainChat'>, predicate: (config: ResolveSessionConfigResult | undefined) => boolean): Promise<void> {
+	const { sessionId } = session;
+	const chat = session.mainChat.get().resource;
+	if (!provider.isSessionConfigResolving(sessionId, chat).get() && predicate(provider.getSessionConfig(sessionId, chat))) {
 		return;
 	}
 
 	await new Promise<void>(resolve => {
 		const disposable = provider.onDidChangeSessionConfig(changedSessionId => {
-			if (changedSessionId === sessionId && !provider.isSessionConfigResolving(sessionId).get() && predicate(provider.getSessionConfig(sessionId))) {
+			if (changedSessionId === sessionId && !provider.isSessionConfigResolving(sessionId, chat).get() && predicate(provider.getSessionConfig(sessionId, chat))) {
 				disposable.dispose();
 				resolve();
 			}
@@ -815,7 +992,7 @@ async function waitForSessionConfig(provider: LocalAgentHostSessionsProvider, se
 	});
 }
 
-function fireSessionAdded(agentHost: MockAgentHostService, rawId: string, opts?: { resource?: URI; provider?: string; title?: string; listsMintedDefaultChat?: boolean; status?: ProtocolSessionStatus; project?: { uri: string; displayName: string }; workingDirectory?: string; workingDirectories?: readonly string[]; changes?: ChangesSummary; workspaceless?: boolean; createdAt?: string; modifiedAt?: string }): void {
+function fireSessionAdded(agentHost: MockAgentHostService, rawId: string, opts?: { resource?: URI; provider?: string; title?: string; listsMintedDefaultChat?: boolean; annotations?: SessionState['annotations'] | null; status?: ProtocolSessionStatus; project?: { uri: string; displayName: string }; workingDirectory?: string; workingDirectories?: readonly string[]; changes?: ChangesSummary; workspaceless?: boolean; createdAt?: string; modifiedAt?: string }): void {
 	const provider = opts?.provider ?? 'copilotcli';
 	const sessionUri = opts?.resource ?? AgentSession.uri(provider, rawId);
 	agentHost.fireNotification({
@@ -831,6 +1008,7 @@ function fireSessionAdded(agentHost: MockAgentHostService, rawId: string, opts?:
 			project: opts?.project,
 			workingDirectories: opts?.workingDirectories ? [...opts.workingDirectories] : (opts?.workingDirectory ? [opts.workingDirectory] : undefined),
 			changes: opts?.changes,
+			...(opts?.annotations !== null ? { annotations: opts?.annotations ?? { resource: buildAnnotationsUri(sessionUri.toString()), annotationCount: 0, entryCount: 0 } } : {}),
 			// A VS Code host lists and advertises the default chat it minted.
 			...(opts?.listsMintedDefaultChat !== false ? {
 				chats: [{ resource: buildDefaultChatUri(sessionUri), title: opts?.title ?? `Session ${rawId}`, status: opts?.status ?? ProtocolSessionStatus.Idle }],
@@ -906,6 +1084,46 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('managed inventory includes recent repositories without a remaining session and excludes other hosts and non-file repositories', async () => {
+		const recent: ReturnType<ISessionsRecentWorkspacesService['getRecentWorkspaces']> = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			recentWorkspacesService: upcastPartial<ISessionsRecentWorkspacesService>({
+				onDidChangeRecentWorkspaces: Event.None,
+				onDidRemoveRecentWorkspaces: Event.None,
+				getRecentWorkspaces: () => recent,
+			}),
+		});
+		const repository = URI.file('/repo');
+		recent.push(
+			{ workspace: provider.resolveWorkspace(repository)!, providerId: provider.id, checked: false, source: 'agents' },
+			{ workspace: provider.resolveWorkspace(URI.file('/foreign'))!, providerId: 'other-host', checked: false, source: 'agents' },
+		);
+		const calls: string[][] = [];
+		agentHost.listManagedWorktrees = async repositories => {
+			calls.push(repositories.map(repository => repository.toString()));
+			return [{ repository: repository.toString(), worktree: URI.file('/repo.worktrees/recovered').toString(), branch: 'agents/recovered', cleanupStatus: { state: 'unknown' } }];
+		};
+		const inventory = await provider.listManagedWorktrees([URI.parse('https://github.com/microsoft/vscode')]);
+		assert.deepStrictEqual({ calls, paths: inventory.map(worktree => worktree.worktree), sessions: provider.getSessions() }, {
+			calls: [[repository.toString()]], paths: [URI.file('/repo.worktrees/recovered').toString()], sessions: [],
+		});
+	});
+
+	test('publishes a directly imported conversation without creating or sending another session', async () => {
+		const provider = createProvider(disposables, agentHost);
+		agentHost.addSession(createSession('copied', { summary: 'Copied conversation' }));
+		const session = await provider.resolveCreatedSession(URI.parse('agent-host-copilotcli:/copied'));
+		assert.deepStrictEqual({ resource: session.resource.toString(), listed: provider.getSessions().map(item => item.resource.toString()), disposed: agentHost.disposedSessions }, {
+			resource: 'agent-host-copilotcli:/copied', listed: ['agent-host-copilotcli:/copied'], disposed: [],
+		});
+	});
+
+	test('does not present an unlisted imported conversation as an empty draft', async () => {
+		const provider = createProvider(disposables, agentHost);
+		await assert.rejects(provider.resolveCreatedSession(URI.parse('agent-host-copilotcli:/missing')), /hasn't listed/);
+		assert.deepStrictEqual(provider.getSessions(), []);
+	});
+
 	test('Copilot schema discovery prevents VS defaults and approval reports entering creation', async () => {
 		const configurationService = new TestConfigurationService();
 		await configurationService.setUserConfiguration('chat.defaultConfiguration', { approvals: 'allowAll' });
@@ -923,7 +1141,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost, undefined, { configurationService });
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.target === 'workspace');
+		await waitForSessionConfig(provider, session, config => config?.values.target === 'workspace');
 		await timeout(0);
 		assert.deepStrictEqual({
 			discovery: agentHost.resolveSessionConfigRequests.map(request => request.config),
@@ -985,7 +1203,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.target === 'workspace');
+		await waitForSessionConfig(provider, session, config => config?.values.target === 'workspace');
 		await provider.setWorktreeConfiguration(session.sessionId, { isolationMode: 'worktree', branch: 'main' });
 		assert.deepStrictEqual({
 			requests: agentHost.resolveSessionConfigRequests.map(request => request.config),
@@ -1083,7 +1301,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		disposables.add(provider.onDidChangeSessionTypes(() => changes++));
 
 		const initialization = () => provider.sessionTypes[0]?.initializationOnSelection;
-		const windowGate = () => resolveSignedOutWindowGate(false, provider.sessionTypes.map(type => type.authRequirement), initialization()?.canInitializeWithoutGitHub);
+		const windowGate = () => resolveSignedOutWindowGate(provider.sessionTypes.map(type => type.authRequirement), initialization()?.canInitializeWithoutGitHub);
 		const states = [initialization()];
 		const windowGates = [windowGate()];
 		agentHost.setRootState(rootState('signedIn'));
@@ -1146,7 +1364,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
-	test('enables canvas presentation only for local Copilot sessions', () => {
+	test('enables canvas presentation only for Copilot sessions', () => {
 		agentHost.setAgents([
 			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} },
 			{ provider: CODEX_AGENT_PROVIDER_ID, displayName: 'Codex', description: '', models: [], capabilities: {} },
@@ -1166,6 +1384,92 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	});
 
+	suite('createCanvasDraft', () => {
+		const canvas: ISessionCanvasDefinition = { canvasId: 'plan', extensionId: 'user:agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: 'Plans.', requiresInput: false };
+
+		/** A provider whose agents list Codex before Copilot, and whose host advertises each draft's default chat and announces the session a canvas starts. */
+		function setup(open: (session: URI) => AgentCanvasOpenResult) {
+			agentHost.setAgents([
+				{ provider: CODEX_AGENT_PROVIDER_ID, displayName: 'Codex', description: '', models: [], capabilities: {} },
+				{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} },
+			]);
+			const configurationService = new TestConfigurationService();
+			configurationService.setUserConfiguration(AgentHostCodexAgentEnabledSettingId, true);
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			// The fake host runs its create hook once, so each draft re-arms it for the next one.
+			const advertiseDefaultChat = (uri: URI) => {
+				agentHost.onCreateSession = advertiseDefaultChat;
+				agentHost.setSessionState(AgentSession.id(uri), AgentSession.provider(uri)!, {
+					provider: AgentSession.provider(uri)!, title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Creating,
+					activeClients: [], chats: [], defaultChat: buildDefaultChatUri(uri),
+				});
+			};
+			agentHost.onCreateSession = advertiseDefaultChat;
+			agentHost.openSessionCanvas = async (session, request, chat) => {
+				agentHost.canvasOpenRequests.push({ session, chat, request });
+				const result = open(session);
+				if (result.kind === 'opened') {
+					fireSessionAdded(agentHost, AgentSession.id(session), { title: '', workspaceless: true });
+				}
+				return result;
+			};
+			return provider;
+		}
+
+		test('lists the canvases of a new Copilot quick chat, opens one in it, and lists the session under the canvas name', async () => {
+			const provider = setup(() => ({ kind: 'opened' }));
+			agentHost.canvasDefinitions = [{ canvasId: 'plan', extensionId: 'user:agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: 'Plans.', requiresInput: false, actionCount: 0 }];
+
+			const draft = provider.createCanvasDraft();
+			const replaced: string[] = [];
+			disposables.add(provider.onDidReplaceSession(({ from, to }) => replaced.push(`${from.sessionId === draft.sessionId ? 'draft' : from.sessionId} -> ${to.sessionId}`)));
+			const canvases = await draft.canvases;
+			const listedBeforeOpen = provider.getSessions().length;
+			const committed = await draft.open(canvas, 'plan-instance');
+			draft.dispose();
+
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			assert.deepStrictEqual({
+				canvases: canvases?.map(definition => definition.canvasId),
+				listedBeforeOpen,
+				created: agentHost.createSessionConfigs.map(config => config.workingDirectory),
+				opened: agentHost.canvasOpenRequests.map(open => ({ session: open.session.toString(), chat: open.chat.toString(), request: open.request })),
+				committed: { rawId: AgentSession.id(committed.resource), sessionType: committed.sessionType, title: committed.title.get() },
+				listed: provider.getSessions().map(session => session.sessionId),
+				replaced,
+				titles: agentHost.dispatchedActions.filter(dispatched => dispatched.action.type === ActionType.SessionTitleChanged).map(dispatched => ({ channel: dispatched.channel, action: dispatched.action })),
+			}, {
+				canvases: ['plan'],
+				listedBeforeOpen: 0,
+				created: [undefined],
+				opened: [{ session: backend.toString(), chat: buildDefaultChatUri(backend), request: { canvasId: 'plan', extensionId: 'user:agent-plan', instanceId: 'plan-instance' } }],
+				committed: { rawId: AgentSession.id(backend), sessionType: 'copilotcli', title: 'Agent Plan' },
+				listed: [committed.sessionId],
+				replaced: [`draft -> ${committed.sessionId}`],
+				titles: [{ channel: backend.toString(), action: { type: ActionType.SessionTitleChanged, title: 'Agent Plan' } }],
+			});
+		});
+
+		test('deletes the new session when its canvas does not open, or when it is disposed before one opens', async () => {
+			const provider = setup(() => ({ kind: 'failed', failure: 'unavailable' }));
+
+			const abandoned = provider.createCanvasDraft();
+			await abandoned.canvases;
+			abandoned.dispose();
+			const error = await provider.createCanvasDraft().open(canvas, 'plan-instance').then(() => undefined, (error: Error) => error);
+
+			assert.deepStrictEqual({
+				failed: error instanceof CanvasOpenFailedError,
+				disposed: agentHost.disposedSessions.map(session => session.toString()),
+				listed: provider.getSessions().length,
+			}, {
+				failed: true,
+				disposed: agentHost.createdSessionUris.map(session => session.toString()),
+				listed: 0,
+			});
+		});
+	});
+
 	test('reports no session types before rootState hydrates', () => {
 		agentHost.clearRootState();
 		const provider = createProvider(disposables, agentHost);
@@ -1173,8 +1477,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(provider.sessionTypes, []);
 	});
 
-	test('projects advertised canvas channels through hydration, source updates, errors and removal', () => {
-		const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+	test('projects observed canvas channels for an inactive session through hydration, source updates, errors and removal', () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} }]);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		const rawId = 'canvas-owner';
@@ -1189,7 +1493,6 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		const chatState: ChatState = { ...summary, turns: [], canvases: [{ resource }] };
 		agentHost.setChatState(chat, chatState);
-		activeSession.set(upcastPartial<IActiveSession>({ ...session, activeChat: session.mainChat }), undefined);
 		let canvasPublicationCount = 0;
 		disposables.add(autorun(reader => {
 			session.mainChat.read(reader).canvases?.read(reader);
@@ -1198,36 +1501,253 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const read = () => session.mainChat.get().canvases?.get()?.map(canvas => ({
 			resource: canvas.resource.toString(), instanceId: canvas.instanceId, source: canvas.source?.toString(),
 		}));
+		const unobserved = { canvases: read(), chatSubscriptions: agentHost.sessionSubscribeCounts.get(chat) ?? 0, canvasSubscriptions: agentHost.sessionSubscribeCounts.get(resource) ?? 0 };
+		const chatModel = session.mainChat.get();
+		assert.ok(chatModel.observeCanvases);
+		const observation = disposables.add(chatModel.observeCanvases());
 		const pending = read();
 		const publicationsBeforeRegistryRepublish = canvasPublicationCount;
 		agentHost.setChatState(chat, { ...chatState, canvases: [{ resource }] });
 		const registryRepublishCount = canvasPublicationCount - publicationsBeforeRegistryRepublish;
-		const canvas: CanvasState = { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', url: 'https://example.test/preview' };
+		const canvas: CanvasState = { instanceId: 'preview', extensionId: 'example:provider', canvasId: 'preview', uri: 'https://example.test/preview' };
 		agentHost.setCanvasState(resource, canvas);
 		const ready = read();
-		agentHost.setCanvasState(resource, { ...canvas, title: 'Updated', url: 'https://example.test/replaced' });
+		agentHost.setCanvasState(resource, { ...canvas, title: 'Updated', uri: 'https://example.test/replaced' });
 		const updated = read();
 		agentHost.setCanvasState(resource, new Error('Channel unavailable'));
 		const unavailable = read();
-		agentHost.setCanvasState(resource, { ...canvas, url: 'http:relative' });
+		agentHost.setCanvasState(resource, { ...canvas, uri: 'http:relative' });
 		const unsupported = read();
 		agentHost.setChatState(chat, { ...chatState, canvases: [] });
+		const removed = read();
+		observation.dispose();
 
 		assert.deepStrictEqual({
+			unobserved, afterObservation: read(),
+			activeSession: activeSession.get(),
 			supportsCanvases: session.capabilities.get().supportsCanvases,
-			pending, registryRepublishCount, ready, updated, unavailable, unsupported, removed: read(),
+			pending, registryRepublishCount, ready, updated, unavailable, unsupported, removed,
 			subscribes: agentHost.sessionSubscribeCounts.get(resource),
 			unsubscribes: agentHost.sessionUnsubscribeCounts.get(resource),
 		}, {
+			unobserved: { canvases: undefined, chatSubscriptions: 0, canvasSubscriptions: 0 }, afterObservation: undefined,
+			activeSession: undefined,
 			supportsCanvases: true,
 			pending: [{ resource, instanceId: undefined, source: undefined }],
 			registryRepublishCount: 1,
-			ready: [{ resource, instanceId: 'preview', source: canvas.url }],
+			ready: [{ resource, instanceId: 'preview', source: canvas.uri }],
 			updated: [{ resource, instanceId: 'preview', source: 'https://example.test/replaced' }],
 			unavailable: [{ resource, instanceId: undefined, source: undefined }],
 			unsupported: [{ resource, instanceId: 'preview', source: undefined }],
 			removed: [], subscribes: 1, unsubscribes: 1,
 		});
+		activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat }), undefined);
+		agentHost.setChatState(chat, chatState);
+		agentHost.setCanvasState(resource, canvas);
+		const active = read();
+		activeSession.set(undefined, undefined);
+		assert.deepStrictEqual({ active, inactive: read() }, {
+			active: [{ resource, instanceId: 'preview', source: canvas.uri }], inactive: undefined,
+		});
+	});
+
+	test('inactive peer-chat canvases require a retained observation and release the exact advertised channels', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const main = URI.parse('conversation://opaque/main');
+		const peer = URI.parse('conversation://opaque/peer');
+		const resource = 'ahp-canvas://another-host/documents/peer';
+		agentHost.addSession(createSession('peer-canvases', { chats: [{ chat: main, kind: 'default' }, { chat: peer, kind: 'peer' }] }));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const mainSummary: ChatSummary = { resource: main.toString(), title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		const peerSummary: ChatSummary = { resource: peer.toString(), title: 'Peer', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		agentHost.setSessionState('peer-canvases', 'copilotcli', {
+			provider: 'copilotcli', title: 'Peer canvases', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [mainSummary, peerSummary], defaultChat: main.toString(),
+		});
+		agentHost.setChatState(peer.toString(), { ...peerSummary, turns: [], canvases: [{ resource }] });
+		agentHost.setCanvasState(resource, { instanceId: 'peer', extensionId: 'example:provider', canvasId: 'preview', uri: 'https://example.test/peer' });
+		const chat = session.chats.get().find(chat => chat !== session.mainChat.get())!;
+		disposables.add(autorun(reader => chat.canvases?.read(reader)));
+		const read = () => chat.canvases?.get()?.map(canvas => canvas.resource.toString());
+		const before = { canvases: read(), subscriptions: agentHost.sessionSubscribeCounts.get(resource) ?? 0 };
+		assert.ok(chat.observeCanvases);
+		const first = disposables.add(chat.observeCanvases());
+		const second = disposables.add(chat.observeCanvases());
+		first.dispose();
+		const retained = read();
+		second.dispose();
+		assert.deepStrictEqual({
+			before, retained, released: read(), activeSession: activeSession.get(),
+			chatSubscriptions: agentHost.sessionSubscribeCounts.get(peer.toString()),
+			chatUnsubscriptions: agentHost.sessionUnsubscribeCounts.get(peer.toString()),
+			canvasSubscriptions: agentHost.sessionSubscribeCounts.get(resource),
+			canvasUnsubscriptions: agentHost.sessionUnsubscribeCounts.get(resource),
+		}, {
+			before: { canvases: undefined, subscriptions: 0 }, retained: [resource], released: undefined, activeSession: undefined,
+			chatSubscriptions: 1, chatUnsubscriptions: 1, canvasSubscriptions: 1, canvasUnsubscriptions: 1,
+		});
+	});
+
+	test('observes a canvas of an inactive session while the reference is held', () => {
+		agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} }]);
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession: observableValue<ITestSessionWithChat | undefined>('activeSession', undefined) });
+		fireSessionAdded(agentHost, 'pinned-owner');
+		const session = provider.getSessions()[0];
+		const resource = 'ahp-canvas:/pinned-owner/plan';
+		const read = (canvas: ISessionCanvas | undefined) => canvas && { instanceId: canvas.instanceId, extensionId: canvas.extensionId, canvasId: canvas.canvasId, title: canvas.title, source: canvas.source?.toString() };
+
+		const reference = provider.observeCanvas(session.sessionId, session.mainChat.get().resource, URI.parse(resource));
+		const pending = read(reference.object.get());
+		agentHost.setCanvasState(resource, { instanceId: 'plan', extensionId: 'user:plan', canvasId: 'plan', title: 'Plan', uri: 'https://example.test/plan' });
+		const live = read(reference.object.get());
+		agentHost.setCanvasState(resource, new Error('Canvas closed'));
+		const unavailable = read(reference.object.get());
+		const subscribedWhileHeld = agentHost.sessionSubscribeCounts.get(resource);
+		reference.dispose();
+
+		assert.deepStrictEqual({ pending, live, unavailable, subscribedWhileHeld, unsubscribes: agentHost.sessionUnsubscribeCounts.get(resource) }, {
+			pending: { instanceId: undefined, extensionId: undefined, canvasId: undefined, title: 'Canvas', source: undefined },
+			live: { instanceId: 'plan', extensionId: 'user:plan', canvasId: 'plan', title: 'Plan', source: 'https://example.test/plan' },
+			unavailable: undefined,
+			subscribedWhileHeld: 1,
+			unsubscribes: 1,
+		});
+	});
+
+	test('observes the canvases of an inactive chat, which its chat model leaves unknown, and contributes to its session while the reference is held', async () => {
+		agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} }]);
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession: observableValue<ITestSessionWithChat | undefined>('activeSession', undefined) });
+		const rawId = 'pinned-chat-owner';
+		agentHost.addSession(createSession(rawId));
+		fireSessionAdded(agentHost, rawId);
+		const session = provider.getSessions()[0];
+		// The chat the session listing advertises, which the session never subscribes to while inactive.
+		const chat = buildDefaultChatUri(AgentSession.uri('copilotcli', rawId).toString());
+		const resource = 'ahp-canvas:/pinned-chat-owner/plan';
+		const summary: ChatSummary = { resource: chat, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		agentHost.setChatState(chat, { ...summary, turns: [], canvases: [{ resource }] });
+		agentHost.setCanvasState(resource, { instanceId: 'plan', extensionId: 'user:plan', canvasId: 'plan', title: 'Plan', uri: 'https://example.test/plan' });
+		const read = (canvases: readonly ISessionCanvas[] | undefined) => canvases?.map(canvas => ({ resource: canvas.resource.toString(), instanceId: canvas.instanceId }));
+
+		const reference = provider.observeChatCanvases(session.sessionId, session.mainChat.get().resource);
+		const observed = read(reference?.object.get());
+		const chatModel = read(session.mainChat.get().canvases?.get());
+		const subscribedWhileHeld = [agentHost.sessionSubscribeCounts.get(chat), agentHost.sessionSubscribeCounts.get(resource)];
+		// The host restores a released chat's canvases only for a client that contributes to its session.
+		await timeout(0);
+		reference?.dispose();
+		// The host forgets the contribution when it releases the session, so observing again contributes again.
+		const again = provider.observeChatCanvases(session.sessionId, session.mainChat.get().resource);
+		await timeout(0);
+		again?.dispose();
+		const contributedTo = agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).map(dispatch => dispatch.channel);
+
+		assert.deepStrictEqual({ observed, chatModel, subscribedWhileHeld, contributedTo, unsubscribes: [agentHost.sessionUnsubscribeCounts.get(chat), agentHost.sessionUnsubscribeCounts.get(resource)] }, {
+			observed: [{ resource, instanceId: 'plan' }],
+			chatModel: undefined,
+			subscribedWhileHeld: [1, 1],
+			contributedTo: [AgentSession.uri('copilotcli', rawId).toString(), AgentSession.uri('copilotcli', rawId).toString()],
+			unsubscribes: [2, 2],
+		});
+	});
+
+	test('a chat whose changes are observed shows them while no window shows its session, as a Changes editor of the chat does, and releases them after', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const main = URI.parse('conversation://opaque/hidden-main');
+		const peer = URI.parse('conversation://opaque/hidden-peer');
+		agentHost.addSession(createSession('hidden-changes', { chats: [{ chat: main, kind: 'default' }, { chat: peer, kind: 'peer' }] }));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		const summaries = [main, peer].map((resource, index): ChatSummary => ({ resource: resource.toString(), title: `Chat ${index}`, status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }));
+		agentHost.setSessionState('hidden-changes', 'copilotcli', {
+			provider: 'copilotcli', title: 'Hidden changes', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: summaries, defaultChat: main.toString(),
+		});
+		for (const [index, summary] of summaries.entries()) {
+			const changesetUri = `${summary.resource}/changeset/session`;
+			agentHost.setChatState(summary.resource, { ...summary, turns: [], changesets: [{ label: 'Session Changes', uriTemplate: changesetUri, changeKind: 'session' }] });
+			agentHost.setChangesetState(changesetUri, {
+				status: ChangesetStatus.Ready,
+				files: [{ id: `file:///repo/chat-${index}.ts`, edit: { after: { uri: `file:///repo/chat-${index}.ts`, content: { uri: `file:///repo/chat-${index}.ts` } }, diff: { added: 1, removed: 0 } } }],
+			});
+		}
+		const chats = session.chats.get();
+		assert.strictEqual(chats.length, 2);
+		for (const chat of chats) {
+			disposables.add(autorun(reader => chat.changes.read(reader)));
+		}
+		const read = () => chats.map(chat => chat.changes.get().map(change => isIChatSessionFileChange2(change) ? change.uri.path : change.modifiedUri.path));
+		const liveChangesets = () => summaries.map(summary => {
+			const changesetUri = `${summary.resource}/changeset/session`;
+			return (agentHost.sessionSubscribeCounts.get(changesetUri) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(changesetUri) ?? 0);
+		});
+
+		const notShown = { changes: read(), live: liveChangesets() };
+		const observations = chats.map(chat => chat.observeChanges?.());
+		const observed = { changes: read(), live: liveChangesets() };
+		for (const observation of observations) {
+			observation?.dispose();
+		}
+		const released = { changes: read(), live: liveChangesets() };
+
+		assert.deepStrictEqual({ notShown, observed, released, activeSession: activeSession.get() }, {
+			notShown: { changes: [[], []], live: [0, 0] },
+			observed: { changes: [['/repo/chat-0.ts'], ['/repo/chat-1.ts']], live: [1, 1] },
+			released: { changes: [[], []], live: [0, 0] },
+			activeSession: undefined,
+		});
+	});
+
+	test('an observed chat of a session no window shows lists its Last Turn changeset\'s files during a turn, as the turn changes it streams are not read while no window shows it', async () => {
+		const workingDirectory = URI.file('/repo');
+		agentHost.addSession(createSession('hidden-turn', { summary: 'Hidden Turn', workingDirectory }));
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
+		await timeout(0);
+		const session = provider.getSessions().find(candidate => candidate.title.get() === 'Hidden Turn')!;
+		const chatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'hidden-turn').toString());
+		const summary: ChatSummary = { resource: chatUri, title: 'Default', status: ProtocolSessionStatus.InProgress, modifiedAt: new Date(0).toISOString() };
+		agentHost.setSessionState('hidden-turn', 'copilotcli', {
+			provider: 'copilotcli', title: 'Hidden Turn', status: ProtocolSessionStatus.InProgress, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], defaultChat: chatUri, chats: [summary], workingDirectories: [workingDirectory.toString()],
+		});
+		const streamedFile = URI.file('/repo/streamed.ts').toString();
+		agentHost.setChatState(chatUri, {
+			...summary, workingDirectories: [workingDirectory.toString()], turns: [],
+			changesets: [{ label: 'Last Turn Changes', uriTemplate: `${chatUri}/changeset/turn/{turnId}`, changeKind: 'turn' }],
+			activeTurn: {
+				id: 'active-turn', startedAt: new Date().toISOString(), usage: undefined,
+				message: { text: 'Edit', origin: { kind: MessageKind.User } },
+				responseParts: [{
+					kind: ResponsePartKind.ToolCall,
+					toolCall: {
+						status: ToolCallStatus.Completed, toolCallId: 'edit', toolName: 'create', displayName: 'Create File', invocationMessage: 'Creating',
+						success: true, pastTenseMessage: 'Created', confirmed: ToolCallConfirmationReason.NotNeeded,
+						content: [{ type: ToolResultContentType.FileEdit, after: { uri: streamedFile, content: { uri: streamedFile } }, diff: { added: 1, removed: 0 } }],
+					},
+				}],
+			},
+		});
+		const changesetFile = 'file:///repo/changeset.ts';
+		agentHost.setChangesetState(`${chatUri}/changeset/turn/active-turn`, {
+			status: ChangesetStatus.Ready,
+			files: [{ id: changesetFile, edit: { after: { uri: changesetFile, content: { uri: changesetFile } }, diff: { added: 2, removed: 0 } } }],
+		});
+		const chat = session.mainChat.get();
+		const observation = chat.observeChanges?.();
+		let changes: readonly string[] | undefined;
+		disposables.add(autorun(reader => {
+			const lastTurn = chat.changesets.read(reader)?.find(changeset => changeset.id === TURN_CHANGES_CHANGESET_ID);
+			changes = lastTurn?.changes.read(reader).map(change => isIChatSessionFileChange2(change) ? change.uri.toString() : change.modifiedUri.toString());
+		}));
+		const observed = changes;
+		observation?.dispose();
+
+		assert.deepStrictEqual({ observed, activeSession: activeSession.get() }, { observed: [changesetFile], activeSession: undefined });
 	});
 
 	test('rebinds session types when Agent Host starts with a new root subscription', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -1417,9 +1937,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
-	test('recomputes protection for a selected non-default base branch when configuration changes', async () => {
+	test('keeps session workspaces when the git.branchProtection setting changes', async () => {
 		const configService = new TestConfigurationService();
-		await configService.setUserConfiguration('git.branchProtection', []);
 		agentHost.addSession(createSession('branch-protection', {
 			summary: 'Branch Protection',
 			project: { uri: URI.file('/repo'), displayName: 'repo' },
@@ -1430,7 +1949,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		const session = provider.getSessions().find(candidate => candidate.title.get() === 'Branch Protection');
 		assert.ok(session);
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('branch-protection', 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Branch Protection',
@@ -1440,19 +1959,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 			chats: [],
 			_meta: withSessionGitState(undefined, { branchName: 'agents/session', baseBranchName: 'release' }),
 		});
-		const repository = session.workspace.get()?.folders[0]?.gitRepository;
-		const before = repository?.baseBranchProtected;
+		const workspace = session.workspace.get();
+		const changed: string[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changed.push(...event.changed.map(candidate => candidate.sessionId))));
 
+		// A folder that brings or takes the setting, such as one the Agents window mounts, must not rebuild every session
 		await configService.setUserConfiguration('git.branchProtection', ['release']);
 		fireConfigChange(configService, 'git.branchProtection');
 
-		assert.deepStrictEqual({
-			before,
-			after: session.workspace.get()?.folders[0]?.gitRepository?.baseBranchProtected,
-		}, {
-			before: false,
-			after: true,
-		});
+		assert.deepStrictEqual({ sameWorkspace: session.workspace.get() === workspace, changed }, { sameWorkspace: true, changed: [] });
 	});
 
 	test('always advertises agent-host Claude', () => {
@@ -1489,6 +2004,420 @@ suite('LocalAgentHostSessionsProvider', () => {
 			sessionTypes: ['copilotcli', 'codex'],
 		});
 	});
+
+	test('policy-disabled saved sessions remain visible without advertising creation', () => {
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const value = super.inspect<T>(key);
+				return { ...value, policyValue: key === 'chat.agentHost.claudeAgent.enabled' || key === 'chat.agentHost.codexAgent.enabled' ? value.value : undefined };
+			}
+		}({ 'chat.agentHost.claudeAgent.enabled': false, 'chat.agentHost.codexAgent.enabled': false });
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true });
+		fireSessionAdded(agentHost, 'claude-saved', { title: 'Claude saved', provider: 'claude' });
+		fireSessionAdded(agentHost, 'codex-saved', { title: 'Codex saved', provider: 'codex' });
+		assert.deepStrictEqual({
+			saved: provider.getSessions().map(s => s.sessionType).sort(),
+			creation: provider.sessionTypes.map(t => t.id),
+			interactivity: provider.getSessions().map(session => session.mainChat.get().interactivity.get()),
+		}, { saved: ['claude', 'codex'], creation: ['copilotcli'], interactivity: [ChatInteractivity.ReadOnly, ChatInteractivity.ReadOnly] });
+	});
+
+	test('listing policy-disabled saved sessions reads the policy once per agent, not once per session', () => {
+		let inspects = 0;
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				inspects++;
+				const value = super.inspect<T>(key);
+				return { ...value, policyValue: key === 'chat.agentHost.claudeAgent.enabled' ? value.value : undefined };
+			}
+		}({ 'chat.agentHost.claudeAgent.enabled': false });
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true });
+		for (let index = 0; index < 50; index++) {
+			fireSessionAdded(agentHost, `claude-${index}`, { title: `Claude ${index}`, provider: 'claude' });
+		}
+		provider.getSessions();
+		inspects = 0;
+		const listed = provider.getSessions().length;
+		assert.deepStrictEqual({ listed, inspects }, { listed: 50, inspects: 2 });
+	});
+
+	test('getSession finds by key exactly the saved sessions the agent gates list, without listing them', () => {
+		let listings = 0;
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const value = super.inspect<T>(key);
+				return { ...value, policyValue: key === 'chat.agentHost.claudeAgent.enabled' ? value.value : undefined };
+			}
+		}({ 'chat.agentHost.claudeAgent.enabled': false, [AgentHostCodexAgentEnabledSettingId]: false });
+		const provider = createProvider(disposables, agentHost, undefined, {
+			configurationService,
+			isSessionsWindow: true,
+			providerCtor: class extends LocalAgentHostSessionsProvider {
+				override getAllSessions(): ISession[] {
+					listings++;
+					return super.getAllSessions();
+				}
+			},
+		});
+		fireSessionAdded(agentHost, 'copilot-saved');
+		fireSessionAdded(agentHost, 'claude-saved', { provider: 'claude' });
+		fireSessionAdded(agentHost, 'codex-saved', { provider: 'codex' });
+		const resources = ['agent-host-copilotcli:/copilot-saved', 'agent-host-claude:/claude-saved', 'agent-host-codex:/codex-saved', 'agent-host-copilotcli:/missing'].map(resource => URI.parse(resource));
+		const lookUp = () => resources.map(resource => provider.getSession(resource)?.resource.toString());
+		listings = 0;
+		const codexDisabled = lookUp();
+		configurationService.setUserConfiguration(AgentHostCodexAgentEnabledSettingId, true);
+		fireConfigChange(configurationService, AgentHostCodexAgentEnabledSettingId);
+		const codexEnabled = lookUp();
+
+		assert.deepStrictEqual({ listings, codexDisabled, codexEnabled }, {
+			listings: 0,
+			codexDisabled: [resources[0].toString(), resources[1].toString(), undefined, undefined],
+			codexEnabled: [resources[0].toString(), resources[1].toString(), resources[2].toString(), undefined],
+		});
+	});
+
+	test('getSession finds a parent session and the subagent fragment row an older host also lists, as either is removed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const parent = createSession('parent', { summary: 'Parent' });
+		const subagent = { ...parent, session: parent.session.with({ fragment: 'subagent/call-1' }), summary: 'Subagent' };
+		const parentResource = URI.parse('agent-host-copilotcli:/parent');
+		const fragmentResource = parentResource.with({ fragment: 'subagent/call-1' });
+		const lookUp = (provider: LocalAgentHostSessionsProvider, sessionIds: string[]) => ({
+			listed: provider.getAllSessions().map(session => session.resource.toString()).sort(),
+			parent: provider.getSession(parentResource)?.resource.toString(),
+			fragment: provider.getSession(fragmentResource)?.resource.toString(),
+			// Session-id routing ignores fragments, so both ids route to the row cached last.
+			routed: sessionIds.map(sessionId => provider.getBackendSessionResource(sessionId)?.toString()),
+		});
+		const results = [];
+		for (const removed of [subagent, parent]) {
+			agentHost.listSessions = async () => [subagent, parent];
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const sessionIds = [parentResource, fragmentResource].map(resource => provider.getSession(resource)!.sessionId);
+			const before = lookUp(provider, sessionIds);
+			agentHost.fireNotification({ channel: 'ahp-root://', type: NotificationType.SessionRemoved, session: removed.session.toString() });
+			results.push({ before, after: lookUp(provider, sessionIds) });
+		}
+
+		const fragmentBackend = subagent.session.toString();
+		const both = { listed: [parentResource.toString(), fragmentResource.toString()], parent: parentResource.toString(), fragment: fragmentResource.toString(), routed: [fragmentBackend, fragmentBackend] };
+		assert.deepStrictEqual(results, [
+			{ before: both, after: { listed: [parentResource.toString()], parent: parentResource.toString(), fragment: undefined, routed: [undefined, undefined] } },
+			{ before: both, after: { listed: [fragmentResource.toString()], parent: undefined, fragment: fragmentResource.toString(), routed: [fragmentBackend, fragmentBackend] } },
+		]);
+	}));
+
+	test('resource lookups see sessions added and removed before the change event is debounced', () => {
+		agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: {} }]);
+		const provider = createProvider(disposables, agentHost);
+		const management = createManagementService(disposables, provider);
+		const resourceOf = (rawId: string) => provider.getAllSessions().find(session => session.resource.path.includes(rawId))?.resource;
+		fireSessionAdded(agentHost, 'removed-early');
+		const removed = resourceOf('removed-early')!;
+		assert.ok(management.getSession(removed));
+
+		fireSessionAdded(agentHost, 'added-early');
+		fireSessionRemoved(agentHost, 'removed-early');
+		const added = resourceOf('added-early')!;
+
+		assert.deepStrictEqual({ added: management.getSession(added)?.resource.toString(), removed: management.getSession(removed)?.resource.toString() }, { added: added.toString(), removed: undefined });
+	});
+
+	for (const initiallyBlocked of [false, true]) {
+		test(`policy-disabled history never passively restores and releases existing subscriptions (cold=${initiallyBlocked})`, () => {
+			const setting = 'chat.agentHost.claudeAgent.enabled';
+			const configurationService = new class extends TestConfigurationService {
+				blocked = initiallyBlocked;
+				override inspect<T>(key: string) {
+					const value = super.inspect<T>(key);
+					return { ...value, policyValue: key === setting && this.blocked ? value.value : undefined };
+				}
+			}({ [setting]: !initiallyBlocked });
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true });
+			fireSessionAdded(agentHost, 'claude-policy', { title: 'Saved', provider: 'claude' });
+			const session = provider.getSessions()[0];
+			const backend = 'claude:/claude-policy';
+			const observe = () => disposables.add(autorun(reader => provider.getAgentMergeClientStateObservable(session.sessionId).read(reader)));
+			provider.getSessionByResource(session.resource);
+			const observer = observe();
+			const before = agentHost.sessionSubscribeCounts.get(backend) ?? 0;
+			configurationService.blocked = true;
+			configurationService.setUserConfiguration(setting, false);
+			fireConfigChange(configurationService, setting);
+			observer.dispose();
+			observe();
+			provider.getSessionByResource(session.resource);
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+			assert.deepStrictEqual({
+				before,
+				after: agentHost.sessionSubscribeCounts.get(backend) ?? 0,
+				released: agentHost.sessionUnsubscribeCounts.get(backend) ?? 0,
+				retained: provider.getSessions()[0] === session,
+				interactivity: session.mainChat.get().interactivity.get(),
+			}, { interactivity: ChatInteractivity.ReadOnly, before: initiallyBlocked ? 0 : 2, after: initiallyBlocked ? 0 : 2, released: initiallyBlocked ? 0 : 2, retained: true });
+		});
+	}
+
+	test('feedback follows advertised annotation resources and gracefully handles their absence', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: undefined }, undefined);
+		const resource = URI.parse('ahp-session:/opaque-session');
+		const annotations = { resource: 'ahp-annotations://another-host/reviews?scope=one', annotationCount: 0, entryCount: 0 };
+		const metadata = { ...createSession('opaque-session'), session: resource, provider: 'copilotcli' };
+		agentHost.addSession({ ...metadata, annotations });
+		const provider = createRefreshableProvider(disposables, agentHost);
+		await provider.refreshForTest();
+		const session = provider.getSessions()[0];
+		const initial = provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString();
+		const replacement = { ...annotations, resource: 'ahp-annotations:/unrelated-identifier' };
+		agentHost.fireNotification({ channel: 'ahp-root://', type: NotificationType.SessionSummaryChanged, session: resource.toString(), changes: { annotations: replacement } });
+		const updated = provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString();
+		const observed: (string | undefined)[] = [];
+		disposables.add(provider.onDidChangeSessions(event => {
+			if (event.changed.includes(session)) {
+				observed.push(provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString());
+			}
+		}));
+		agentHost.addSession(metadata);
+		await provider.refreshForTest();
+		const removed = provider.getFeedbackAnnotationsChannel(session.sessionId);
+		fireSessionAdded(agentHost, 'no-annotations', { resource: URI.parse('ahp-session:/no-annotations'), annotations: null });
+		const absent = provider.getFeedbackAnnotationsChannel(provider.getSessions().find(candidate => candidate !== session)!.sessionId);
+		assert.deepStrictEqual({ initial, updated, removed, absent, observed }, { initial: URI.parse(annotations.resource).toString(), updated: URI.parse(replacement.resource).toString(), removed: undefined, absent: undefined, observed: [undefined] });
+	}));
+
+	for (const source of ['list refresh', 'state hydration'] as const) {
+		test(`feedback observers see annotations advertised late by ${source}`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const metadata = createSession('late-annotations', { summary: 'Saved', status: ProtocolSessionStatus.Idle });
+			agentHost.addSession(metadata);
+			const provider = createRefreshableProvider(disposables, agentHost);
+			await provider.refreshForTest();
+			const session = provider.getSessions()[0];
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+			const observed = new Set<string | undefined>();
+			disposables.add(provider.onDidChangeSessions(event => {
+				if (event.changed.includes(session)) {
+					observed.add(provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString());
+				}
+			}));
+			const annotations = { resource: 'ahp-annotations://another-host/late', annotationCount: 0, entryCount: 0 };
+			if (source === 'list refresh') {
+				agentHost.addSession({ ...metadata, annotations });
+				await provider.refreshForTest();
+			} else {
+				agentHost.setSessionState('late-annotations', 'copilotcli', {
+					provider: 'copilotcli', title: 'Saved', status: ProtocolSessionStatus.Idle,
+					lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [], annotations,
+				});
+			}
+			assert.deepStrictEqual({
+				channel: provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString(),
+				observed: [...observed],
+			}, { channel: annotations.resource, observed: [annotations.resource] });
+		}));
+	}
+
+	test('feedback state hydration preserves newer catalogue resources until annotations change', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: undefined }, undefined);
+		const annotations = { resource: 'ahp-annotations://another-host/original', annotationCount: 0, entryCount: 0 };
+		agentHost.addSession({ ...createSession('annotations-hydration', { summary: 'Saved', status: ProtocolSessionStatus.Idle }), annotations });
+		const provider = createRefreshableProvider(disposables, agentHost);
+		await provider.refreshForTest();
+		const session = provider.getSessions()[0];
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const state: SessionState = {
+			provider: 'copilotcli', title: 'Saved', status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+		};
+		const channel = () => provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString();
+		agentHost.setSessionState('annotations-hydration', 'copilotcli', state);
+		const firstOmitted = channel();
+		agentHost.setSessionState('annotations-hydration', 'copilotcli', { ...state, annotations });
+		const replacement = { ...annotations, resource: 'ahp-annotations://another-host/catalogue' };
+		fireSessionSummaryChanged(agentHost, 'annotations-hydration', { annotations: replacement });
+		agentHost.setSessionState('annotations-hydration', 'copilotcli', { ...state, annotations: { ...annotations }, activity: 'Continuing' });
+		const unchangedSnapshot = channel();
+		const observed: (string | undefined)[] = [];
+		disposables.add(provider.onDidChangeSessions(event => {
+			if (event.changed.includes(session)) {
+				observed.push(channel());
+			}
+		}));
+		const changed = { ...annotations, resource: 'ahp-annotations://another-host/state' };
+		agentHost.setSessionState('annotations-hydration', 'copilotcli', { ...state, annotations: changed });
+		agentHost.setSessionState('annotations-hydration', 'copilotcli', state);
+		assert.deepStrictEqual({
+			firstOmitted, unchangedSnapshot, observed, removed: channel(),
+		}, {
+			firstOmitted: annotations.resource, unchangedSnapshot: replacement.resource, observed: [changed.resource, undefined], removed: undefined,
+		});
+	}));
+
+	for (const identity of ['initialize metadata', 'root hostBuild', 'unmarked'] as const) {
+		test(`feedback falls back to the pre-sync annotations suffix only for a native host (${identity})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.initializeResult.set({
+				...agentHost.initializeResult.get(),
+				protocolVersion: '1.1.0',
+				_meta: identity === 'initialize metadata' ? JSON.parse('{"vscode.agentHost":true}') : undefined,
+			}, undefined);
+			if (identity === 'root hostBuild') {
+				const root = agentHost.rootState.value;
+				assert.ok(root && !(root instanceof Error));
+				agentHost.setRootState({ ...root, _meta: JSON.parse('{"hostBuild":{"version":"1.135.0-insider"}}') });
+			}
+			const provider = createRefreshableProvider(disposables, agentHost);
+			await provider.refreshForTest();
+			agentHost.fireNotification(JSON.parse('{"channel":"ahp-root://","type":"root/sessionAdded","summary":{"resource":"copilotcli:/pre-sync-feedback","provider":"copilotcli","title":"Pre-sync feedback","status":1,"createdAt":"2026-11-13T00:00:00Z","modifiedAt":"2026-11-13T00:00:00Z","chats":[]}}'));
+			const session = provider.getSessions()[0];
+			const resolve = () => provider.getFeedbackAnnotationsChannel(session.sessionId)?.annotationsUri.toString();
+			const legacy = resolve();
+			const advertised: (string | undefined)[] = [];
+			for (const resource of ['review-store://elsewhere/opaque?generation=2', 'copilotcli:/another-session/annotations']) {
+				fireSessionSummaryChanged(agentHost, 'pre-sync-feedback', { annotations: { resource, annotationCount: 0, entryCount: 0 } });
+				advertised.push(resolve());
+			}
+			assert.deepStrictEqual({ legacy, advertised }, {
+				legacy: identity === 'unmarked' ? undefined : 'copilotcli:/pre-sync-feedback/annotations',
+				advertised: ['review-store://elsewhere/opaque?generation=2', 'copilotcli:/another-session/annotations'].map(resource => URI.parse(resource).toString()),
+			});
+		}));
+	}
+
+	for (const agentProvider of ['claude', 'codex']) {
+		for (const initiallyBlocked of [false, true]) {
+			test(`policy-disabled ${agentProvider} history suspends changeset and feedback access (cold=${initiallyBlocked})`, () => {
+				const setting = `chat.agentHost.${agentProvider}Agent.enabled`;
+				const configurationService = new class extends TestConfigurationService {
+					blocked = initiallyBlocked;
+					override inspect<T>(key: string) {
+						const value = super.inspect<T>(key);
+						return { ...value, policyValue: key === setting && this.blocked ? value.value : undefined };
+					}
+				}({ [setting]: !initiallyBlocked });
+				const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService, activeSession, isSessionsWindow: true });
+				const backend = `${agentProvider}:/policy-changes`;
+				const chatUri = buildDefaultChatUri(backend);
+				const changesetUri = `${chatUri}/changeset/uncommitted`;
+				agentHost.setSessionState('policy-changes', agentProvider, {
+					provider: agentProvider, title: 'Saved', status: ProtocolSessionStatus.Idle,
+					lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+					annotations: { resource: buildAnnotationsUri(backend), annotationCount: 0, entryCount: 0 },
+				});
+				agentHost.setChatState(chatUri, {
+					resource: chatUri, title: '', status: ProtocolSessionStatus.Idle,
+					modifiedAt: new Date(0).toISOString(), turns: [],
+					changesets: [{ label: 'Uncommitted Changes', uriTemplate: changesetUri, changeKind: 'uncommitted' }],
+				});
+				agentHost.setChangesetState(changesetUri, { status: ChangesetStatus.Ready, files: [] });
+				fireSessionAdded(agentHost, 'policy-changes', { title: 'Saved', provider: agentProvider });
+				const session = provider.getSessions()[0];
+				activeSession.set(new class extends mock<ITestSessionWithChat>() {
+					override readonly resource = session.resource;
+				}(), undefined);
+				disposables.add(autorun(reader => {
+					for (const changeset of session.mainChat.read(reader).changesets.read(reader) ?? []) {
+						changeset.changes.read(reader);
+					}
+				}));
+				const hasLiveSourceSubscriptions = () => [...agentHost.sessionSubscribeCounts].some(([resource, count]) =>
+					resource.startsWith(backend) && count > (agentHost.sessionUnsubscribeCounts.get(resource) ?? 0));
+				const before = { subscribed: hasLiveSourceSubscriptions(), feedback: !!provider.getFeedbackAnnotationsChannel(session.sessionId) };
+				configurationService.blocked = true;
+				configurationService.setUserConfiguration(setting, false);
+				fireConfigChange(configurationService, setting);
+				const blocked = { subscribed: hasLiveSourceSubscriptions(), feedback: !!provider.getFeedbackAnnotationsChannel(session.sessionId), interactivity: session.mainChat.get().interactivity.get() };
+				configurationService.blocked = false;
+				configurationService.setUserConfiguration(setting, true);
+				fireConfigChange(configurationService, setting);
+				assert.deepStrictEqual({
+					before,
+					blocked,
+					recovered: { subscribed: hasLiveSourceSubscriptions(), feedback: !!provider.getFeedbackAnnotationsChannel(session.sessionId) },
+					retained: provider.getSessions()[0] === session,
+				}, {
+					before: { subscribed: !initiallyBlocked, feedback: !initiallyBlocked },
+					blocked: { subscribed: false, feedback: false, interactivity: ChatInteractivity.ReadOnly },
+					recovered: { subscribed: true, feedback: true },
+					retained: true,
+				});
+			});
+		}
+	}
+
+	test('policy-disabled saved rows reject mutations and honor explicit deletion', async () => {
+		const setting = 'chat.agentHost.claudeAgent.enabled';
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const value = super.inspect<T>(key);
+				return { ...value, policyValue: key === setting ? value.value : undefined };
+			}
+		}({ [setting]: false });
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true });
+		fireSessionAdded(agentHost, 'claude-policy', { title: 'Saved', provider: 'claude' });
+		const session = provider.getSessions()[0];
+		await assert.rejects(provider.renameSession(session.sessionId, 'Changed'), /organization has disabled/);
+		await assert.rejects(provider.createNewChat(session.sessionId), /organization has disabled/);
+		await assert.rejects(provider.forkChat(session.sessionId, session.resource, 'turn'), /organization has disabled/);
+		await assert.rejects(provider.createSideChat(session.sessionId, session.resource, 'turn'), /organization has disabled/);
+		await assert.rejects(provider.deleteSession(session.sessionId), /organization has disabled/);
+		await assert.rejects(provider.sendRequest(session.sessionId, session.resource, { query: 'Do not send' }), /organization has disabled/);
+		assert.strictEqual(session.title.get(), 'Saved');
+		fireSessionRemoved(agentHost, 'claude-policy', 'claude');
+		assert.deepStrictEqual(provider.getSessions(), []);
+	});
+
+	test('policy-disabled cached rows survive omission even when a sibling is listed', async () => {
+		const setting = 'chat.agentHost.claudeAgent.enabled';
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const value = super.inspect<T>(key);
+				return { ...value, policyValue: key === setting ? value.value : undefined };
+			}
+		}({ [setting]: false });
+		agentHost.addSession(createSession('claude-kept', { provider: 'claude', summary: 'Kept' }));
+		agentHost.addSession(createSession('claude-omitted', { provider: 'claude', summary: 'Omitted' }));
+		const provider = createRefreshableProvider(disposables, agentHost, { configurationService, isSessionsWindow: true });
+		await provider.refreshForTest();
+		const original = provider.getSessions();
+		agentHost.stopListingSessions('claude-omitted');
+		await provider.refreshForTest();
+		assert.deepStrictEqual(provider.getSessions().map(session => session.title.get()).sort(), ['Kept', 'Omitted']);
+		assert.ok(provider.getSessions().every(session => original.includes(session)));
+	});
+
+	for (const removedBeforeResolve of [false, true]) {
+		test(`policy revoked during draft preconditions preserves the draft (removedBeforeResolve=${removedBeforeResolve})`, async () => {
+			const setting = 'chat.agentHost.claudeAgent.enabled';
+			const configurationService = new class extends TestConfigurationService {
+				blocked = false;
+				override inspect<T>(key: string) {
+					const value = super.inspect<T>(key);
+					return { ...value, policyValue: key === setting && this.blocked ? value.value : undefined };
+				}
+			}({ [setting]: true });
+			agentHost.setAgents([{ provider: 'claude', displayName: 'Claude', description: '', models: [] }]);
+			const barrier = new DeferredPromise<void>();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true, workspaceTrustBarrier: barrier });
+			const draft = provider.createNewSession(URI.file('/home/user/project'), 'claude');
+			configurationService.blocked = true;
+			await configurationService.setUserConfiguration(setting, false);
+			fireConfigChange(configurationService, setting);
+			assert.strictEqual(draft.mainChat.get().interactivity.get(), ChatInteractivity.ReadOnly);
+			if (removedBeforeResolve) {
+				configurationService.blocked = false;
+				await configurationService.setUserConfiguration(setting, true);
+				fireConfigChange(configurationService, setting);
+			}
+			await barrier.complete();
+			await timeout(0);
+			assert.deepStrictEqual({ saved: provider.getSessions().length, created: agentHost.createdSessionUris.length }, { saved: 0, created: 0 });
+			configurationService.blocked = false;
+			await configurationService.setUserConfiguration(setting, true);
+			fireConfigChange(configurationService, setting);
+			assert.strictEqual(provider.getSessionByResource(draft.resource)?.resource.toString(), draft.resource.toString());
+		});
+	}
 
 	test('getSessions includes agent-host Claude sessions', () => {
 		agentHost.setAgents([
@@ -1549,6 +2478,37 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	// ---- Session listing via notifications -------
+
+	test('lists only the sessions of its listing scope, by their folder or project, hides one that leaves it without removing it, and still finds every session', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const provider = createProvider(disposables, agentHost);
+		const folders = observableValue<readonly URI[]>('folders', [URI.parse('file:///work/repo')]);
+		provider.setListingScope({ folders });
+		await timeout(0);
+		const ids = (sessions: readonly ISession[]) => sessions.map(session => AgentSession.id(session.resource)).sort().join(',');
+		const changes: string[] = [];
+		disposables.add(provider.onDidChangeSessions(e => changes.push(`added=${ids(e.added)} removed=${ids(e.removed)} changed=${ids(e.changed)}`)));
+
+		fireSessionAdded(agentHost, 'here', { workingDirectory: 'file:///work/repo' });
+		fireSessionAdded(agentHost, 'worktree', { workingDirectory: 'file:///work/repo.worktrees/x', project: { uri: 'file:///work/repo', displayName: 'repo' } });
+		// Not by the path of a worktree alone: without its project, it is a folder of its own
+		fireSessionAdded(agentHost, 'unknownProject', { workingDirectory: 'file:///work/repo.worktrees/y' });
+		fireSessionAdded(agentHost, 'elsewhere', { workingDirectory: 'file:///other' });
+		await timeout(100);
+		const elsewhere = provider.getAllSessions().find(session => AgentSession.id(session.resource) === 'elsewhere');
+		const scoped = { listed: ids(provider.getSessions()), all: ids(provider.getAllSessions()), found: !!elsewhere && provider.getSessionByResource(elsewhere.resource) === elsewhere };
+		folders.set([URI.parse('file:///other')], undefined);
+		const otherFolder = ids(provider.getSessions());
+
+		assert.deepStrictEqual({ scoped, otherFolder, changes }, {
+			scoped: { listed: 'here,worktree', all: 'elsewhere,here,unknownProject,worktree', found: true },
+			otherFolder: 'elsewhere',
+			changes: [
+				'added=here,worktree removed= changed=',
+				'added=elsewhere removed= changed=here,worktree',
+			],
+		});
+	}));
+
 
 	test('batches session added and removed notifications', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const provider = createProvider(disposables, agentHost);
@@ -1630,6 +2590,48 @@ suite('LocalAgentHostSessionsProvider', () => {
 			}],
 		});
 	}));
+
+	for (const protocolVersion of [undefined, '0.8.0']) {
+		test(`marking several sessions read publishes one session change (${protocolVersion ?? 'current'} protocol)`, async () => {
+			if (protocolVersion) {
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), protocolVersion }, undefined);
+			}
+			const ids = ['bulk-read-1', 'bulk-read-2', 'bulk-read-3'];
+			for (const id of ids) {
+				agentHost.addSession(createSession(id, { status: ProtocolSessionStatus.Idle }));
+			}
+			const provider = createProvider(disposables, agentHost);
+			provider.getSessions();
+			await timeout(0);
+			const sessions = ids.map(id => provider.getSessions().find(session => AgentSession.id(session.resource) === id)!);
+			const before = sessions.map(session => session.isRead.get());
+			const changes: ISessionChangeEvent[] = [];
+			disposables.add(provider.onDidChangeSessions(e => changes.push(e)));
+
+			await provider.setSessionsReadState(sessions.map(session => session.sessionId), true);
+			const afterBatch = { events: changes.length, read: sessions.map(session => session.isRead.get()) };
+			await provider.setSessionReadState(sessions[0].sessionId, false);
+
+			assert.deepStrictEqual({
+				before,
+				afterBatch,
+				events: changes.map(change => change.changed.map(session => AgentSession.id(session.resource)).sort()),
+				read: sessions.map(session => session.isRead.get()),
+				dispatched: agentHost.dispatchedActions
+					.filter(dispatch => dispatch.action.type === ActionType.SessionIsReadChanged)
+					.map(dispatch => ({ channel: dispatch.channel, isRead: dispatch.action.type === ActionType.SessionIsReadChanged ? dispatch.action.isRead : undefined })),
+			}, {
+				before: [false, false, false],
+				afterBatch: { events: 1, read: [true, true, true] },
+				events: [ids, ['bulk-read-1']],
+				read: [false, true, true],
+				dispatched: [
+					...ids.map(id => ({ channel: AgentSession.uri('copilotcli', id).toString(), isRead: true })),
+					{ channel: AgentSession.uri('copilotcli', 'bulk-read-1').toString(), isRead: false },
+				],
+			});
+		});
+	}
 
 	test('session removed notification clears cache and metadata', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const provider = createProvider(disposables, agentHost);
@@ -1859,6 +2861,40 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(observed, [undefined, 'agent-host-claude:/late-creator#ahp-chat%3A%2F%2Fdefault%2FY2xhdWRlOi9sYXRlLWNyZWF0b3I', 'agent-host-claude:/late-creator']);
 	}));
 
+	test('a creation reference to a session whose provider this client does not know has no creator, instead of failing', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('created-elsewhere'));
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions().find(candidate => candidate.resource.path === '/created-elsewhere')!;
+
+		// Such as a session that a session of another client created
+		fireSessionMetaChanged(agentHost, 'created-elsewhere', withSessionCreationReference(undefined, {
+			session: 'ahp-session:/3938d3e8-ee14-4e4e-9b5c-863cea0f3413',
+			chat: 'ahp-chat:/3938d3e8-ee14-4e4e-9b5c-863cea0f3413',
+			turnId: 'turn-1',
+		}));
+
+		assert.deepStrictEqual({ createdBySession: session.createdBySession?.get(), sessions: provider.getSessions().length }, { createdBySession: undefined, sessions: 1 });
+	}));
+
+	test('a creation reference to a session of an unknown provider gets its creator once the host advertises that session', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('created-before-creator'));
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions().find(candidate => candidate.resource.path === '/created-before-creator')!;
+		const observed: (string | undefined)[] = [];
+		disposables.add(autorun(reader => observed.push(session.createdBySession?.read(reader)?.session.toString())));
+
+		const creator = URI.parse('ahp-session:/opaque-creator');
+		fireSessionMetaChanged(agentHost, 'created-before-creator', withSessionCreationReference(undefined, { session: creator.toString(), turnId: 'turn-1' }));
+		// The host then advertises the creator, with its provider
+		fireSessionAdded(agentHost, 'opaque-creator', { resource: creator, provider: 'claude', title: 'Creator' });
+
+		assert.deepStrictEqual(observed, [undefined, 'agent-host-claude:/opaque-creator']);
+	}));
+
 	test('remote creation provenance is not remapped onto the child host', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		agentHost.addSession(createSession('remote-created'));
 		const provider = createProvider(disposables, agentHost);
@@ -2031,20 +3067,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.addSession(createSession('codex-1', { provider: 'codex', summary: 'Codex One' }));
 		agentHost.addSession(createSession('cli-1', { provider: 'copilotcli', summary: 'CLI One' }));
 
-		const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+		const provider = createRefreshableProvider(disposables, agentHost, { configurationService });
 		await timeout(0);
 
 		const changes: ISessionChangeEvent[] = [];
 		disposables.add(provider.onDidChangeSessions(e => changes.push(e)));
 
 		agentHost.stopListingSessions('codex-1');
-		agentHost.fireAction({
-			channel: buildDefaultChatUri(AgentSession.uri('copilotcli', 'cli-1').toString()),
-			action: { type: ActionType.ChatTurnComplete },
-			serverSeq: 1,
-			origin: undefined,
-		} as ActionEnvelope);
-		await timeout(0);
+		await provider.refreshForTest();
 
 		assert.deepStrictEqual({
 			removed: changes.flatMap(c => c.removed.map(s => s.title.get())),
@@ -2061,20 +3091,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.addSession(createSession('cli-gone', { provider: 'copilotcli', summary: 'Gone' }));
 		agentHost.addSession(createSession('cli-kept', { provider: 'copilotcli', summary: 'Kept' }));
 
-		const provider = createProvider(disposables, agentHost);
+		const provider = createRefreshableProvider(disposables, agentHost);
 		await timeout(0);
 
 		const changes: ISessionChangeEvent[] = [];
 		disposables.add(provider.onDidChangeSessions(e => changes.push(e)));
 
 		agentHost.stopListingSessions('cli-gone');
-		agentHost.fireAction({
-			channel: buildDefaultChatUri(AgentSession.uri('copilotcli', 'cli-kept').toString()),
-			action: { type: ActionType.ChatTurnComplete },
-			serverSeq: 1,
-			origin: undefined,
-		} as ActionEnvelope);
-		await timeout(0);
+		await provider.refreshForTest();
 
 		assert.deepStrictEqual({
 			removed: changes.flatMap(c => c.removed.map(s => s.title.get())),
@@ -2104,6 +3128,83 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(changes.length, 0, 'no change event for an empty list');
 		assert.strictEqual(provider.getSessions().length, 0);
 	}));
+
+	test('turn completions do not list all sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('turn-1'));
+		agentHost.addSession(createSession('turn-2'));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const listCallsAfterStartup = agentHost.listSessionsCallCount;
+
+		for (const rawId of ['turn-1', 'turn-2', 'turn-1']) {
+			agentHost.fireAction({
+				channel: buildDefaultChatUri(AgentSession.uri('copilotcli', rawId).toString()),
+				action: { type: ActionType.ChatTurnComplete, turnId: `turn-${rawId}`, duration: 1 },
+				serverSeq: 1,
+				origin: undefined,
+			} as ActionEnvelope);
+		}
+		await timeout(100);
+
+		assert.deepStrictEqual({
+			listCallsAfterStartup,
+			listCallsAfterTurns: agentHost.listSessionsCallCount,
+			sessions: provider.getSessions().length,
+		}, {
+			listCallsAfterStartup: 1,
+			listCallsAfterTurns: 1,
+			sessions: 2,
+		});
+	}));
+
+	test('concurrent refreshes share the in-flight listing and coalesce into one trailing listing', async () => {
+		const provider = createRefreshableProvider(disposables, agentHost);
+		await timeout(0);
+		const listCallsAfterStartup = agentHost.listSessionsCallCount;
+
+		agentHost.listSessionsBarrier = new DeferredPromise<void>();
+		const first = provider.refreshForTest();
+		agentHost.addSession(createSession('added-during-listing', { summary: 'Fresh' }));
+		const burst = [provider.refreshForTest(), provider.refreshForTest(), provider.refreshForTest()];
+		const listCallsWhileInFlight = agentHost.listSessionsCallCount;
+		const barrier = agentHost.listSessionsBarrier;
+		agentHost.listSessionsBarrier = undefined;
+		barrier.complete();
+		await Promise.all([first, ...burst]);
+
+		assert.deepStrictEqual({
+			listCallsAfterStartup,
+			listCallsWhileInFlight,
+			listCallsAfterBurst: agentHost.listSessionsCallCount,
+			titles: provider.getSessions().map(session => session.title.get()),
+		}, {
+			listCallsAfterStartup: 1,
+			listCallsWhileInFlight: 2,
+			listCallsAfterBurst: 3,
+			titles: ['Fresh'],
+		});
+	});
+
+	test('startup triggers share a single first listing', async () => {
+		agentHost.addSession(createSession('startup-1', { summary: 'Startup' }));
+		agentHost.listSessionsBarrier = new DeferredPromise<void>();
+		const provider = createProvider(disposables, agentHost);
+		agentHost.fireAgentHostStart();
+		provider.getSessions();
+		const listCallsBeforeResponse = agentHost.listSessionsCallCount;
+		agentHost.listSessionsBarrier.complete();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			listCallsBeforeResponse,
+			listCalls: agentHost.listSessionsCallCount,
+			titles: provider.getSessions().map(session => session.title.get()),
+		}, {
+			listCallsBeforeResponse: 1,
+			listCalls: 1,
+			titles: ['Startup'],
+		});
+	});
 
 	test('retries with backoff until listSessions succeeds', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		// First two attempts fail, third succeeds. Verifies the retry keeps
@@ -2346,7 +3447,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const provider = createProvider(disposables, agentHost);
 			await timeout(0);
 			const session = provider.getSessions()[0];
-			provider.getSessionConfig(session.sessionId);
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 			agentHost.setSessionStateResource(backend, {
 				provider: 'copilotcli',
 				title: 'Routing',
@@ -2400,7 +3501,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const provider = createProvider(disposables, agentHost);
 			await timeout(0);
 			const session = provider.getSessions()[0];
-			provider.getSessionConfig(session.sessionId);
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 			agentHost.setSessionStateResource(backend, {
 				provider: 'copilotcli',
 				title: 'Read State',
@@ -2511,7 +3612,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const previousProvider = createProvider(disposables, previousHost, undefined, { storageService });
 		await timeout(0);
 		const previousSession = previousProvider.getSessions()[0];
-		previousProvider.getSessionConfig(previousSession.sessionId);
+		previousProvider.getSessionConfig(previousSession.sessionId, previousSession.mainChat.get().resource);
 		previousHost.setSessionState(rawId, 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Session',
@@ -2560,7 +3661,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const previousProvider = createProvider(disposables, previousHost, undefined, { storageService });
 		await timeout(0);
 		const previousSession = previousProvider.getSessions()[0];
-		previousProvider.getSessionConfig(previousSession.sessionId);
+		previousProvider.getSessionConfig(previousSession.sessionId, previousSession.mainChat.get().resource);
 		previousHost.setSessionState(rawId, 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Session',
@@ -2863,7 +3964,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// workspace (or a fresh quick-chat promotion) alongside the previous
 		// archived/read flags.
 		agentHost.addSession(createSession('atomic-1', { summary: 'One', workingDirectory: URI.file('/repo') }));
-		const provider = createProvider(disposables, agentHost);
+		const provider = createRefreshableProvider(disposables, agentHost);
 		await timeout(0);
 
 		const session = provider.getSessions()[0];
@@ -2882,13 +3983,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			status: ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsArchived,
 			_meta: withSessionGitState(undefined, { branchName: 'feature' }),
 		});
-		agentHost.fireAction({
-			channel: buildDefaultChatUri(AgentSession.uri('copilotcli', 'atomic-1').toString()),
-			action: { type: ActionType.ChatTurnComplete },
-			serverSeq: 1,
-			origin: undefined,
-		} as ActionEnvelope);
-		await timeout(0);
+		await provider.refreshForTest();
 
 		assert.deepStrictEqual(observed, [
 			{ branch: undefined, isArchived: false },
@@ -2928,6 +4023,247 @@ suite('LocalAgentHostSessionsProvider', () => {
 		]);
 	}));
 
+	for (const rejected of [false, true]) {
+		test(`archive shows the session as archived until host confirmation, also over earlier host updates, and propagates rejection=${rejected}`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const backend = URI.parse('opaque-session://tenant/archiving');
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'archiving', { resource: backend });
+			await timeout(0);
+			const session = provider.getSessions()[0];
+			const acknowledgement = new DeferredPromise<void>();
+			const dispatched = new DeferredPromise<void>();
+			const calls: string[] = [];
+			agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+				calls.push(channel);
+				await dispatched.complete();
+				await acknowledgement.p;
+				return { channel, action, serverSeq: 1, origin: undefined, ...(rejected ? { rejectionReason: 'Archive denied' } : {}) };
+			};
+			let completed = false;
+			const archive = provider.archiveSession(session.sessionId).then(() => { completed = true; });
+			const result = rejected ? assert.rejects(archive, /Archive denied/) : archive;
+			await dispatched.p;
+			// The host reports a status from before it applied the archive.
+			agentHost.fireNotification({ channel: 'ahp-root://', type: NotificationType.SessionSummaryChanged, session: backend.toString(), changes: { status: ProtocolSessionStatus.Idle } });
+			const beforeAcknowledgement = { completed, archived: session.isArchived.get(), archivePending: session.archivePending?.get() };
+			await acknowledgement.complete();
+			await result;
+			assert.deepStrictEqual({ beforeAcknowledgement, completed, archived: session.isArchived.get(), archivePending: session.archivePending?.get(), calls, released: agentHost.sessionUnsubscribeCounts.get(backend.toString()) }, {
+				beforeAcknowledgement: { completed: false, archived: true, archivePending: true }, completed: !rejected, archived: !rejected, archivePending: false, calls: [backend.toString()], released: 1,
+			});
+		}));
+	}
+
+	test('bulk archive bounds confirmed dispatches, merges changes and releases subscriptions after rejection', () => runWithFakedTimers<void>({ useFakeTimers: true, maxTaskCount: 200 }, async () => {
+		const backends = Array.from({ length: 90 }, (_, index) => URI.parse(`opaque-session://tenant/bulk-${index}`));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		for (const [index, resource] of backends.entries()) {
+			fireSessionAdded(agentHost, `bulk-${index}`, { resource });
+		}
+		await timeout(100);
+		const sessions = provider.getSessions();
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+		let active = 0;
+		let maximumActive = 0;
+		let rejectArchive = true;
+		const channels: string[] = [];
+		agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+			channels.push(channel);
+			active++;
+			maximumActive = Math.max(maximumActive, active);
+			await timeout(10);
+			active--;
+			return { channel, action, serverSeq: 1, origin: undefined, ...(rejectArchive && channel === backends[1].toString() ? { rejectionReason: 'Archive denied' } : {}) };
+		};
+
+		const started = Date.now();
+		const results = await provider.archiveSessions(sessions.map(session => session.sessionId));
+		const afterBatch = {
+			active, maximumActive, elapsedMs: Date.now() - started,
+			outcomes: results.map(result => result.status),
+			archived: sessions.map(session => session.isArchived.get()),
+			changes: changes.map(event => event.changed.map(session => session.sessionId).sort()),
+			channels: [...channels],
+			released: backends.map(resource => agentHost.sessionUnsubscribeCounts.get(resource.toString())),
+		};
+		rejectArchive = false;
+		await provider.archiveSession(sessions[1].sessionId);
+
+		assert.deepStrictEqual({ afterBatch, changesAfterRetry: changes.length }, {
+			afterBatch: {
+				active: 0,
+				maximumActive: 4,
+				elapsedMs: 230,
+				outcomes: sessions.map((_, index) => index === 1 ? 'rejected' : 'fulfilled'),
+				archived: sessions.map((_, index) => index !== 1),
+				// Each change shows the archives that started and settles those that the host confirmed or rejected before.
+				changes: Array.from({ length: 24 }, (_, event) => sessions.slice(Math.max(0, event - 1) * 4, (event + 1) * 4)
+					.map(session => session.sessionId).sort()),
+				channels: backends.map(resource => resource.toString()),
+				released: backends.map(() => 1),
+			},
+			changesAfterRetry: 26,
+		});
+	}));
+
+	test('overlapping archive batches share the provider limit and publish changes while another batch is pending', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const backends = Array.from({ length: 8 }, (_, index) => URI.parse(`opaque-session://tenant/overlapping-${index}`));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		for (const [index, resource] of backends.entries()) {
+			fireSessionAdded(agentHost, `overlapping-${index}`, { resource });
+		}
+		await timeout(100);
+		const sessions = provider.getSessions();
+		const changes: ISessionChangeEvent[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push(event)));
+		let active = 0;
+		let maximumActive = 0;
+		agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+			active++;
+			maximumActive = Math.max(maximumActive, active);
+			await timeout(10);
+			active--;
+			return { channel, action, serverSeq: 1, origin: undefined };
+		};
+
+		const first = provider.archiveSessions(sessions.slice(0, 4).map(session => session.sessionId));
+		const second = provider.archiveSessions(sessions.slice(4).map(session => session.sessionId));
+		await timeout(15);
+		const betweenBatches = { active, changes: changes.length };
+		const results = await Promise.all([first, second]);
+
+		assert.deepStrictEqual({
+			betweenBatches,
+			active, maximumActive,
+			outcomes: results.map(batch => batch.map(result => result.status)),
+			archived: sessions.map(session => session.isArchived.get()),
+			changes: changes.map(event => event.changed.map(session => session.sessionId).sort()),
+			released: backends.map(resource => agentHost.sessionUnsubscribeCounts.get(resource.toString())),
+		}, {
+			betweenBatches: { active: 4, changes: 2 },
+			active: 0, maximumActive: 4,
+			outcomes: [['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled'], ['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled']],
+			archived: sessions.map(() => true),
+			changes: [sessions.slice(0, 4), sessions, sessions.slice(4)].map(batch => batch.map(session => session.sessionId).sort()),
+			released: backends.map(() => 1),
+		});
+	}));
+
+	test('a pending bulk archive does not block listing additions or renames', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('pending-archive', { summary: 'Pending Archive' }));
+		const provider = createRefreshableProvider(disposables, agentHost);
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		const acknowledgement = new DeferredPromise<void>();
+		const dispatched = new DeferredPromise<void>();
+		agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+			await dispatched.complete();
+			await acknowledgement.p;
+			return { channel, action, serverSeq: 1, origin: undefined };
+		};
+		const changes: { added: string[]; changed: string[] }[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changes.push({
+			added: event.added.map(session => session.title.get()),
+			changed: event.changed.map(session => session.title.get()),
+		})));
+
+		const archive = provider.archiveSessions([session.sessionId]);
+		await dispatched.p;
+		agentHost.addSession(createSession('unrelated-listing', { summary: 'Unrelated Listing' }));
+		await provider.refreshForTest();
+		await provider.renameSession(session.sessionId, 'Renamed While Pending');
+		const whilePending = [...changes];
+		await acknowledgement.complete();
+		await archive;
+
+		assert.deepStrictEqual(whilePending, [
+			{ added: ['Unrelated Listing'], changed: [] },
+			{ added: [], changed: ['Renamed While Pending'] },
+		]);
+	}));
+
+	test('a summaryChanged modifiedAt advances the last turn end like a listing', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('turn-end', { summary: 'Turn End', modifiedTime: 1_000 }));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const session = provider.getSessions()[0];
+
+		fireSessionSummaryChanged(agentHost, 'turn-end', { modifiedAt: new Date(5_000).toISOString() });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			updatedAt: session.updatedAt.get().getTime(),
+			lastTurnEnd: session.lastTurnEnd.get()?.getTime(),
+			mainChatUpdatedAt: session.mainChat.get().updatedAt.get()?.getTime(),
+			mainChatLastTurnEnd: session.mainChat.get().lastTurnEnd?.get()?.getTime(),
+			listCalls: agentHost.listSessionsCallCount,
+		}, {
+			updatedAt: 5_000,
+			lastTurnEnd: 5_000,
+			mainChatUpdatedAt: 5_000,
+			mainChatLastTurnEnd: 5_000,
+			listCalls: 1,
+		});
+	}));
+
+	test('a summaryChanged that adds the first peer chat keeps the default chat time out of the session modifiedAt', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('first-peer', { summary: 'First Peer', modifiedTime: 1_000 }));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		const sessionUri = AgentSession.uri('copilotcli', 'first-peer').toString();
+		const defaultChat = buildDefaultChatUri(sessionUri);
+
+		fireSessionSummaryChanged(agentHost, 'first-peer', {
+			modifiedAt: new Date(5_000).toISOString(),
+			chats: [
+				{ resource: defaultChat, title: '' },
+				{ resource: buildChatUri(sessionUri, 'peer-1'), title: 'Peer' },
+			],
+			defaultChat,
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			chats: session.chats.get().length,
+			sessionUpdatedAt: session.updatedAt.get().getTime(),
+			mainChatUpdatedAt: session.mainChat.get().updatedAt.get()?.getTime(),
+		}, {
+			chats: 2,
+			sessionUpdatedAt: 5_000,
+			mainChatUpdatedAt: 1_000,
+		});
+	}));
+
+	test('a reported zero changes summary is kept instead of being treated as unreported', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		// A folder session without tracked edits reports an empty Session Changes
+		// summary. Dropping it lets the list fall back to the main chat's default
+		// changeset, which is only loaded while the session is active.
+		const zero = { additions: 0, deletions: 0, files: 0 };
+		agentHost.addSession({ ...createSession('zero-listed', { summary: 'Listed' }), changes: zero });
+		agentHost.addSession(createSession('zero-notified', { summary: 'Notified' }));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+
+		fireSessionSummaryChanged(agentHost, 'zero-notified', { changes: zero });
+		await timeout(0);
+
+		const sessionFor = (title: string) => provider.getSessions().find(session => session.title.get() === title)!;
+		assert.deepStrictEqual({
+			listed: sessionFor('Listed').changesSummary?.get(),
+			notified: sessionFor('Notified').changesSummary?.get(),
+			listedStats: readSessionChangesStats(sessionFor('Listed'), undefined),
+		}, {
+			listed: zero,
+			notified: zero,
+			listedStats: { files: 0, insertions: 0, deletions: 0 },
+		});
+	}));
+
 	test('a summaryChanged delta clearing the adoptable marker opens the passive state subscription', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		// A surfaced-but-un-adopted legacy Copilot CLI session is not subscribed
 		// passively (subscribing would trigger an adopting restore). Once it is
@@ -2958,6 +4294,101 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		assert.strictEqual(lastStates.get(session.sessionId), state, 'subscription opens and applies the state once the marker clears');
+	}));
+
+	test('listed legacy sessions retain one row through adoption, repeated notifications and reconnect', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const active = createSession('legacy-active', { summary: 'Active Legacy', adoptable: true });
+		const archived = createSession('legacy-archived', { summary: 'Archived Legacy', adoptable: true, status: ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsArchived });
+		agentHost.addSession(active);
+		agentHost.addSession(archived);
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const initialSessions = provider.getSessions();
+		const rows = () => provider.getSessions().map(session => ({
+			resource: session.resource.toString(),
+			archived: session.isArchived.get(),
+		})).sort((a, b) => a.resource.localeCompare(b.resource));
+		const initial = rows();
+
+		agentHost.addSession({ ...active, _meta: undefined });
+		fireSessionSummaryChanged(agentHost, 'legacy-active', { _meta: undefined });
+		fireSessionAdded(agentHost, 'legacy-active', { title: 'Active Legacy' });
+		fireSessionAdded(agentHost, 'legacy-active', { title: 'Active Legacy' });
+		await timeout(0);
+		const adopted = rows();
+
+		agentHost.fireAgentHostExit();
+		agentHost.fireAgentHostStart();
+		await timeout(100);
+
+		const expected = [
+			{ resource: 'agent-host-copilotcli:/legacy-active', archived: false },
+			{ resource: 'agent-host-copilotcli:/legacy-archived', archived: true },
+		];
+		assert.deepStrictEqual({
+			initial, adopted, reconnected: rows(),
+			identitiesPreserved: initialSessions.every(session => provider.getSessions().includes(session)),
+		}, {
+			initial: expected, adopted: expected, reconnected: expected, identitiesPreserved: true,
+		});
+	}));
+
+	test('resolveSessionResource seeds the twin in cache when the legacy provider is absent and refresh produces no row', async () => {
+		const configurationService = new TestConfigurationService();
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+		const legacyUri = URI.parse('copilotcli:/missing-from-list');
+		const twinUri = URI.parse('agent-host-copilotcli:/missing-from-list');
+		const backendUri = AgentSession.uri('copilotcli', 'missing-from-list');
+
+		// Fail the adoption probe immediately so `adopted` is undefined and `listSessions` returns [].
+		queueMicrotask(() => agentHost.fireSessionStateError(backendUri, new ProtocolError(AHP_SESSION_NOT_FOUND, 'not found')));
+		const resolved = await provider.resolveSessionResource(legacyUri, 'open');
+		const seeded = provider.getSessions().find(s => s.resource.toString() === twinUri.toString());
+
+		assert.deepStrictEqual(
+			{ resolved: resolved?.toString(), seededResource: seeded?.resource.toString() },
+			{ resolved: twinUri.toString(), seededResource: twinUri.toString() },
+		);
+	});
+
+	test('reports opening an un-adopted row of its own list once the host adopts it, or when the open budget runs out', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const events: Record<string, unknown>[] = [];
+		const telemetryService = new class extends NullTelemetryServiceShape {
+			override publicLog2(name?: string, data?: unknown): void {
+				if (name === 'agentHost.legacyCopilotCliMigrationOpen') {
+					events.push(data as Record<string, unknown>);
+				}
+			}
+		};
+		agentHost.addSession(createSession('row-adopted', { summary: 'Adopted', adoptable: true }));
+		agentHost.addSession(createSession('row-not-adopted', { summary: 'Not adopted', adoptable: true }));
+		agentHost.addSession(createSession('row-native', { summary: 'Native' }));
+		const provider = createProvider(disposables, agentHost, undefined, { telemetryService });
+		await timeout(0);
+		const row = (id: string) => URI.parse(`agent-host-copilotcli:/${id}`);
+		const reported = () => events.map(event => ({ id: event.migrationSessionId, source: event.source, entry: event.entry, surfaced: event.surfaced, reason: event.reason }));
+
+		// The open is not delayed or redirected; a second open of the same row joins the first's report.
+		const resolved = await Promise.all([
+			provider.resolveSessionResource(row('row-adopted'), 'open'),
+			provider.resolveSessionResource(row('row-adopted'), 'open'),
+			provider.resolveSessionResource(row('row-not-adopted'), 'restore'),
+			provider.resolveSessionResource(row('row-native'), 'open'),
+		]);
+		const beforeAdoption = reported();
+		fireSessionSummaryChanged(agentHost, 'row-adopted', { _meta: undefined });
+		await timeout(0);
+		const afterAdoption = reported();
+		await timeout(LEGACY_MIGRATION_RESTORE_TIMEOUT_MS);
+
+		const id = (rawId: string) => getTelemetryMigrationSessionId(AgentSession.uri('copilotcli', rawId));
+		const adopted = { id: id('row-adopted'), source: 'open', entry: 'agentHostRow', surfaced: true, reason: 'surfaced' };
+		assert.deepStrictEqual({ resolved, beforeAdoption, afterAdoption, afterBudget: reported() }, {
+			resolved: [undefined, undefined, undefined, undefined],
+			beforeAdoption: [],
+			afterAdoption: [adopted],
+			afterBudget: [adopted, { id: id('row-not-adopted'), source: 'restore', entry: 'agentHostRow', surfaced: false, reason: 'sessionNotSurfaced' }],
+		});
 	}));
 
 	test('reconciles hydrated sessions against the authoritative list, pruning stale entries', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -3224,6 +4655,264 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(agentHost.dispatchedActions, []);
 	});
 
+	test('a draft applies agent model and effort once without changing shared preferences', async () => {
+		const pickerId = 'agent-host-copilotcli:picker';
+		const pinnedId = 'agent-host-copilotcli:sonnet';
+		const agents: AgentCustomization[] = [{
+			type: CustomizationType.Agent, id: 'review', uri: 'other-host:/opaque/review', name: 'Review',
+			model: 'missing', _meta: { 'vscode.models': ['missing', 'Sonnet (copilot)'], 'vscode.reasoningEffort': 'low' },
+		}];
+		const sharedWrites: unknown[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: constObservable(agents),
+			languageModelIds: [pickerId, pinnedId],
+			lookupLanguageModel: id => ({
+				...createTestLanguageModel(id === pinnedId ? 'sonnet' : 'picker'),
+				name: id === pinnedId ? 'Sonnet' : 'Picker',
+				targetChatSessionType: 'agent-host-copilotcli',
+				configurationSchema: { type: 'object', properties: { reasoningEffort: { type: 'string', enum: ['low', 'medium'], default: 'medium' } } },
+			}),
+			languageModelsService: { setModelConfiguration: async (...args) => { sharedWrites.push(args); } },
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+		provider.setModel(session.sessionId, session.resource, pickerId, ChatModelSource.Chosen);
+		provider.setAgent(session.sessionId, { uri: agents[0].uri, name: agents[0].name });
+		await timeout(0);
+		const applied = {
+			model: session.modelId.get(),
+			config: provider.getAutomationModelConfiguration(session.sessionId)?.getModelConfigurationForRequest(pinnedId),
+		};
+		provider.setModel(session.sessionId, session.resource, pickerId, ChatModelSource.Chosen);
+		provider.setAgent(session.sessionId, { uri: agents[0].uri, name: agents[0].name });
+		const explicitChoice = session.modelId.get();
+		provider.setAgent(session.sessionId, undefined);
+		provider.setAgent(session.sessionId, { uri: agents[0].uri, name: agents[0].name });
+		assert.deepStrictEqual({ applied, explicitChoice, reselected: session.modelId.get(), sharedWrites }, {
+			applied: { model: pinnedId, config: { reasoningEffort: 'low' } },
+			explicitChoice: pickerId, reselected: pinnedId, sharedWrites: [],
+		});
+	});
+
+	test('an agent preference waits for its model catalogue without overtaking a later explicit choice', async () => {
+		const modelId = 'agent-host-copilotcli:sonnet';
+		const models: string[] = [];
+		const changed = disposables.add(new Emitter<string>());
+		const agents: AgentCustomization[] = [{ type: CustomizationType.Agent, id: 'review', uri: 'other-host:/review', name: 'Review', model: 'sonnet' }];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: constObservable(agents), languageModelIds: models, languageModelChanges: changed.event,
+			lookupLanguageModel: () => ({ ...createTestLanguageModel('sonnet'), targetChatSessionType: 'agent-host-copilotcli' }),
+		});
+
+		const waiting = provider.createNewSession(URI.parse('file:///home/user/first'), provider.sessionTypes[0].id);
+		const chosen = provider.createNewSession(URI.parse('file:///home/user/second'), provider.sessionTypes[0].id);
+		for (const session of [waiting, chosen]) {
+			provider.setAgent(session.sessionId, { uri: agents[0].uri, name: agents[0].name });
+		}
+		provider.setModel(chosen.sessionId, chosen.resource, 'unpublished-choice', ChatModelSource.Chosen);
+		models.push(modelId);
+		changed.fire(modelId);
+		await timeout(0);
+		assert.deepStrictEqual([waiting.modelId.get(), chosen.modelId.get()], [modelId, 'unpublished-choice']);
+	});
+
+	test('required agent models filter the picker and reject stale selections and sends until available', async () => {
+		const ids = ['agent-host-copilotcli:other'];
+		const changed = disposables.add(new Emitter<string>());
+		const agent: AgentCustomization = {
+			type: CustomizationType.Agent, id: 'required', uri: 'other-host:/required', name: 'Required',
+			model: 'sonnet', _meta: { 'vscode.models': ['sonnet', 'opus'], 'vscode.modelPolicy': 'required' },
+		};
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: constObservable([agent]),
+			languageModelIds: ids,
+			languageModelChanges: changed.event,
+			lookupLanguageModel: id => ({ ...createTestLanguageModel(id.split(':')[1]), targetChatSessionType: 'agent-host-copilotcli' }),
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/required'), provider.sessionTypes[0].id);
+		provider.setModel(session.sessionId, session.resource, ids[0], ChatModelSource.Chosen);
+		provider.setAgent(session.sessionId, { uri: agent.uri, name: agent.name });
+		const unavailable = provider.getModelsSnapshot(session.sessionId);
+		assert.throws(() => provider.setModel(session.sessionId, session.resource, ids[0], ChatModelSource.Chosen), /No model required/);
+		await assert.rejects(() => provider.sendRequest(session.sessionId, session.resource, { query: 'Do not send' }), /No model required/);
+		ids.push('agent-host-copilotcli:sonnet', 'agent-host-copilotcli:opus');
+		changed.fire(ids[1]);
+		await timeout(0);
+		provider.setModel(session.sessionId, session.resource, ids[2], ChatModelSource.Chosen);
+		assert.throws(() => provider.setModel(session.sessionId, session.resource, ids[0], ChatModelSource.Chosen), /Select one of the models required/);
+		const available = provider.getModelsSnapshot(session.sessionId, ids[2]);
+		provider.setAgent(session.sessionId, undefined);
+		assert.deepStrictEqual({
+			unavailable: unavailable.models.map(model => model.identifier),
+			source: available.agentModelPreferences?.source,
+			available: available.models.map(model => model.identifier),
+			current: session.modelId.get(),
+			cleared: provider.getModelsSnapshot(session.sessionId).models.map(model => model.identifier),
+		}, { unavailable: [], source: { name: agent.name, uri: URI.parse(agent.uri) }, available: ids.slice(1), current: ids[2], cleared: ids });
+	});
+
+	for (const disconnectDuringLoad of [false, true]) {
+		test(`background row sends reject an unavailable local host before optimistic submission and allow retry (disconnectDuringLoad=${disconnectDuringLoad})`, async () => {
+			const connected = observableValue('connected', true);
+			const host = new class extends MockAgentHostService {
+				override readonly connectionAvailable = connected;
+			}();
+			disposables.add(toDisposable(() => host.dispose()));
+			host.addSession(createSession('retry', { summary: 'Retry' }));
+			let loads = 0;
+			let sends = 0;
+			let releases = 0;
+			const provider = createRefreshableProvider(disposables, host, {
+				acquireOrLoadSession: async () => {
+					loads++;
+					if (disconnectDuringLoad && loads === 1) {
+						connected.set(false, undefined);
+					}
+					return {
+						object: new class extends mock<IChatModel>() {
+							override readonly inputModel = new class extends mock<IInputModel>() {
+								override readonly state = constObservable<IChatModelInputState | undefined>(undefined);
+								override setState(): void { }
+								override clearState(): void { }
+							}();
+						}(),
+						dispose: () => { releases++; },
+					};
+				},
+				sendRequest: async () => {
+					sends++;
+					return { kind: 'sent', data: upcastPartial<IChatSendRequestData>({}) };
+				},
+			});
+			await provider.refreshForTest();
+			const session = provider.getSessions()[0];
+			const chat = session.mainChat.get();
+			const management = createManagementService(disposables, provider);
+			if (!disconnectDuringLoad) {
+				connected.set(false, undefined);
+			}
+			await assert.rejects(management.sendRequestInBackground(session, chat, { query: '/fix-ci' }), /agent host is unavailable/);
+			const failed = { sends, loads, releases };
+			connected.set(true, undefined);
+			await management.sendRequestInBackground(session, chat, { query: '/fix-ci' });
+			const retried = { sends, loads, releases };
+			connected.set(false, undefined);
+			await provider.sendRequest(session.sessionId, chat.resource, { query: 'Foreground request' });
+			assert.deepStrictEqual({ failed, retried, foregroundSends: sends }, {
+				failed: { sends: 0, loads: disconnectDuringLoad ? 1 : 0, releases: disconnectDuringLoad ? 1 : 0 },
+				retried: { sends: 1, loads: disconnectDuringLoad ? 2 : 1, releases: disconnectDuringLoad ? 2 : 1 },
+				foregroundSends: 2,
+			});
+		});
+	}
+
+	test('agent metadata changes refresh model availability without changing the selected agent', async () => {
+		const agent: AgentCustomization = {
+			type: CustomizationType.Agent, id: 'required', uri: 'other-host:/required', name: 'Required',
+			model: 'sonnet', _meta: { 'vscode.modelPolicy': 'required' },
+		};
+		const agents = observableValue<readonly AgentCustomization[]>('agents', [agent]);
+		const modelId = 'agent-host-copilotcli:other';
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: agents,
+			languageModelIds: [modelId],
+			lookupLanguageModel: () => ({ ...createTestLanguageModel('other'), targetChatSessionType: 'agent-host-copilotcli' }),
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/required'), provider.sessionTypes[0].id);
+		provider.setAgent(session.sessionId, { uri: agent.uri, name: agent.name });
+		await timeout(0);
+		const before = provider.getModelsSnapshot(session.sessionId).models.map(model => model.identifier);
+		const changes: { required: boolean | undefined; models: string[] }[] = [];
+		disposables.add(provider.onDidChangeModels(() => {
+			const snapshot = provider.getModelsSnapshot(session.sessionId);
+			changes.push({ required: snapshot.agentModelPreferences?.required, models: snapshot.models.map(model => model.identifier) });
+		}));
+		agents.set([{ ...agent, _meta: { 'vscode.modelPolicy': 'preferred' } }], undefined);
+		await timeout(0);
+		assert.deepStrictEqual({ before, changes }, { before: [], changes: [{ required: false, models: [modelId] }] });
+	});
+
+	test('agent model and effort are sent on first, follow-up, and running-session agent changes', async () => {
+		const pickerId = 'agent-host-copilotcli:picker';
+		const pinnedId = 'agent-host-copilotcli:sonnet';
+		const agent: AgentCustomization = {
+			type: CustomizationType.Agent, id: 'review', uri: 'other-host:/review', name: 'Review', model: 'sonnet',
+			_meta: { 'vscode.reasoningEffort': 'low' },
+		};
+		const sent: object[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true, activeClientAgents: constObservable([agent]),
+			languageModelIds: [pickerId, pinnedId],
+			lookupLanguageModel: id => ({
+				...createTestLanguageModel(id === pinnedId ? 'sonnet' : 'picker'), targetChatSessionType: 'agent-host-copilotcli',
+				configurationSchema: { type: 'object', properties: { reasoningEffort: { type: 'string', enum: ['low', 'medium'], default: 'medium' } } },
+			}),
+			acquireOrLoadSession: async () => new ImmortalReference(new class extends mock<IChatModel>() {
+				override readonly inputModel = new class extends mock<IInputModel>() {
+					override readonly state = constObservable<IChatModelInputState | undefined>(undefined);
+					override setState(): void { }
+					override clearState(): void { }
+				}();
+			}()),
+			sendRequest: async (resource, _message, options) => {
+				sent.push({ model: options?.userSelectedModelId, configuration: options?.userSelectedModelConfiguration });
+				if (sent.length === 1) {
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Agent Preferences' }));
+				}
+				return { kind: 'sent' as const, data: {} as IChatSendRequestData };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { modelId: pickerId });
+		provider.setAgent(session.sessionId, { uri: agent.uri, name: agent.name });
+		const chat = await provider.createNewChat(session.sessionId);
+		const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'first' });
+		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'second' });
+		const switchedAgent: AgentCustomization = {
+			...agent, id: 'other', uri: 'other-host:/other', name: 'Other', _meta: { 'vscode.reasoningEffort': 'medium' },
+		};
+		provider.getSessionConfig(committed.sessionId, committed.resource);
+		agentHost.setSessionState(AgentSession.id(committed.resource), 'copilotcli', {
+			provider: 'copilotcli', title: 'Agent Preferences', status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+			customizations: [{
+				type: CustomizationType.Plugin, id: 'plugin://other', uri: 'plugin://other', name: 'Other',
+				load: { kind: CustomizationLoadStatus.Loaded }, children: [switchedAgent],
+			}],
+		});
+		provider.setAgent(committed.sessionId, { uri: switchedAgent.uri, name: switchedAgent.name });
+		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'third' });
+		assert.deepStrictEqual(sent, [
+			{ model: pinnedId, configuration: { reasoningEffort: 'low' } },
+			{ model: pinnedId, configuration: { reasoningEffort: 'low' } },
+			{ model: pinnedId, configuration: { reasoningEffort: 'medium' } },
+		]);
+	});
+
+	test('a follow-up request is queued behind the request in progress when asked', async () => {
+		const sent: (ChatRequestQueueKind | undefined)[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			acquireOrLoadSession: async () => new ImmortalReference(new class extends mock<IChatModel>() {
+				override readonly inputModel = new class extends mock<IInputModel>() {
+					override readonly state = constObservable<IChatModelInputState | undefined>(undefined);
+					override setState(): void { }
+					override clearState(): void { }
+				}();
+			}()),
+			sendRequest: async (resource, _message, options) => {
+				sent.push(options?.queue);
+				if (sent.length === 1) {
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Queued Session' }));
+				}
+				return { kind: 'queued' as const, deferred: new Promise<ChatSendResult>(() => { }) };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'first' });
+		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'second', queue: ChatRequestQueueKind.Queued });
+		assert.deepStrictEqual(sent, [undefined, ChatRequestQueueKind.Queued]);
+	});
+
 	test('setAgent with undefined clears the cached agent selection', () => {
 		const provider = createProvider(disposables, agentHost);
 		fireSessionAdded(agentHost, 'clear-agent', { title: 'Clear Agent Session' });
@@ -3266,6 +4955,97 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	for (const kind of agentHostConnectionKinds) {
+		test(`maps worktree inventory, existence, and cleanup exactly once (${kind.name})`, async () => {
+			agentHost.resourceUris = kind.resourceUris;
+			const repository = URI.file('/workspace');
+			const worktree = URI.file('/workspace.worktrees/task');
+			const calls: { operation: string; uris: string[] }[] = [];
+			agentHost.listManagedWorktrees = async repositories => {
+				calls.push({ operation: 'list', uris: repositories.map(uri => uri.toString()) });
+				return [{ repository: repository.toString(), worktree: worktree.toString(), branch: 'user/agents/task', cleanupStatus: { state: 'unknown' } }];
+			};
+			agentHost.cleanupManagedWorktree = async (repository, worktree) => {
+				calls.push({ operation: 'cleanup', uris: [repository.toString(), worktree.toString()] });
+			};
+			agentHost.resourceResolve = async params => {
+				calls.push({ operation: 'exists', uris: [params.uri] });
+				return { uri: params.uri, type: ResourceType.Directory };
+			};
+			agentHost.measureWorktreeDiskUsage = async root => {
+				calls.push({ operation: 'measure', uris: [root.toString()] });
+				return 100;
+			};
+			agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { 'vscode.worktreeDiskUsage': true } }, undefined);
+			const provider = createProvider(disposables, agentHost, undefined, {
+				recentWorkspacesService: upcastPartial<ISessionsRecentWorkspacesService>({
+					onDidChangeRecentWorkspaces: Event.None,
+					onDidRemoveRecentWorkspaces: Event.None,
+					getRecentWorkspaces: () => [],
+				}),
+			});
+			await timeout(0);
+			fireSessionAdded(agentHost, 'task', { project: { uri: repository.toString(), displayName: 'workspace' }, workingDirectory: worktree.toString() });
+			const session = provider.getSessions()[0];
+			const inventory = await provider.listManagedWorktrees([kind.toClient(repository), URI.parse('vscode-agent-host://another-host/workspace')]);
+			await provider.cleanupManagedWorktree(inventory[0]);
+			const managedExists = await provider.managedWorktreeExists(inventory[0]);
+			const linkedExists = await provider.sessionWorktreeExists(session.sessionId);
+			const size = await provider.getSessionWorktreeDiskUsage(session.sessionId);
+			assert.deepStrictEqual({
+				inventory: inventory.map(row => [row.repository, row.worktree]), managedExists, linkedExists, size, calls,
+			}, {
+				inventory: [[kind.toClient(repository).toString(), kind.toClient(worktree).toString()]], managedExists: true, linkedExists: true, size: 100,
+				calls: [
+					{ operation: 'list', uris: [repository.toString()] },
+					{ operation: 'cleanup', uris: [repository.toString(), worktree.toString()] },
+					{ operation: 'exists', uris: [worktree.toString()] },
+					{ operation: 'exists', uris: [worktree.toString()] },
+					{ operation: 'measure', uris: [kind.toClient(worktree).toString()] },
+				],
+			});
+		});
+
+		test(`projects host roots and draft agents into client-space session state (${kind.name})`, () => {
+			agentHost.resourceUris = kind.resourceUris;
+			class TestProvider extends LocalAgentHostSessionsProvider {
+				mapDiff(uri: URI): URI { return this._diffUriMapper()(uri); }
+			}
+			const provider = createProvider(disposables, agentHost, undefined, { providerCtor: TestProvider }) as TestProvider;
+			fireSessionAdded(agentHost, 'remote-state', { title: 'Remote State', workingDirectory: 'file:///workspace' });
+			const session = provider.getSessions().find(session => session.title.get() === 'Remote State')!;
+			const initial = session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString());
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+			const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'remote-state'));
+			agentHost.setSessionState('remote-state', 'copilotcli', {
+				provider: 'copilotcli', title: 'Remote State', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [],
+				workingDirectories: ['file:///workspace/updated'], defaultChat,
+				chats: [{ resource: defaultChat, title: 'Remote State', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: ['file:///workspace/updated'] }],
+				customizations: [{
+					type: CustomizationType.Plugin, id: 'plugin', uri: 'file:///workspace', name: 'Workspace',
+					load: { kind: CustomizationLoadStatus.Loaded },
+					children: [{
+						type: CustomizationType.Agent, id: 'ask', uri: 'file:///workspace/ask.agent.md', name: 'Ask',
+						model: 'sonnet', _meta: { 'vscode.modelPolicy': 'required' },
+					}],
+				}],
+			});
+			agentHost.setChatState(defaultChat, {
+				resource: defaultChat, title: 'Remote State', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), turns: [],
+				draft: { text: '', origin: { kind: MessageKind.User }, agent: { uri: 'file:///workspace/ask.agent.md' } },
+			});
+			provider.setCustomizationEnablement(session.sessionId, 'server', [{ kind: CustomizationEnablementKind.Workspace, uri: kind.toClient(URI.file('/workspace')).toString(), enabled: false }]);
+			assert.deepStrictEqual({ initial, toggle: agentHost.dispatchedActions.at(-1)?.action, updated: session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()), mode: session.mode.get(), agentSource: provider.getModelsSnapshot(session.sessionId).agentModelPreferences?.source?.uri.toString(), diff: provider.mapDiff(URI.file('/workspace/file.ts')).toString() }, {
+				initial: [kind.toClient(URI.file('/workspace')).toString()],
+				toggle: { type: ActionType.SessionCustomizationToggled, id: 'server', enablement: [{ kind: CustomizationEnablementKind.Workspace, uri: 'file:///workspace', enabled: false }] },
+				updated: [kind.toClient(URI.file('/workspace/updated')).toString()],
+				mode: { id: kind.toClient(URI.file('/workspace/ask.agent.md')).toString(), kind: 'agent' },
+				agentSource: kind.toClient(URI.file('/workspace/ask.agent.md')).toString(),
+				diff: kind.toClient(URI.file('/workspace/file.ts')).toString(),
+			});
+		});
+	}
+
 	test('restores the selected agent from the default chat draft on resume', () => {
 		const provider = createProvider(disposables, agentHost);
 		fireSessionAdded(agentHost, 'resume-agent', { title: 'Resume Agent Session' });
@@ -3276,7 +5056,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// `getSessionConfig` opens the session-state subscription, which also opens
 		// the default chat subscription used to read the persisted draft agent.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 
 		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'resume-agent'));
 		agentHost.setChatState(defaultChatUri, {
@@ -3307,7 +5087,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		// The session state, and with it the default chat, arrives after the subscription opens.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		const before = session!.mode.get();
 		agentHost.setSessionState('resume-late-default', 'copilotcli', {
 			provider: 'copilotcli',
@@ -3331,7 +5111,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// A live pick wins; a later draft snapshot must not clobber it.
 		provider.setAgent?.(session!.sessionId, { uri: 'agent://live', name: 'live' });
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 
 		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'resume-nooverride'));
 		agentHost.setChatState(defaultChatUri, {
@@ -3346,6 +5126,73 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(session!.mode.get(), { id: 'agent://live', kind: 'agent' });
 	});
 
+	test('a shown chat follows its draft agent when it changes elsewhere, but keeps a selection made here', async () => {
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+		fireSessionAdded(agentHost, 'follow-agent', { title: 'Follow Agent' });
+		const session = provider.getSessions().find(s => s.title.get() === 'Follow Agent');
+		assert.ok(session);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'follow-agent'));
+		agentHost.setSessionState('follow-agent', 'copilotcli', {
+			provider: 'copilotcli',
+			title: 'Follow Agent',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			chats: [{ resource: defaultChatUri, title: 'Follow Agent', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }],
+			defaultChat: defaultChatUri,
+		});
+		const setDraft = (text: string, agent: string) => agentHost.setChatState(defaultChatUri, {
+			resource: defaultChatUri,
+			title: 'Follow Agent',
+			status: ProtocolSessionStatus.Idle,
+			modifiedAt: new Date(0).toISOString(),
+			turns: [],
+			draft: { text, origin: { kind: MessageKind.User }, agent: { uri: agent } },
+		});
+		setDraft('', 'agent://restored');
+		visibleSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat })], undefined);
+
+		setDraft('', 'agent://selected-by-host');
+		const followed = session.mode.get()?.id;
+		provider.setAgent?.(session.sessionId, { uri: 'agent://picked-here', name: 'picked' });
+		// A draft change that keeps the agent, such as typing in another client, carries no new selection.
+		setDraft('typing elsewhere', 'agent://selected-by-host');
+
+		assert.deepStrictEqual({ followed, kept: session.mode.get()?.id }, { followed: 'agent://selected-by-host', kept: 'agent://picked-here' });
+	});
+
+	test('a running chat shown again takes the agent its draft got while it was hidden', async () => {
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+		fireSessionAdded(agentHost, 'follow-hidden', { title: 'Follow Hidden' });
+		const session = provider.getSessions().find(s => s.title.get() === 'Follow Hidden');
+		assert.ok(session);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'follow-hidden'));
+		agentHost.setSessionState('follow-hidden', 'copilotcli', {
+			provider: 'copilotcli', title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [],
+			chats: [{ resource: defaultChatUri, title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }],
+			defaultChat: defaultChatUri,
+		});
+		const setDraft = (agent: string) => agentHost.setChatState(defaultChatUri, {
+			resource: defaultChatUri, title: 'Follow Hidden', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), turns: [],
+			draft: { text: '', origin: { kind: MessageKind.User }, agent: { uri: agent } },
+		});
+		setDraft('agent://restored');
+		const shown = [upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat })];
+		visibleSessions.set(shown, undefined);
+		visibleSessions.set([], undefined);
+
+		// Selected while the chat is not shown, so nothing follows it.
+		setDraft('agent://selected-while-hidden');
+		const hidden = session.mode.get()?.id;
+		visibleSessions.set(shown, undefined);
+
+		assert.deepStrictEqual({ hidden, shownAgain: session.mode.get()?.id }, { hidden: 'agent://restored', shownAgain: 'agent://selected-while-hidden' });
+	});
+
 	test('restores the selected model and configuration from the default chat draft on resume', () => {
 		// Mirrors the draft agent restore. Without it a reopened session reports no model at all,
 		// which model selection reads as "this conversation never chose one" and seeds from a
@@ -3357,7 +5204,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.ok(session);
 		assert.strictEqual(session!.modelId.get(), undefined);
 
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 
 		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'resume-model'));
 		agentHost.setChatState(defaultChatUri, {
@@ -3391,7 +5238,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// A live pick wins; a later draft snapshot must not clobber it.
 		provider.setModel(session!.sessionId, session!.resource, 'agent-host-copilotcli:live-model', ChatModelSource.Chosen);
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 
 		const defaultChatUri = buildDefaultChatUri(AgentSession.uri('copilotcli', 'resume-model-nooverride'));
 		agentHost.setChatState(defaultChatUri, {
@@ -3412,24 +5259,31 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
-	test('rebases the selected agent to its worktree twin from the agent list before the working directory flips', () => {
-		const provider = createProvider(disposables, agentHost);
+	test('rebases the selected agent and its matching draft before the working directory flips', () => {
+		const folderAgent = 'file:///Users/me/vscode/.github/agents/sessions.md';
+		const worktreeAgent = 'file:///Users/me/vscode.worktrees/rebase-worktree/.github/agents/sessions.md';
+		const draft = observableValue<IChatModelInputState>({ debugName: 'draft' }, {
+			inputText: 'keep this', attachments: [], selections: [], selectedModel: undefined, contrib: {},
+			mode: { id: folderAgent, kind: ChatModeKind.Agent },
+		});
+		const model = upcastPartial<IChatModel>({
+			inputModel: upcastPartial<IInputModel>({ state: draft, setState: update => draft.set({ ...draft.get(), ...update }, undefined) }),
+		});
+		const provider = createProvider(disposables, agentHost, undefined, { getChatModel: () => model });
 		fireSessionAdded(agentHost, 'rebase-worktree', { title: 'Rebase Worktree', workingDirectory: 'file:///Users/me/vscode' });
 
 		const session = provider.getSessions().find(s => s.title.get() === 'Rebase Worktree');
 		assert.ok(session);
 
 		// A folder agent is picked while the session still runs in the repo.
-		const folderAgent = 'file:///Users/me/vscode/.github/agents/sessions.md';
-		const worktreeAgent = 'file:///Users/me/vscode.worktrees/rebase-worktree/.github/agents/sessions.md';
 		provider.setAgent?.(session!.sessionId, { uri: folderAgent, name: 'sessions' });
 
 		// The host reports the worktree-pathed agents (the folder twin is gone)
 		// well before the working directory flips to the worktree. The rebase
 		// must derive the worktree root from the agent list, not the (still
 		// folder) working directory, so the selection is re-pointed in time.
-		provider.getSessionConfig(session!.sessionId);
-		agentHost.setSessionState('rebase-worktree', 'copilotcli', {
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
+		const publishAgent = (uri?: string) => agentHost.setSessionState('rebase-worktree', 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Rebase Worktree',
 			status: ProtocolSessionStatus.Idle,
@@ -3442,11 +5296,19 @@ suite('LocalAgentHostSessionsProvider', () => {
 				uri: 'plugin://worktree',
 				name: 'worktree plugin',
 				load: { kind: CustomizationLoadStatus.Loaded },
-				children: [{ type: CustomizationType.Agent, id: worktreeAgent, uri: worktreeAgent, name: 'sessions' }],
+				children: uri ? [{ type: CustomizationType.Agent, id: uri, uri, name: 'sessions' }] : [],
 			}],
 		});
-
-		assert.deepStrictEqual(session!.mode.get(), { id: worktreeAgent, kind: 'agent' });
+		publishAgent();
+		const whileMissing = draft.get().mode.id;
+		publishAgent(worktreeAgent);
+		const afterRebase = draft.get();
+		const independentMode = { id: 'file:///other.agent.md', kind: ChatModeKind.Agent };
+		model.inputModel.setState({ mode: independentMode });
+		publishAgent(folderAgent);
+		assert.deepStrictEqual([whileMissing, afterRebase.mode.id, afterRebase.inputText, session!.mode.get()?.id, draft.get().mode], [
+			folderAgent, worktreeAgent, 'keep this', folderAgent, independentMode,
+		]);
 	});
 
 	test('leaves the selected agent untouched when the agent list has no relocated twin', () => {
@@ -3461,7 +5323,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// An unrelated agent (different repo-relative file) must not be treated
 		// as a relocation of the selection.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('rebase-none', 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Rebase None',
@@ -3576,6 +5438,155 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	/** Sends a new session's first request; `commit` lets the host announce the session. */
+	async function sendFirstRequestWithoutCommitting(options?: { readonly template?: ISessionsProviderCreateSessionOptions; readonly modelIds?: readonly string[]; readonly agent?: ISessionAgentRef }) {
+		const modelIds = options?.modelIds ?? [];
+		const sent: IChatSendRequestOptions[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			languageModelIds: [...modelIds],
+			lookupLanguageModel: modelId => modelIds.includes(modelId) ? {
+				...createTestLanguageModel(modelId.substring(modelId.indexOf(':') + 1)),
+				targetChatSessionType: 'agent-host-copilotcli',
+				configurationSchema: {
+					type: 'object',
+					properties: { thinkingLevel: { type: 'string', enum: ['low', 'medium', 'high'], default: 'high' } },
+				},
+			} : undefined,
+			acquireOrLoadSession: async () => new ImmortalReference(new class extends mock<IChatModel>() {
+				override readonly inputModel = new class extends mock<IInputModel>() {
+					override readonly state = constObservable<IChatModelInputState | undefined>(undefined);
+					override setState(): void { }
+					override clearState(): void { }
+				}();
+			}()),
+			sendRequest: async (_resource, _message, options): Promise<ChatSendResult> => {
+				if (options) {
+					sent.push(options);
+				}
+				return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, options?.template);
+		if (options?.agent) {
+			provider.setAgent?.(session.sessionId, options.agent);
+		}
+		const chat = await provider.createNewChat(session.sessionId);
+		const draftAdvertised = new DeferredPromise<void>();
+		disposables.add(provider.onDidChangeSessions(e => {
+			if (e.added.includes(session)) {
+				draftAdvertised.complete();
+			}
+		}));
+		const request = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await draftAdvertised.p;
+		const rawId = AgentSession.id(session.resource);
+		const commit = () => {
+			agentHost.addSession(createSession(rawId, { summary: 'Committed Session' }));
+			fireSessionAdded(agentHost, rawId, { title: 'Committed Session' });
+			return request;
+		};
+		return { provider, session, chat, rawId, sent, commit };
+	}
+
+	test('sends the committed session a permission level picked while the new session was starting', async () => {
+		const schema: SessionConfigState['schema'] = {
+			type: 'object',
+			properties: {
+				autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true },
+				isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] },
+			},
+		};
+		agentHost.resolveSessionConfigResult = { schema, values: { autoApprove: 'default', isolation: 'worktree' } };
+		const { provider, session, chat, rawId, sent, commit } = await sendFirstRequestWithoutCommitting();
+
+		// A started session can't change its isolation, so only the permission level reaches it.
+		await provider.setSessionConfigValue(session.sessionId, chat.resource, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(session.sessionId, chat.resource, SessionConfigKey.AutoApprove, 'autoApprove');
+		const committed = await commit();
+		const committedResolveConfig = agentHost.resolveSessionConfigRequests.at(-1)?.config;
+		const sessionChannel = AgentSession.uri('copilotcli', rawId).toString();
+		const configDispatches = agentHost.dispatchedActions
+			.filter(dispatch => dispatch.channel === sessionChannel && dispatch.action.type === ActionType.SessionConfigChanged)
+			.map(dispatch => dispatch.action);
+
+		// The host's state reflects the first request's settings and the dispatched change.
+		const committedChat = committed.mainChat.get().resource;
+		provider.getSessionConfig(committed.sessionId, committedChat);
+		const hostValues = Object.assign({}, sent[0].agentHostSessionConfig, ...configDispatches.map(action => action.type === ActionType.SessionConfigChanged ? action.config : {}));
+		agentHost.setSessionState(rawId, 'copilotcli', {
+			provider: 'copilotcli',
+			title: 'Committed Session',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			chats: [],
+			config: { schema, values: hostValues },
+		});
+
+		assert.deepStrictEqual({
+			sentWithFirstRequest: sent[0].agentHostSessionConfig,
+			configDispatches,
+			committedResolveConfig,
+			afterHostState: provider.getSessionConfig(committed.sessionId, committedChat)?.values,
+		}, {
+			sentWithFirstRequest: { autoApprove: 'default', isolation: 'worktree' },
+			configDispatches: [{ type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } }],
+			committedResolveConfig: { autoApprove: 'autoApprove', isolation: 'worktree' },
+			afterHostState: { autoApprove: 'autoApprove', isolation: 'worktree' },
+		});
+	});
+
+	test('carries a model and configuration picked while a new session was starting onto the committed session', async () => {
+		const modelA = 'agent-host-copilotcli:model-a';
+		const modelB = 'agent-host-copilotcli:model-b';
+		const { provider, session, chat, sent, commit } = await sendFirstRequestWithoutCommitting({
+			template: { modelId: modelA, modelConfiguration: { thinkingLevel: 'medium' } },
+			modelIds: [modelA, modelB],
+		});
+
+		provider.setModel(session.sessionId, chat.resource, modelB, ChatModelSource.Chosen);
+		await provider.getAutomationModelConfiguration(session.sessionId)?.setModelConfiguration(modelB, { thinkingLevel: 'low' });
+		const committed = await commit();
+		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'follow up' });
+
+		assert.deepStrictEqual({
+			modelId: committed.modelId.get(),
+			modelSource: committed.mainChat.get().modelSource.get(),
+			modelConfiguration: provider.getAutomationModelConfiguration(committed.sessionId)?.getModelConfiguration(modelB),
+			sent: sent.map(options => ({ modelId: options.userSelectedModelId, modelConfiguration: options.userSelectedModelConfiguration })),
+		}, {
+			modelId: modelB,
+			modelSource: ChatModelSource.Chosen,
+			modelConfiguration: { thinkingLevel: 'low' },
+			sent: [
+				{ modelId: modelA, modelConfiguration: { thinkingLevel: 'medium' } },
+				{ modelId: modelB, modelConfiguration: { thinkingLevel: 'low' } },
+			],
+		});
+	});
+
+	test('carries an agent picked while a new session was starting onto the committed session, including the default agent', async () => {
+		const pickAgent = async (agent: ISessionAgentRef | undefined) => {
+			const { provider, session, sent, commit } = await sendFirstRequestWithoutCommitting({ agent: { uri: 'agent://first', name: 'first' } });
+			provider.setAgent?.(session.sessionId, agent);
+			const committed = await commit();
+			await provider.sendRequest(committed.sessionId, committed.resource, { query: 'follow up' });
+			return {
+				mode: committed.mode.get(),
+				sentAgents: sent.map(options => options.modeInfo?.modeInstructions?.uri?.toString()),
+			};
+		};
+
+		assert.deepStrictEqual({
+			customAgent: await pickAgent({ uri: 'agent://second', name: 'second' }),
+			defaultAgent: await pickAgent(undefined),
+		}, {
+			customAgent: { mode: { id: 'agent://second', kind: 'agent' }, sentAgents: ['agent://first', 'agent://second'] },
+			defaultAgent: { mode: undefined, sentAgents: ['agent://first', undefined] },
+		});
+	});
+
 	// ---- getCustomAgents / onDidChangeCustomAgents -------
 
 	test('getCustomAgents collects agents from session customizations, coalesced by URI and sorted by name', async () => {
@@ -3642,7 +5653,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// Force a session-state subscription so `_lastSessionStates` gets
 		// populated when we push the fake state below. `getSessionConfig`
 		// is the public hook that calls `_keepSessionStateAlive`.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('agents-merge', 'copilotcli', fakeState);
 
 		assert.deepStrictEqual(provider.getCustomAgents(session!.sessionId), [
@@ -3675,7 +5686,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				state: { kind: McpServerStatus.Starting, blocking: true },
 			}],
 		};
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('mcp-lifecycle', 'copilotcli', fakeState);
 
 		const servers = provider.getMcpServers(session!.sessionId);
@@ -3721,7 +5732,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			],
 			defaultChat: defaultBackend,
 		};
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('chat-lookup', 'copilotcli', fakeState);
 
 		assert.deepStrictEqual({
@@ -3764,7 +5775,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			],
 			defaultChat: defaultBackend,
 		};
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('chat-canvas-route', 'copilotcli', state);
 		const peer = session.chats.get().find(chat => chat.resource.fragment === 'peer-1');
 		assert.ok(peer);
@@ -3779,7 +5790,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}];
 
 		const canvases = await provider.listCanvases(session.sessionId, peer.resource);
+		assert.ok(canvases && canvases.length === 1, 'Expected one canvas definition');
 		await provider.openCanvas(session.sessionId, peer.resource, canvases[0], 'project-preview');
+		const liveCanvas: ISessionCanvas = { resource: URI.parse('ahp-canvas://another-host/documents/preview'), instanceId: 'project-preview', title: 'Preview', source: undefined };
+		await provider.closeCanvas(session.sessionId, peer.resource, liveCanvas);
 
 		assert.deepStrictEqual({
 			canvases,
@@ -3792,6 +5806,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 				session: session.toString(),
 				chat: chat.toString(),
 				request,
+			})),
+			close: agentHost.canvasCloseRequests.map(({ session, chat, request }) => ({
+				session: session.toString(),
+				chat: chat.toString(),
+				resource: request.resource.toString(),
 			})),
 		}, {
 			canvases: [{
@@ -3816,6 +5835,34 @@ suite('LocalAgentHostSessionsProvider', () => {
 					instanceId: 'project-preview',
 				},
 			}],
+			close: [{
+				session: AgentSession.uri('copilotcli', 'chat-canvas-route').toString(),
+				chat: peerBackend,
+				resource: 'ahp-canvas://another-host/documents/preview',
+			}],
+		});
+	});
+
+	suite('canvas definition registry stability', () => {
+		test('reports canvas inventory as unsettled while session or chat routing is unavailable', async () => {
+			agentHost.addSession(createSession('canvas-unsettled-route', { summary: 'Canvas Unsettled Route' }));
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const session = provider.getSessions().find(candidate => candidate.title.get() === 'Canvas Unsettled Route');
+			assert.ok(session);
+
+			const missingSession = await provider.listCanvases('missing-session', session.mainChat.get().resource);
+			const missingChat = await provider.listCanvases(session.sessionId, session.resource.with({ fragment: 'missing-chat' }));
+
+			assert.deepStrictEqual({
+				missingSession,
+				missingChat,
+				listRequests: agentHost.canvasListRequests.length,
+			}, {
+				missingSession: undefined,
+				missingChat: undefined,
+				listRequests: 0,
+			});
 		});
 	});
 
@@ -3875,6 +5922,281 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('draft agents prefer published counterparts without collapsing same-named sources', async () => {
+		const clientAgents: AgentCustomization[] = ['first', 'second', 'plugin'].map(id => ({
+			type: CustomizationType.Agent, id, uri: `client-agent:/${id}/reviewer.agent.md`, name: 'Reviewer',
+		}));
+		const bundled = URI.parse('client-sync:/bundle/agents/first/reviewer.agent.md');
+		const published = clientAgents.map((agent, index): AgentCustomization => ({
+			...agent, id: `host-${index}`, uri: `other-host:/opaque/${index}`,
+			_meta: { 'vscode.sourceUri': index === 0 ? bundled.toString() : agent.uri },
+		}));
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientScope: () => ({
+				customAgents: constObservable(clientAgents), customizations: constObservable([]), tools: constObservable([]),
+				isResolved: constObservable(true), whenResolved: async () => { },
+				getSyncedUri: uri => isEqual(uri, URI.parse(clientAgents[0].uri)) ? bundled : undefined,
+				activeClient: clientId => constObservable({ clientId, tools: [], customizations: [] }), dispose: () => { },
+			}),
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+		provider.setAgent(session.sessionId, { uri: clientAgents[0].uri, name: 'Reviewer' });
+		await timeout(0);
+		agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+			provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [], customizations: [{
+				type: CustomizationType.Plugin, id: 'opaque-plugin', uri: 'other-host:/plugin', name: 'Plugin',
+				load: { kind: CustomizationLoadStatus.Loaded }, children: published,
+			}],
+		});
+		const firstSelection = session.mode.get()?.id;
+		provider.setAgent(session.sessionId, { uri: clientAgents[1].uri, name: 'Reviewer' });
+		assert.deepStrictEqual({
+			agents: provider.getCustomAgents(session.sessionId).map(agent => agent.uri),
+			firstSelection, secondSelection: session.mode.get()?.id,
+		}, {
+			agents: published.map(agent => agent.uri), firstSelection: published[0].uri, secondSelection: published[1].uri,
+		});
+	});
+
+	for (const metadata of ['absent', 'invalid', 'case-distinct', 'ambiguous'] as const) {
+		test(`draft agents do not guess published identities with ${metadata} provenance`, async () => {
+			const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: 'client-agent:/Reviewer', name: 'Reviewer' };
+			const published: AgentCustomization = {
+				type: CustomizationType.Agent, id: 'host', uri: 'other-host:/opaque', name: 'Reviewer',
+				_meta: metadata === 'absent' ? undefined : { 'vscode.sourceUri': metadata === 'invalid' ? 'not a URI' : metadata === 'case-distinct' ? 'client-agent:/reviewer' : client.uri },
+			};
+			const hosts = metadata === 'ambiguous' ? [published, { ...published, id: 'second', uri: 'other-host:/another' }] : [published];
+			const provider = createProvider(disposables, agentHost, undefined, { activeClientAgents: constObservable([client]) });
+			const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+			await timeout(0);
+			agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+				provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+				activeClients: [], chats: [], customizations: [{
+					type: CustomizationType.Plugin, id: 'plugin', uri: 'other-host:/plugin', name: 'Plugin', children: hosts,
+				}],
+			});
+			provider.setAgent(session.sessionId, { uri: client.uri, name: client.name });
+			assert.deepStrictEqual({
+				agents: provider.getCustomAgents(session.sessionId).map(agent => agent.uri).sort(),
+				selected: session.mode.get()?.id,
+			}, { agents: [client, ...hosts].map(agent => agent.uri).sort(), selected: client.uri });
+		});
+	}
+
+	for (const clearSelection of [false, true]) {
+		test(`draft agent first send waits for its published identity${clearSelection ? ' without restoring a cleared selection' : ''}`, async () => {
+			const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: 'client-agent:/reviewer', name: 'Reviewer' };
+			const bundled = URI.parse('client-sync:/bundle/agents/reviewer.agent.md');
+			const host: AgentCustomization = { ...client, id: 'host', uri: 'other-host:/opaque/reviewer', _meta: { 'vscode.sourceUri': bundled.toString() } };
+			const sent: (string | undefined)[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				openSession: true,
+				activeClientScope: () => ({
+					customAgents: constObservable([client]), customizations: constObservable([]), tools: constObservable([]),
+					isResolved: constObservable(true), whenResolved: async () => { }, getSyncedUri: () => bundled,
+					activeClient: clientId => constObservable({ clientId, tools: [], customizations: [] }), dispose: () => { },
+				}),
+				sendRequest: async (resource, _message, options) => {
+					sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Graduated Agent' }));
+					return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+			const chat = await provider.createNewChat(session.sessionId);
+			await timeout(0);
+			const publish = (loaded: boolean) => agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+				provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+				activeClients: [], chats: [], customizations: [{
+					type: CustomizationType.Plugin, id: 'bundle', uri: 'client-sync:/bundle', name: 'Bundle',
+					load: { kind: loaded ? CustomizationLoadStatus.Loaded : CustomizationLoadStatus.Loading },
+					children: loaded ? [host] : [],
+				}],
+			});
+			publish(false);
+			provider.setAgent(session.sessionId, { uri: client.uri, name: client.name });
+			const sending = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+			await timeout(0);
+			const sentWhileLoading = sent.length;
+			if (clearSelection) {
+				provider.setAgent(session.sessionId, undefined);
+			}
+			publish(true);
+			const committed = await sending;
+			assert.deepStrictEqual({
+				sentWhileLoading, sent, selected: committed.mode.get()?.id,
+			}, { sentWhileLoading: 0, sent: [clearSelection ? undefined : host.uri], selected: clearSelection ? undefined : host.uri });
+		});
+	}
+
+	for (const outcome of ['refresh', 'error', 'clear', 'switch'] as const) {
+		test(`draft preserves its logical agent source through a materialized revision ${outcome}`, async () => {
+			const clients: AgentCustomization[] = ['first', 'second'].map(id => ({
+				type: CustomizationType.Agent, id, uri: `client-agent:/plugin/${id}`, name: 'Reviewer',
+			}));
+			const hosts = (revision: string) => clients.map((agent, index): AgentCustomization => ({
+				...agent, id: `${revision}-${index}`, uri: `other-host:/${revision}/${index}`, _meta: { 'vscode.sourceUri': agent.uri },
+			}));
+			const sent: (string | undefined)[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				activeClientAgents: constObservable(clients), openSession: true,
+				sendRequest: async (resource, _message, options) => {
+					sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Refreshed Agent' }));
+					return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+			const chat = await provider.createNewChat(session.sessionId);
+			await timeout(0);
+			const publish = (load: CustomizationLoadStatus.Loading | CustomizationLoadStatus.Loaded | CustomizationLoadStatus.Error, children?: AgentCustomization[]) =>
+				agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+					provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+					activeClients: [], chats: [], customizations: [{
+						type: CustomizationType.Plugin, id: 'plugin', uri: 'client-agent:/plugin', name: 'Plugin',
+						load: load === CustomizationLoadStatus.Error ? { kind: load, message: 'Parsing failed' } : { kind: load },
+						children,
+					}],
+				});
+			publish(CustomizationLoadStatus.Loaded, hosts('old'));
+			// Pick the host row itself: its client source must survive subsequent revisions too.
+			provider.setAgent(session.sessionId, { uri: hosts('old')[0].uri, name: 'Reviewer' });
+			publish(CustomizationLoadStatus.Loading);
+			const sending = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+			const rejected = outcome === 'error' ? assert.rejects(sending, /selected agent could not be loaded/) : undefined;
+			await timeout(0);
+			const sentWhileLoading = sent.length;
+			if (outcome === 'clear') {
+				provider.setAgent(session.sessionId, undefined);
+			} else if (outcome === 'switch') {
+				provider.setAgent(session.sessionId, { uri: clients[1].uri, name: 'Reviewer' });
+			}
+			publish(outcome === 'error' ? CustomizationLoadStatus.Error : CustomizationLoadStatus.Loaded, outcome === 'error' ? undefined : hosts('new'));
+			if (rejected) {
+				await rejected;
+			} else {
+				await sending;
+			}
+			assert.deepStrictEqual({ sentWhileLoading, sent }, {
+				sentWhileLoading: 0,
+				sent: outcome === 'error' ? [] : [outcome === 'clear' ? undefined : hosts('new')[outcome === 'switch' ? 1 : 0].uri],
+			});
+		});
+	}
+
+	// The local provider resolves only `file:` workspaces, so only connections that accept them as client resources can back it.
+	for (const kind of agentHostConnectionKinds.filter(kind => kind.name === 'local' || kind.name === 'editor remote')) {
+		for (const [outcome, selectBy] of [['loaded', 'client'], ['error', 'client'], ['loaded', 'published'], ['error', 'published']] as const) {
+			// `published` selects the host-space URI from getCustomAgents(), as the Dev Container handoff does, before the plugin reloads.
+			test(`draft agent from a same-host plugin waits for it and keeps its client identity (${outcome}, selected by ${selectBy} URI, ${kind.name})`, async () => {
+				agentHost.resourceUris = kind.resourceUris;
+				const hostPlugin = URI.file('/plugins/review');
+				const clientAgent = kind.toClient(URI.joinPath(hostPlugin, 'agents', 'reviewer.agent.md')).toString();
+				const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: clientAgent, name: 'Reviewer' };
+				// Publish the plugin the way the active client does, so same-host plugins use their host-local URI.
+				const plugin = toAgentHostClientCustomization({ type: CustomizationType.Plugin, id: 'review', uri: kind.toClient(hostPlugin).toString(), name: 'Review' }, kind.resourceUris);
+				const host: AgentCustomization = {
+					...client, id: 'host', uri: URI.joinPath(hostPlugin, 'agents', 'reviewer.agent.md').toString(),
+					_meta: { 'vscode.sourceUri': URI.joinPath(URI.parse(plugin.uri), 'agents', 'reviewer.agent.md').toString() },
+				};
+				const sent: (string | undefined)[] = [];
+				const provider = createProvider(disposables, agentHost, undefined, {
+					activeClientAgents: constObservable([client]), openSession: true,
+					sendRequest: async (resource, _message, options) => {
+						sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+						agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Same-host Agent' }));
+						return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+					},
+				});
+				const session = provider.createNewSession(URI.file('/workspace'), provider.sessionTypes[0].id);
+				const chat = await provider.createNewChat(session.sessionId);
+				await timeout(0);
+				const publish = (load: CustomizationLoadStatus.Loading | CustomizationLoadStatus.Loaded | CustomizationLoadStatus.Error) =>
+					agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+						provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+						activeClients: [], chats: [], customizations: [{
+							...plugin, clientId: agentHost.clientId,
+							load: load === CustomizationLoadStatus.Error ? { kind: load, message: 'Parsing failed' } : { kind: load },
+							children: load === CustomizationLoadStatus.Loaded ? [host] : [],
+						}],
+					});
+				if (selectBy === 'published') {
+					publish(CustomizationLoadStatus.Loaded);
+					provider.setAgent(session.sessionId, { uri: host.uri, name: host.name });
+				}
+				publish(CustomizationLoadStatus.Loading);
+				if (selectBy === 'client') {
+					provider.setAgent(session.sessionId, { uri: client.uri, name: client.name });
+				}
+				const sending = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+				const rejected = outcome === 'error' ? assert.rejects(sending, /selected agent could not be loaded/) : undefined;
+				await timeout(0);
+				const sentWhileLoading = sent.length;
+				publish(outcome === 'error' ? CustomizationLoadStatus.Error : CustomizationLoadStatus.Loaded);
+				let committed: Awaited<typeof sending> | undefined;
+				if (rejected) {
+					await rejected;
+				} else {
+					committed = await sending;
+				}
+				assert.deepStrictEqual({ sentWhileLoading, sent, selected: committed?.mode.get()?.id }, {
+					sentWhileLoading: 0,
+					sent: outcome === 'error' ? [] : [clientAgent],
+					selected: outcome === 'error' ? undefined : clientAgent,
+				});
+			});
+		}
+	}
+
+	test('draft first send remains compatible with a host that omits optional source metadata and children', async () => {
+		const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: 'client-agent:/plugin/reviewer', name: 'Reviewer' };
+		const sent: (string | undefined)[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: constObservable([client]), openSession: true,
+			sendRequest: async (resource, _message, options) => {
+				sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+				agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Portable Host' }));
+				return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		await timeout(0);
+		agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+			provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [], customizations: [{
+				type: CustomizationType.Plugin, id: 'plugin', uri: 'client-agent:/plugin', name: 'Plugin',
+				load: { kind: CustomizationLoadStatus.Loaded },
+			}],
+		});
+		provider.setAgent(session.sessionId, { uri: client.uri, name: client.name });
+		await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		assert.deepStrictEqual(sent, [client.uri]);
+	});
+
+	test('draft agent first send surfaces customization loading failures instead of using the default agent', async () => {
+		const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: 'client-agent:/plugin/reviewer', name: 'Reviewer' };
+		let sends = 0;
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeClientAgents: constObservable([client]),
+			sendRequest: async () => { sends++; throw new Error('Must not send'); },
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		await timeout(0);
+		agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+			provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [], customizations: [{
+				type: CustomizationType.Plugin, id: 'plugin', uri: 'client-agent:/plugin', name: 'Plugin',
+				load: { kind: CustomizationLoadStatus.Error, message: 'Discovery failed' },
+			}],
+		});
+		provider.setAgent(session.sessionId, { uri: client.uri, name: client.name });
+		await assert.rejects(provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' }), /selected agent could not be loaded/);
+		assert.strictEqual(sends, 0);
+	});
+
 	test('onDidChangeCustomAgents fires on root state and session state changes', async () => {
 		const provider = createProvider(disposables, agentHost);
 		fireSessionAdded(agentHost, 'cust-events', { title: 'Cust Events' });
@@ -3901,7 +6223,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(fired, afterRoot, 'expected event NOT to fire on non-agent root deltas (preserved agents reference)');
 
 		// Session-state update with new customizations should fire it again.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('cust-events', 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'Cust Events',
@@ -4079,13 +6401,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	test('NewSession releases observed changeset subscriptions when inactive', async () => {
-		const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), sessionTypeId);
 		await timeout(0);
 
-		activeSession.set(new class extends mock<IActiveSession>() {
+		activeSession.set(new class extends mock<ITestSessionWithChat>() {
 			override readonly resource = session.resource;
 		}(), undefined);
 		disposables.add(autorun(reader => {
@@ -4123,13 +6445,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 	test('subscribes to the chat channel for a catalogue published relative to the chat', async () => {
 		// Verbatim, `changeset/uncommitted` parses to `file:///changeset/uncommitted`.
-		const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), sessionTypeId);
 		await timeout(0);
 
-		activeSession.set(new class extends mock<IActiveSession>() {
+		activeSession.set(new class extends mock<ITestSessionWithChat>() {
 			override readonly resource = session.resource;
 		}(), undefined);
 		disposables.add(autorun(reader => {
@@ -4169,12 +6491,12 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	test('NewSession subscribes to its default chat once the created state advertises it', async () => {
-		const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/proj'), sessionTypeId);
 		await timeout(0);
-		activeSession.set(new class extends mock<IActiveSession>() {
+		activeSession.set(new class extends mock<ITestSessionWithChat>() {
 			override readonly resource = session.resource;
 		}(), undefined);
 		let ids: readonly string[] | undefined;
@@ -4230,6 +6552,82 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		assert.strictEqual(agentHost.sessionSubscribeCounts.get(defaultChat), undefined);
 	});
+
+	/* eslint-disable local/code-no-bracket-notation-for-identifiers -- Verify private lifecycle bookkeeping without exposing test-only APIs. */
+	test('discarded unpublished drafts release their identities without a removal notification', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const connections = provider['_connectionsService'];
+		const sessionTypeId = provider.sessionTypes[0].id;
+		const retained: boolean[] = [];
+		const published: string[] = [];
+		disposables.add(provider.onDidChangeAllSessions(event => published.push(...event.added.map(session => session.sessionId))));
+		for (let i = 0; i < 12; i++) {
+			const draft = provider.createNewSession(URI.file('/home/user/a'), sessionTypeId);
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			fireSessionAdded(agentHost, AgentSession.id(backend), { resource: backend });
+			provider.deleteNewSession(draft.sessionId);
+			await timeout(0);
+			retained.push(!!connections.findSessionResource(backend) || provider['_unpublishedDraftSessions'].has(draft.resource) || !!provider.getSessionByResource(draft.resource));
+		}
+		await timeout(75);
+		assert.deepStrictEqual({ retained, published, unpublished: provider['_unpublishedDraftSessions'].size }, { retained: Array(12).fill(false), published: [], unpublished: 0 });
+	});
+
+	test('a draft stays hidden if backend deletion fails', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const draft = provider.createNewSession(URI.file('/home/user/a'), provider.sessionTypes[0].id);
+		await timeout(0);
+		const backend = agentHost.createdSessionUris.at(-1)!;
+		fireSessionAdded(agentHost, AgentSession.id(backend), { resource: backend });
+		agentHost.failDisposeSessionFor = AgentSession.id(backend);
+		provider.deleteNewSession(draft.sessionId);
+		await timeout(0);
+		assert.deepStrictEqual({
+			hidden: provider['_unpublishedDraftSessions'].has(draft.resource),
+			mapped: !!provider['_connectionsService'].findSessionResource(backend),
+			listed: provider.getSessions().some(session => isEqual(session.resource, draft.resource)),
+		}, { hidden: true, mapped: true, listed: false });
+	});
+
+	test('discarding a draft before backend creation releases its unpublished state', () => {
+		agentHost.setAuthenticationPending(true);
+		const provider = createProvider(disposables, agentHost);
+		const draft = provider.createNewSession(URI.file('/home/user/a'), provider.sessionTypes[0].id);
+		provider.deleteNewSession(draft.sessionId);
+		assert.deepStrictEqual({ unpublished: provider['_unpublishedDraftSessions'].size, created: agentHost.createdSessionUris.length }, { unpublished: 0, created: 0 });
+	});
+
+	test('discarding a draft supersedes an in-flight stale session listing', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const draft = provider.createNewSession(URI.file('/home/user/a'), provider.sessionTypes[0].id);
+		await timeout(0);
+		const backend = agentHost.createdSessionUris.at(-1)!;
+		fireSessionAdded(agentHost, AgentSession.id(backend), { resource: backend });
+		const listingStarted = new DeferredPromise<void>();
+		const releaseListing = new DeferredPromise<void>();
+		let calls = 0;
+		agentHost.listSessions = async () => {
+			if (++calls === 1) {
+				listingStarted.complete();
+				await releaseListing.p;
+				return [{ ...createSession(AgentSession.id(backend)), session: backend }];
+			}
+			return [];
+		};
+		const refresh = provider['_refreshSessions']();
+		await listingStarted.p;
+		provider.deleteNewSession(draft.sessionId);
+		await timeout(0);
+		releaseListing.complete();
+		await refresh;
+		assert.deepStrictEqual({
+			calls,
+			mapped: !!provider['_connectionsService'].findSessionResource(backend),
+			listed: provider.getSessions().some(session => isEqual(session.resource, draft.resource)),
+		}, { calls: 2, mapped: false, listed: false });
+	});
+	/* eslint-enable local/code-no-bracket-notation-for-identifiers */
 
 	test('a NewSession that graduates before its state advertises a default chat does not subscribe to it afterwards', async () => {
 		const provider = createProvider(disposables, agentHost, undefined, {
@@ -4313,7 +6711,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			status: session.status.get(),
 			workspaceLabel: session.workspace.get()?.label,
 			sessionType: session.sessionType,
-			config: provider.getSessionConfig(session.sessionId),
+			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
 			providerId: provider.id,
 			status: SessionStatus.Untitled,
@@ -4486,7 +6884,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		);
 	});
 
-	test('getMcpServers returns MCP servers from a draft session', async () => {
+	test('getMcpServers returns MCP servers and their skill bundles from a draft session', async () => {
 		const provider = createProvider(disposables, agentHost);
 		agentHost.onCreateSession = uri => {
 			agentHost.setSessionState(AgentSession.id(uri), AgentSession.provider(uri)!, {
@@ -4507,6 +6905,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 						uri: 'vscode://synced-data/docs-server',
 						name: 'Docs Server',
 						state: { kind: McpServerStatus.Ready },
+						children: [
+							{ type: CustomizationType.Skill, id: 'docs-server#skill=a', uri: 'skill://docs/a/SKILL.md', name: 'Docs Server:a' },
+							{ type: CustomizationType.Skill, id: 'docs-server#skill=b', uri: 'skill://docs/b/SKILL.md', name: 'Docs Server:b', enabled: false },
+						],
 					}],
 				}],
 			});
@@ -4521,12 +6923,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 			enabled: server.enabled,
 			status: server.status,
 			state: server.state,
+			skillBundle: server.skillBundle,
 		})), [{
 			id: `${AgentSession.uri(provider.sessionTypes[0].id, session.resource.path.substring(1)).authority}/docs-server`,
 			name: 'Docs Server',
 			enabled: true,
 			status: McpServerStatus.Ready,
 			state: { kind: McpServerStatus.Ready },
+			skillBundle: { id: 'docs-server', count: 2 },
 		}]);
 	});
 
@@ -4602,8 +7006,28 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.throws(() => provider.createQuickChat('copilotcli'));
 	});
 
-	test('derives automation provenance from the authoritative host catalogue', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		agentHost.addSession(createSession('automation-1', { summary: 'Automation' }));
+	const automationOrigin = { kind: SessionOriginKind.Automation, automation: 'ahp-automation:/automation', run: 'ahp-automation-run:/run' } as const;
+
+	test('hydrates automation provenance from a fresh provider cache before the live list', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		await persistCachedSessions(disposables, storageService, [
+			{ ...createSession('cached-run', { summary: 'Cached run' }), origin: automationOrigin },
+			{ ...createSession('cached-scheduled', { summary: 'Cached scheduled chat' }), origin: agentHostAutomationSessionOrigin(automationOrigin.automation, automationOrigin.run, true) },
+			createSession('cached-plain', { summary: 'Cached plain' }),
+		]);
+		const nextHost = new MockAgentHostService();
+		disposables.add(toDisposable(() => nextHost.dispose()));
+		nextHost.setAuthenticationPending(true);
+		const provider = createProvider(disposables, nextHost, undefined, { storageService });
+		assert.deepStrictEqual({
+			listSessionsCalls: nextHost.listSessionsCallCount,
+			marks: Object.fromEntries(provider.getSessions().map(session => [session.title.get(), session.isAutomation?.get()])),
+			scheduled: provider.getSessions().filter(session => session.isScheduledChat?.get()).map(session => session.title.get()),
+		}, { listSessionsCalls: 0, marks: { 'Cached run': true, 'Cached scheduled chat': true, 'Cached plain': false }, scheduled: ['Cached scheduled chat'] });
+	}));
+
+	test('preserves typed automation provenance when the run catalogue changes or is deleted', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession({ ...createSession('automation-1', { summary: 'Automation' }), origin: automationOrigin });
 		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), automations: { create: {} } }, undefined);
 		const provider = createProvider(disposables, agentHost, undefined, {
 			configurationService: new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true }),
@@ -4652,8 +7076,63 @@ suite('LocalAgentHostSessionsProvider', () => {
 			changed,
 		}, {
 			marked: true,
-			afterDelete: false,
-			changed: [true, false],
+			afterDelete: true,
+			changed: [],
+		});
+	}));
+
+	test('refreshing many sessions preserves typed automation provenance without per-session run evaluation', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const count = 60;
+		const ids = Array.from({ length: count }, (_, i) => `bulk-${i}`);
+		const automationIds = new Set(ids.filter((_, i) => i % 10 === 0));
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), automations: { create: {} } }, undefined);
+		agentHost.setAutomationCatalog({
+			entries: [{
+				resource: 'ahp-automation:/automation',
+				definition: {
+					title: 'Automation',
+					message: { text: 'Run', origin: { kind: MessageKind.Automation } },
+					session: { provider: 'copilotcli' },
+					enabled: true,
+					triggers: [],
+				},
+				operations: [],
+				createdAt: '2026-01-01T00:00:00Z',
+				modifiedAt: '2026-01-01T00:00:00Z',
+				runs: [...automationIds].map(id => ({
+					resource: `ahp-automation-run:/${id}`,
+					automation: 'ahp-automation:/automation',
+					origin: { kind: AutomationRunOriginKind.Manual },
+					lifecycle: { status: AutomationRunStatus.Running, createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' },
+					primarySession: createSession(id).session.toString(),
+					sessionCount: 1,
+				})),
+			}],
+		});
+		for (const id of ids) {
+			agentHost.addSession({ ...createSession(id, { summary: id }), ...(automationIds.has(id) ? { origin: automationOrigin } : {}) });
+		}
+		const provider = createProvider(disposables, agentHost, undefined, {
+			configurationService: new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true }),
+		});
+		let runEvaluations = 0;
+		disposables.add(autorun(reader => {
+			provider.automations.runs.read(reader);
+			runEvaluations++;
+		}));
+		const evaluationsBeforeRefresh = runEvaluations;
+
+		provider.getSessions();
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			runEvaluations: runEvaluations - evaluationsBeforeRefresh,
+			sessions: provider.getSessions().length,
+			markedAutomations: provider.getSessions().filter(session => session.isAutomation?.get()).map(session => session.title.get()).sort(),
+		}, {
+			runEvaluations: 1,
+			sessions: count,
+			markedAutomations: [...automationIds].sort(),
 		});
 	}));
 
@@ -4682,9 +7161,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}));
 
-	test('restored quick chat reports supportsMultipleChats === false', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		// A quick chat is a single-chat session regardless of session type:
-		// the `_meta.workspaceless` tag forces `supportsMultipleChats: false`.
+	test('restored quick chat supports nested chats like any session of its agent', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		// Quick chats can have nested chats (each gets its own scratch folder on the host), so the
+		// `_meta.workspaceless` tag does not restrict `supportsMultipleChats`.
 		agentHost.addSession(createSession('quick-1', {
 			summary: 'Quick Chat',
 			workingDirectory: URI.file('/tmp/copilot-scratch/quick-1'),
@@ -4696,14 +7175,180 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		const session = provider.getSessions()[0];
-		assert.deepStrictEqual(session?.capabilities.get(), { supportsRemoveArtifacts: false, supportsImport: false, supportsCanvases: true, supportsMultipleChats: false, supportsIndependentChatReadState: true, supportsFork: true, supportsSideChat: false, supportsRename: true, supportsDelete: true });
+		assert.deepStrictEqual(session?.capabilities.get(), { supportsRemoveArtifacts: false, supportsImport: false, supportsCanvases: true, supportsMultipleChats: true, supportsIndependentChatReadState: true, supportsFork: true, supportsSideChat: false, supportsRename: true, supportsDelete: true });
 	}));
 
-	test('restored quick chat collapses to a single chat even when state advertises peer chats', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		// A quick chat is single-chat: even if a restored `SessionState`
-		// advertises peer chats, `supportsMultipleChats: false` collapses the
-		// catalog to the default chat. The state subscription's `_meta` (which
-		// the host copies from the summary) must keep the workspace-less tag.
+	test('restored quick chat lists nested chats; scratch folders are hidden and a foldered chat shows its own folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('quick-mixed', {
+			summary: 'Quick Chat',
+			workingDirectory: URI.file('/home/user/.copilot/chats/quick-mixed'),
+			quickChat: true,
+		}));
+
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+
+		const session = provider.getSessions()[0];
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+
+		const sessionUri = AgentSession.uri('copilotcli', 'quick-mixed').toString();
+		const defaultChat = buildDefaultChatUri(sessionUri);
+		const sessionScratch = URI.file('/home/user/.copilot/chats/quick-mixed').toString();
+		const chatScratch = URI.file('/home/user/.copilot/chats/nested-x').toString();
+		const folder = URI.file('/work/repo').toString();
+		agentHost.setSessionState('quick-mixed', 'copilotcli', {
+			provider: 'copilotcli',
+			title: 'Quick Chat',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			defaultChat,
+			workingDirectories: [sessionScratch, chatScratch, folder],
+			_meta: withSessionScratchFolders(withSessionWorkspaceless(undefined, true), [sessionScratch, chatScratch]),
+			chats: [
+				{ resource: defaultChat, title: '', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: [sessionScratch] },
+				{ resource: buildChatUri(sessionUri, 'scratch'), title: 'Scratch', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: [chatScratch] },
+				{ resource: buildChatUri(sessionUri, 'foldered'), title: 'Foldered', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: [folder] },
+			],
+		});
+
+		assert.deepStrictEqual({
+			isQuickChat: session.isQuickChat?.get(),
+			workspace: session.workspace.get(),
+			chats: session.chats.get().map(c => ({ fragment: c.resource.fragment, workspace: c.workspace.get()?.folders.map(f => f.workingDirectory.toString()) })),
+		}, {
+			isQuickChat: true,
+			workspace: undefined,
+			chats: [
+				{ fragment: '', workspace: undefined },
+				{ fragment: 'scratch', workspace: undefined },
+				{ fragment: 'foldered', workspace: [folder] },
+			],
+		});
+	}));
+
+	test('a restored, unsubscribed workspace-less session lists a nested chat with its own folder and hides scratch folders', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const backend = AgentSession.uri('copilotcli', 'wl-restored');
+		const sessionScratch = URI.file('/home/user/.copilot/chats/wl-restored').toString();
+		const folder = URI.file('/work/repo').toString();
+		const listed = (): IAgentSessionMetadata => createSession('wl-restored', {
+			provider: 'copilotcli',
+			summary: 'Reply w1',
+			workingDirectories: [URI.parse(sessionScratch), URI.parse(folder)],
+			chats: [
+				{ chat: URI.parse(buildDefaultChatUri(backend)), kind: 'default', workingDirectories: [sessionScratch] },
+				{ chat: URI.parse(buildChatUri(backend, 'foldered')), kind: 'peer', workingDirectories: [folder] },
+			],
+			_meta: withSessionScratchFolders(withSessionWorkspaceless(undefined, true), [sessionScratch]),
+		});
+		const storageService = disposables.add(new InMemoryStorageService());
+		await persistCachedSessions(disposables, storageService, [listed()]);
+		const nextHost = new MockAgentHostService();
+		disposables.add(toDisposable(() => nextHost.dispose()));
+		nextHost.addSession(listed());
+		const provider = createProvider(disposables, nextHost, undefined, { storageService });
+		const session = provider.getSessions()[0];
+
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			workspace: session.workspace.get()?.folders.map(f => f.workingDirectory.toString()),
+			chats: session.chats.get().map(c => c.workspace.get()?.folders.map(f => f.workingDirectory.toString())),
+			subscribed: [...nextHost.sessionSubscribeCounts.keys()].filter(key => key.startsWith(backend.toString())),
+		}, { workspace: undefined, chats: [undefined, [folder]], subscribed: [] });
+	}));
+
+	for (const listsScratchFolders of [false, true]) {
+		test(`a restored, unopened workspace session shows a moved-in scratch folder only while the host listing omits it (${listsScratchFolders})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const backend = AgentSession.uri('copilotcli', 'ws-restored');
+			const folder = URI.file('/work/repo').toString();
+			const chatScratch = URI.file('/home/user/.copilot/chats/moved-x').toString();
+			const listed = (meta: IAgentSessionMetadata['_meta']): IAgentSessionMetadata => createSession('ws-restored', {
+				provider: 'copilotcli',
+				summary: 'Workspace Session',
+				workingDirectories: [URI.parse(folder), URI.parse(chatScratch)],
+				chats: [
+					{ chat: URI.parse(buildDefaultChatUri(backend)), kind: 'default', workingDirectories: [folder] },
+					{ chat: URI.parse(buildChatUri(backend, 'moved')), kind: 'peer', workingDirectories: [chatScratch] },
+					// A chat without folders of its own works in the session's, never in the moved chat's scratch folder.
+					{ chat: URI.parse(buildChatUri(backend, 'folderless')), kind: 'peer' },
+				],
+				_meta: meta,
+			});
+			const storageService = disposables.add(new InMemoryStorageService());
+			// The previous run cached the session without its scratch folders.
+			await persistCachedSessions(disposables, storageService, [listed(undefined)]);
+			const nextHost = new MockAgentHostService();
+			disposables.add(toDisposable(() => nextHost.dispose()));
+			nextHost.addSession(listed(listsScratchFolders ? withSessionScratchFolders(undefined, [chatScratch]) : undefined));
+			const provider = createProvider(disposables, nextHost, undefined, { storageService });
+			const session = provider.getSessions()[0];
+
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				workspace: session.workspace.get()?.folders.map(f => f.workingDirectory.toString()),
+				chats: session.chats.get().map(c => c.workspace.get()?.folders.map(f => f.workingDirectory.toString())),
+				subscribed: [...nextHost.sessionSubscribeCounts.keys()].filter(key => key.startsWith(backend.toString())),
+			}, {
+				workspace: listsScratchFolders ? [folder] : [folder, chatScratch],
+				chats: [[folder], listsScratchFolders ? undefined : [chatScratch], listsScratchFolders ? [folder] : [folder, chatScratch]],
+				subscribed: [],
+			});
+		}));
+	}
+
+	test('workspace session hides a moved-in scratch folder from its workspace and its chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('ws-mixed', {
+			summary: 'Workspace Session',
+			workingDirectory: URI.file('/work/repo'),
+		}));
+
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+
+		const session = provider.getSessions()[0];
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+
+		const sessionUri = AgentSession.uri('copilotcli', 'ws-mixed').toString();
+		const defaultChat = buildDefaultChatUri(sessionUri);
+		const folder = URI.file('/work/repo').toString();
+		const chatScratch = URI.file('/home/user/.copilot/chats/moved-x').toString();
+		const state = {
+			provider: 'copilotcli',
+			title: 'Workspace Session',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			defaultChat,
+			workingDirectories: [folder, chatScratch],
+			_meta: withSessionScratchFolders(undefined, [chatScratch]),
+			chats: [
+				{ resource: defaultChat, title: '', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: [folder] },
+				{ resource: buildChatUri(sessionUri, 'moved'), title: 'Moved', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), workingDirectories: [chatScratch] },
+			],
+		};
+		agentHost.setSessionState('ws-mixed', 'copilotcli', state);
+		fireSessionSummaryChanged(agentHost, 'ws-mixed', { workingDirectories: state.workingDirectories, _meta: state._meta });
+
+		assert.deepStrictEqual({
+			workspace: session.workspace.get()?.folders.map(f => f.workingDirectory.toString()),
+			chats: session.chats.get().map(c => ({ fragment: c.resource.fragment, workspace: c.workspace.get()?.folders.map(f => f.workingDirectory.toString()) })),
+		}, {
+			workspace: [folder],
+			chats: [
+				{ fragment: '', workspace: [folder] },
+				{ fragment: 'moved', workspace: undefined },
+			],
+		});
+	}));
+
+	test('restored quick chat lists the peer chats its state advertises', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		// Quick chats can have nested chats: a restored `SessionState` advertising
+		// peer chats lists them. The state subscription's `_meta` (which the host
+		// copies from the summary) must keep the workspace-less tag.
 		agentHost.addSession(createSession('quick-multi', {
 			summary: 'Quick Chat',
 			workingDirectory: URI.file('/tmp/copilot-scratch/quick-multi'),
@@ -4716,7 +7361,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		const session = provider.getSessions()[0];
 		// Subscribe to session state so the restored snapshot reaches the adapter.
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const sessionUri = AgentSession.uri('copilotcli', 'quick-multi').toString();
 		const defaultChat = buildDefaultChatUri(sessionUri);
@@ -4742,9 +7387,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 			chatTitles: session.chats.get().map(c => c.title.get()),
 		}, {
 			workspace: undefined,
-			supportsMultipleChats: false,
-			chatFragments: [''],
-			chatTitles: ['Quick Chat'],
+			supportsMultipleChats: true,
+			chatFragments: ['', 'peer-1', 'peer-2'],
+			chatTitles: ['Quick Chat', 'Peer One', 'Peer Two'],
 		});
 	}));
 
@@ -4771,7 +7416,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const beforePromotion = { hasWorkspace: session.workspace.get() !== undefined, isQuickChat: session.isQuickChat?.get() };
 
 		// Subscribe to session state so the host's snapshot reaches the adapter.
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const sessionUri = AgentSession.uri('copilotcli', 'quick-untagged').toString();
 		const defaultChat = buildDefaultChatUri(sessionUri);
@@ -4819,7 +7464,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		const session = provider.getSessions()[0];
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const changed: string[] = [];
 		disposables.add(provider.onDidChangeSessions(e => changed.push(...e.changed.map(s => s.sessionId))));
@@ -4883,6 +7528,41 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}));
 
+	test('observes a late host working directory without creating a workspace', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('quick-late-directory', { quickChat: true }));
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions()[0];
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+		const sessionUri = AgentSession.uri('copilotcli', 'quick-late-directory').toString();
+		const defaultChat = buildDefaultChatUri(sessionUri);
+		const state: SessionState = {
+			provider: 'copilotcli',
+			title: 'Quick Chat',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			defaultChat,
+			workingDirectories: [],
+			_meta: withSessionWorkspaceless(undefined, true),
+			chats: [{ resource: defaultChat, title: '', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }],
+		};
+		agentHost.setSessionState('quick-late-directory', 'copilotcli', state);
+		const directories: (string | undefined)[] = [];
+		disposables.add(autorun(reader => directories.push(provider.getWorkingDirectory(session.sessionId, reader))));
+
+		agentHost.setSessionState('quick-late-directory', 'copilotcli', { ...state, workingDirectories: ['file:///root'] });
+
+		assert.deepStrictEqual({
+			directories,
+			workspace: session.workspace.get(),
+		}, {
+			directories: [undefined, 'file:///root'],
+			workspace: undefined,
+		});
+	}));
+
 	test('authoritative session state converts a quick chat to a workspace session in place', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const scratchDirectory = URI.file('/tmp/copilot-scratch/quick-converted');
 		const workspaceDirectory = URI.file('/home/user/project');
@@ -4897,7 +7577,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		const session = provider.getSessions()[0] as AgentHostSessionAdapter;
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		const sessionUri = AgentSession.uri('copilotcli', 'quick-converted').toString();
 		const defaultChat = buildDefaultChatUri(sessionUri);
 		agentHost.setSessionState('quick-converted', 'copilotcli', {
@@ -4960,7 +7640,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		provider.getSessions();
 		await timeout(0);
 		const session = provider.getSessions()[0];
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'workspace-change'));
 		const state: SessionState = {
 			provider: 'copilotcli', title: 'Chat', status: ProtocolSessionStatus.Idle,
@@ -5072,9 +7752,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config === undefined);
+		await waitForSessionConfig(provider, session, config => config === undefined);
 
-		assert.strictEqual(provider.getSessionConfig(session.sessionId), undefined);
+		assert.strictEqual(provider.getSessionConfig(session.sessionId, session.mainChat.get().resource), undefined);
 	});
 
 	test('does not resolve recent samples when any sample selection prerequisite is disabled', async () => {
@@ -5150,8 +7830,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 			assert.deepStrictEqual({
 				before,
 				after: { containerStarts, trustRequests, localCreates: agentHost.createdSessionUris.length },
-				isolation: provider.getSessionConfig(session.sessionId)?.values.isolation,
-				schema: provider.getSessionConfig(session.sessionId)?.schema,
+				isolation: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.isolation,
+				schema: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.schema,
 			}, {
 				before: { containerStarts: 0, trustRequests: 0, localCreates: 0, enabled: true, workingDirectories: available ? [undefined, undefined] : [undefined] },
 				after: { containerStarts: available ? 1 : 0, trustRequests: available ? 1 : 0, localCreates: 0 },
@@ -5202,7 +7882,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				}(),
 			});
 			const session = provider.createNewSession(URI.file('/project'), provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session.sessionId, config => !!config);
+			await waitForSessionConfig(provider, session, config => !!config);
 			const read = () => ({
 				requested: provider.isDevContainerRequested(session.sessionId),
 				enabled: provider.isDevContainerEnabled(session.sessionId),
@@ -5280,13 +7960,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 			URI.file('/home/user/project'),
 			provider.sessionTypes[0].id,
 		);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values[SessionConfigKey.Isolation] === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values[SessionConfigKey.Isolation] === 'worktree');
 		provider.preferDevContainer(session.sessionId);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values[SessionConfigKey.Isolation] === 'folder');
+		await waitForSessionConfig(provider, session, config => config?.values[SessionConfigKey.Isolation] === 'folder');
 
 		assert.deepStrictEqual({
 			enabled: provider.isDevContainerEnabled(session.sessionId),
-			isolation: provider.getSessionConfig(session.sessionId)?.values[SessionConfigKey.Isolation],
+			isolation: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values[SessionConfigKey.Isolation],
 			forwardedIsolation: agentHost.resolveSessionConfigRequests.at(-1)?.config?.[SessionConfigKey.Isolation],
 		}, {
 			enabled: true,
@@ -5458,9 +8138,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 			const workspace = URI.file('/sandbox-target');
 			const session = provider.createNewSession(workspace, provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session.sessionId, config => !!config?.schema.properties[SessionConfigKey.Isolation] && provider.isDevContainerAvailable(session.sessionId));
+			await waitForSessionConfig(provider, session, config => !!config?.schema.properties[SessionConfigKey.Isolation] && provider.isDevContainerAvailable(session.sessionId));
 			provider.setDevContainerEnabled(session.sessionId, true);
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, isolation);
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, isolation);
 			await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 			assert.deepStrictEqual({ support: provider.getDevContainerSandboxSupported(session.sessionId), queried }, {
 				support: isolation === 'folder' ? false : undefined,
@@ -5483,8 +8163,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 			}(),
 		});
 		const session = provider.createNewSession(devContainerSampleUri(devContainerSamples[0]), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => !!config?.schema.properties[SessionConfigKey.Isolation] && provider.isDevContainerAvailable(session.sessionId));
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await waitForSessionConfig(provider, session, config => !!config?.schema.properties[SessionConfigKey.Isolation] && provider.isDevContainerAvailable(session.sessionId));
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 		assert.strictEqual(provider.getDevContainerSandboxSupported(session.sessionId), false);
 	});
@@ -5508,9 +8188,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 				}(),
 			});
 			const session = provider.createNewSession(URI.file('/sandbox-project'), provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session.sessionId, config => !!config?.schema.properties[SessionConfigKey.SandboxEnabled] && provider.isDevContainerAvailable(session.sessionId));
+			await waitForSessionConfig(provider, session, config => !!config?.schema.properties[SessionConfigKey.SandboxEnabled] && provider.isDevContainerAvailable(session.sessionId));
 			provider.setDevContainerEnabled(session.sessionId, true);
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.SandboxEnabled, scenario.choice);
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.SandboxEnabled, scenario.choice);
 			await assert.rejects(provider.prepareNewSession(session.sessionId, CancellationToken.None, 'hello'), /Stopped after startup request/);
 			assert.deepStrictEqual(options, { sandboxEnabled: scenario.expected });
 		});
@@ -5560,6 +8240,45 @@ suite('LocalAgentHostSessionsProvider', () => {
 			logMatchesContainerWorkspace: true,
 		});
 	});
+
+	for (const pendingAvailability of [false, true]) {
+		test(`a Dev Container draft shows its request and Dev Container workspace while the container starts (availability pending: ${pendingAvailability})`, async () => {
+			const availability = new DeferredPromise<boolean>();
+			const connecting = new DeferredPromise<void>();
+			const provider = createProvider(disposables, agentHost, undefined, {
+				devContainerAgentHostService: new class extends mock<IDevContainerAgentHostService>() {
+					override isAvailable(): Promise<boolean> { return availability.p; }
+					override getWorkspaceLabel(workspace: URI): string { return `${basename(workspace)} [Dev Container]`; }
+					override async connect(_workspace: URI, token: CancellationToken): Promise<never> {
+						connecting.complete();
+						return raceCancellationError(new DeferredPromise<never>().p, token);
+					}
+				}(),
+			});
+			const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id);
+			if (!pendingAvailability) {
+				await availability.complete(true);
+				await timeout(0);
+			}
+			provider.preferDevContainer(session.sessionId);
+			const show = () => ({ title: session.title.get(), workspace: session.workspace.get()?.label });
+			const before = show();
+			const preparation = provider.prepareNewSession(session.sessionId, CancellationToken.None, 'hello\nworld');
+			const rejected = assert.rejects(preparation, /Canceled/);
+			if (pendingAvailability) {
+				await availability.complete(true);
+			}
+			await connecting.p;
+			const during = show();
+			session.preparationProgress?.get()?.cancel();
+			await rejected;
+			assert.deepStrictEqual({ before, during, after: show() }, {
+				before: { title: '', workspace: 'project' },
+				during: { title: 'hello', workspace: 'project [Dev Container]' },
+				after: { title: '', workspace: 'project' },
+			});
+		});
+	}
 
 	for (const pendingEagerCreate of [false, true]) {
 		test(`canceling Dev Container worktree preparation does not create a worktree (pending eager create: ${pendingEagerCreate})`, async () => {
@@ -5766,7 +8485,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				assert.ok(state.replacement);
 				return state.replacement;
 			}
-			override async setSessionConfigValue(_sessionId: string, property: string, value: unknown): Promise<void> {
+			override async setSessionConfigValue(_sessionId: string, _chat: URI, property: string, value: unknown): Promise<void> {
 				transferredConfig.push([property, value]);
 			}
 			override deleteNewSession(sessionId: string): void {
@@ -5853,7 +8572,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			modelConfiguration: { thinkingLevel: 'high' },
 		});
 		const sourceBackendSession = AgentSession.uri(provider.sessionTypes[0].id, AgentSession.id(source.resource));
-		await waitForSessionConfig(provider, source.sessionId, config => config?.values.mode === 'interactive');
+		await waitForSessionConfig(provider, source, config => config?.values.mode === 'interactive');
 		await timeout(0);
 		const replacementResource = URI.parse('remote-devcontainer-copilot:///replacement');
 		const replacementChat = { ...source.mainChat.get(), resource: replacementResource };
@@ -5930,7 +8649,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
 		assert.deepStrictEqual({
-			seededImmediately: provider.getSessionConfig(session.sessionId)?.values.autoApprove,
+			seededImmediately: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.autoApprove,
 			forwardedToAgentHost: agentHost.resolveSessionConfigRequests.at(-1)?.config?.autoApprove,
 			discovery: agentHost.resolveSessionConfigRequests[0]?.config,
 		}, {
@@ -5948,7 +8667,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
 		assert.deepStrictEqual({
-			seededImmediately: provider.getSessionConfig(session.sessionId)?.values.mode,
+			seededImmediately: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.mode,
 			forwardedToAgentHost: agentHost.resolveSessionConfigRequests.at(-1)?.config?.mode,
 		}, {
 			seededImmediately: 'autopilot',
@@ -5975,7 +8694,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
 
 		assert.deepStrictEqual({
-			initialValues: provider.getSessionConfig(session.sessionId)?.values,
+			initialValues: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values,
 			forwardedAutoApprove: agentHost.resolveSessionConfigRequests.at(-1)?.config?.autoApprove,
 		}, {
 			initialValues: { isolation: 'worktree' },
@@ -6001,7 +8720,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
 			assert.deepStrictEqual({
-				seededImmediately: provider.getSessionConfig(session.sessionId)?.values.autoApprove,
+				seededImmediately: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.autoApprove,
 				forwardedToAgentHost: agentHost.resolveSessionConfigRequests.at(-1)?.config?.autoApprove,
 			}, {
 				seededImmediately: 'default',
@@ -6067,7 +8786,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 					await timeout(0);
 					assert.deepStrictEqual({
 						firstDiscovery: agentHost.resolveSessionConfigRequests[0]?.config,
-						selected: provider.getSessionConfig(session.sessionId)?.values[property],
+						selected: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values[property],
 						created: agentHost.createSessionConfigs.at(-1)?.config?.[property],
 					}, { firstDiscovery: undefined, selected: hostPolicy ? allowAll : manual, created: hostPolicy ? allowAll : manual });
 				});
@@ -6097,24 +8816,24 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: alternateIsolation } };
 			const first = provider.createNewSession(workspace, provider.sessionTypes[0].id);
-			const initial = provider.getSessionConfig(first.sessionId)?.values.isolation;
+			const initial = provider.getSessionConfig(first.sessionId, first.mainChat.get().resource)?.values.isolation;
 			await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
-			await provider.setSessionConfigValue(first.sessionId, SessionConfigKey.Isolation, alternateIsolation);
+			await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, alternateIsolation);
 			const firstChat = await provider.createNewChat(first.sessionId);
 			await provider.sendRequest(first.sessionId, firstChat.resource, { query: 'first' });
 
 			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: settingIsolation } };
 			const second = provider.createNewSession(workspace, provider.sessionTypes[0].id);
-			const secondInitial = provider.getSessionConfig(second.sessionId)?.values.isolation;
+			const secondInitial = provider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.values.isolation;
 			await provider.whenSessionConfigResolved(second.sessionId, CancellationToken.None);
-			await provider.setSessionConfigValue(second.sessionId, SessionConfigKey.Isolation, settingIsolation);
+			await provider.setSessionConfigValue(second.sessionId, second.mainChat.get().resource, SessionConfigKey.Isolation, settingIsolation);
 			const secondChat = await provider.createNewChat(second.sessionId);
 			await provider.sendRequest(second.sessionId, secondChat.resource, { query: 'second' });
 			await configurationService.setUserConfiguration(USE_WORKTREE_SETTING, !useWorktree);
 
 			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: alternateIsolation } };
 			const firstNewWorkspaceSession = provider.createNewSession(newWorkspace, provider.sessionTypes[0].id);
-			const newWorkspaceInitial = provider.getSessionConfig(firstNewWorkspaceSession.sessionId)?.values.isolation;
+			const newWorkspaceInitial = provider.getSessionConfig(firstNewWorkspaceSession.sessionId, firstNewWorkspaceSession.mainChat.get().resource)?.values.isolation;
 			const newWorkspaceChat = await provider.createNewChat(firstNewWorkspaceSession.sessionId);
 			await provider.sendRequest(firstNewWorkspaceSession.sessionId, newWorkspaceChat.resource, { query: 'third' });
 
@@ -6126,8 +8845,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 				secondInitial,
 				newWorkspaceInitial,
 				remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_WORKSPACE_ISOLATIONS, StorageScope.PROFILE),
-				sameWorkspace: restoredProvider.getSessionConfig(sameWorkspace.sessionId)?.values.isolation,
-				sameNewWorkspace: restoredProvider.getSessionConfig(sameNewWorkspace.sessionId)?.values.isolation,
+				sameWorkspace: restoredProvider.getSessionConfig(sameWorkspace.sessionId, sameWorkspace.mainChat.get().resource)?.values.isolation,
+				sameNewWorkspace: restoredProvider.getSessionConfig(sameNewWorkspace.sessionId, sameNewWorkspace.mainChat.get().resource)?.values.isolation,
 				settingReads: reads.getCalls().filter(call => call.args[0] === USE_WORKTREE_SETTING).length,
 			}, {
 				initial: settingIsolation,
@@ -6150,15 +8869,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost, undefined, { storageService, configurationService });
 		const workspace = URI.file('/project');
 		const first = provider.createNewSession(workspace, provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, first.sessionId, () => !provider.isSessionConfigResolving(first.sessionId).get());
+		await waitForSessionConfig(provider, first, () => !provider.isSessionConfigResolving(first.sessionId, first.mainChat.get().resource).get());
 		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'folder' } };
-		await provider.setSessionConfigValue(first.sessionId, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		provider.deleteNewSession(first.sessionId);
 
 		const second = provider.createNewSession(workspace, provider.sessionTypes[0].id);
 		assert.deepStrictEqual({
 			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_WORKSPACE_ISOLATIONS, StorageScope.PROFILE),
-			nextDraft: provider.getSessionConfig(second.sessionId)?.values.isolation,
+			nextDraft: provider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.values.isolation,
 		}, { remembered: undefined, nextDraft: 'worktree' });
 	});
 
@@ -6170,8 +8889,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}));
 		const first = provider.createNewSession(URI.file('/project-one'), provider.sessionTypes[0].id);
 		const firstBranches = await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
-		await waitForSessionConfig(provider, first.sessionId, () => !provider.isSessionConfigResolving(first.sessionId).get());
-		await provider.setSessionConfigValue(first.sessionId, SessionConfigKey.Isolation, 'folder');
+		await waitForSessionConfig(provider, first, () => !provider.isSessionConfigResolving(first.sessionId, first.mainChat.get().resource).get());
+		await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		await provider.getSessionConfigCompletions(first.sessionId, SessionConfigKey.Branch);
 
 		provider.deleteNewSession(first.sessionId);
@@ -6277,7 +8996,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const second = provider.createNewSession(workspace, provider.sessionTypes[0].id);
 		assert.deepStrictEqual({
 			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_WORKSPACE_ISOLATIONS, StorageScope.PROFILE),
-			retried: provider.getSessionConfig(second.sessionId)?.values.isolation,
+			retried: provider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.values.isolation,
 		}, { remembered: undefined, retried: 'worktree' });
 	});
 
@@ -6289,7 +9008,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost, undefined, { storageService, configurationService });
 		const session = provider.createNewSession(workspace, provider.sessionTypes[0].id);
 
-		assert.strictEqual(provider.getSessionConfig(session.sessionId)?.values.isolation, 'folder');
+		assert.strictEqual(provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.isolation, 'folder');
 	});
 
 	test('equivalent workspace URIs share one isolation preference', async () => {
@@ -6310,16 +9029,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree' } };
 		const first = provider.createNewSession(originalWorkspace, provider.sessionTypes[0].id);
 		await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
-		await provider.setSessionConfigValue(first.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await provider.setSessionConfigValue(first.sessionId, first.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 		const firstChat = await provider.createNewChat(first.sessionId);
 		await provider.sendRequest(first.sessionId, firstChat.resource, { query: 'first' });
 
 		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'folder' } };
 		const restoredProvider = create();
 		const second = restoredProvider.createNewSession(equivalentWorkspace, restoredProvider.sessionTypes[0].id);
-		const inherited = restoredProvider.getSessionConfig(second.sessionId)?.values.isolation;
+		const inherited = restoredProvider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.values.isolation;
 		await restoredProvider.whenSessionConfigResolved(second.sessionId, CancellationToken.None);
-		await restoredProvider.setSessionConfigValue(second.sessionId, SessionConfigKey.Isolation, 'folder');
+		await restoredProvider.setSessionConfigValue(second.sessionId, second.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		const secondChat = await restoredProvider.createNewChat(second.sessionId);
 		await restoredProvider.sendRequest(second.sessionId, secondChat.resource, { query: 'second' });
 
@@ -6366,8 +9085,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual({
 			afterGenericChange,
 			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_WORKSPACE_ISOLATIONS, StorageScope.PROFILE, {}),
-			workspaceA: provider.getSessionConfig(sessionA.sessionId)?.values.isolation,
-			workspaceB: provider.getSessionConfig(sessionB.sessionId)?.values.isolation,
+			workspaceA: provider.getSessionConfig(sessionA.sessionId, sessionA.mainChat.get().resource)?.values.isolation,
+			workspaceB: provider.getSessionConfig(sessionB.sessionId, sessionB.mainChat.get().resource)?.values.isolation,
 		}, {
 			afterGenericChange: {
 				[workspaceAKey]: 'folder',
@@ -6397,13 +9116,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}), StorageScope.PROFILE, StorageTarget.MACHINE);
 		const provider = createProvider(disposables, agentHost, undefined, { storageService });
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		const initialSandbox = agentHost.resolveSessionConfigRequests.at(-1)?.config?.[SessionConfigKey.SandboxEnabled];
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.SandboxEnabled, 'off');
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Mode, 'plan');
-		await provider.setSessionConfigValue(session.sessionId, '__proto__', 'polluted');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.SandboxEnabled, 'off');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Mode, 'plan');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, '__proto__', 'polluted');
 
 		assert.deepStrictEqual(
 			{
@@ -6427,7 +9146,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		});
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const chat = await provider.createNewChat(session.sessionId);
 
 		agentHost.resolveSessionConfigResult = {
@@ -6435,11 +9154,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 			values: { isolation: 'folder' },
 		};
 		const barrier = agentHost.resolveSessionConfigBarrier = new DeferredPromise<void>();
-		const configRefresh = provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
+		const configRefresh = provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		const send = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 		const pending = {
 			loading: session.loading.get(),
-			resolving: provider.isSessionConfigResolving(session.sessionId).get(),
+			resolving: provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get(),
 			sendCalls,
 		};
 
@@ -6471,15 +9190,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 	test('serializes draft config writes instead of dropping selections during resolution', async () => {
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
 			values: { isolation: 'folder' },
 		};
 		const barrier = agentHost.resolveSessionConfigBarrier = new DeferredPromise<void>();
 
-		const isolationUpdate = provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
-		const branchUpdate = provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Branch, 'feature');
+		const isolationUpdate = provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+		const branchUpdate = provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Branch, 'feature');
 		await timeout(0);
 		const requestsWhileResolving = agentHost.resolveSessionConfigRequests.slice(-1).map(request => request.config);
 
@@ -6509,7 +9228,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		});
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 		const chat = await provider.createNewChat(session.sessionId);
 		const barrier = new DeferredPromise<void>();
 		provider.trackSessionConfigOperation(session.sessionId, barrier.p);
@@ -6529,6 +9248,217 @@ suite('LocalAgentHostSessionsProvider', () => {
 			pendingSendCalls: 0,
 			sendCalls: 1,
 			title: 'Config Operation',
+		});
+	});
+
+	test('a New Worktree its agent rejects has settled as the draft\'s first send waits for its configuration, which then goes out in the folder', async () => {
+		let sendCalls = 0;
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			sendRequest: async resource => {
+				sendCalls++;
+				agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'In the Folder' }));
+				return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = session.mainChat.get().resource;
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.Isolation, 'folder');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'folder');
+		// The provider as it is, but for an agent that rejects the write, later: the operation it tracks rejects
+		const rejecting: LocalAgentHostSessionsProvider = Object.assign(Object.create(provider), {
+			setSessionConfigValue: async () => {
+				await timeout(0);
+				throw new Error('isolation rejected');
+			},
+		});
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ getProvider: <T extends ISessionsProvider>() => rejecting as unknown as T }));
+		const choice = instantiationService.createInstance(NewWorktreeChoice, constObservable<ISession | undefined>(session), constObservable(true));
+		const errors: unknown[] = [];
+		const previousHandler = errorHandler.getUnexpectedErrorHandler();
+		errorHandler.setUnexpectedErrorHandler(error => errors.push(error));
+		let applied: boolean;
+		try {
+			applied = await choice.setSelected(true);
+		} finally {
+			errorHandler.setUnexpectedErrorHandler(previousHandler);
+		}
+		const committed = await provider.sendRequest(session.sessionId, chat, { query: 'hello' });
+
+		assert.deepStrictEqual({
+			applied,
+			selected: choice.isSelected(),
+			reported: errors.map(error => (error as Error).message),
+			sendCalls,
+			title: committed.title.get(),
+		}, {
+			applied: false,
+			selected: false,
+			reported: ['isolation rejected'],
+			sendCalls: 1,
+			title: 'In the Folder',
+		});
+	});
+
+	suite('Work in Parallel, from a composer\'s send to the agent', () => {
+
+		type Case = 'switched' | 'closed' | 'rejected' | 'notApplied' | 'takenReadOnly';
+
+		/**
+		 * A composer's send of the first request of a draft of the agent host that works in its folder, through the submit
+		 * handler service to the composer's Work in Parallel handler, which asks and then applies the answer on the draft's
+		 * agent, which takes it as `agent` does; then the composer sends, or does not, to the agent.
+		 */
+		async function send(change: Case) {
+			const sends: string[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				openSession: true,
+				sendRequest: async resource => {
+					sends.push(AgentSession.id(resource));
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Sent' }));
+					return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const draft = async (path: string) => {
+				const session = provider.createNewSession(URI.file(path), provider.sessionTypes[0].id);
+				await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
+				await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+				await waitForSessionConfig(provider, session, config => config?.values.isolation === 'folder');
+				return session;
+			};
+			const a = await draft('/home/user/project');
+			const b = change === 'switched' ? await draft('/home/user/other') : undefined;
+			const isolationOf = (session: ISession) => provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.isolation;
+			const schema = createVSCodeSessionConfigSchema();
+			// The agent as it takes New Worktree: it fails to, it keeps the folder, or it applies it and it can no longer change
+			agentHost.onResolveSessionConfig = async request => {
+				await timeout(0);
+				if (request.config?.isolation === 'worktree') {
+					if (change === 'rejected') {
+						throw new Error('isolation rejected');
+					}
+					if (change === 'takenReadOnly') {
+						return { schema: { ...schema, properties: { ...schema.properties, isolation: { ...schema.properties.isolation, readOnly: true } } }, values: { ...request.config } };
+					}
+				}
+				return { schema, values: { ...request.config, isolation: 'folder' } };
+			};
+
+			const store = disposables.add(new DisposableStore());
+			const current = observableValue<ISession | undefined>('session', a);
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({ getProvider: <T extends ISessionsProvider>() => provider as unknown as T }));
+			const notifications: string[] = [];
+			const notificationService = { warn: (message: string) => notifications.push(`warning: ${message}`), error: (message: string) => notifications.push(`error: ${message}`) };
+			const answer = new DeferredPromise<'worktree' | 'folder' | undefined>();
+			const worktreeSendChoiceService = new NewSessionWorktreeSendChoiceService();
+			store.add(worktreeSendChoiceService.registerProvider({ targetId: 'test.worktreeSendChoice', pendingSendChoice: constObservable(undefined), onDidShowSendChoice: Event.None, cancelSendChoice: () => { }, isRecentChatInFolder: () => true, requestSendChoice: () => answer.p }));
+			const widgetStore = { isDisposed: false };
+			const widget = {
+				worktreeSendChoiceService,
+				_session: current,
+				_store: widgetStore,
+				_askingWorktreeOnSend: new Set<string>(),
+				_pendingWorktreePlacement: observableValue<object | undefined>('pendingWorktreePlacement', undefined),
+				_newWorktree: instantiationService.createInstance(NewWorktreeChoice, current, constObservable(true)),
+				contextKeyService: { contextMatchesRules: () => true },
+				configurationService: new TestConfigurationService({ 'chat.editorWindow.enableWorktree': true }),
+				_getWorktreeSendChoiceControl: () => mainWindow.document.createElement('div'),
+				_isRecentChatInFolder: Reflect.get(NewChatWidget.prototype, '_isRecentChatInFolder'),
+				_warnNewWorktreeUnavailable: Reflect.get(NewChatWidget.prototype, '_warnNewWorktreeUnavailable'),
+				notificationService,
+			};
+			const handleWorktreeSendChoice = Reflect.get(NewChatWidget.prototype, '_handleWorktreeSendChoice') as (this: object, request: IChatSubmitRequest) => Promise<boolean>;
+			const submitHandlers = new ChatSubmitRequestHandlerService();
+			store.add(submitHandlers.register({ id: 'newSession.worktreeSendChoice', tryHandle: request => handleWorktreeSendChoice.call(widget, request) }));
+			let input = 'hello';
+			const composerStore = { isDisposed: false };
+			const composer: SharedChatInputComposer = Object.assign(Object.create(SharedChatInputComposer.prototype), {
+				_widget: {
+					domNode: mainWindow.document.createElement('div'),
+					getInput: () => input,
+					getContrib: () => undefined,
+					setInput: (value: string) => { input = value; },
+					inputEditor: { getModel: () => undefined },
+					attachmentModel: { attachments: [], addContext: () => { } },
+					input: {
+						setInputEnabled: () => { },
+						hasFocus: () => false,
+						focus: () => { },
+						getAttachedContext: () => ({ asArray: () => [] }),
+						acceptInput: async () => { input = ''; },
+					},
+				},
+				_store: composerStore,
+				_sending: observableValue('sending', false),
+				_suppressSendProgress: observableValue('suppressSendProgress', false),
+				_userInteractionSource: store.add(new MutableDisposable()),
+				_canSendRequest: constObservable(true),
+				_modelRef: { value: undefined },
+				options: {
+					session: current,
+					sendRequest: async ({ query }: { query: string }) => {
+						const session = current.get()!;
+						await provider.sendRequest(session.sessionId, session.mainChat.get().resource, { query });
+						return true;
+					},
+				},
+				instantiationService: { createInstance: () => ({ cancel: () => { }, disposeSource: () => { } }) },
+				chatSubmitRequestHandlerService: submitHandlers,
+				notificationService,
+				storageService: { store: () => { } },
+				logService: { error: () => { } },
+			});
+
+			const errors: unknown[] = [];
+			const previousHandler = errorHandler.getUnexpectedErrorHandler();
+			errorHandler.setUnexpectedErrorHandler(error => errors.push(error));
+			let sent: boolean;
+			try {
+				const sending = composer.submit();
+				await timeout(0);
+				if (change === 'switched') {
+					// Another draft, with the same input
+					current.set(b, undefined);
+				} else if (change === 'closed') {
+					widgetStore.isDisposed = true;
+					composerStore.isDisposed = true;
+				}
+				answer.complete('worktree');
+				sent = await sending;
+			} finally {
+				errorHandler.setUnexpectedErrorHandler(previousHandler);
+				agentHost.onResolveSessionConfig = undefined;
+			}
+			store.dispose();
+			return {
+				sent,
+				sends: sends.length,
+				isolation: { a: isolationOf(a), ...(b ? { b: isolationOf(b) } : {}) },
+				input,
+				notifications: notifications.map(message => message.replace(/:.*/, '')),
+				reported: errors.map(error => (error as Error).message),
+			};
+		}
+
+		test('the user switches to another draft with the same input, or closes the composer, as it asks: nothing is applied or sent to either, and the input stays', async () => {
+			assert.deepStrictEqual({ switched: await send('switched'), closed: await send('closed') }, {
+				switched: { sent: false, sends: 0, isolation: { a: 'folder', b: 'folder' }, input: 'hello', notifications: ['warning'], reported: [] },
+				closed: { sent: false, sends: 0, isolation: { a: 'folder' }, input: 'hello', notifications: [], reported: [] },
+			});
+		});
+
+		test('New Worktree its agent takes without applying it is reported and sent once in the folder; one it applies and then makes read-only is sent once there, unreported', async () => {
+			assert.deepStrictEqual({ notApplied: await send('notApplied'), takenReadOnly: await send('takenReadOnly') }, {
+				notApplied: { sent: true, sends: 1, isolation: { a: 'folder' }, input: '', notifications: ['warning'], reported: [] },
+				takenReadOnly: { sent: true, sends: 1, isolation: { a: 'worktree' }, input: '', notifications: [], reported: [] },
+			});
+		});
+
+		test('New Worktree its agent fails to take leaves where the draft works unknown: it is not sent, the user is told and the draft kept', async () => {
+			assert.deepStrictEqual(await send('rejected'), { sent: false, sends: 0, isolation: { a: undefined }, input: 'hello', notifications: ['error'], reported: [] });
 		});
 	});
 
@@ -6556,7 +9486,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
 		sessionRef.value = session;
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 		const chat = await provider.createNewChat(session.sessionId);
 		const send = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 		await timeout(0);
@@ -6610,7 +9540,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		});
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 		const chat = await provider.createNewChat(session.sessionId);
 		const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 
@@ -6628,11 +9558,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 	test('draft disposal cancels a send waiting for config resolution', async () => {
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 		const chat = await provider.createNewChat(session.sessionId);
 
 		const barrier = agentHost.resolveSessionConfigBarrier = new DeferredPromise<void>();
-		const configRefresh = provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
+		const configRefresh = provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		const send = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 		await Promise.resolve();
 		provider.deleteNewSession(session.sessionId);
@@ -6655,7 +9585,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			schema: createVSCodeSessionConfigSchema({ providerOption: { type: 'object', title: 'Provider option', properties: { enabled: { type: 'boolean', title: 'Enabled' } } } }),
 			values: { isolation: 'folder', branch: 'main', providerOption },
 		};
-		const changing = provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
+		const changing = provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		let captured = false;
 		const capture = provider.getNewSessionConfig(session.sessionId).then(config => {
 			captured = true;
@@ -6666,7 +9596,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await barrier.complete();
 		await changing;
 		const selectedConfig = await capture;
-		const liveConfig = provider.getSessionConfig(session.sessionId)!.values;
+		const liveConfig = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)!.values;
 		liveConfig.isolation = 'worktree';
 		providerOption.enabled = false;
 
@@ -6699,7 +9629,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				},
 			});
 			const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+			await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 			await timeout(0);
 			const chat = await provider.createNewChat(session.sessionId);
 			const capture = async () => {
@@ -6752,7 +9682,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			await provider.getNewSessionConfig(session.sessionId);
 			const chat = await provider.createNewChat(session.sessionId);
 			agentHost.failResolveSessionConfig = true;
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Mode, 'autopilot');
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Mode, 'autopilot');
 			const capture = async () => {
 				if (operation === 'send') {
 					await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
@@ -6788,7 +9718,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, agentHost, undefined, { configurationService });
 		const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		await timeout(0);
 		agentHost.failResolveSessionConfig = false;
 		agentHost.resolveSessionConfigResult = {
@@ -6808,7 +9738,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id, { modeId: 'plan' });
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		await timeout(0);
 		const requestsBeforeRetry = agentHost.resolveSessionConfigRequests.length;
 		agentHost.failResolveSessionConfig = false;
@@ -6843,7 +9773,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.failResolveSessionConfig = true;
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id, { modeId: 'plan' });
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		await timeout(0);
 		const requestsBeforeRetry = agentHost.resolveSessionConfigRequests.length;
 		agentHost.failResolveSessionConfig = false;
@@ -6870,7 +9800,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
 		await provider.getNewSessionConfig(session.sessionId);
-		const liveConfig = provider.getSessionConfig(session.sessionId)!;
+		const liveConfig = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)!;
 		const snapshots = [];
 		for (const isolation of ['unexpected', { kind: 'worktree' }, undefined]) {
 			liveConfig.schema.properties[SessionConfigKey.Isolation] = typeof isolation === 'object'
@@ -6895,7 +9825,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost, undefined, { storageService });
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'feature');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'feature');
 		const firstAutomationRequest = agentHost.resolveSessionConfigRequests.length;
 
 		agentHost.resolveSessionConfigResult = {
@@ -6924,20 +9854,20 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'main');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'main');
 		const firstToggleRequest = agentHost.resolveSessionConfigRequests.length;
 
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
 			values: { isolation: 'folder', branch: 'feature' },
 		};
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
 			values: { isolation: 'worktree', branch: 'main' },
 		};
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 
 		assert.deepStrictEqual({
 			requests: agentHost.resolveSessionConfigRequests.slice(firstToggleRequest).map(request => request.config),
@@ -6958,7 +9888,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'feature');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'feature');
 		const backendUri = agentHost.createdSessionUris.at(-1)!;
 		agentHost.setSessionState(AgentSession.id(backendUri), provider.sessionTypes[0].id, {
 			provider: provider.sessionTypes[0].id,
@@ -6975,13 +9905,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 			values: { isolation: 'worktree', branch: 'origin/main' },
 		};
 
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 		const worktreeConfig = provider.getCreateSessionConfig(session.sessionId);
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
 			values: { isolation: 'folder', branch: 'feature' },
 		};
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 
 		assert.deepStrictEqual({
 			repository: session.workspace.get()?.folders[0]?.gitRepository?.upstreamBranchName,
@@ -6999,6 +9929,93 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('initial New Worktree selects the default remote branch when Git state hydrates', async () => {
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema(),
+			values: { isolation: 'worktree', branch: 'origin/featureA' },
+		};
+		const provider = createProvider(disposables, agentHost);
+		const sessionTypeId = provider.sessionTypes[0].id;
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), sessionTypeId);
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'origin/featureA' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+		const initialBranch = provider.getCreateSessionConfig(session.sessionId)?.[SessionConfigKey.Branch];
+		const firstRequest = agentHost.resolveSessionConfigRequests.length;
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema(),
+			values: { isolation: 'worktree', branch: 'origin/main' },
+		};
+
+		agentHost.setSessionState(AgentSession.id(agentHost.createdSessionUris.at(-1)!), sessionTypeId, {
+			provider: sessionTypeId,
+			title: '',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			chats: [],
+			_meta: withSessionGitState(undefined, {
+				branchName: 'featureA',
+				upstreamBranchName: 'origin/featureA',
+				defaultBranchName: 'main',
+				defaultRemoteBranchName: 'origin/main',
+			}),
+		});
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'origin/main' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+
+		assert.deepStrictEqual({
+			initialBranch,
+			requests: agentHost.resolveSessionConfigRequests.slice(firstRequest).map(request => request.config),
+			config: provider.getCreateSessionConfig(session.sessionId),
+		}, {
+			initialBranch: 'origin/featureA',
+			requests: [{ isolation: 'worktree', branch: 'origin/main' }],
+			config: { isolation: 'worktree', branch: 'origin/main' },
+		});
+	});
+
+	test('initial New Worktree preserves an explicitly configured branch when Git state hydrates', async () => {
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema(),
+			values: { isolation: 'worktree', branch: 'origin/featureA' },
+		};
+		const provider = createProvider(disposables, agentHost);
+		const sessionTypeId = provider.sessionTypes[0].id;
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), sessionTypeId);
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'origin/featureA' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema(),
+			values: { isolation: 'worktree', branch: 'feature/selected' },
+		};
+		await provider.setWorktreeConfiguration(session.sessionId, {
+			isolationMode: 'worktree',
+			branch: 'feature/selected',
+		});
+		const firstRequest = agentHost.resolveSessionConfigRequests.length;
+
+		agentHost.setSessionState(AgentSession.id(agentHost.createdSessionUris.at(-1)!), sessionTypeId, {
+			provider: sessionTypeId,
+			title: '',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients: [],
+			chats: [],
+			_meta: withSessionGitState(undefined, {
+				branchName: 'featureA',
+				upstreamBranchName: 'origin/featureA',
+				defaultBranchName: 'main',
+				defaultRemoteBranchName: 'origin/main',
+			}),
+		});
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			requests: agentHost.resolveSessionConfigRequests.slice(firstRequest).map(request => request.config),
+			config: provider.getCreateSessionConfig(session.sessionId),
+		}, {
+			requests: [],
+			config: { isolation: 'worktree', branch: 'feature/selected' },
+		});
+	});
+
 	test('selects the local default branch when New Worktree has no remote default branch', async () => {
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
@@ -7007,9 +10024,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost);
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), sessionTypeId);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'feature' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'feature' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const rawId = AgentSession.id(agentHost.createdSessionUris.at(-1)!);
 		agentHost.setSessionState(rawId, sessionTypeId, {
 			provider: sessionTypeId,
@@ -7026,7 +10043,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			values: { isolation: 'worktree', branch: 'main' },
 		};
 
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 
 		assert.deepStrictEqual({
 			requests: agentHost.resolveSessionConfigRequests.slice(firstToggleRequest).map(request => request.config),
@@ -7048,7 +10065,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost, undefined, { storageService });
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(workspace, sessionTypeId);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'origin/main' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'origin/main' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const resolvedBeforeGitState = provider.getCreateSessionConfig(session.sessionId)?.[SessionConfigKey.Branch];
 		const firstRequest = agentHost.resolveSessionConfigRequests.length;
 		agentHost.resolveSessionConfigResult = {
@@ -7070,7 +10087,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				defaultRemoteBranchName: 'origin/main',
 			}),
 		});
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual({
 			resolvedBeforeGitState,
@@ -7091,9 +10108,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost);
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), sessionTypeId);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const rawId = AgentSession.id(agentHost.createdSessionUris.at(-1)!);
 		const reportBranch = (branchName: string) => agentHost.setSessionState(rawId, sessionTypeId, {
 			provider: sessionTypeId,
@@ -7113,14 +10130,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 			values: { isolation: 'folder', branch: 'lszomoru/featureA' },
 		};
 		reportBranch('lszomoru/featureA');
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'lszomoru/featureA' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'lszomoru/featureA' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const folderBranch = provider.getCreateSessionConfig(session.sessionId)?.[SessionConfigKey.Branch];
 
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
 			values: { isolation: 'worktree', branch: 'origin/main' },
 		};
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'worktree');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'worktree');
 		reportBranch('dev');
 		await timeout(0);
 
@@ -7146,9 +10163,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost);
 		const sessionTypeId = provider.sessionTypes[0].id;
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), sessionTypeId);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Isolation, 'folder');
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'main' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const rawId = AgentSession.id(agentHost.createdSessionUris.at(-1)!);
 		const reportBranch = (branchName: string) => agentHost.setSessionState(rawId, sessionTypeId, {
 			provider: sessionTypeId,
@@ -7180,7 +10197,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		reportBranch('featureB');
 		reportBranch('featureC');
 		releaseFirstResolve.complete();
-		await waitForSessionConfig(provider, session.sessionId, config => config?.values.branch === 'featureC' && !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, config => config?.values.branch === 'featureC' && !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual(agentHost.resolveSessionConfigRequests.slice(firstRequest).map(request => request.config), [
 			{ isolation: 'folder', branch: 'featureA' },
@@ -7343,7 +10360,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
 			await timeout(0);
 
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.AutoApprove, level);
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.AutoApprove, level);
 
 			assert.deepStrictEqual({
 				remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
@@ -7363,11 +10380,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost, undefined, { storageService });
 		const sessionA = provider.createNewSession(URI.parse('file:///workspace-a'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, sessionA.sessionId, config => config?.values.branch === 'main-a');
+		await waitForSessionConfig(provider, sessionA, config => config?.values.branch === 'main-a');
 
-		await provider.setSessionConfigValue(sessionA.sessionId, SessionConfigKey.Branch, 'feature-a');
+		await provider.setSessionConfigValue(sessionA.sessionId, sessionA.mainChat.get().resource, SessionConfigKey.Branch, 'feature-a');
 		const branchSelectionRequest = agentHost.resolveSessionConfigRequests.at(-1)?.config;
-		await provider.setSessionConfigValue(sessionA.sessionId, SessionConfigKey.Isolation, 'folder');
+		await provider.setSessionConfigValue(sessionA.sessionId, sessionA.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
 		provider.deleteNewSession(sessionA.sessionId);
 
 		agentHost.resolveSessionConfigResult = {
@@ -7376,13 +10393,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const requestCountBeforeWorkspaceB = agentHost.resolveSessionConfigRequests.length;
 		const sessionB = provider.createNewSession(URI.parse('file:///workspace-b'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, sessionB.sessionId, config => config?.values.branch === 'current-b');
+		await waitForSessionConfig(provider, sessionB, config => config?.values.branch === 'current-b');
 
 		assert.deepStrictEqual({
 			branchSelectionRequest,
 			rememberedValues: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
 			workspaceBRequest: agentHost.resolveSessionConfigRequests[requestCountBeforeWorkspaceB]?.config,
-			workspaceBResolved: provider.getSessionConfig(sessionB.sessionId)?.values,
+			workspaceBResolved: provider.getSessionConfig(sessionB.sessionId, sessionB.mainChat.get().resource)?.values,
 		}, {
 			branchSelectionRequest: { isolation: 'worktree', branch: 'feature-a' },
 			rememberedValues: {},
@@ -7391,13 +10408,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
-	test('caches resolved isolation/branch schema and seeds it into the next draft', async () => {
+	test('keeps repository, mode and permission schemas in a replacement draft until discovery completes', async () => {
 		agentHost.resolveSessionConfigResult = {
 			schema: {
 				type: 'object',
 				properties: {
 					[SessionConfigKey.Isolation]: { title: 'Isolation', type: 'string', enum: ['folder', 'worktree'], default: 'worktree' },
 					[SessionConfigKey.Branch]: { title: 'Base Branch', type: 'string', enum: ['main'] },
+					[SessionConfigKey.Mode]: { title: 'Mode', type: 'string', enum: ['interactive', 'plan'], default: 'interactive' },
+					[SessionConfigKey.AutoApprove]: { title: 'Permissions', type: 'string', enum: ['default', 'autoApprove'], default: 'default' },
 				},
 			},
 			values: { [SessionConfigKey.Isolation]: 'worktree' },
@@ -7413,19 +10432,72 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const second = provider.createNewSession(URI.parse('file:///home/user/b'), provider.sessionTypes[0].id);
 
 		// ...but is seeded with the cached chips so they stay visible instead of blanking.
-		const seededKeys = Object.keys(provider.getSessionConfig(second.sessionId)?.schema.properties ?? {}).sort();
+		const seededKeys = Object.keys(provider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.schema.properties ?? {}).sort();
+		const resolving = provider.isSessionConfigResolving(second.sessionId, second.mainChat.get().resource).get();
+		const discovery = agentHost.resolveSessionConfigRequests.at(-1)?.config;
 
 		await timeout(0); // let the empty resolve land, replacing the seed and pruning the cache
-		const afterResolveKeys = Object.keys(provider.getSessionConfig(second.sessionId)?.schema.properties ?? {});
+		const afterResolveKeys = Object.keys(provider.getSessionConfig(second.sessionId, second.mainChat.get().resource)?.schema.properties ?? {});
 
 		// A subsequent draft is no longer seeded — the empty resolve pruned the cache.
 		const third = provider.createNewSession(URI.parse('file:///home/user/c'), provider.sessionTypes[0].id);
-		const thirdSeededKeys = Object.keys(provider.getSessionConfig(third.sessionId)?.schema.properties ?? {});
+		const thirdSeededKeys = Object.keys(provider.getSessionConfig(third.sessionId, third.mainChat.get().resource)?.schema.properties ?? {});
 
-		assert.deepStrictEqual({ seededKeys, afterResolveKeys, thirdSeededKeys }, {
-			seededKeys: [SessionConfigKey.Branch, SessionConfigKey.Isolation],
+		assert.deepStrictEqual({ seededKeys, resolving, discovery, afterResolveKeys, thirdSeededKeys }, {
+			seededKeys: [SessionConfigKey.AutoApprove, SessionConfigKey.Branch, SessionConfigKey.Isolation, SessionConfigKey.Mode],
+			resolving: true,
+			discovery: undefined,
 			afterResolveKeys: [],
 			thirdSeededKeys: [],
+		});
+	});
+
+	test('quick-chat schema discovery does not discard the workspace draft presentation seed', async () => {
+		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: {} };
+		const provider = createProvider(disposables, agentHost);
+		const first = provider.createNewSession(URI.file('/workspace-a'), provider.sessionTypes[0].id);
+		await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
+		const workspaceSchema = provider.getSessionConfig(first.sessionId, first.mainChat.get().resource)?.schema;
+
+		agentHost.resolveSessionConfigResult = { schema: { type: 'object', properties: {} }, values: {} };
+		const quickChat = provider.createQuickChat(provider.sessionTypes[0].id);
+		const quickChatSeed = provider.getSessionConfig(quickChat.sessionId, quickChat.mainChat.get().resource)?.schema.properties;
+		const { isolation: _isolation, branch: _branch, ...harnessSchema } = workspaceSchema!.properties;
+		await provider.whenSessionConfigResolved(quickChat.sessionId, CancellationToken.None);
+
+		const next = provider.createNewSession(URI.file('/workspace-b'), provider.sessionTypes[0].id);
+		assert.deepStrictEqual({
+			quickChatSeed,
+			workspaceSeed: provider.getSessionConfig(next.sessionId, next.mainChat.get().resource)?.schema,
+		}, {
+			quickChatSeed: harnessSchema,
+			workspaceSeed: workspaceSchema,
+		});
+	});
+
+	test('draft presentation schemas are isolated between harnesses on the same host', async () => {
+		const provider = createProvider(disposables, agentHost);
+		agentHost.setAgents([
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] },
+			{ provider: 'other', displayName: 'Other', description: '', models: [] },
+		]);
+		agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: {} };
+		const first = provider.createNewSession(URI.file('/workspace-a'), 'copilotcli');
+		await provider.whenSessionConfigResolved(first.sessionId, CancellationToken.None);
+		const firstSchema = provider.getSessionConfig(first.sessionId, first.mainChat.get().resource)?.schema;
+
+		agentHost.resolveSessionConfigResult = { schema: { type: 'object', properties: {} }, values: {} };
+		const other = provider.createNewSession(URI.file('/workspace-a'), 'other');
+		const otherSeed = provider.getSessionConfig(other.sessionId, other.mainChat.get().resource)?.schema.properties;
+		await provider.whenSessionConfigResolved(other.sessionId, CancellationToken.None);
+
+		const next = provider.createNewSession(URI.file('/workspace-b'), 'copilotcli');
+		assert.deepStrictEqual({
+			otherSeed,
+			firstHarnessSeed: provider.getSessionConfig(next.sessionId, next.mainChat.get().resource)?.schema,
+		}, {
+			otherSeed: {},
+			firstHarnessSeed: firstSchema,
 		});
 	});
 
@@ -7436,7 +10508,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		configService.setUserConfiguration('git.worktreeSymlinkFolders', ['node_modules/**', '.cache/**']);
 		const provider = createProvider(disposables, agentHost, undefined, { configurationService: configService });
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		const seededImmediately = provider.getSessionConfig(session.sessionId)?.values;
+		const seededImmediately = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values;
 		const discovery = agentHost.resolveSessionConfigRequests[0]?.config;
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
@@ -7465,7 +10537,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		const provider = createProvider(disposables, agentHost, undefined, { configurationService: configService });
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		const seededImmediately = provider.getSessionConfig(session.sessionId)?.values[SessionConfigKey.SensitiveEditLocations];
+		const seededImmediately = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values[SessionConfigKey.SensitiveEditLocations];
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
 		assert.deepStrictEqual({
@@ -7475,19 +10547,27 @@ suite('LocalAgentHostSessionsProvider', () => {
 			seededImmediately: [
 				{ path: 'custom-agents', isDirectory: true },
 				{ path: 'custom-hook-dir', isDirectory: true },
-				{ path: 'custom-hooks/hooks.json', isDirectory: false },
+				{ path: 'custom-hooks/hooks.json', isDirectory: true },
 			],
 			forwardedToAgentHost: [
 				{ path: 'custom-agents', isDirectory: true },
 				{ path: 'custom-hook-dir', isDirectory: true },
-				{ path: 'custom-hooks/hooks.json', isDirectory: false },
+				{ path: 'custom-hooks/hooks.json', isDirectory: true },
 			],
 		});
 	});
 
-	test('updates sensitive edit locations when running-session settings change', async () => {
+	test('updates sensitive edit locations when running-session settings change, and reads them only then', async () => {
 		const folder = URI.file('/home/user/project');
-		const configService = new TestConfigurationService();
+		let locationReads = 0;
+		const configService = new class extends TestConfigurationService {
+			override getValue<T>(arg1?: string | IConfigurationOverrides, arg2?: IConfigurationOverrides): T | undefined {
+				if (arg1 === ChatHookFilesLocationsSettingId || arg1 === ChatAgentFilesLocationsSettingId) {
+					locationReads++;
+				}
+				return super.getValue<T>(arg1, arg2);
+			}
+		}();
 		configService.setUserConfiguration(ChatHookFilesLocationsSettingId, { 'initial-hooks': true });
 		agentHost.resolveSessionConfigResult = {
 			schema: createVSCodeSessionConfigSchema(),
@@ -7515,23 +10595,82 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		});
 		const session = provider.createNewSession(folder, provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const chat = await provider.createNewChat(session.sessionId);
 		const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 		agentHost.dispatchedActions.length = 0;
+		const changedConfigs = () => agentHost.dispatchedActions.flatMap(({ action }) =>
+			action.type === ActionType.SessionConfigChanged ? [action.config] : []);
+
+		// Updates of its state, such as for every turn, change neither its folders nor the settings: its locations are not read
+		// again, nor sent
+		const runningConfig: SessionState['config'] = {
+			schema: createVSCodeSessionConfigSchema(),
+			values: { isolation: 'worktree', [SessionConfigKey.SensitiveEditLocations]: [{ path: 'initial-hooks', isDirectory: true }] },
+		};
+		// Reading its config follows its state, as the chat showing it does
+		provider.getSessionConfig(committed.sessionId, committed.resource);
+		agentHost.fireRunningSessionStates('copilotcli', runningConfig);
+		locationReads = 0;
+		agentHost.fireRunningSessionStates('copilotcli', runningConfig);
+		agentHost.fireRunningSessionStates('copilotcli', runningConfig);
+		const unchanged = { reads: locationReads, changes: changedConfigs().length };
 
 		configService.setUserConfiguration(ChatHookFilesLocationsSettingId, {
 			'initial-hooks': false,
 			'updated-hooks/hooks.json': true,
 		}, folder);
+		configService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (key: string) => key === ChatHookFilesLocationsSettingId }));
 		await provider.sendRequest(committed.sessionId, committed.resource, { query: 'again' });
 
-		const changedConfigs = agentHost.dispatchedActions.flatMap(({ action }) =>
-			action.type === ActionType.SessionConfigChanged ? [action.config] : []);
-		assert.deepStrictEqual(changedConfigs.at(-1), {
-			[SessionConfigKey.SensitiveEditLocations]: [{ path: 'updated-hooks/hooks.json', isDirectory: false }],
+		assert.deepStrictEqual({ unchanged, last: changedConfigs().at(-1) }, {
+			unchanged: { reads: 0, changes: 0 },
+			last: { [SessionConfigKey.SensitiveEditLocations]: [{ path: 'updated-hooks/hooks.json', isDirectory: true }] },
 		});
 	});
+
+	test('two clients with different sensitive edit locations for one session settle on both of their locations', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const createClient = async (hookLocations: Record<string, boolean>) => {
+			const host = new MockAgentHostService();
+			disposables.add(toDisposable(() => host.dispose()));
+			host.addSession(createSession('shared', { summary: 'Shared Session', workingDirectory: URI.file('/home/user/project') }));
+			const configurationService = new TestConfigurationService();
+			configurationService.setUserConfiguration(ChatHookFilesLocationsSettingId, hookLocations);
+			const provider = createProvider(disposables, host, undefined, { configurationService });
+			provider.getSessions();
+			await timeout(0);
+			const session = provider.getSessions().find(s => s.title.get() === 'Shared Session')!;
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
+			return host;
+		};
+		const clients = [await createClient({ 'agents-window-hooks': true }), await createClient({ 'other-window-hooks': true })];
+		let hostValue: unknown = [{ path: 'agents-window-hooks', isDirectory: true }];
+		const broadcast = () => {
+			for (const host of clients) {
+				host.setSessionState('shared', 'copilotcli', {
+					provider: 'copilotcli', title: 'Shared Session', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+					config: { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', [SessionConfigKey.SensitiveEditLocations]: hostValue } },
+				});
+			}
+		};
+
+		let rounds = 0;
+		for (; rounds < 10; rounds++) {
+			broadcast();
+			await timeout(0);
+			const writes = clients.flatMap(host => host.dispatchedActions.splice(0).flatMap(({ action }) =>
+				action.type === ActionType.SessionConfigChanged && Object.hasOwn(action.config, SessionConfigKey.SensitiveEditLocations) ? [action.config[SessionConfigKey.SensitiveEditLocations]] : []));
+			if (writes.length === 0) {
+				break;
+			}
+			hostValue = writes.at(-1);
+		}
+
+		assert.deepStrictEqual({ settled: rounds < 10, hostValue }, {
+			settled: true,
+			hostValue: [{ path: 'agents-window-hooks', isDirectory: true }, { path: 'other-window-hooks', isDirectory: true }],
+		});
+	}));
 
 	test('sendRequest forwards Git worktree settings of the folder loaded after the draft was created', async () => {
 		const folder = URI.file('/home/user/project');
@@ -7554,7 +10693,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		});
 		const session = provider.createNewSession(folder, provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 		const chat = await provider.createNewChat(session.sessionId);
 
 		// The Agents window loads the folder settings once it mounts the draft's folder.
@@ -7571,6 +10710,48 @@ suite('LocalAgentHostSessionsProvider', () => {
 			sentConfig: { isolation: 'worktree', worktreeBranchPrefix: 'folder/', worktreeIncludeFiles: ['folder.json'], worktreeSymlinkFolders: [] },
 		});
 	});
+
+	for (const [prewarm, sendIsolation] of [[true, 'worktree'], [true, 'folder'], [false, 'worktree']] as const) {
+		test(`a worktree draft is created in the picked folder only when sessions pre-warm, and Send picks the isolation (prewarm=${prewarm}, send=${sendIsolation})`, async () => {
+			const configurationService = new TestConfigurationService();
+			await configurationService.setUserConfiguration(AgentHostPrewarmSessionsSettingId, prewarm);
+			agentHost.resolveSessionConfigResult = {
+				schema: createVSCodeSessionConfigSchema(),
+				values: { isolation: 'worktree', branch: 'origin/main' },
+			};
+			let sentConfig: Record<string, unknown> | undefined;
+			const provider = createProvider(disposables, agentHost, undefined, {
+				configurationService,
+				openSession: true,
+				sendRequest: async (resource, _message, options): Promise<ChatSendResult> => {
+					sentConfig = options?.agentHostSessionConfig;
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Created From Send' }));
+					return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id);
+			await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
+			if (sendIsolation === 'folder') {
+				agentHost.resolveSessionConfigResult = {
+					schema: createVSCodeSessionConfigSchema(),
+					values: { isolation: 'folder', branch: 'feature' },
+				};
+				await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+			}
+			const chat = await provider.createNewChat(session.sessionId);
+			await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+
+			assert.deepStrictEqual({
+				created: agentHost.createSessionConfigs.map(created => created.config),
+				sent: { isolation: sentConfig?.[SessionConfigKey.Isolation], branch: sentConfig?.[SessionConfigKey.Branch] },
+			}, {
+				created: [prewarm ? { isolation: 'folder' } : { isolation: 'worktree', branch: 'origin/main' }],
+				sent: sendIsolation === 'worktree'
+					? { isolation: 'worktree', branch: 'origin/main' }
+					: { isolation: 'folder', branch: 'feature' },
+			});
+		});
+	}
 
 	test('Automation drafts merge derived worktree settings with saved provider configuration after discovery', async () => {
 		const configService = new TestConfigurationService();
@@ -7592,7 +10773,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				},
 			},
 		);
-		const seededImmediately = provider.getSessionConfig(session.sessionId)?.values;
+		const seededImmediately = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values;
 		await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
 
 		assert.deepStrictEqual({
@@ -7675,16 +10856,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const defaultSession = provider.createNewSession(URI.file('/home/user/project'), sessionTypeId, {
 			permissionId: 'default',
 		});
-		await waitForSessionConfig(provider, defaultSession.sessionId, config => config?.values.mode === 'interactive');
+		await waitForSessionConfig(provider, defaultSession, config => config?.values.mode === 'interactive');
 		const allowAllSession = provider.createNewSession(URI.file('/home/user/project'), sessionTypeId, {
 			permissionId: 'autoApprove',
 		});
-		await waitForSessionConfig(provider, allowAllSession.sessionId, config => config?.values.autoApprove === 'autoApprove');
+		await waitForSessionConfig(provider, allowAllSession, config => config?.values.autoApprove === 'autoApprove');
 		const comparisonSession = provider.createNewSession(URI.file('/home/user/project'), sessionTypeId, {
 			permissionId: 'autoApprove',
 			modeId: 'autopilot',
 		});
-		await waitForSessionConfig(provider, comparisonSession.sessionId, config => config?.values.mode === 'autopilot');
+		await waitForSessionConfig(provider, comparisonSession, config => config?.values.mode === 'autopilot');
 
 		assert.deepStrictEqual(agentHost.resolveSessionConfigRequests.map(request => request.config), [undefined, {
 			mode: 'interactive',
@@ -7708,14 +10889,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 				const sessionTypeId = provider.sessionTypes[0].id;
 				const workspace = URI.file('/home/user/project');
 				const source = provider.createNewSession(workspace, sessionTypeId, { permissionId, modeId: mode });
-				await waitForSessionConfig(provider, source.sessionId, config => config?.values.mode === mode && config.values.autoApprove === permissionId);
+				await waitForSessionConfig(provider, source, config => config?.values.mode === mode && config.values.autoApprove === permissionId);
 				const permission = provider.getPermissionOptionForSession(source.sessionId);
 				assert.ok(permission);
 				const attempt = provider.createNewSession(workspace, sessionTypeId, {
 					permissionId: permission.id, modeId: permission.comparisonModeId,
 				});
-				await waitForSessionConfig(provider, attempt.sessionId, config => config?.values.mode === mode && config.values.autoApprove === permissionId);
-				const attemptConfig = provider.getSessionConfig(attempt.sessionId);
+				await waitForSessionConfig(provider, attempt, config => config?.values.mode === mode && config.values.autoApprove === permissionId);
+				const attemptConfig = provider.getSessionConfig(attempt.sessionId, attempt.mainChat.get().resource);
 				assert.deepStrictEqual({
 					permissionId: permission.id, mode: permission.comparisonModeId,
 					attemptMode: attemptConfig?.values.mode, attemptPermission: attemptConfig?.values.autoApprove,
@@ -7723,6 +10904,50 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		}
 	}
+
+	test('comparison permissions translate allow-all intent to each target harness without copying the source mode', async () => {
+		const provider = createProvider(disposables, agentHost);
+		const sourceSessionType = provider.sessionTypes[0].id;
+		const source = provider.createNewSession(URI.file('/home/user/project'), sourceSessionType, {
+			permissionId: 'autoApprove',
+			modeId: 'interactive',
+		});
+		await waitForSessionConfig(provider, source, config => config?.values.mode === 'interactive' && config.values.autoApprove === 'autoApprove');
+
+		const claude = provider.getComparisonPermissionOptionForSession(source.sessionId, 'claude');
+		const codex = provider.getComparisonPermissionOptionForSession(source.sessionId, CODEX_AGENT_PROVIDER_ID);
+		assert.deepStrictEqual({
+			claude: claude && { id: claude.id, mode: claude.comparisonModeId, allowAll: claude.isAllowAll },
+			codex: codex && { id: codex.id, mode: codex.comparisonModeId, allowAll: codex.isAllowAll },
+		}, {
+			claude: { id: 'bypassPermissions', mode: undefined, allowAll: true },
+			codex: { id: 'full-access', mode: undefined, allowAll: true },
+		});
+	});
+
+	test('comparison permissions inherit a running chat without requiring an unsent draft', () => {
+		const provider = createProvider(disposables, agentHost);
+		fireSessionAdded(agentHost, 'evaluation-source');
+		const session = provider.getSessions()[0];
+		const chat = session.mainChat.get().resource;
+		provider.getSessionConfig(session.sessionId, chat);
+		agentHost.setSessionState('evaluation-source', 'copilotcli', {
+			provider: 'copilotcli', title: 'Evaluator', status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [],
+			config: { schema: createVSCodeSessionConfigSchema(), values: { mode: 'plan', autoApprove: 'assisted' } },
+		});
+		const permission = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', chat);
+		const translated = provider.getComparisonPermissionOptionForSession(session.sessionId, 'claude', chat);
+		assert.deepStrictEqual({
+			permission: permission && { id: permission.id, mode: permission.comparisonModeId },
+			translated: translated && { id: translated.id, allowAll: translated.isAllowAll },
+			withoutChat: provider.getPermissionOptionForSession(session.sessionId),
+		}, {
+			permission: { id: 'assisted', mode: 'plan' },
+			translated: { id: 'default', allowAll: undefined },
+			withoutChat: undefined,
+		});
+	});
 
 	for (const approval of [
 		{ provider: 'conforming-host', key: 'approvalMode', values: ['manual', 'assisted', 'allow-all'] },
@@ -7754,9 +10979,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 				const management = createManagementService(disposables, provider);
 				const workspace = URI.file('/home/user/project');
 				const source = management.createNewSession(workspace, { providerId: provider.id, sessionTypeId: approval.provider });
-				await waitForSessionConfig(provider, source.sessionId, config => config?.values.mode === 'interactive');
-				await provider.setSessionConfigValue(source.sessionId, approval.key, approval.values[index]);
-				await provider.setSessionConfigValue(source.sessionId, 'mode', 'autopilot');
+				await waitForSessionConfig(provider, source, config => config?.values.mode === 'interactive');
+				await provider.setSessionConfigValue(source.sessionId, source.mainChat.get().resource, approval.key, approval.values[index]);
+				await provider.setSessionConfigValue(source.sessionId, source.mainChat.get().resource, 'mode', 'autopilot');
 				await timeout(0);
 				const permission = provider.getPermissionOptionForSession(source.sessionId);
 				assert.ok(permission);
@@ -7907,6 +11132,126 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	// The local provider resolves only `file:` workspaces, so only connections that accept them as client resources can back it.
+	for (const kind of agentHostConnectionKinds.filter(kind => kind.name === 'local' || kind.name === 'editor remote')) {
+		test(`sends a draft agent in host space when creating the session (${kind.name})`, async () => {
+			agentHost.resourceUris = kind.resourceUris;
+			const provider = createProvider(disposables, agentHost);
+			const draft = provider.createNewSession(URI.file('/workspace'), provider.sessionTypes[0].id, {
+				automationConfiguration: { sessionTemplate: { agent: { uri: kind.toClient(URI.file('/agents/reviewer.agent.md')).toString() } } },
+			});
+			await provider.getAutomationSessionConfiguration(draft.sessionId);
+			await timeout(0);
+			assert.deepStrictEqual(agentHost.createSessionConfigs.map(config => config.agent), [{ uri: 'file:///agents/reviewer.agent.md' }]);
+		});
+	}
+
+	for (const quickChat of [false, true]) {
+		test(`restores ordinary draft configuration before resolving the provider (quick chat: ${quickChat})`, async () => {
+			const provider = createProvider(disposables, agentHost);
+			const sessionTemplate = {
+				modelId: 'agent-host-copilotcli:auto',
+				modelConfiguration: { thinkingLevel: 'low' },
+				config: { mode: 'plan', autoApprove: 'assisted' },
+			};
+			const options = { draftConfiguration: { sessionTemplate } };
+			const session = quickChat
+				? provider.createQuickChat(provider.sessionTypes[0].id, options)
+				: provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, options);
+			const captured = await provider.getAutomationSessionConfiguration(session.sessionId);
+			assert.deepStrictEqual({
+				modelId: captured?.sessionTemplate?.modelId,
+				modelConfiguration: captured?.sessionTemplate?.modelConfiguration,
+				mode: captured?.mode,
+				permissionLevel: captured?.permissionLevel,
+			}, { modelId: sessionTemplate.modelId, modelConfiguration: sessionTemplate.modelConfiguration, mode: 'plan', permissionLevel: 'assisted' });
+		});
+	}
+
+	for (const [name, isolationMode, offered, expected] of [
+		['the folder the host does not default to', 'workspace', ['folder', 'worktree'], 'folder'],
+		['a worktree', 'worktree', ['folder', 'worktree'], 'worktree'],
+		['a worktree the folder does not offer', 'worktree', ['folder'], undefined],
+	] as const) {
+		test(`creates a draft with the isolation of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: [...offered], default: offered.length > 1 ? 'worktree' : 'folder', sessionMutable: false } }), values: {} };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode } });
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			assert.strictEqual(config.values[SessionConfigKey.Isolation], expected);
+		});
+	}
+
+	for (const [name, branch, expected] of [
+		['a branch', 'feature/x', 'feature/x'],
+		['no branch, which leaves the host\'s', undefined, 'main'],
+	] as const) {
+		test(`creates a draft with the base branch of its draft configuration once its host resolved its configuration: ${name}`, async () => {
+			agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { [SessionConfigKey.Branch]: 'main' } };
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'worktree', branch } });
+			// Until then, it reports those it is created with, so that a draft that replaces it is created with them too
+			const pending = provider.getDraftSessionConfiguration(session.sessionId);
+			const config = await provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None);
+			const resolved = provider.getDraftSessionConfiguration(session.sessionId);
+			assert.deepStrictEqual({ pending: [pending?.isolationMode, pending?.branch], branch: config.values[SessionConfigKey.Branch], resolved: [resolved?.isolationMode, resolved?.branch] }, {
+				pending: ['worktree', branch],
+				branch: expected,
+				resolved: ['worktree', expected],
+			});
+		});
+	}
+
+	for (const outcome of ['resolved', 'refusedWithServerErrorCode', 'retryRefused', 'disconnected', 'timedOut', 'cancelled', 'authenticationRequired'] as const) {
+		test(`a draft whose host refuses the base branch of its draft configuration ${{ resolved: 'resolves without it, at the host\'s own', refusedWithServerErrorCode: 'resolves without it also when the host refuses it with the code a closed connection has', retryRefused: 'keeps it when resolving without it fails too', disconnected: 'is not resolved without it when the connection closed', timedOut: 'is not resolved without it when the request timed out', cancelled: 'is not resolved without it when resolving is cancelled', authenticationRequired: 'is not resolved without it when the host requires authentication' }[outcome]}`, async () => {
+			const schema = createVSCodeSessionConfigSchema();
+			const fallback = new DeferredPromise<void>();
+			const requests: (string | undefined)[] = [];
+			// As a host that refuses a branch its repository does not have, or a lost connection
+			agentHost.onResolveSessionConfig = async request => {
+				const branch = request.config?.[SessionConfigKey.Branch];
+				requests.push(typeof branch === 'string' ? branch : undefined);
+				if (branch === 'gone') {
+					throw {
+						resolved: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						// A host may answer with the generic server error code
+						refusedWithServerErrorCode: new ProtocolError(-32000, 'Unknown branch'),
+						retryRefused: new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unknown branch'),
+						// As the protocol client fails a request whose connection closes, or that times out, without the host answering
+						disconnected: new ClientProtocolError(-32000, 'Connection closed: host'),
+						timedOut: new ClientProtocolError(JsonRpcErrorCodes.InternalError, 'resolveSessionConfig response timed out'),
+						cancelled: new CancellationError(),
+						authenticationRequired: new ProtocolError(AhpErrorCodes.AuthRequired, 'Sign in'),
+					}[outcome];
+				}
+				if (requests.length > 1) {
+					await fallback.p;
+					if (outcome === 'retryRefused') {
+						throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Unavailable');
+					}
+				}
+				return { schema, values: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', ...request.config } };
+			};
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: { isolationMode: 'workspace', branch: 'gone' } });
+			const resolution = provider.whenSessionConfigResolved(session.sessionId, CancellationToken.None).then(config => config.values[SessionConfigKey.Branch], () => 'failed');
+			await timeout(0);
+			// While it resolves again at the host's own, a draft that replaces it is still created with them
+			const meanwhile = provider.getDraftSessionConfiguration(session.sessionId)?.branch;
+			fallback.complete();
+			const branch = await resolution;
+			assert.deepStrictEqual({ requests, meanwhile, branch, after: provider.getDraftSessionConfiguration(session.sessionId)?.branch }, {
+				resolved: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				refusedWithServerErrorCode: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'main', after: 'main' },
+				retryRefused: { requests: [undefined, 'gone', 'main'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				disconnected: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				timedOut: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				cancelled: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+				authenticationRequired: { requests: [undefined, 'gone'], meanwhile: 'gone', branch: 'failed', after: 'gone' },
+			}[outcome]);
+		});
+	}
+
 	test('createNewSession restores and captures an Automation session template', async () => {
 		const sessionTemplate = {
 			modelId: 'agent-host-copilotcli:auto',
@@ -7953,7 +11298,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			{ automationConfiguration: { sessionTemplate } },
 		);
 		await provider.getAutomationSessionConfiguration(session.sessionId);
-		await provider.setSessionConfigValue(session.sessionId, 'clearedOption', false);
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, 'clearedOption', false);
 		const captured = await provider.getAutomationSessionConfiguration(session.sessionId);
 
 		assert.deepStrictEqual({
@@ -8006,7 +11351,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 			const restored = await provider.getAutomationSessionConfiguration(session.sessionId);
 			const initialSelection = agentHost.resolveSessionConfigRequests.at(-1)?.config?.sandboxEnabled;
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.SandboxEnabled, editedSelection);
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.SandboxEnabled, editedSelection);
 			const captured = await provider.getAutomationSessionConfiguration(session.sessionId);
 			const reopenedSession = provider.createNewSession(folder, provider.sessionTypes[0].id, {
 				automationConfiguration: captured,
@@ -8214,8 +11559,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await provider.getAutomationSessionConfiguration(session.sessionId);
 
 		agentHost.failResolveSessionConfig = true;
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Mode, 'plan');
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.AutoApprove, 'assisted');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Mode, 'plan');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.AutoApprove, 'assisted');
 		await assert.rejects(provider.getAutomationSessionConfiguration(session.sessionId), /resolveSessionConfig unavailable/);
 
 		agentHost.failResolveSessionConfig = false;
@@ -8257,7 +11602,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				schema: createVSCodeSessionConfigSchema(),
 				values: { mode: 'plan' },
 			};
-			await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Mode, 'plan');
+			await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Mode, 'plan');
 		})();
 		provider.trackSessionConfigOperation(session.sessionId, operation);
 		let captured = false;
@@ -8345,11 +11690,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		const capturedWithoutEdit = await provider.getAutomationSessionConfiguration(session.sessionId);
 		const initialConfig = provider.getCreateSessionConfig(session.sessionId)?.autoApprove;
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.AutoApprove, 'default');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.AutoApprove, 'default');
 		const capturedAfterEdit = await provider.getAutomationSessionConfiguration(session.sessionId);
 
 		assert.deepStrictEqual({
-			displayed: provider.getSessionConfig(session.sessionId)?.values.autoApprove,
+			displayed: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.autoApprove,
 			initialConfig,
 			capturedWithoutEdit: capturedWithoutEdit?.sessionTemplate?.config?.autoApprove,
 			capturedAfterEdit: capturedAfterEdit?.sessionTemplate?.config?.autoApprove,
@@ -8391,6 +11736,22 @@ suite('LocalAgentHostSessionsProvider', () => {
 			autoApprove: 'autoApprove',
 			isolation: 'worktree',
 		});
+	});
+
+	test('createNewSession with an empty draft configuration seeds no remembered or configured mode and approvals', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		storageService.store(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, JSON.stringify({
+			[SessionConfigKey.Mode]: 'autopilot',
+			[SessionConfigKey.AutoApprove]: 'autoApprove',
+		}), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const config = createSchemaDefaultConfigurationService();
+		await config.setUserConfiguration('chat.defaultConfiguration', { mode: 'plan', approvals: 'allowAll' });
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService: config, storageService });
+		provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id, { draftConfiguration: {} });
+		await timeout(0);
+
+		const seeded = agentHost.resolveSessionConfigRequests.at(-1)?.config;
+		assert.deepStrictEqual({ mode: seeded?.mode, autoApprove: seeded?.autoApprove }, { mode: undefined, autoApprove: undefined });
 	});
 
 	test('createNewSession keeps remembered picks over an ordinary configured chat.defaultConfiguration setting', async () => {
@@ -8453,6 +11814,61 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('createNewSession applies a managed default approval over remembered and configured picks while keeping the configured mode', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		storageService.store(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, JSON.stringify({
+			[SessionConfigKey.AutoApprove]: 'default',
+		}), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const config = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const base = super.inspect<T>(key);
+				if (key === 'chat.defaultConfiguration') {
+					// Managed settings project only the approval default.
+					return { ...base, policyValue: { approvals: 'assisted' } as unknown as T };
+				}
+				return base;
+			}
+		}({ 'chat.defaultConfiguration': { mode: 'plan', approvals: 'manual' } });
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService: config, storageService });
+		provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await timeout(0);
+
+		assert.deepStrictEqual(agentHost.resolveSessionConfigRequests.at(-1)?.config, {
+			mode: 'plan',
+			autoApprove: 'assisted',
+			isolation: 'worktree',
+		});
+	});
+
+	test('createNewSession applies a managed default approval over a remembered host-native approvalMode', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		storageService.store(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, JSON.stringify({ approvalMode: 'manual' }), StorageScope.PROFILE, StorageTarget.MACHINE);
+		const configurationService = new class extends TestConfigurationService {
+			override inspect<T>(key: string) {
+				const base = super.inspect<T>(key);
+				return key === 'chat.defaultConfiguration' ? { ...base, policyValue: { approvals: 'assisted' } as unknown as T } : base;
+			}
+		}();
+		agentHost.resolveSessionConfigResult = {
+			schema: {
+				type: 'object', properties: {
+					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					availableApprovalModes: { type: 'array', title: 'Available approvals', readOnly: true },
+				}
+			},
+			values: { approvalMode: 'manual', availableApprovalModes: ['manual', 'assisted', 'allow-all'] },
+		};
+		agentHost.resolveSessionConfigHandler = request => ({
+			...agentHost.resolveSessionConfigResult,
+			values: { ...agentHost.resolveSessionConfigResult.values, approvalMode: request.config?.approvalMode ?? 'manual' },
+		});
+		const provider = createProvider(disposables, agentHost, undefined, { configurationService, storageService });
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, config => config?.values.approvalMode === 'assisted');
+
+		assert.deepStrictEqual(provider.getCreateSessionConfig(session.sessionId), { approvalMode: 'assisted' });
+	});
+
 	test('getSessionByResource resolves current new session without listing it', () => {
 		const provider = createProvider(disposables, agentHost);
 		const workspaceUri = URI.parse('file:///home/user/my-project');
@@ -8471,7 +11887,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 	});
 
 	test('joins the active client with customizations when opening an existing session', async () => {
-		const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const activeClient = {
 			tools: [],
 			customizations: [{
@@ -8487,11 +11903,16 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		agentHost.dispatchedActions.length = 0;
 		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client' });
-		activeSession.set({
+		const selectedSession = {
 			providerId: provider.id,
 			sessionId: `${provider.id}:${resource.toString()}`,
 			resource,
-		} as IActiveSession, undefined);
+		} as ITestSessionWithChat;
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeSession.set(selectedSession, undefined);
 		await timeout(0);
 
 		assert.deepStrictEqual(agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet), [{
@@ -8505,8 +11926,350 @@ suite('LocalAgentHostSessionsProvider', () => {
 		}]);
 	});
 
+	test('republishes the active client after its idle session-state subscription is released', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const activeClient = {
+			tools: [],
+			customizations: [{
+				type: CustomizationType.Plugin,
+				id: 'file:///customizations/test',
+				uri: 'file:///customizations/test',
+				name: 'Test Customization',
+			}],
+		} satisfies Omit<SessionActiveClient, 'clientId'>;
+		agentHost.addSession(createSession('active-client-idle-release'));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession, visibleSessions, activeClient });
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-idle-release' });
+		const selectedSession = {
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat;
+		const sessionUri = AgentSession.uri('copilotcli', 'active-client-idle-release').toString();
+
+		visibleSessions.set([selectedSession], undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+		activeSession.set(undefined, undefined);
+		visibleSessions.set([], undefined);
+		await timeout(31_000);
+		visibleSessions.set([selectedSession], undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			activeClientPublications: agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).length,
+			sessionSubscribes: agentHost.sessionSubscribeCounts.get(sessionUri),
+			sessionUnsubscribes: agentHost.sessionUnsubscribeCounts.get(sessionUri),
+		}, {
+			activeClientPublications: 2,
+			sessionSubscribes: 2,
+			sessionUnsubscribes: 1,
+		});
+	}));
+
+	test('session refresh preserves scope, session and MCP app tools with first-name precedence', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-tools' });
+		const scopeTool: ToolDefinition = { name: 'scope-tool', description: 'Scope definition' };
+		const sessionTool: ToolDefinition = { name: 'session-tool', description: 'Session definition' };
+		const appTool: ToolDefinition = { name: 'app-tool', description: 'App definition' };
+		let sessionTools: readonly ToolDefinition[] = [];
+		let appTools: readonly ToolDefinition[] = [];
+		agentHost.addSession(createSession('active-client-tools'));
+		const provider = createRefreshableProvider(disposables, agentHost, {
+			activeSession,
+			activeClient: { tools: [scopeTool], customizations: [] },
+			sessionTools: sessionResource => isEqual(sessionResource, resource) ? sessionTools : [],
+			mcpAppTools: sessionResource => isEqual(sessionResource, resource) ? appTools : [],
+		});
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		activeSession.set({
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat, undefined);
+		await timeout(0);
+
+		sessionTools = [{ name: scopeTool.name, description: 'Shadowed session definition' }, sessionTool];
+		appTools = [
+			{ name: scopeTool.name, description: 'Shadowed app definition' },
+			{ name: sessionTool.name, description: 'Shadowed app definition' },
+			appTool,
+		];
+		await provider.refreshForTest();
+
+		assert.deepStrictEqual(agentHost.dispatchedActions
+			.flatMap(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet ? [dispatch.action.activeClient.tools] : []), [
+			[scopeTool],
+			[scopeTool, sessionTool, appTool],
+		]);
+	});
+
+	test('does not treat optimistic active client state as host confirmation', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const activeClient = {
+			tools: [],
+			customizations: [],
+		} satisfies Omit<SessionActiveClient, 'clientId'>;
+		const publishedActiveClient = { clientId: agentHost.clientId, ...activeClient };
+		const state = (activeClients: SessionActiveClient[]): SessionState => ({
+			provider: 'copilotcli',
+			title: 'Optimistic active client',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients,
+			chats: [],
+		});
+		agentHost.addSession(createSession('active-client-optimistic'));
+		agentHost.setSessionState('active-client-optimistic', 'copilotcli', state([]));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession, visibleSessions, activeClient });
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-optimistic' });
+		const selectedSession = {
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat;
+		visibleSessions.set([selectedSession], undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		agentHost.setOptimisticSessionState('active-client-optimistic', 'copilotcli', state([publishedActiveClient]));
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+		agentHost.setOptimisticSessionState('active-client-optimistic', 'copilotcli', undefined);
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		assert.strictEqual(agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).length, 1);
+	});
+
+	test('republishes the active client after the host removes it', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const activeClient = {
+			tools: [],
+			customizations: [{
+				type: CustomizationType.Plugin,
+				id: 'file:///customizations/test',
+				uri: 'file:///customizations/test',
+				name: 'Test Customization',
+			}],
+		} satisfies Omit<SessionActiveClient, 'clientId'>;
+		const publishedActiveClient = { clientId: agentHost.clientId, ...activeClient };
+		const state = (activeClients: SessionActiveClient[]): SessionState => ({
+			provider: 'copilotcli',
+			title: 'Active client removal',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients,
+			chats: [],
+		});
+		agentHost.addSession(createSession('active-client-removal'));
+		agentHost.setSessionState('active-client-removal', 'copilotcli', state([]));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession, visibleSessions, activeClient });
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-removal' });
+		const selectedSession = {
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat;
+		visibleSessions.set([selectedSession], undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		agentHost.setSessionState('active-client-removal', 'copilotcli', state([publishedActiveClient]));
+		agentHost.setSessionState('active-client-removal', 'copilotcli', state([]));
+		agentHost.fireAction({
+			channel: AgentSession.uri('copilotcli', 'active-client-removal').toString(),
+			action: {
+				type: ActionType.SessionActiveClientRemoved,
+				clientId: agentHost.clientId,
+			},
+			serverSeq: 1,
+			origin: undefined,
+		});
+		await timeout(0);
+
+		assert.strictEqual(agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).length, 2);
+	});
+
+	test('does not republish the active client after a rejected publication rolls back', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const activeClient = {
+			tools: [],
+			customizations: [],
+		} satisfies Omit<SessionActiveClient, 'clientId'>;
+		const publishedActiveClient = { clientId: agentHost.clientId, ...activeClient };
+		const state = (activeClients: SessionActiveClient[]): SessionState => ({
+			provider: 'copilotcli',
+			title: 'Rejected active client',
+			status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready,
+			activeClients,
+			chats: [],
+		});
+		agentHost.addSession(createSession('active-client-rejected'));
+		agentHost.setSessionState('active-client-rejected', 'copilotcli', state([]));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession, visibleSessions, activeClient });
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-rejected' });
+		const selectedSession = {
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat;
+		visibleSessions.set([selectedSession], undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		agentHost.setSessionState('active-client-rejected', 'copilotcli', state([publishedActiveClient]));
+		agentHost.fireAction({
+			channel: AgentSession.uri('copilotcli', 'active-client-rejected').toString(),
+			action: {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: publishedActiveClient,
+			},
+			serverSeq: 1,
+			origin: { clientId: agentHost.clientId, clientSeq: 0 },
+			rejectionReason: 'Publication rejected',
+		});
+		agentHost.setSessionState('active-client-rejected', 'copilotcli', state([]));
+		await timeout(0);
+
+		assert.strictEqual(agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).length, 1);
+
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		assert.strictEqual(agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet).length, 2);
+	});
+
+	test('does not let an older rejection invalidate a newer active client publication', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const firstActiveClient: SessionActiveClient = {
+			clientId: agentHost.clientId,
+			displayName: 'First',
+			tools: [],
+			customizations: [],
+		};
+		const secondActiveClient: SessionActiveClient = {
+			...firstActiveClient,
+			displayName: 'Second',
+		};
+		const activeClient = observableValue<SessionActiveClient>('activeClient', firstActiveClient);
+		const scope: IAgentCustomizationScope = {
+			customizations: constObservable([]),
+			customAgents: constObservable([]),
+			tools: constObservable([]),
+			isResolved: constObservable(true),
+			whenResolved: async () => { },
+			getSyncedUri: () => undefined,
+			activeClient: () => activeClient,
+			dispose: () => { },
+		};
+		agentHost.addSession(createSession('active-client-stale-rejection'));
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeSession,
+			activeClientScope: () => scope,
+		});
+		provider.getSessions();
+		await timeout(0);
+		agentHost.dispatchedActions.length = 0;
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/active-client-stale-rejection' });
+		const selectedSession = {
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat;
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeClient.set(secondActiveClient, undefined);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		agentHost.fireAction({
+			channel: AgentSession.uri('copilotcli', 'active-client-stale-rejection').toString(),
+			action: {
+				type: ActionType.SessionActiveClientSet,
+				activeClient: firstActiveClient,
+			},
+			serverSeq: 1,
+			origin: { clientId: agentHost.clientId, clientSeq: 0 },
+			rejectionReason: 'Older publication rejected',
+		});
+		activeSession.set(undefined, undefined);
+		await timeout(0);
+		activeSession.set(selectedSession, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(agentHost.dispatchedActions
+			.flatMap(dispatch => dispatch.action.type === ActionType.SessionActiveClientSet ? [dispatch.action.activeClient.displayName] : []), ['First', 'Second']);
+	});
+
+	test('quick chat excludes its host scratch directory from the active client customization scope', async () => {
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+		const scopeRoots: string[][] = [];
+		const scratchDirectory = URI.file('/root');
+		agentHost.addSession(createSession('quick-active-client', {
+			quickChat: true,
+			workingDirectory: scratchDirectory,
+		}));
+		const provider = createProvider(disposables, agentHost, undefined, {
+			activeSession,
+			activeClientScope: (_sessionType, roots) => {
+				scopeRoots.push(roots.map(root => root.toString()));
+				return {
+					customizations: constObservable([]),
+					customAgents: constObservable([]),
+					tools: constObservable([]),
+					isResolved: constObservable(true),
+					whenResolved: async () => { },
+					getSyncedUri: () => undefined,
+					activeClient: clientId => constObservable({ clientId, tools: [], customizations: [] }),
+					dispose: () => { },
+				};
+			},
+		});
+		provider.getSessions();
+		await timeout(0);
+		const resource = URI.from({ scheme: 'agent-host-copilotcli', path: '/quick-active-client' });
+		activeSession.set({
+			providerId: provider.id,
+			sessionId: `${provider.id}:${resource.toString()}`,
+			resource,
+		} as ITestSessionWithChat, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual(scopeRoots, [[]]);
+	});
+
 	test('does not publish empty customizations while resolving an unobserved active session scope', async () => {
-		const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const resolution = new DeferredPromise<void>();
 		let scopeRequests = 0;
 		let activeClientReads = 0;
@@ -8551,7 +12314,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			providerId: provider.id,
 			sessionId: `${provider.id}:${resource.toString()}`,
 			resource,
-		} as IActiveSession, undefined);
+		} as ITestSessionWithChat, undefined);
 		await timeout(0);
 
 		assert.deepStrictEqual({
@@ -8793,7 +12556,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			chats: [],
 		};
 		agentHost.setSessionState('del-sess', 'copilotcli', state);
-		provider.getSessionConfig(target.sessionId);
+		provider.getSessionConfig(target.sessionId, target.mainChat.get().resource);
 
 		const metadata = Reflect.get(provider, '_metadataBySession') as Map<string, IAgentSessionMetadata>;
 		const lastStates = Reflect.get(provider, '_lastSessionStates') as Map<string, SessionState>;
@@ -8998,9 +12761,93 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const session = provider.getSessions().find(s => AgentSession.id(s.resource.toString()) === rawId);
 			assert.ok(session);
 			// Force a session-state subscription so pushed states reach the adapter.
-			provider.getSessionConfig(session!.sessionId);
+			provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 			return session!;
 		}
+
+		test('agent effort and explicit model configuration stay scoped to each running chat', async () => {
+			const modelId = 'agent-host-copilotcli:sonnet';
+			const agent: AgentCustomization = {
+				type: CustomizationType.Agent, id: 'review', uri: 'other-host:/review', name: 'Review', model: 'sonnet',
+				_meta: { 'vscode.reasoningEffort': 'low' },
+			};
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+			const sent: object[] = [];
+			const inputs = new Map<string, IInputModel>();
+			const provider = createProvider(disposables, agentHost, undefined, {
+				activeSession,
+				languageModelIds: [modelId],
+				lookupLanguageModel: () => ({
+					...createTestLanguageModel('sonnet'), targetChatSessionType: 'agent-host-copilotcli',
+					configurationSchema: { type: 'object', properties: { reasoningEffort: { type: 'string', enum: ['low', 'medium', 'high'], default: 'medium' } } },
+				}),
+				acquireOrLoadSession: async resource => {
+					let input = inputs.get(resource.toString());
+					if (!input) {
+						input = new class extends mock<IInputModel>() {
+							override readonly state = observableValue<IChatModelInputState>('input', {
+								selectedModel: undefined, attachments: [], mode: { id: 'agent', kind: ChatModeKind.Agent },
+								inputText: '', selections: [], contrib: {},
+							});
+							override setState(update: Partial<IChatModelInputState>): void {
+								this.state.set({ ...this.state.get(), ...update }, undefined);
+							}
+						}();
+						inputs.set(resource.toString(), input);
+					}
+					const inputModel = input;
+					return new ImmortalReference(new class extends mock<IChatModel>() {
+						override readonly inputModel = inputModel;
+					}());
+				},
+				sendRequest: async (resource, _message, options) => {
+					sent.push({ chat: resource.fragment, configuration: options?.userSelectedModelConfiguration });
+					return { kind: 'sent' as const, data: {} as IChatSendRequestData };
+				},
+			});
+			const session = setupMultiChatSession(provider, 'chat-local-effort');
+			const backend = AgentSession.uri('copilotcli', 'chat-local-effort').toString();
+			agentHost.setSessionState('chat-local-effort', 'copilotcli', {
+				...makeState([makeChatSummary(buildDefaultChatUri(backend), ''), makeChatSummary(buildChatUri(backend, 'peer'), 'Peer')]),
+				customizations: [{
+					type: CustomizationType.Plugin, id: 'plugin://review', uri: 'plugin://review', name: 'Review',
+					load: { kind: CustomizationLoadStatus.Loaded }, children: [agent],
+				}],
+			});
+			const main = session.mainChat.get();
+			const peer = session.chats.get().find(chat => chat.resource.fragment === 'peer')!;
+			provider.setModel(session.sessionId, main.resource, modelId, ChatModelSource.Chosen);
+			provider.setModel(session.sessionId, peer.resource, modelId, ChatModelSource.Chosen);
+			activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: constObservable(main) }), undefined);
+			const mainConfiguration = provider.getAutomationModelConfiguration(session.sessionId)!;
+			await mainConfiguration.setModelConfiguration(modelId, { reasoningEffort: 'high' });
+			activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: constObservable(peer) }), undefined);
+			provider.setAgent(session.sessionId, { uri: agent.uri, name: agent.name });
+			const peerConfiguration = provider.getAutomationModelConfiguration(session.sessionId)!;
+			await provider.sendRequest(session.sessionId, main.resource, { query: 'main' });
+			await provider.sendRequest(session.sessionId, peer.resource, { query: 'peer' });
+			await peerConfiguration.setModelConfiguration(modelId, { reasoningEffort: 'medium' });
+			activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: constObservable(main) }), undefined);
+			await provider.sendRequest(session.sessionId, main.resource, { query: 'main again' });
+			await provider.sendRequest(session.sessionId, peer.resource, { query: 'peer again' });
+			assert.deepStrictEqual({
+				separateConfigurations: mainConfiguration !== peerConfiguration,
+				main: mainConfiguration.getModelConfigurationForRequest(modelId),
+				peer: peerConfiguration.getModelConfigurationForRequest(modelId),
+				inputs: [main, peer].map(chat => inputs.get(chat.resource.toString())?.state.get()?.modelConfiguration),
+				sent,
+			}, {
+				separateConfigurations: true,
+				main: { reasoningEffort: 'high' }, peer: { reasoningEffort: 'medium' },
+				inputs: [{ reasoningEffort: 'high' }, { reasoningEffort: 'medium' }],
+				sent: [
+					{ chat: '', configuration: { reasoningEffort: 'high' } },
+					{ chat: 'peer', configuration: { reasoningEffort: 'low' } },
+					{ chat: '', configuration: { reasoningEffort: 'high' } },
+					{ chat: 'peer', configuration: { reasoningEffort: 'medium' } },
+				],
+			});
+		});
 
 		test('resolves exact chat modified times lazily while single-chat sessions use the aggregate time', async () => {
 			const singleModifiedTime = 10_000;
@@ -9071,38 +12918,192 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
-		test('nested chats default to their own Session Changes while the main chat keeps Branch Changes', () => {
-			const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+		test('session-list chat details do not subscribe default chat snapshots until the session is shown', async () => {
+			const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+			const addMultiChatSession = (rawId: string) => {
+				const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				agentHost.addSession(createSession(rawId, {
+					summary: rawId,
+					chats: [
+						{ chat: URI.parse(defaultChat), kind: 'default', summary: 'Default' },
+						{ chat: URI.parse(buildChatUri(sessionUri, 'peer')), kind: 'peer', summary: 'Peer' },
+					],
+				}));
+				return { sessionUri, defaultChat };
+			};
+			const background = addMultiChatSession('list-background');
+			const shown = addMultiChatSession('list-shown');
+			const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+			provider.getSessions();
+			await timeout(0);
+			const backgroundSession = provider.getSessions().find(session => session.title.get() === 'list-background');
+			const shownSession = provider.getSessions().find(session => session.title.get() === 'list-shown');
+			assert.ok(backgroundSession && shownSession);
+			const resources = [background.sessionUri, background.defaultChat, shown.sessionUri, shown.defaultChat];
+			const wire = () => ({
+				subscribed: [...new Set(agentHost.wireOps.filter(op => resources.some(resource => op === `subscribe:${resource}`)))],
+				unsubscribed: resources.filter(resource => agentHost.sessionUnsubscribeCounts.has(resource)),
+			});
+
+			// Session-list rows read each chat's modified time, which needs the session's chat catalog.
+			const rows = disposables.add(new DisposableStore());
+			const renderRows = () => rows.add(autorun(reader => {
+				for (const session of [backgroundSession, shownSession]) {
+					session.mainChat.read(reader).updatedAt.read(reader);
+				}
+			}));
+			renderRows();
+			const listed = wire();
+			rows.clear();
+			renderRows();
+			const rerendered = wire();
+			const shownResource = shownSession.resource;
+			visibleSessions.set([new class extends mock<ITestSessionWithChat>() {
+				override readonly resource = shownResource;
+			}()], undefined);
+			const visible = wire();
+			agentHost.setChatState(shown.defaultChat, {
+				resource: shown.defaultChat,
+				title: 'Default',
+				status: ProtocolSessionStatus.Idle,
+				modifiedAt: new Date(0).toISOString(),
+				turns: [],
+				draft: { text: '', origin: { kind: MessageKind.User }, agent: { uri: 'agent://shown' } },
+			});
+
+			const sessionSubscribes = [`subscribe:${background.sessionUri}`, `subscribe:${shown.sessionUri}`];
+			assert.deepStrictEqual({ listed, rerendered, visible, modes: [backgroundSession.mode.get(), shownSession.mode.get()] }, {
+				listed: { subscribed: sessionSubscribes, unsubscribed: [] },
+				rerendered: { subscribed: sessionSubscribes, unsubscribed: [] },
+				visible: { subscribed: [...sessionSubscribes, `subscribe:${shown.defaultChat}`], unsubscribed: [] },
+				modes: [undefined, { id: 'agent://shown', kind: 'agent' }],
+			});
+		});
+
+		test('shown sessions subscribe their default chat again after the session-state subscription is recreated', async () => {
+			const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+			const rawId = 'shown-recreated';
+			const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.addSession(createSession(rawId, {
+				summary: rawId,
+				chats: [
+					{ chat: URI.parse(defaultChat), kind: 'default', summary: 'Default' },
+					{ chat: URI.parse(buildChatUri(sessionUri, 'peer')), kind: 'peer', summary: 'Peer' },
+				],
+			}));
+			const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+			provider.getSessions();
+			await timeout(0);
+			const session = provider.getSessions().find(candidate => AgentSession.id(candidate.resource) === rawId);
+			assert.ok(session);
+			disposables.add(autorun(reader => session.mainChat.read(reader).updatedAt.read(reader)));
+			const sessionResource = session.resource;
+			visibleSessions.set([new class extends mock<ITestSessionWithChat>() {
+				override readonly resource = sessionResource;
+			}()], undefined);
+			const defaultChatSubscribes = () => agentHost.wireOps.filter(op => op === `subscribe:${defaultChat}`).length;
+			const beforeRestart = defaultChatSubscribes();
+
+			agentHost.fireAgentHostStart();
+			await timeout(0);
+
+			assert.deepStrictEqual({ subscribedBeforeRestart: beforeRestart > 0, subscribedAgainAfterRestart: defaultChatSubscribes() > beforeRestart }, { subscribedBeforeRestart: true, subscribedAgainAfterRestart: true });
+		});
+
+		test('explicitly hydrated sessions subscribe their default chat again after a host restart while passive rows do not', async () => {
+			const addMultiChatSession = (rawId: string) => {
+				const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				agentHost.addSession(createSession(rawId, {
+					summary: rawId,
+					chats: [
+						{ chat: URI.parse(defaultChat), kind: 'default', summary: 'Default' },
+						{ chat: URI.parse(buildChatUri(sessionUri, 'peer')), kind: 'peer', summary: 'Peer' },
+					],
+				}));
+				return defaultChat;
+			};
+			const explicitChat = addMultiChatSession('restart-explicit');
+			const passiveChat = addMultiChatSession('restart-passive');
+			const provider = createProvider(disposables, agentHost);
+			provider.getSessions();
+			await timeout(0);
+			const explicit = provider.getSessions().find(session => session.title.get() === 'restart-explicit');
+			const passive = provider.getSessions().find(session => session.title.get() === 'restart-passive');
+			assert.ok(explicit && passive);
+			disposables.add(autorun(reader => {
+				explicit.mainChat.read(reader).updatedAt.read(reader);
+				passive.mainChat.read(reader).updatedAt.read(reader);
+			}));
+			provider.getSessionConfig(explicit.sessionId, explicit.mainChat.get().resource);
+			const defaultChatSubscribes = (chat: string) => agentHost.wireOps.filter(op => op === `subscribe:${chat}`).length;
+			const before = { explicit: defaultChatSubscribes(explicitChat), passive: defaultChatSubscribes(passiveChat) };
+
+			agentHost.fireAgentHostStart();
+			await timeout(0);
+
+			assert.deepStrictEqual({
+				explicitSubscribedBefore: before.explicit > 0,
+				passiveSubscribedBefore: before.passive > 0,
+				explicitSubscribedAgain: defaultChatSubscribes(explicitChat) > before.explicit,
+				passiveSubscribedAgain: defaultChatSubscribes(passiveChat) > before.passive,
+			}, {
+				explicitSubscribedBefore: true,
+				passiveSubscribedBefore: false,
+				explicitSubscribedAgain: true,
+				passiveSubscribedAgain: false,
+			});
+		});
+
+		test('nested chats default to their own Session Changes in the main chat\'s folder and to Branch Changes elsewhere', () => {
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 			const rawId = 'nested-default-changeset';
 			const repo = URI.file('/repo');
-			const session = setupMultiChatSession(provider, rawId, [repo]);
+			const worktree = URI.file('/repo.worktrees/peer');
+			const session = setupMultiChatSession(provider, rawId, [repo, worktree]);
 			const backend = AgentSession.uri('copilotcli', rawId).toString();
 			const main = buildDefaultChatUri(backend);
 			const peer = buildChatUri(backend, 'peer');
+			const sameFolderPeer = buildChatUri(backend, 'same-folder-peer');
 			const entry = (owner: string, changeKind: string, path: string) => ({ label: changeKind, changeKind, uriTemplate: `${owner}/changeset/${path}` });
 			const chatState = (resource: string, changesets: ChatState['changesets']): ChatState => ({
 				resource, title: '', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), turns: [], changesets,
 			});
-			agentHost.setSessionState(rawId, 'copilotcli', {
-				...makeState([makeChatSummary(main, 'Main'), makeChatSummary(peer, 'Peer')], { defaultChat: main, workingDirectories: [repo.toString()] }),
+			const setSessionState = (peerWorkingDirectories: readonly string[] | undefined) => agentHost.setSessionState(rawId, 'copilotcli', {
+				...makeState([
+					makeChatSummary(main, 'Main'),
+					makeChatSummary(peer, 'Peer', ProtocolSessionStatus.Idle, peerWorkingDirectories),
+					makeChatSummary(sameFolderPeer, 'Same Folder Peer', ProtocolSessionStatus.Idle, [repo.toString()]),
+				], { defaultChat: main, workingDirectories: [repo.toString(), worktree.toString()] }),
 				changesets: [entry(backend, 'session', 'session')],
 			});
+			setSessionState(undefined);
 			agentHost.setChatState(main, chatState(main, [entry(main, 'branch', 'branch'), entry(main, 'turn', 'turn/{turnId}')]));
-			agentHost.setChatState(peer, chatState(peer, [entry(peer, 'branch', 'branch'), entry(peer, 'session', 'session'), entry(peer, 'turn', 'turn/{turnId}')]));
-			activeSession.set(new class extends mock<IActiveSession>() {
+			for (const chat of [peer, sameFolderPeer]) {
+				agentHost.setChatState(chat, chatState(chat, [entry(chat, 'branch', 'branch'), entry(chat, 'session', 'session'), entry(chat, 'turn', 'turn/{turnId}')]));
+			}
+			activeSession.set(new class extends mock<ITestSessionWithChat>() {
 				override readonly resource = session.resource;
 			}(), undefined);
 			let defaults: (string | undefined)[] = [];
 			disposables.add(autorun(reader => {
 				defaults = session.chats.read(reader).map(chat => chat.changesets.read(reader)?.find(changeset => changeset.isDefault.read(reader))?.id);
 			}));
+			const inSessionFolder = defaults;
 
-			assert.deepStrictEqual(defaults, [BRANCH_CHANGES_CHANGESET_ID, SESSION_CHANGES_CHANGESET_ID]);
+			setSessionState([worktree.toString()]);
+
+			assert.deepStrictEqual({ inSessionFolder, inOwnWorktree: defaults }, {
+				inSessionFolder: [BRANCH_CHANGES_CHANGESET_ID, SESSION_CHANGES_CHANGESET_ID, SESSION_CHANGES_CHANGESET_ID],
+				inOwnWorktree: [BRANCH_CHANGES_CHANGESET_ID, BRANCH_CHANGES_CHANGESET_ID, SESSION_CHANGES_CHANGESET_ID],
+			});
 		});
 
 		test('reads background shells from each chat\'s state while the session is active', () => {
-			const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 			const rawId = 'background-shell-catalog';
 			const session = setupMultiChatSession(provider, rawId);
@@ -9136,7 +13137,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const shells = () => session.chats.get().map(chat => chat.backgroundShells?.get());
 
 			const inactive = shells();
-			activeSession.set(new class extends mock<IActiveSession>() {
+			activeSession.set(new class extends mock<ITestSessionWithChat>() {
 				override readonly resource = session.resource;
 			}(), undefined);
 			const active = shells();
@@ -9316,7 +13317,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const provider = createProvider(disposables, agentHost);
 			await timeout(0);
 			const session = provider.getSessions()[0];
-			provider.getSessionConfig(session.sessionId);
+			provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 			const visibility = disposables.add(new VisibleSessions(
 				session => session.mainChat.get(),
 				() => [],
@@ -9327,7 +13328,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			visibility.setActive(session);
 			const activeChatFragments: string[] = [];
 			disposables.add(autorun(reader => {
-				activeChatFragments.push(visibility.activeSession.read(reader)!.activeChat.read(reader).resource.fragment);
+				activeChatFragments.push(visibility.activePane.read(reader)!.chat.read(reader)!.resource.fragment);
 			}));
 			const catalogFragments: string[][] = [];
 			disposables.add(autorun(reader => {
@@ -9369,7 +13370,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				await timeout(0);
 				const session = provider.getSessions()[0];
 				if (hydrated) {
-					provider.getSessionConfig(session.sessionId);
+					provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 					agentHost.setSessionState(rawId, 'copilotcli', makeState([
 						makeChatSummary(defaultChat.toString(), 'Default'),
 						makeChatSummary(peerChat.toString(), 'Peer'),
@@ -9565,34 +13566,37 @@ suite('LocalAgentHostSessionsProvider', () => {
 				mainIsDefault: true,
 				peerTitle: 'Peer',
 			});
+		});
 
-			test('chat workspaces expose explicit subsets and inherit the full session workspace', () => {
-				const provider = createProvider(disposables, agentHost);
-				const primaryDirectory = URI.file('/workspace-primary');
-				const peerDirectory = URI.file('/workspace-peer');
-				const session = setupMultiChatSession(provider, 'multi-workspaces', [primaryDirectory, peerDirectory]);
-				const sessionUri = AgentSession.uri('copilotcli', 'multi-workspaces').toString();
-				const defaultChat = buildDefaultChatUri(sessionUri);
-				const peerChat = buildChatUri(sessionUri, 'peer-1');
-				const inheritedPeerChat = buildChatUri(sessionUri, 'peer-2');
+		test('chat workspaces expose explicit subsets and inherit the full session workspace', () => {
+			const provider = createProvider(disposables, agentHost);
+			const primaryDirectory = URI.file('/workspace-primary');
+			const peerDirectory = URI.file('/workspace-peer');
+			const session = setupMultiChatSession(provider, 'multi-workspaces', [primaryDirectory, peerDirectory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-workspaces').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const inheritedPeerChat = buildChatUri(sessionUri, 'peer-2');
 
-				agentHost.setSessionState('multi-workspaces', 'copilotcli', makeState([
-					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [primaryDirectory.toString()]),
-					makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [peerDirectory.toString()]),
-					makeChatSummary(inheritedPeerChat, 'Inherited Peer'),
-				], { defaultChat }));
+			agentHost.setSessionState('multi-workspaces', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [primaryDirectory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [peerDirectory.toString()]),
+				makeChatSummary(inheritedPeerChat, 'Inherited Peer'),
+			], { defaultChat }));
 
-				assert.deepStrictEqual({
-					session: session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
-					defaultChat: session.mainChat.get().workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
-					peerChat: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
-					inheritedPeerChat: session.chats.get().find(chat => chat.resource.fragment === 'peer-2')?.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
-				}, {
-					session: [primaryDirectory.toString(), peerDirectory.toString()],
-					defaultChat: [primaryDirectory.toString()],
-					peerChat: [peerDirectory.toString()],
-					inheritedPeerChat: [primaryDirectory.toString(), peerDirectory.toString()],
-				});
+			assert.deepStrictEqual({
+				session: session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
+				defaultChat: session.mainChat.get().workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
+				peerChat: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
+				inheritedPeerChat: session.chats.get().find(chat => chat.resource.fragment === 'peer-2')?.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
+				// What each chat sets itself, rather than inherits from its session
+				own: session.chats.get().map(chat => chat.ownWorkingDirectories?.get()?.map(directory => directory.toString())),
+			}, {
+				session: [primaryDirectory.toString(), peerDirectory.toString()],
+				defaultChat: [primaryDirectory.toString()],
+				peerChat: [peerDirectory.toString()],
+				inheritedPeerChat: [primaryDirectory.toString(), peerDirectory.toString()],
+				own: [[primaryDirectory.toString()], [peerDirectory.toString()], undefined],
 			});
 		});
 
@@ -9765,6 +13769,162 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('Agent Merge settings are per repository: a repository found in a folder is written and read by its root', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const primaryDirectory = URI.file('/workspace-primary');
+			const peerDirectory = URI.file('/workspace-peer');
+			const nested = URI.file('/workspace-primary/packages/lib');
+			const session = setupMultiChatSession(provider, 'repository-agent-merge', [primaryDirectory, peerDirectory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'repository-agent-merge').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			// The host has published only its folders' keys: the repository gets one with its first settings.
+			let meta: SessionState['_meta'] = withWorkingDirectoryKey(withWorkingDirectoryKey(undefined, primaryDirectory.toString()), peerDirectory.toString());
+			meta = withSessionRepositories(meta, {
+				[getWorkingDirectoryKey(primaryDirectory.toString())]: [{ root: primaryDirectory.toString(), kind: 'folder' }, { root: nested.toString(), kind: 'nested' }],
+				[getWorkingDirectoryKey(peerDirectory.toString())]: [{ root: peerDirectory.toString(), kind: 'folder' }],
+			});
+			const setConfigValues = (values: Record<string, unknown>) => agentHost.setSessionState('repository-agent-merge', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [primaryDirectory.toString()])], { defaultChat, meta, workingDirectories: [primaryDirectory.toString(), peerDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values },
+			});
+			fireSessionMetaChanged(agentHost, 'repository-agent-merge', meta);
+			setConfigValues({});
+			const mainChat = session.mainChat.get().resource;
+
+			const dispatchCount = agentHost.dispatchedActions.length;
+			await provider.setAgentMergeEnabled(session.sessionId, true, mainChat, nested);
+			const unknownWrite = await provider.setAgentMergeEnabled(session.sessionId, true, mainChat, URI.file('/elsewhere')).then(() => 'written', () => 'rejected');
+			const writes = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => action);
+			setConfigValues({ [SessionConfigKey.AgentMergeFolders]: { [getWorkingDirectoryKey(nested.toString())]: { enabled: true, chat: defaultChat } } });
+
+			assert.deepStrictEqual({
+				writes,
+				unknownWrite,
+				repository: provider.getAgentMergeSessionState(session.sessionId, mainChat, nested)?.enabled,
+				repositoryObservable: provider.getAgentMergeClientStateObservable(session.sessionId, mainChat, nested).get()?.enabled,
+				sessionFolder: provider.getAgentMergeSessionState(session.sessionId, mainChat)?.enabled,
+			}, {
+				writes: [{ type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.AgentMergeFolders]: { [nested.toString()]: { enabled: true, chat: defaultChat } } } }],
+				unknownWrite: 'rejected',
+				repository: true,
+				repositoryObservable: true,
+				sessionFolder: undefined,
+			});
+		});
+
+		test('a repository\'s Agent Merge sends the check exclusions of its own folder', async () => {
+			const primaryDirectory = URI.file('/workspace-primary');
+			const peerDirectory = URI.file('/workspace-peer');
+			const nested = URI.file('/workspace-primary/packages/lib');
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: { resource?: URI | null }) {
+					const value = key === gitHubPullRequestMarkReadyIgnoredChecksSetting && overrides?.resource
+						? [isEqual(overrides.resource, peerDirectory) ? 'peer-check' : isEqual(overrides.resource, primaryDirectory) ? 'primary-check' : 'other-check']
+						: undefined;
+					return { ...super.inspect<T>(key, overrides), ...(value ? { workspaceFolderValue: value as T } : {}) };
+				}
+			}();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			const session = setupMultiChatSession(provider, 'repository-ignored-checks', [primaryDirectory, peerDirectory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'repository-ignored-checks').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			let meta: SessionState['_meta'] = withWorkingDirectoryKey(withWorkingDirectoryKey(undefined, primaryDirectory.toString()), peerDirectory.toString());
+			meta = withSessionRepositories(meta, {
+				[getWorkingDirectoryKey(primaryDirectory.toString())]: [{ root: primaryDirectory.toString(), kind: 'folder' }, { root: nested.toString(), kind: 'nested' }],
+				[getWorkingDirectoryKey(peerDirectory.toString())]: [{ root: peerDirectory.toString(), kind: 'folder' }],
+			});
+			fireSessionMetaChanged(agentHost, 'repository-ignored-checks', meta);
+			agentHost.setSessionState('repository-ignored-checks', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [primaryDirectory.toString()])], { defaultChat, meta, workingDirectories: [primaryDirectory.toString(), peerDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values: {} },
+			});
+			const mainChat = session.mainChat.get().resource;
+
+			const dispatchCount = agentHost.dispatchedActions.length;
+			await provider.setAgentMergeEnabled(session.sessionId, true, mainChat, nested);
+			await provider.setAgentMergeEnabled(session.sessionId, true, mainChat, peerDirectory);
+			const readyIgnoredChecks = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => {
+				const folders = (action as { config?: Record<string, Record<string, { readyIgnoredChecks?: readonly string[] }>> }).config?.[SessionConfigKey.AgentMergeFolders] ?? {};
+				return Object.entries(folders).map(([folder, state]) => [folder, state.readyIgnoredChecks]);
+			});
+
+			assert.deepStrictEqual(readyIgnoredChecks, [
+				[[nested.toString(), ['primary-check']]],
+				[[peerDirectory.toString(), ['peer-check']]],
+			]);
+		});
+
+		test('a change of the check exclusions reads them only for the folders that run Agent Merge', async () => {
+			const agentMergeDirectory = URI.file('/workspace-agent-merge');
+			const otherDirectory = URI.file('/workspace-no-agent-merge');
+			const inspected: string[] = [];
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: { resource?: URI | null }) {
+					if (key === gitHubPullRequestMarkReadyIgnoredChecksSetting && overrides?.resource) {
+						inspected.push(overrides.resource.path);
+						return { ...super.inspect<T>(key, overrides), workspaceFolderValue: ['new-check'] as T };
+					}
+					return super.inspect<T>(key, overrides);
+				}
+			}();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			setupMultiChatSession(provider, 'ignored-checks-agent-merge', [agentMergeDirectory]);
+			setupMultiChatSession(provider, 'ignored-checks-other', [otherDirectory]);
+			const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ignored-checks-agent-merge').toString());
+			const meta = withWorkingDirectoryKey(undefined, agentMergeDirectory.toString(), agentMergeDirectory.toString());
+			agentHost.setSessionState('ignored-checks-agent-merge', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [agentMergeDirectory.toString()])], { defaultChat, meta, workingDirectories: [agentMergeDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.AgentMergeFolders]: { [getWorkingDirectoryKey(agentMergeDirectory.toString())]: { enabled: true, chat: defaultChat } } } },
+			});
+			await timeout(0);
+			inspected.length = 0;
+			const dispatchCount = agentHost.dispatchedActions.length;
+
+			// Mounting or removing a folder whose settings define the key fires this for every cached session
+			fireConfigChange(configurationService, gitHubPullRequestMarkReadyIgnoredChecksSetting);
+			await timeout(0);
+
+			const readyIgnoredChecks = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => {
+				const folders = (action as { config?: Record<string, Record<string, { readyIgnoredChecks?: readonly string[] }>> }).config?.[SessionConfigKey.AgentMergeFolders] ?? {};
+				return Object.values(folders).map(state => state.readyIgnoredChecks);
+			});
+			assert.deepStrictEqual({ inspected: [...new Set(inspected)], readyIgnoredChecks }, {
+				inspected: [agentMergeDirectory.path],
+				readyIgnoredChecks: [[['new-check']]],
+			});
+		});
+
+		test('a chat that moved away with its Agent Merge leaves its folder off for the chats that stay, at once', () => {
+			const provider = createProvider(disposables, agentHost);
+			const directory = URI.file('/workspace-moved-away');
+			const session = setupMultiChatSession(provider, 'agent-merge-moved-away', [directory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'agent-merge-moved-away').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const movedChat = buildChatUri(sessionUri, 'moved');
+			const meta = withWorkingDirectoryKey(undefined, directory.toString(), directory.toString());
+			const setConfigValues = (values: Record<string, unknown>) => agentHost.setSessionState('agent-merge-moved-away', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [directory.toString()])], { defaultChat, meta, workingDirectories: [directory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values },
+			});
+			const mainChat = session.mainChat.get();
+			const observable = provider.getAgentMergeClientStateObservable(session.sessionId, mainChat.resource);
+			const read = () => ({ state: provider.getAgentMergeSessionState(session.sessionId, mainChat.resource)?.enabled, observable: observable.get()?.enabled });
+			setConfigValues({ [SessionConfigKey.AgentMergeFolders]: { [directory.toString()]: { enabled: true, chat: movedChat } } });
+			const before = read();
+			// What the host publishes for the source of the move: the folder is off, with nothing of the chat's.
+			setConfigValues({ [SessionConfigKey.AgentMergeFolders]: { [directory.toString()]: { enabled: false } } });
+			const afterMove = read();
+			setConfigValues({ [SessionConfigKey.AgentMergeFolders]: { [directory.toString()]: { enabled: true, chat: movedChat } } });
+			// Had the host removed the folder's entry instead, clients would keep showing it on.
+			setConfigValues({ [SessionConfigKey.AgentMergeFolders]: {} });
+
+			assert.deepStrictEqual({ before, afterMove, afterRemoval: read() }, {
+				before: { state: true, observable: true },
+				afterMove: { state: false, observable: false },
+				afterRemoval: { state: true, observable: true },
+			});
+		});
+
 		test('uses host-published folder keys and scope ids for mixed-case remote paths', () => {
 			const provider = createProvider(disposables, agentHost);
 			const primaryDirectory = URI.file('/work/MyRepo');
@@ -9810,6 +13970,54 @@ suite('LocalAgentHostSessionsProvider', () => {
 					issues: undefined,
 				},
 				peerBranch: 'feature/api',
+			});
+		});
+
+		test('an archived chat keeps its folder, branch, and repository after its folder is detached from the session', () => {
+			const provider = createProvider(disposables, agentHost);
+			const primaryDirectory = URI.file('/work/MyRepo');
+			const peerDirectory = URI.file('/work/api.worktrees/task');
+			const session = setupMultiChatSession(provider, 'multi-archived-detached', [primaryDirectory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-archived-detached').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const peerScopeId = 'host-scope-api';
+			let meta: SessionState['_meta'] = {
+				githubData: { [primaryDirectory.toString()]: { owner: 'octo', repo: 'MyRepo' }, [peerDirectory.toString()]: { owner: 'octo', repo: 'api' } },
+				gitData: { [peerScopeId]: { branchName: 'feature/api', hasGitRemote: true } },
+			};
+			meta = withWorkingDirectoryKey(meta, primaryDirectory.toString(), primaryDirectory.toString());
+			meta = withWorkingDirectoryKey(meta, peerDirectory.toString(), peerDirectory.toString());
+			meta = withWorkingDirectoryScopeId(meta, [peerDirectory.toString()], peerScopeId);
+			const setPeerArchived = (archived: boolean) => agentHost.setSessionState('multi-archived-detached', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [primaryDirectory.toString()]),
+				makeChatSummary(peerChat, 'Peer', archived ? ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsArchived : ProtocolSessionStatus.Idle, [peerDirectory.toString()]),
+			], { defaultChat, meta, workingDirectories: [primaryDirectory.toString()] }));
+			const peerWorkspace = () => {
+				const workspace = session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.workspace.get();
+				return workspace && {
+					label: workspace.label,
+					folders: workspace.folders.map(folder => ({
+						root: folder.root.toString(),
+						workingDirectory: folder.workingDirectory.toString(),
+						branch: folder.gitRepository?.branchName,
+						repository: folder.gitRepository?.gitHubInfo.get()?.repo,
+					})),
+				};
+			};
+
+			setPeerArchived(true);
+			const archived = peerWorkspace();
+			setPeerArchived(false);
+			const unarchivedBeforeAttach = peerWorkspace();
+
+			assert.deepStrictEqual({ archived, unarchivedBeforeAttach }, {
+				archived: {
+					label: 'api',
+					folders: [{ root: URI.file('/work/api').toString(), workingDirectory: peerDirectory.toString(), branch: 'feature/api', repository: 'api' }],
+				},
+				// Until the host attaches the folder again, an unarchived chat's folder is still loading.
+				unarchivedBeforeAttach: undefined,
 			});
 		});
 
@@ -9878,11 +14086,137 @@ suite('LocalAgentHostSessionsProvider', () => {
 					owners: [['peer-pr', peer.resource.toString()], ['main-pr', main.resource.toString()]],
 					restrictedMain: [1],
 					restrictedPeer: [2],
-					automaticMain: [1, 2],
-					automaticPeer: [2, 1],
+					// Each PR was recorded by one chat, so only that chat shows it.
+					automaticMain: [1],
+					automaticPeer: [2],
 				});
 			});
 		}
+
+		test('shows a pull request icon only on the chat that recorded it', () => {
+			const provider = createProviderWithPullRequestModels();
+			const directory = URI.file('/work/vscode');
+			const session = setupMultiChatSession(provider, 'multi-pr-icon', [directory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-pr-icon').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const discovered: SessionState['_meta'] = {
+				githubData: {
+					[directory.toString()]: { owner: 'microsoft', repo: 'vscode', pullRequestUrls: ['https://github.com/microsoft/vscode/pull/2'] },
+				},
+			};
+			const chats = [
+				makeChatSummary(defaultChat, 'Main', ProtocolSessionStatus.Idle, [directory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [directory.toString()]),
+			];
+			const readIcons = () => {
+				const peer = session.chats.get().find(chat => chat.resource.fragment === 'peer-1');
+				return {
+					session: session.completedStateIcon?.get()?.id,
+					main: session.mainChat.get().completedStateIcon?.get()?.id,
+					peer: peer?.completedStateIcon?.get()?.id,
+				};
+			};
+
+			// Discovered on the shared worktree only: the main chat owns the session folder.
+			agentHost.setSessionState('multi-pr-icon', 'copilotcli', makeState(chats, { defaultChat, meta: discovered }));
+			const discoveredOnly = readIcons();
+
+			agentHost.setSessionState('multi-pr-icon', 'copilotcli', makeState(chats, {
+				defaultChat,
+				meta: withSessionArtifacts(discovered, [
+					{ id: 'peer-pr', chat: peerChat, type: SessionArtifactType.PullRequest, label: 'Peer PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/2' },
+				]),
+			}));
+			const recordedByPeer = readIcons();
+
+			// An owner that is not a listed chat keeps its pull request off every listed chat.
+			agentHost.setSessionState('multi-pr-icon', 'copilotcli', makeState(chats, {
+				defaultChat,
+				meta: withSessionArtifacts(discovered, [
+					{ id: 'unknown-pr', chat: 'custom-chat://host/conversation/unknown', type: SessionArtifactType.PullRequest, label: 'Unknown PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/2' },
+				]),
+			}));
+			const recordedByUnknownChat = readIcons();
+
+			// Only one of these is the folder's primary pull request, yet each chat shows its own while their live state loads.
+			agentHost.setSessionState('multi-pr-icon', 'copilotcli', makeState(chats, {
+				defaultChat,
+				meta: withSessionArtifacts({
+					githubData: {
+						[directory.toString()]: { owner: 'microsoft', repo: 'vscode', pullRequestUrls: ['https://github.com/microsoft/vscode/pull/2', 'https://github.com/microsoft/vscode/pull/5'] },
+					},
+				}, [
+					{ id: 'main-pr', chat: defaultChat, type: SessionArtifactType.PullRequest, label: 'Main PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/5' },
+					{ id: 'peer-pr', chat: peerChat, type: SessionArtifactType.PullRequest, label: 'Peer PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/2' },
+				]),
+			}));
+			const recordedByEach = readIcons();
+
+			// A chat that only references a pull request another chat created does not show its icon.
+			agentHost.setSessionState('multi-pr-icon', 'copilotcli', makeState(chats, {
+				defaultChat,
+				meta: withSessionArtifacts(discovered, [
+					{ id: 'main-pr', chat: defaultChat, type: SessionArtifactType.PullRequest, label: 'Main PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/2' },
+					{ id: 'peer-ref', chat: peerChat, type: SessionArtifactType.PullRequest, label: 'Peer reference', isArtifact: false, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/2' },
+				]),
+			}));
+			const referencedByPeer = readIcons();
+
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({ discoveredOnly, recordedByPeer, recordedByUnknownChat, recordedByEach, referencedByPeer }, {
+				discoveredOnly: { session: openIcon, main: openIcon, peer: undefined },
+				recordedByPeer: { session: undefined, main: undefined, peer: openIcon },
+				recordedByUnknownChat: { session: undefined, main: undefined, peer: undefined },
+				recordedByEach: { session: openIcon, main: openIcon, peer: openIcon },
+				referencedByPeer: { session: openIcon, main: openIcon, peer: undefined },
+			});
+		});
+
+		test('shows a pull request another folder discovered on the chat that recorded it', () => {
+			const provider = createProviderWithPullRequestModels();
+			const sessionDirectory = URI.file('/work/vscode');
+			const worktreeDirectory = URI.file('/work/vscode.worktrees/feature');
+			const session = setupMultiChatSession(provider, 'multi-folder-pr-icon', [sessionDirectory, worktreeDirectory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-folder-pr-icon').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			let discovered: SessionState['_meta'] = {
+				githubData: {
+					[sessionDirectory.toString()]: { owner: 'microsoft', repo: 'vscode' },
+					[worktreeDirectory.toString()]: { owner: 'microsoft', repo: 'vscode', pullRequestUrls: ['https://github.com/microsoft/vscode/pull/4'] },
+				},
+			};
+			discovered = withWorkingDirectoryKey(discovered, sessionDirectory.toString(), sessionDirectory.toString());
+			discovered = withWorkingDirectoryKey(discovered, worktreeDirectory.toString(), worktreeDirectory.toString());
+			// Both chats work in the worktree, where pull request 4 was discovered.
+			const chats = [
+				makeChatSummary(defaultChat, 'Main', ProtocolSessionStatus.Idle, [sessionDirectory.toString(), worktreeDirectory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [worktreeDirectory.toString()]),
+			];
+			const readIcons = () => ({
+				main: session.mainChat.get().completedStateIcon?.get()?.id,
+				peer: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.completedStateIcon?.get()?.id,
+			});
+
+			agentHost.setSessionState('multi-folder-pr-icon', 'copilotcli', makeState(chats, { defaultChat, meta: discovered }));
+			const discoveredOnly = readIcons();
+
+			agentHost.setSessionState('multi-folder-pr-icon', 'copilotcli', makeState(chats, {
+				defaultChat,
+				meta: withSessionArtifacts(discovered, [
+					{ id: 'peer-pr', chat: peerChat, type: SessionArtifactType.PullRequest, label: 'Peer PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode/pull/4' },
+				]),
+			}));
+			const recordedByPeer = readIcons();
+
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({ discoveredOnly, recordedByPeer }, {
+				// A pull request no chat recorded belongs to the chats working in its folder.
+				discoveredOnly: { main: openIcon, peer: openIcon },
+				recordedByPeer: { main: undefined, peer: openIcon },
+			});
+		});
 
 		test('remaps artifact ownership when a single chat catalog hydrates without attributing unknown owners', () => {
 			const provider = createProviderWithPullRequestModels();
@@ -9973,6 +14307,84 @@ suite('LocalAgentHostSessionsProvider', () => {
 				peerChat: [{ activePullRequest: undefined, pullRequests: [], issues: undefined }],
 				mainChatPill: [[2, 'recorded-pr'], [1, undefined]],
 				sessionArtifacts: ['recorded-issue', 'recorded-pr'],
+			});
+		});
+
+		test('adopts a recorded pull request in the folder of its repository, whatever the order of the folders', () => {
+			const provider = createProviderWithPullRequestModels();
+			const alphaDirectory = URI.file('/work/alpha');
+			const betaDirectory = URI.file('/work/beta');
+			const describeSession = (rawId: string, folders: readonly URI[]) => {
+				const session = setupMultiChatSession(provider, rawId, folders);
+				const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', rawId).toString());
+				let meta: SessionState['_meta'] = {
+					githubData: {
+						[alphaDirectory.toString()]: { owner: 'microsoft', repo: 'alpha' },
+						[betaDirectory.toString()]: { owner: 'microsoft', repo: 'beta' },
+					},
+				};
+				for (const folder of folders) {
+					meta = withWorkingDirectoryKey(meta, folder.toString(), folder.toString());
+				}
+				meta = withSessionArtifacts(meta, [
+					{ id: 'beta-pr', type: SessionArtifactType.PullRequest, label: 'Beta PR', isArtifact: true, link: 'https://github.com/microsoft/beta/pull/7', isGitHub: true },
+				]);
+				agentHost.setSessionState(rawId, 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, folders.map(folder => folder.toString())),
+				], { defaultChat, meta }));
+				return {
+					folders: describeFolderGitHubInfo(session.mainChat.get()),
+					// What the session's row in the sessions list shows.
+					icon: session.completedStateIcon?.get()?.id,
+				};
+			};
+
+			const withPullRequest = { activePullRequest: 7, pullRequests: [[7, 'beta-pr']], issues: undefined };
+			const withoutPullRequest = { activePullRequest: undefined, pullRequests: [], issues: undefined };
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({
+				repositoryFolderSecond: describeSession('recorded-pr-second-folder', [alphaDirectory, betaDirectory]),
+				repositoryFolderFirst: describeSession('recorded-pr-first-folder', [betaDirectory, alphaDirectory]),
+			}, {
+				repositoryFolderSecond: { folders: [withoutPullRequest, withPullRequest], icon: openIcon },
+				repositoryFolderFirst: { folders: [withPullRequest, withoutPullRequest], icon: openIcon },
+			});
+		});
+
+		test('shows a pull request recorded as an artifact of another repository on the chat that recorded it', () => {
+			const provider = createProviderWithPullRequestModels();
+			const directory = URI.file('/work/vscode');
+			const session = setupMultiChatSession(provider, 'other-repository-pr-icon', [directory]);
+			const sessionUri = AgentSession.uri('copilotcli', 'other-repository-pr-icon').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			const discovered: SessionState['_meta'] = { githubData: { [directory.toString()]: { owner: 'microsoft', repo: 'vscode' } } };
+			const chats = [
+				makeChatSummary(defaultChat, 'Main', ProtocolSessionStatus.Idle, [directory.toString()]),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.Idle, [directory.toString()]),
+			];
+			const vscePullRequest = { id: 'vsce-pr', chat: defaultChat, type: SessionArtifactType.PullRequest, label: 'VSCE PR', isArtifact: true, isGitHub: true, link: 'https://github.com/microsoft/vscode-vsce/pull/7' };
+			const readIcons = (artifacts: Parameters<typeof withSessionArtifacts>[1]) => {
+				agentHost.setSessionState('other-repository-pr-icon', 'copilotcli', makeState(chats, { defaultChat, meta: withSessionArtifacts(discovered, artifacts) }));
+				return {
+					session: session.completedStateIcon?.get()?.id,
+					main: session.mainChat.get().completedStateIcon?.get()?.id,
+					peer: session.chats.get().find(chat => chat.resource.fragment === 'peer-1')?.completedStateIcon?.get()?.id,
+				};
+			};
+
+			const recordedByMain = readIcons([vscePullRequest]);
+			// The folder's GitHub info stays scoped to its own repository.
+			const mainFolders = describeFolderGitHubInfo(session.mainChat.get());
+			const recordedByPeer = readIcons([{ ...vscePullRequest, chat: peerChat }]);
+			const referencedByMain = readIcons([{ ...vscePullRequest, isArtifact: false }]);
+
+			const openIcon = computePullRequestIcon(GitHubPullRequestState.Open).id;
+			assert.deepStrictEqual({ recordedByMain, mainFolders, recordedByPeer, referencedByMain }, {
+				recordedByMain: { session: openIcon, main: openIcon, peer: undefined },
+				mainFolders: [{ activePullRequest: undefined, pullRequests: [], issues: undefined }],
+				recordedByPeer: { session: undefined, main: undefined, peer: openIcon },
+				referencedByMain: { session: undefined, main: undefined, peer: undefined },
 			});
 		});
 
@@ -10267,6 +14679,50 @@ suite('LocalAgentHostSessionsProvider', () => {
 			assert.strictEqual(updateCount, 1);
 		});
 
+		test('a peer chat that leaves one session for another is reported as moved, with its resource in each', () => {
+			const provider = createProvider(disposables, agentHost);
+			const source = setupMultiChatSession(provider, 'move-source');
+			const target = setupMultiChatSession(provider, 'move-target');
+			const sourceUri = AgentSession.uri('copilotcli', 'move-source').toString();
+			const targetUri = AgentSession.uri('copilotcli', 'move-target').toString();
+			const sourceDefault = buildDefaultChatUri(sourceUri);
+			const targetDefault = buildDefaultChatUri(targetUri);
+			// The chat keeps its URI wherever it moves.
+			const moved = buildChatUri(sourceUri, 'mover');
+			agentHost.setSessionState('move-source', 'copilotcli', makeState([makeChatSummary(sourceDefault, ''), makeChatSummary(moved, 'Mover')], { defaultChat: sourceDefault }));
+			agentHost.setSessionState('move-target', 'copilotcli', makeState([makeChatSummary(targetDefault, ''), makeChatSummary(buildChatUri(targetUri, 'other'), 'Other')], { defaultChat: targetDefault }));
+			const moves: string[] = [];
+			disposables.add(provider.onDidMoveChat(({ from, to }) => moves.push(`${from.session.sessionId} ${from.chat.toString()} -> ${to.session.sessionId} ${to.chat.toString()}`)));
+
+			agentHost.setSessionState('move-source', 'copilotcli', makeState([makeChatSummary(sourceDefault, '')], { defaultChat: sourceDefault }));
+			agentHost.setSessionState('move-target', 'copilotcli', makeState([makeChatSummary(targetDefault, ''), makeChatSummary(buildChatUri(targetUri, 'other'), 'Other'), makeChatSummary(moved, 'Mover')], { defaultChat: targetDefault }));
+
+			assert.deepStrictEqual(moves, [
+				`${source.sessionId} ${source.resource.with({ fragment: 'mover' }).toString()} -> ${target.sessionId} ${target.resource.with({ fragment: 'mover' }).toString()}`,
+			]);
+		});
+
+		test('a session that ends after its only chat moves stops being followed, so the chat is reported as moved into the other session', () => {
+			const provider = createProvider(disposables, agentHost);
+			const source = setupMultiChatSession(provider, 'ending-source');
+			const target = setupMultiChatSession(provider, 'ending-target');
+			const sourceDefault = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ending-source').toString());
+			const targetDefault = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ending-target').toString());
+			agentHost.setSessionState('ending-source', 'copilotcli', makeState([makeChatSummary(sourceDefault, '')], { defaultChat: sourceDefault }));
+			agentHost.setSessionState('ending-target', 'copilotcli', makeState([makeChatSummary(targetDefault, '')], { defaultChat: targetDefault }));
+			const moves: string[] = [];
+			disposables.add(provider.onDidMoveChat(({ from, to }) => moves.push(`${from.session.sessionId} -> ${to.session.sessionId} ${to.chat.toString()}`)));
+
+			// The host ends the source after its chat became a peer of the target; the target may list it first.
+			agentHost.setSessionState('ending-target', 'copilotcli', makeState([makeChatSummary(sourceDefault, ''), makeChatSummary(targetDefault, '')], { defaultChat: targetDefault }));
+			fireSessionRemoved(agentHost, 'ending-source');
+
+			assert.deepStrictEqual({ moves, sourceListed: provider.getSessions().some(session => session.sessionId === source.sessionId) }, {
+				moves: [`${source.sessionId} -> ${target.sessionId} ${target.resource.with({ fragment: sourceDefault.substring(sourceDefault.indexOf('#') + 1) }).toString()}`],
+				sourceListed: false,
+			});
+		});
+
 		test('equivalent peer chat values do not notify observers', () => {
 			const provider = createProvider(disposables, agentHost);
 			const session = setupMultiChatSession(provider, 'multi-values');
@@ -10443,6 +14899,116 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('a subscribed session reorders its chats through its chats observable, also when its root summary stays the same (Block 5)', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'reorder-notify');
+			const sessionUri = AgentSession.uri('copilotcli', 'reorder-notify').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			// Former default chats of other sessions, as after moving sessions under this one.
+			const [first, second] = ['first', 'second'].map(id => buildDefaultChatUri(AgentSession.uri('copilotcli', id).toString()));
+			const peer = (resource: string, title: string): ChatSummary => ({ ...makeChatSummary(resource, title), origin: { kind: ProtocolChatOriginKind.User }, movable: true });
+			agentHost.setSessionState('reorder-notify', 'copilotcli', makeState([makeChatSummary(defaultChat, ''), peer(first, 'First'), peer(second, 'Second')], { defaultChat }));
+			// Session lists read `chats` reactively, so a reorder reaches them without a session change event.
+			const observed: string[] = [];
+			disposables.add(autorun(reader => observed.push(session.chats.read(reader).map(chat => chat.title.read(reader)).join(','))));
+
+			agentHost.setSessionState('reorder-notify', 'copilotcli', makeState([makeChatSummary(defaultChat, ''), peer(second, 'Second'), peer(first, 'First')], { defaultChat }));
+			const third = buildDefaultChatUri(AgentSession.uri('copilotcli', 'third').toString());
+			agentHost.setSessionState('reorder-notify', 'copilotcli', makeState([makeChatSummary(defaultChat, ''), peer(second, 'Second'), peer(first, 'First'), peer(third, 'Third')], { defaultChat }));
+
+			assert.deepStrictEqual(observed, ['Session,First,Second', 'Session,Second,First', 'Session,Second,First,Third']);
+		});
+
+		test('observing chat details applies a cached chat reorder without telling session lists while they observe', async () => {
+			const rawId = 'observe-cached-reorder';
+			const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const [first, second] = ['first', 'second'].map(id => buildChatUri(sessionUri, id));
+			agentHost.addSession(createSession(rawId, {
+				summary: 'Session',
+				chats: [
+					{ chat: URI.parse(defaultChat), kind: 'default', summary: 'Default' },
+					{ chat: URI.parse(first), kind: 'peer', summary: 'First' },
+					{ chat: URI.parse(second), kind: 'peer', summary: 'Second' },
+				],
+			}));
+			const provider = createProvider(disposables, agentHost);
+			provider.getSessions();
+			await timeout(0);
+			const session = provider.getSessions().find(candidate => AgentSession.id(candidate.resource.toString()) === rawId);
+			assert.ok(session);
+			// Another client already holds the session's state, which orders its chats differently.
+			agentHost.setSessionState(rawId, 'copilotcli', makeState([makeChatSummary(defaultChat, 'Default'), makeChatSummary(second, 'Second'), makeChatSummary(first, 'First')], { defaultChat }));
+			const notified: string[] = [];
+			disposables.add(provider.onDidChangeSessions(e => notified.push(...e.changed.filter(candidate => candidate.sessionId === session.sessionId).map(candidate => candidate.sessionId))));
+
+			// Session list rows observe chat details while the list renders them, and must not be re-entered.
+			disposables.add(autorun(reader => session.chats.read(reader).at(-1)?.title.read(reader)));
+
+			assert.deepStrictEqual({ notified, chats: session.chats.get().map(chat => chat.title.get()) }, { notified: [], chats: ['Default', 'Second', 'First'] });
+		});
+
+		test('explains a workspace-less refusal by whether the chat shares its scratch folder with another chat (Block 9)', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const repo = URI.file('/work/repo').toString();
+			const shared = URI.file('/home/user/.copilot/chats/shared').toString();
+			const own = URI.file('/home/user/.copilot/chats/own').toString();
+			const source = setupMultiChatSession(provider, 'wl-refusal', [URI.parse(repo)]);
+			const sourceUri = AgentSession.uri('copilotcli', 'wl-refusal').toString();
+			const sourceDefault = buildDefaultChatUri(sourceUri);
+			const peer = (id: string, folder: string): ChatSummary => ({ ...makeChatSummary(buildChatUri(sourceUri, id), id, ProtocolSessionStatus.Idle, [folder]), origin: { kind: ProtocolChatOriginKind.User }, movable: true });
+			const meta = withSessionScratchFolders(undefined, [shared, own]);
+			agentHost.setSessionState('wl-refusal', 'copilotcli', makeState([makeChatSummary(sourceDefault, ''), peer('sharer', shared), peer('partner', shared), peer('alone', own)], { defaultChat: sourceDefault, workingDirectories: [repo, shared, own], meta }));
+			fireSessionSummaryChanged(agentHost, 'wl-refusal', { workingDirectories: [repo, shared, own], _meta: meta });
+			const [, sharer, , alone] = source.chats.get();
+			agentHost.moveChatError = new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'Chat is workspace-less.', { reason: 'workspaceless' });
+
+			await assert.rejects(() => provider.moveChat(source.sessionId, sharer.resource, { kind: 'newSession' }), /^Error: This chat shares its folder with another chat in its session, so it can't be moved on its own\.$/);
+			await assert.rejects(() => provider.moveChat(source.sessionId, alone.resource, { kind: 'newSession' }), /^Error: This chat's folder is missing, so it can't be moved\.$/);
+		});
+
+		test('moves only movable peer chats, to the host resources of the destination, explaining refusals (Block 5)', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const source = setupMultiChatSession(provider, 'move-chat-source');
+			const target = setupMultiChatSession(provider, 'move-chat-target');
+			const sourceUri = AgentSession.uri('copilotcli', 'move-chat-source').toString();
+			const sourceDefault = buildDefaultChatUri(sourceUri);
+			const movablePeer = buildChatUri(sourceUri, 'movable');
+			const fixedPeer = buildChatUri(sourceUri, 'fixed');
+			agentHost.setSessionState('move-chat-source', 'copilotcli', makeState([
+				makeChatSummary(sourceDefault, ''),
+				{ ...makeChatSummary(movablePeer, 'Movable'), origin: { kind: ProtocolChatOriginKind.User }, movable: true },
+				{ ...makeChatSummary(fixedPeer, 'Fixed'), origin: { kind: ProtocolChatOriginKind.User } },
+			], { defaultChat: sourceDefault }));
+			const targetUri = AgentSession.uri('copilotcli', 'move-chat-target').toString();
+			const targetDefault = buildDefaultChatUri(targetUri);
+			const targetPeer = buildChatUri(targetUri, 'peer');
+			agentHost.setSessionState('move-chat-target', 'copilotcli', makeState([
+				makeChatSummary(targetDefault, ''),
+				{ ...makeChatSummary(targetPeer, 'Target Peer'), origin: { kind: ProtocolChatOriginKind.User } },
+			], { defaultChat: targetDefault }));
+			const [main, movable, fixed] = source.chats.get();
+			const [, targetPeerChat] = target.chats.get();
+			const canMove = [main, movable, fixed].map(chat => provider.canMoveChat(source.sessionId, chat.resource));
+
+			await provider.moveChat(source.sessionId, movable.resource, { kind: 'session', sessionId: target.sessionId, after: targetPeerChat.resource });
+			await provider.moveChat(source.sessionId, movable.resource, { kind: 'session', sessionId: source.sessionId, after: undefined });
+			await provider.moveChat(source.sessionId, movable.resource, { kind: 'newSession' });
+			await assert.rejects(() => provider.moveChat(source.sessionId, fixed.resource, { kind: 'newSession' }), /This chat can't be moved\./);
+			agentHost.moveChatError = new ProtocolError(JsonRpcErrorCodes.InvalidParams, `Session ${targetUri} is archived.`, { reason: 'sessionArchived' });
+			await assert.rejects(() => provider.moveChat(source.sessionId, movable.resource, { kind: 'session', sessionId: target.sessionId, after: undefined }), /^Error: Chats can't be moved into or out of an archived session\.$/);
+
+			assert.deepStrictEqual({ canMove, moved: agentHost.movedChats }, {
+				// Only the chat the host advertises as movable; never the main chat.
+				canMove: [false, true, false],
+				moved: [
+					{ chat: movablePeer, destination: `${targetUri} after ${targetPeer}` },
+					{ chat: movablePeer, destination: `${sourceUri} after undefined` },
+					{ chat: movablePeer, destination: 'newSession' },
+				],
+			});
+		});
+
 		test('peer chat archive dispatches to the host-supplied chat resource', async () => {
 			const provider = createProvider(disposables, agentHost);
 			const session = setupMultiChatSession(provider, 'chat-archive-resource');
@@ -10490,6 +15056,41 @@ suite('LocalAgentHostSessionsProvider', () => {
 				before: { main: true, peer: false },
 				isRead: true,
 				action: [{ channel: peerChat, isRead: true }],
+			});
+		});
+
+		test('peer chat read states update atomically before dispatching to host-supplied resources', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'chat-read-batch');
+			const backendSessionUri = AgentSession.uri('copilotcli', 'backend-chat-read-batch').toString();
+			const defaultChat = buildDefaultChatUri(backendSessionUri);
+			const firstPeerChat = buildChatUri(backendSessionUri, 'peer-1');
+			const secondPeerChat = buildChatUri(backendSessionUri, 'peer-2');
+			agentHost.setSessionState('chat-read-batch', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsRead),
+				{ ...makeChatSummary(firstPeerChat, 'First'), origin: { kind: ProtocolChatOriginKind.User } },
+				{ ...makeChatSummary(secondPeerChat, 'Second'), origin: { kind: ProtocolChatOriginKind.User } },
+			], { defaultChat }));
+			const [, first, second] = session.chats.get();
+			const observed: boolean[][] = [];
+			disposables.add(autorun(reader => observed.push([first.isRead.read(reader), second.isRead.read(reader)])));
+
+			await provider.setChatReadStates(session.sessionId, [first.resource, second.resource], true);
+
+			assert.deepStrictEqual({
+				observed,
+				actions: agentHost.dispatchedActions
+					.filter(dispatch => dispatch.action.type === ActionType.ChatIsReadChanged)
+					.map(dispatch => ({
+						channel: dispatch.channel,
+						isRead: dispatch.action.type === ActionType.ChatIsReadChanged ? dispatch.action.isRead : undefined,
+					})),
+			}, {
+				observed: [[false, false], [true, true]],
+				actions: [
+					{ channel: firstPeerChat, isRead: true },
+					{ channel: secondPeerChat, isRead: true },
+				],
 			});
 		});
 
@@ -10704,6 +15305,29 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('explicit session read works before the default chat is advertised', async () => {
+			const rawId = 'session-read-before-chat-catalog';
+			const sessionUri = AgentSession.uri('copilotcli', rawId);
+			agentHost.addSession(createSession(rawId, { status: ProtocolSessionStatus.Idle }));
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const session = provider.getSessions().find(session => AgentSession.id(session.resource.toString()) === rawId)!;
+
+			await provider.setSessionReadState(session.sessionId, true);
+
+			assert.deepStrictEqual({
+				isRead: session.isRead.get(),
+				actions: agentHost.dispatchedActions.map(dispatch => ({
+					channel: dispatch.channel,
+					type: dispatch.action.type,
+					isRead: dispatch.action.type === ActionType.SessionIsReadChanged ? dispatch.action.isRead : undefined,
+				})),
+			}, {
+				isRead: true,
+				actions: [{ channel: sessionUri.toString(), type: ActionType.SessionIsReadChanged, isRead: true }],
+			});
+		});
+
 		test('explicit session read marks every aggregate chat and the session read', async () => {
 			const provider = createProvider(disposables, agentHost);
 			const session = setupMultiChatSession(provider, 'default-chat-read');
@@ -10753,25 +15377,80 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
-		test('side chats cannot be archived independently', () => {
+		test('side chats can be archived and restored without archiving their session or siblings', async () => {
 			const provider = createProvider(disposables, agentHost);
 			const session = setupMultiChatSession(provider, 'side-chat-archive');
 			const sessionUri = AgentSession.uri('copilotcli', 'side-chat-archive').toString();
 			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer');
 			const sideChat = buildChatUri(sessionUri, 'side');
 			agentHost.setSessionState('side-chat-archive', 'copilotcli', makeState([
 				makeChatSummary(defaultChat, ''),
+				makeChatSummary(peerChat, 'Peer', ProtocolSessionStatus.InProgress),
 				{
 					...makeChatSummary(sideChat, 'Side Chat'),
 					origin: { kind: ProtocolChatOriginKind.SideChat, chat: defaultChat, turnId: 'turn-1' },
 				},
 			], { defaultChat }));
+			const [main, peer, side] = session.chats.get();
 
-			assert.deepStrictEqual(getChatCapabilities(session.chats.get()[1], session, undefined), {
-				canRename: true,
-				canArchive: false,
-				canDelete: true,
+			await provider.archiveChat(session.sessionId, side.resource);
+			const archived = {
+				capabilities: getChatCapabilities(side, session, undefined),
+				session: session.isArchived.get(),
+				chats: [main, peer, side].map(chat => chat.isArchived.get()),
+				peerStatus: peer.status.get(),
+				sideInteractivity: side.interactivity.get(),
+			};
+			await provider.unarchiveChat(session.sessionId, side.resource);
+
+			assert.deepStrictEqual({
+				archived,
+				restored: side.isArchived.get(),
+				restoredInteractivity: side.interactivity.get(),
+				actions: agentHost.dispatchedActions
+					.filter(dispatch => dispatch.action.type === ActionType.ChatIsArchivedChanged || dispatch.action.type === ActionType.SessionIsArchivedChanged)
+					.map(dispatch => ({ channel: dispatch.channel, action: dispatch.action })),
+			}, {
+				archived: {
+					capabilities: { canRename: true, canArchive: true, canDelete: true },
+					session: false,
+					chats: [false, false, true],
+					peerStatus: SessionStatus.InProgress,
+					sideInteractivity: ChatInteractivity.ReadOnly,
+				},
+				restored: false,
+				restoredInteractivity: ChatInteractivity.Full,
+				actions: [
+					{ channel: sideChat, action: { type: ActionType.ChatIsArchivedChanged, isArchived: true } },
+					{ channel: sideChat, action: { type: ActionType.ChatIsArchivedChanged, isArchived: false } },
+				],
 			});
+		});
+
+		test('side chat archival follows negotiated protocol support', async () => {
+			agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), protocolVersion: '0.8.0' }, undefined);
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'side-chat-archive-version');
+			const sessionUri = AgentSession.uri('copilotcli', 'side-chat-archive-version').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.setSessionState('side-chat-archive-version', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, ''),
+				{
+					...makeChatSummary(buildChatUri(sessionUri, 'side'), 'Side Chat'),
+					origin: { kind: ProtocolChatOriginKind.SideChat, chat: defaultChat, turnId: 'turn-1' },
+				},
+			], { defaultChat }));
+			const side = session.chats.get()[1];
+			const unsupported = getChatCapabilities(side, session, undefined).canArchive;
+			await assert.rejects(provider.archiveChat(session.sessionId, side.resource), /Archiving this chat is unavailable/);
+
+			agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), protocolVersion: '0.9.0' }, undefined);
+			assert.deepStrictEqual({
+				unsupported,
+				supported: getChatCapabilities(side, session, undefined).canArchive,
+				actions: agentHost.dispatchedActions.filter(dispatch => dispatch.action.type === ActionType.ChatIsArchivedChanged),
+			}, { unsupported: false, supported: true, actions: [] });
 		});
 
 		test('subagent chats surface as read-only peers even without multi-chat support, but user peers do not', () => {
@@ -10783,7 +15462,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			fireSessionAdded(agentHost, 'claude-sub', { title: 'Claude', provider: 'claude' });
 			const session = provider.getSessions().find(s => AgentSession.id(s.resource.toString()) === 'claude-sub');
 			assert.ok(session);
-			provider.getSessionConfig(session!.sessionId);
+			provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 
 			const sessionUri = AgentSession.uri('claude', 'claude-sub').toString();
 			const defaultChat = buildDefaultChatUri(sessionUri);
@@ -10842,6 +15521,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('a new peer chat stops being Untitled when the host reports a turn sent by another client', () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'multi-new-remote');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-new-remote').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const peerChat = buildChatUri(sessionUri, 'peer-1');
+			(session as AgentHostSessionAdapter).markChatAsNew('peer-1');
+			const state = (status: ProtocolSessionStatus) => makeState([makeChatSummary(defaultChat, ''), makeChatSummary(peerChat, 'Peer', status)], { defaultChat });
+			const peer = () => session.chats.get().find(c => c.resource.fragment === 'peer-1')!.status.get();
+
+			agentHost.setSessionState('multi-new-remote', 'copilotcli', state(ProtocolSessionStatus.Idle));
+			const idle = peer();
+			agentHost.setSessionState('multi-new-remote', 'copilotcli', state(ProtocolSessionStatus.InProgress));
+			const running = peer();
+			agentHost.setSessionState('multi-new-remote', 'copilotcli', state(ProtocolSessionStatus.Idle));
+
+			assert.deepStrictEqual({ idle, running, finished: peer() }, { idle: SessionStatus.Untitled, running: SessionStatus.InProgress, finished: SessionStatus.Completed });
+		});
+
 		test('a peer catalog collapsed while capabilities were absent re-expands when they hydrate', () => {
 			// Simulate the race where a multi-chat SessionState is processed before
 			// the agent host's root state advertises `supportsMultipleChats`.
@@ -10889,9 +15587,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 			const instantiationService = disposables.add(new TestInstantiationService());
 			instantiationService.stub(IGitHubService, new class extends mock<IGitHubService>() { });
 			instantiationService.stub(ISessionsService, new class extends mock<ISessionsService>() {
-				override readonly activeSession = constObservable<IActiveSession | undefined>(undefined);
+				readonly activeSession = constObservable<ITestSessionWithChat | undefined>(undefined);
+				readonly windowSessions = constObservable<readonly ITestSessionWithChat[]>([]);
 			});
 			instantiationService.stub(IPullRequestIconCache, new class extends mock<IPullRequestIconCache>() { });
+			instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: extUriIgnorePathCase }));
 			const options: IAgentHostAdapterOptions = {
 				environment: 'local',
 				icon: Codicon.copilot,
@@ -10937,7 +15637,188 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
-		test('forkChat forwards the source chat and turn to the host and surfaces a new peer chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		suite('chats backed by different agents', () => {
+			const otherAgent = { provider: 'otheragent', displayName: 'Other', description: '', models: [], capabilities: { multipleChats: { fork: true, sideChat: true } } } as AgentInfo;
+			const copilotAgent = { provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true, sideChat: true } } } as AgentInfo;
+
+			function setHostGate(enabled: boolean): void {
+				agentHost.setRootState({
+					agents: [copilotAgent, otherAgent, { provider: 'singlechat', displayName: 'Single', description: '', models: [], capabilities: {} } as AgentInfo],
+					config: { schema: { type: 'object', properties: {} }, values: { [ChatProvidersConfigKey.Enabled]: enabled } },
+				});
+			}
+
+			function enableChatProviders(options: { setting?: boolean; hostCapability?: boolean } = {}): TestConfigurationService {
+				setHostGate(true);
+				if (options.hostCapability !== false) {
+					agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), multipleChatProviders: {} }, undefined);
+				}
+				return new TestConfigurationService({ [ChatProvidersSettingId.Enabled]: options.setting !== false });
+			}
+
+			function setupCatalog(rawId: string, chats: ChatSummary[]): string {
+				const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', rawId).toString());
+				agentHost.setSessionState(rawId, 'copilotcli', makeState([makeChatSummary(defaultChat, ''), ...chats], { defaultChat }));
+				return defaultChat;
+			}
+
+			test('subscribes no chat of a visible session\'s catalog with chats on their own agents on, as with them off, also across a reconnect', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const peerSubscribes = async (gate: boolean) => {
+					const rawId = `fanout-${gate}`;
+					const configurationService = gate ? enableChatProviders() : new TestConfigurationService();
+					setHostGate(gate);
+					const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+					const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
+					const provider = createProvider(disposables, agentHost, undefined, { configurationService, visibleSessions, activeSession });
+					const session = setupMultiChatSession(provider, rawId);
+					const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+					// Unopened chats, half of them archived, one on another agent.
+					setupCatalog(rawId, Array.from({ length: 6 }, (_, i) => ({
+						...makeChatSummary(buildChatUri(sessionUri, `peer-${i}`), `Peer ${i}`, i % 2 ? ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsArchived : ProtocolSessionStatus.Idle),
+						...(i === 1 ? { provider: 'otheragent' } : {}),
+					})));
+					await timeout(0);
+					const shown = upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat });
+					visibleSessions.set([shown], undefined);
+					activeSession.set(shown, undefined);
+					await timeout(0);
+					agentHost.fireAgentHostExit();
+					agentHost.fireAgentHostStart();
+					await timeout(100);
+					return agentHost.wireOps.filter(op => op.startsWith('subscribe:') && op.includes(`${rawId}/peer-`)).length;
+				};
+
+				assert.deepStrictEqual({ off: await peerSubscribes(false), on: await peerSubscribes(true) }, { off: 0, on: 0 });
+			}));
+
+			test('stops advertising chat harnesses when the host turns its gate off after the handshake', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				const session = setupMultiChatSession(provider, 'harness-gate-flip');
+				const before = session.capabilities.get().supportsChatHarnesses;
+				setHostGate(false);
+				const off = session.capabilities.get().supportsChatHarnesses;
+				setHostGate(true);
+				assert.deepStrictEqual({ before: !!before?.length, off, after: !!session.capabilities.get().supportsChatHarnesses?.length }, { before: true, off: undefined, after: true });
+			}));
+
+			test('advertises chat harnesses only with the setting and the host capability, including for a quick chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const harnesses = (configurationService: TestConfigurationService, rawId: string) => {
+					const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+					return setupMultiChatSession(provider, rawId).capabilities.get().supportsChatHarnesses;
+				};
+				const enabled = harnesses(enableChatProviders(), 'harness-enabled');
+				const settingOff = harnesses(enableChatProviders({ setting: false }), 'harness-setting-off');
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), multipleChatProviders: undefined }, undefined);
+				const hostWithout = harnesses(enableChatProviders({ hostCapability: false }), 'harness-host-without');
+
+				agentHost.addSession(createSession('harness-quick', { summary: 'Quick Chat', workingDirectory: URI.file('/tmp/copilot-scratch/harness-quick'), quickChat: true }));
+				const quickProvider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				quickProvider.getSessions();
+				await timeout(0);
+				const quick = quickProvider.getSessions().find(session => session.title.get() === 'Quick Chat');
+
+				assert.deepStrictEqual({ enabled, settingOff, hostWithout, quick: quick?.capabilities.get().supportsChatHarnesses }, {
+					enabled: ['copilot', 'otheragent'],
+					settingOff: undefined,
+					hostWithout: undefined,
+					quick: ['copilot', 'otheragent'],
+				});
+			}));
+
+			test('maps each chat\'s reported agent to its harness', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				const session = setupMultiChatSession(provider, 'harness-mapping');
+				const sessionUri = AgentSession.uri('copilotcli', 'harness-mapping').toString();
+				setupCatalog('harness-mapping', [
+					{ ...makeChatSummary(buildChatUri(sessionUri, 'same'), 'Same') },
+					{ ...makeChatSummary(buildChatUri(sessionUri, 'other'), 'Other'), provider: 'otheragent' },
+				]);
+
+				assert.deepStrictEqual(session.chats.get().map(chat => [chat.resource.fragment, chat.harness]), [
+					['', 'copilot'],
+					['same', 'copilot'],
+					['other', 'otheragent'],
+				]);
+			}));
+
+			test('createNewChat names an agent only when the harness differs from the session\'s', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				const session = setupMultiChatSession(provider, 'harness-create');
+				setupCatalog('harness-create', []);
+
+				const sameHarness = await provider.createNewChat(session.sessionId, undefined, { harness: 'copilot' });
+				const noHarness = await provider.createNewChat(session.sessionId);
+				const otherHarness = await provider.createNewChat(session.sessionId, undefined, { harness: 'otheragent' });
+
+				assert.deepStrictEqual({
+					providers: agentHost.createdChats.map(call => (call.options as { readonly provider?: string } | undefined)?.provider),
+					harnesses: [sameHarness.harness, noHarness.harness, otherHarness.harness],
+					otherModel: agentHost.createdChats.at(-1)?.options?.model,
+				}, {
+					providers: [undefined, undefined, 'otheragent'],
+					harnesses: ['copilot', 'copilot', 'otheragent'],
+					otherModel: undefined,
+				});
+				await assert.rejects(provider.createNewChat(session.sessionId, undefined, { harness: 'singlechat' }), /does not support chats using harness/);
+			}));
+
+			test('createNewChat rejects another harness when the host does not advertise it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), multipleChatProviders: undefined }, undefined);
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders({ hostCapability: false }) });
+				const session = setupMultiChatSession(provider, 'harness-old-host');
+				setupCatalog('harness-old-host', []);
+
+				await assert.rejects(provider.createNewChat(session.sessionId, undefined, { harness: 'otheragent' }), /does not support chats using harness/);
+				assert.deepStrictEqual(agentHost.createdChats, []);
+			}));
+
+			test('forks and side chats keep the source harness with or without source context', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				const session = setupMultiChatSession(provider, 'harness-fork');
+				const sessionUri = AgentSession.uri('copilotcli', 'harness-fork').toString();
+				setupCatalog('harness-fork', [{ ...makeChatSummary(buildChatUri(sessionUri, 'other'), 'Other'), provider: 'otheragent' }]);
+				const source = session.chats.get().find(chat => chat.resource.fragment === 'other');
+				assert.ok(source);
+
+				const forked = await provider.forkChat(session.sessionId, source.resource, 'turn-1');
+				const side = await provider.createSideChat(session.sessionId, source.resource, 'turn-1');
+				const fresh = await provider.createSideChat(session.sessionId, source.resource, 'turn-1', undefined, false);
+
+				assert.deepStrictEqual({
+					providers: agentHost.createdChats.map(call => (call.options as { readonly provider?: string } | undefined)?.provider),
+					harnesses: [forked.harness, side.harness, fresh.harness],
+				}, {
+					providers: [undefined, undefined, undefined],
+					harnesses: ['otheragent', 'otheragent', 'otheragent'],
+				});
+			}));
+
+			test('a chat whose reported agent changes (e.g. moved in from another session) is rebuilt with that harness', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService: enableChatProviders() });
+				const session = setupMultiChatSession(provider, 'harness-moved');
+				const peer = buildChatUri(AgentSession.uri('copilotcli', 'harness-moved').toString(), 'moved');
+				setupCatalog('harness-moved', [makeChatSummary(peer, 'Moved')]);
+				const before = session.chats.get().find(chat => chat.resource.fragment === 'moved')?.harness;
+				setupCatalog('harness-moved', [{ ...makeChatSummary(peer, 'Moved'), provider: 'otheragent' }]);
+
+				assert.deepStrictEqual({ before, after: session.chats.get().find(chat => chat.resource.fragment === 'moved')?.harness }, { before: 'copilot', after: 'otheragent' });
+			}));
+
+			test('harness presentation follows the agents a restored host advertises', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				agentHost.setAgents([copilotAgent]);
+				const provider = createProvider(disposables, agentHost);
+				const observed: (string | undefined)[] = [];
+				disposables.add(autorun(reader => observed.push(provider.getHarnessPresentation('otheragent', reader)?.label)));
+				agentHost.setAgents([copilotAgent, otherAgent]);
+				await timeout(0);
+
+				assert.deepStrictEqual(observed, [undefined, provider.sessionTypes.find(type => type.id === 'otheragent')?.label]);
+				assert.ok(observed[1]);
+			}));
+		});
+
+		test('forkChat sends an optional title with only fork support and returns the host-published named peer chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true } } } as AgentInfo]);
 			const provider = createProvider(disposables, agentHost);
 			const session = setupMultiChatSession(provider, 'multi-fork');
 			const sessionUri = AgentSession.uri('copilotcli', 'multi-fork').toString();
@@ -10947,28 +15828,236 @@ suite('LocalAgentHostSessionsProvider', () => {
 				makeChatSummary(defaultChat, ''),
 			], { defaultChat }));
 
-			const forked = await provider.forkChat(session.sessionId, session.resource, 'turn-1');
+			const forked = await provider.forkChat(session.sessionId, session.resource, 'turn-1', { title: 'Named fork' });
 
 			const call = agentHost.createdChats.at(-1);
 			assert.deepStrictEqual({
+				title: call?.options?.title,
 				forkSource: call?.options?.fork?.source.toString(),
 				forkTurnId: call?.options?.fork?.turnId,
+				forkedTitle: forked.title.get(),
 				forkedIsPeer: !!forked.resource.fragment,
 				forkedInCatalog: session.chats.get().some(c => c.resource.toString() === forked.resource.toString()),
 			}, {
+				title: 'Named fork',
 				forkSource: defaultChat,
 				forkTurnId: 'turn-1',
+				forkedTitle: 'Named fork',
 				forkedIsPeer: true,
 				forkedInCatalog: true,
 			});
 		}));
 
-		test('forkChat inherits the source peer chat\'s model, recorded as inherited', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		test('forkChat routes a prompt-bearing fork through Chat Sessions with the exact frontend source turn', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true } } } as AgentInfo]);
+			const calls: { resource: URI; requestId: string | undefined; text: string }[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				chatSessionsService: {
+					forkChatSession: async (resource, _request, _token, options) => {
+						calls.push({ resource, requestId: options?.sourceRequestId, text: options?.initialMessage?.text ?? '' });
+						return { resource: resource.with({ fragment: 'prompt-child' }), label: 'Prompt child', timing: { created: 0, lastRequestStarted: 0, lastRequestEnded: 0 } };
+					},
+				},
+			});
+			const session = setupMultiChatSession(provider, 'multi-fork-prompt');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-fork-prompt').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const childChat = buildChatUri(sessionUri, 'prompt-child');
+			agentHost.setSessionState('multi-fork-prompt', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, ''),
+				makeChatSummary(childChat, 'Prompt child'),
+			], { defaultChat }));
+
+			// This is an unsent source picker selection. The prompt branch must
+			// not copy it onto the host-created target.
+			provider.setModel(session.sessionId, session.resource, 'agent-host-copilotcli:unsent-picker', ChatModelSource.Chosen);
+			const createCallsBefore = agentHost.createdChats.length;
+			const forked = await provider.forkChat(session.sessionId, session.resource, 'selected-turn', {
+				initialMessage: { text: 'Use the actual source turn' },
+			});
+
+			assert.deepStrictEqual({
+				calls: calls.map(call => ({ resource: call.resource.toString(), requestId: call.requestId, text: call.text })),
+				createCalls: agentHost.createdChats.length - createCallsBefore,
+				targetModel: forked.modelId.get(),
+			}, {
+				calls: [{ resource: session.resource.toString(), requestId: 'selected-turn', text: 'Use the actual source turn' }],
+				createCalls: 0,
+				targetModel: undefined,
+			});
+		}));
+
+		test('forkChat requires the same fork capability for bare, named, and prompt forks', async () => {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: false } } }]);
+			let promptForks = 0;
+			const provider = createProvider(disposables, agentHost, undefined, {
+				chatSessionsService: {
+					forkChatSession: async () => {
+						promptForks++;
+						throw new Error('Unexpected prompt fork');
+					},
+				},
+			});
+			const session = setupMultiChatSession(provider, 'multi-fork-disabled');
+			for (const options of [undefined, { title: 'Named fork' }, { initialMessage: { text: 'Prompt' } }]) {
+				await assert.rejects(provider.forkChat(session.sessionId, session.resource, 'turn-1', options), /does not support forking/);
+			}
+			assert.deepStrictEqual({ creates: agentHost.createdChats.length, promptForks }, { creates: 0, promptForks: 0 });
+		});
+
+		test('forkChat retains a prompt-bearing fork without overwriting its hydrated input state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const rawId = 'multi-fork-prompt-input-state';
+			const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			const childChat = buildChatUri(sessionUri, 'prompt-child');
+			const sourceTurnInputState: IChatModelInputState = {
+				mode: { id: 'agent://source-custom-agent', kind: ChatModeKind.Agent },
+				selectedModel: { identifier: 'agent-host-copilotcli:source-model', metadata: createTestLanguageModel('source-model') },
+				modelConfiguration: { reasoningEffort: 'high' },
+				inputText: 'Keep the target draft',
+				attachments: [{ kind: 'file', id: 'source-file', name: 'source.ts', value: URI.file('/workspace/source.ts') }],
+				selections: [{ selectionStartLineNumber: 1, selectionStartColumn: 2, positionLineNumber: 1, positionColumn: 4 }],
+				contrib: {},
+			};
+			const inputUpdates: Partial<IChatModelInputState>[] = [];
+			const inputModel = new class extends mock<IInputModel>() {
+				override readonly state = observableValue<IChatModelInputState>(this, sourceTurnInputState);
+				override setState(state: Partial<IChatModelInputState>): void {
+					inputUpdates.push(state);
+					this.state.set({ ...this.state.get(), ...state }, undefined);
+				}
+			}();
+			const targetModel = new class extends mock<IChatModel>() {
+				override readonly inputModel = inputModel;
+			}();
+			const acquiredResources: string[] = [];
+			const releasedResources: string[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				lookupLanguageModel: createTestLanguageModel,
+				acquireOrLoadSession: async resource => {
+					if (!resource.fragment) {
+						return undefined;
+					}
+					acquiredResources.push(resource.toString());
+					return {
+						object: targetModel,
+						dispose: () => {
+							releasedResources.push(resource.toString());
+						},
+					};
+				},
+				chatSessionsService: {
+					forkChatSession: async resource => {
+						agentHost.setSessionState(rawId, 'copilotcli', makeState([
+							makeChatSummary(defaultChat, ''),
+							makeChatSummary(childChat, 'Prompt child'),
+						], { defaultChat }));
+						return { resource: resource.with({ fragment: 'prompt-child' }), label: 'Prompt child', timing: { created: 0, lastRequestStarted: 0, lastRequestEnded: 0 } };
+					},
+				},
+			});
+			const session = setupMultiChatSession(provider, rawId);
+			agentHost.setSessionState(rawId, 'copilotcli', makeState([
+				makeChatSummary(defaultChat, ''),
+			], { defaultChat }));
+			provider.setModel(session.sessionId, session.resource, 'agent-host-copilotcli:unsent-picker', ChatModelSource.Chosen);
+			provider.setAgent(session.sessionId, { uri: 'agent://unsent-picker', name: 'Unsent picker' });
+
+			const createCallsBefore = agentHost.createdChats.length;
+			const forked = await provider.forkChat(session.sessionId, session.resource, 'selected-turn', {
+				initialMessage: { text: 'Continue with the source custom agent' },
+			});
+			const retained = {
+				inputState: inputModel.state.get(),
+				inputUpdates: [...inputUpdates],
+				sourceModel: session.mainChat.get().modelId.get(),
+				sourceMode: session.mainChat.get().mode.get(),
+				targetCatalogModel: forked.modelId.get(),
+				targetCatalogMode: forked.mode.get(),
+				acquiredResources: [...acquiredResources],
+				releasedResources: [...releasedResources],
+				createCalls: agentHost.createdChats.length - createCallsBefore,
+			};
+			await timeout(10_000);
+
+			assert.deepStrictEqual({ retained, releasedResources }, {
+				retained: {
+					inputState: sourceTurnInputState,
+					inputUpdates: [],
+					sourceModel: 'agent-host-copilotcli:unsent-picker',
+					sourceMode: { id: 'agent://unsent-picker', kind: ChatModeKind.Agent },
+					targetCatalogModel: undefined,
+					targetCatalogMode: undefined,
+					acquiredResources: [forked.resource.toString()],
+					releasedResources: [],
+					createCalls: 0,
+				},
+				releasedResources: [forked.resource.toString()],
+			});
+		}));
+
+		test('forkChat preserves the built-in agent default for bare and named forks', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true } } } as AgentInfo]);
+			const inputStates: Partial<IChatModelInputState>[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				acquireOrLoadSession: async () => new ImmortalReference(new class extends mock<IChatModel>() {
+					override readonly inputModel = new class extends mock<IInputModel>() {
+						override setState(state: Partial<IChatModelInputState>): void {
+							inputStates.push(state);
+						}
+					}();
+				}()),
+			});
+			const session = setupMultiChatSession(provider, 'multi-fork-default-agent');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-fork-default-agent').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.setSessionState('multi-fork-default-agent', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, ''),
+			], { defaultChat }));
+
+			await provider.forkChat(session.sessionId, session.resource, 'turn-1');
+			await provider.forkChat(session.sessionId, session.resource, 'turn-1', { title: 'Named fork' });
+
+			assert.deepStrictEqual(inputStates, [
+				{ mode: { id: 'agent', kind: ChatModeKind.Agent } },
+				{ mode: { id: 'agent', kind: ChatModeKind.Agent } },
+			]);
+		}));
+
+		test('forkChat returns the host-generated peer title when an older host ignores the requested title', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true } } } as AgentInfo]);
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'multi-fork-no-title');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-fork-no-title').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.setSessionState('multi-fork-no-title', 'copilotcli', makeState([
+				makeChatSummary(defaultChat, ''),
+			], { defaultChat }));
+			agentHost.onCreateChat = (sessionUri, chatUri) => {
+				agentHost.setSessionState('multi-fork-no-title', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, ''),
+					makeChatSummary(chatUri.toString(), 'Host-generated fork'),
+				], { defaultChat: buildDefaultChatUri(sessionUri) }));
+			};
+
+			const forked = await provider.forkChat(session.sessionId, session.resource, 'turn-1', { title: 'Ignored title' });
+			const call = agentHost.createdChats.at(-1);
+
+			assert.deepStrictEqual({
+				title: call?.options?.title,
+				forkedTitle: forked.title.get(),
+			}, {
+				title: 'Ignored title',
+				forkedTitle: 'Host-generated fork',
+			});
+		}));
+
+		test('forkChat inherits the source peer model and agent instead of the default chat selection', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			// A fork continues the chat it was taken from, so it starts on that chat's model rather
 			// than the session-level default it used to take, and records it as carried over rather
 			// than chosen here.
 			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true, sideChat: true } } } as AgentInfo]);
-			const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			const inputStates: { resource: string; state: Partial<IChatModelInputState> }[] = [];
 			const provider = createProvider(disposables, agentHost, undefined, {
 				activeSession,
@@ -11002,8 +16091,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			const peer = session.chats.get().find(c => c.resource.fragment === 'peer-1');
 			assert.ok(peer);
-			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as IActiveSession, undefined);
+			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as ITestSessionWithChat, undefined);
+			provider.setModel(session.sessionId, session.resource, 'agent-host-copilotcli:default-model', ChatModelSource.Chosen);
 			provider.setModel(session.sessionId, peer!.resource, 'agent-host-copilotcli:peer-model', ChatModelSource.Chosen);
+			provider.setAgent?.(session.sessionId, { uri: 'agent://peer', name: 'peer' });
 
 			const forked = await provider.forkChat(session.sessionId, peer!.resource, 'turn-1');
 			const call = agentHost.createdChats.at(-1);
@@ -11011,7 +16102,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			assert.deepStrictEqual({
 				forkSource: call?.options?.fork?.source.toString(),
-				// The source peer's model, not the session-level default the fork used to take.
+				defaultModelId: session.mainChat.get().modelId.get(),
 				createdModel: call?.options?.model,
 				forkedModelId: forkedChat?.modelId.get(),
 				forkedModelSource: forkedChat?.modelSource.get(),
@@ -11019,13 +16110,18 @@ suite('LocalAgentHostSessionsProvider', () => {
 					.filter(entry => entry.resource === forked.resource.toString())
 					.map(entry => entry.state.selectedModel?.identifier)
 					.filter((id): id is string => id !== undefined),
+				forkedInputModes: inputStates
+					.filter(entry => entry.resource === forked.resource.toString())
+					.map(entry => entry.state.mode?.id)
+					.filter((id): id is string => id !== undefined),
 			}, {
 				forkSource: peerChat,
+				defaultModelId: 'agent-host-copilotcli:default-model',
 				createdModel: { id: 'peer-model' },
 				forkedModelId: 'agent-host-copilotcli:peer-model',
-				// Inherited, not a choice, so `chat.defaultModel` may still seed the new chat.
 				forkedModelSource: ChatModelSource.CarriedOver,
 				forkedInputSelectedModels: ['agent-host-copilotcli:peer-model'],
+				forkedInputModes: ['agent://peer'],
 			});
 		}));
 
@@ -11060,6 +16156,30 @@ suite('LocalAgentHostSessionsProvider', () => {
 				sideChatInCatalog: true,
 			});
 		}));
+
+		for (const opaque of [false, true]) {
+			test(`createSideChat retains side-chat identity while excluding source context on ${opaque ? 'opaque' : 'shaped'} hosts`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { sideChat: true } } } as AgentInfo]);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupMultiChatSession(provider, 'fresh-side-chat');
+				const sessionUri = AgentSession.uri('copilotcli', 'fresh-side-chat').toString();
+				const defaultChat = opaque ? 'ahp-chat:/11111111-1111-4111-8111-111111111111' : buildDefaultChatUri(sessionUri);
+				agentHost.setSessionState('fresh-side-chat', 'copilotcli', makeState([makeChatSummary(defaultChat, '')], { defaultChat }));
+
+				const sideChat = await provider.createSideChat(session.sessionId, session.resource, 'turn-1', { text: 'Source selection' }, false);
+				const call = agentHost.createdChats.at(-1);
+
+				assert.deepStrictEqual({
+					options: { ...call?.options, sideChat: { ...call?.options?.sideChat, source: call?.options?.sideChat?.source.toString() } },
+					inCatalog: session.chats.get().some(chat => chat.resource.toString() === sideChat.resource.toString()),
+					origin: sideChat.origin,
+				}, {
+					options: { model: undefined, sideChat: { source: defaultChat, turnId: 'turn-1', selection: { text: 'Source selection' }, includeSourceContext: false } },
+					inCatalog: true,
+					origin: { kind: ChatOriginKind.SideChat, parentChat: session.resource, turnId: 'turn-1', selection: { text: 'Source selection' } },
+				});
+			}));
+		}
 
 		test('createSideChat translates a subagent source to the canonical host chat URI', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true, sideChat: true } } } as AgentInfo]);
@@ -11223,7 +16343,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		test('createSideChat inherits model and agent selection from the source peer chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true, sideChat: true } } } as AgentInfo]);
-			const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			const inputStates: { resource: string; state: Partial<IChatModelInputState> }[] = [];
 			const provider = createProvider(disposables, agentHost, undefined, {
 				activeSession,
@@ -11257,7 +16377,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			const peer = session.chats.get().find(c => c.resource.fragment === 'peer-1');
 			assert.ok(peer);
-			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as IActiveSession, undefined);
+			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as ITestSessionWithChat, undefined);
 			provider.setModel(session.sessionId, peer!.resource, 'agent-host-copilotcli:peer-model', ChatModelSource.Chosen);
 			provider.setAgent?.(session.sessionId, { uri: 'agent://peer', name: 'peer' });
 
@@ -11399,6 +16519,444 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('createNewChat rethrows a host failure as is', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'multi-create-fails');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-create-fails').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.setSessionState('multi-create-fails', 'copilotcli', makeState([makeChatSummary(defaultChat, '')], { defaultChat }));
+			const failure = new Error('host refused');
+			stub(agentHost, 'createChat').callsFake(async () => { throw failure; });
+
+			const error = await provider.createNewChat(session.sessionId).then(() => undefined, e => e);
+
+			assert.deepStrictEqual({ sameError: error === failure, disposed: agentHost.disposedChats.length }, { sameError: true, disposed: 0 });
+		}));
+
+		test('createNewChat disposes the host chat when its session goes away before the chat surfaces', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = setupMultiChatSession(provider, 'multi-create-removed');
+			const sessionUri = AgentSession.uri('copilotcli', 'multi-create-removed').toString();
+			const defaultChat = buildDefaultChatUri(sessionUri);
+			agentHost.setSessionState('multi-create-removed', 'copilotcli', makeState([makeChatSummary(defaultChat, '')], { defaultChat }));
+			let minted: URI | undefined;
+			stub(agentHost, 'createChat').callsFake(async (_session, chat) => {
+				// The host commits the chat, but the session is removed before the chat is published.
+				minted = chat;
+				fireSessionRemoved(agentHost, 'multi-create-removed');
+			});
+
+			const error = await provider.createNewChat(session.sessionId).then(() => undefined, e => e);
+
+			assert.deepStrictEqual({
+				failed: error instanceof Error,
+				disposed: agentHost.disposedChats.map(chat => chat.toString()),
+			}, {
+				failed: true,
+				disposed: [minted?.toString()],
+			});
+		}));
+
+		suite('nested chat workspace', () => {
+			const repo = URI.file('/work/repo');
+			const other = URI.file('/work/other');
+			const scratch = URI.file('/home/user/.copilot/chats/nested-scratch');
+
+			function enableCreateChatWorkspace(multipleWorkingDirectories: boolean): void {
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, [AgentHostCreateChatWorkspaceCapabilityMetaKey]: true } }, undefined);
+				agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true }, ...(multipleWorkingDirectories ? { multipleWorkingDirectories: {} } : {}) } } as AgentInfo]);
+			}
+
+			/** A workspace session in `repo` with a peer in `other`, a peer in a scratch folder, and a peer without folders of its own. */
+			function setupWorkspaceSession(provider: ReturnType<typeof createProvider>, rawId: string): ISession {
+				const session = setupMultiChatSession(provider, rawId, [repo]);
+				const sessionUri = AgentSession.uri('copilotcli', rawId).toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				const meta = withSessionScratchFolders(undefined, [scratch.toString()]);
+				const workingDirectories = [repo.toString(), other.toString(), scratch.toString()];
+				agentHost.setSessionState(rawId, 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [repo.toString()]),
+					makeChatSummary(buildChatUri(sessionUri, 'other'), 'Other', ProtocolSessionStatus.Idle, [other.toString(), repo.toString()]),
+					makeChatSummary(buildChatUri(sessionUri, 'scratch'), 'Scratch', ProtocolSessionStatus.Idle, [scratch.toString()]),
+					makeChatSummary(buildChatUri(sessionUri, 'shared'), 'Shared'),
+				], { defaultChat, meta, workingDirectories }));
+				fireSessionSummaryChanged(agentHost, rawId, { workingDirectories, _meta: meta });
+				return session;
+			}
+
+			function describeSupport(provider: ReturnType<typeof createProvider>, session: ISession) {
+				const support = provider.getNestedChatWorkspaceSupport(session.sessionId, session.mainChat.get().resource, undefined);
+				return support && {
+					sessionFolder: support.sessionFolder?.toString(),
+					sessionFolderWorktree: support.sessionFolderWorktree,
+					multipleFolders: support.multipleFolders,
+					browseActions: support.browseActions === provider.browseActions,
+				};
+			}
+
+			test('offers no workspace choices and applies none on a host without the capability', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-old-host');
+				const peer = session.chats.get().find(chat => chat.resource.fragment === 'shared')!;
+
+				const error = await provider.applyNestedChatWorkspace(session.sessionId, peer.resource, { kind: 'folder', folder: repo, isolation: 'folder' }, 'Fix the bug').then(() => undefined, e => e);
+
+				assert.deepStrictEqual({
+					support: provider.getNestedChatWorkspaceSupport(session.sessionId, peer.resource, undefined),
+					error: error instanceof NestedChatWorkspaceError ? error.kind : error,
+					requests: agentHost.chatWorkspaceRequests.length,
+				}, {
+					support: undefined,
+					error: 'notSupported',
+					requests: 0,
+				});
+			}));
+
+			test('re-evaluates the support when the host capability, the agent, or the session folder change', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-reactive');
+				const support = derived(reader => {
+					const value = provider.getNestedChatWorkspaceSupport(session.sessionId, session.mainChat.read(reader).resource, reader);
+					return value && { multipleFolders: value.multipleFolders, sessionFolder: value.sessionFolder?.toString() };
+				});
+				const observed: unknown[] = [];
+				disposables.add(autorun(reader => { observed.push(support.read(reader)); }));
+
+				enableCreateChatWorkspace(false);
+				enableCreateChatWorkspace(true);
+				const added = URI.file('/work/added');
+				const sessionUri = AgentSession.uri('copilotcli', 'nested-reactive').toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				agentHost.setSessionState('nested-reactive', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [added.toString()]),
+					makeChatSummary(buildChatUri(sessionUri, 'other'), 'Other', ProtocolSessionStatus.Idle, [other.toString()]),
+				], { defaultChat }));
+
+				assert.deepStrictEqual({ first: observed[0], last: observed.at(-1), sawSingleFolder: observed.some(value => JSON.stringify(value) === JSON.stringify({ multipleFolders: false, sessionFolder: repo.toString() })) }, {
+					first: undefined,
+					last: { multipleFolders: true, sessionFolder: added.toString() },
+					sawSingleFolder: true,
+				});
+			}));
+
+			test('reports the session folder of a workspace session, never another chat\'s folder, and none for a workspace-less one', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const workspaceSession = setupWorkspaceSession(provider, 'nested-ws');
+
+				const sessionScratch = URI.file('/home/user/.copilot/chats/quick-own');
+				agentHost.addSession(createSession('nested-wl', { summary: 'Quick', quickChat: true, workingDirectories: [sessionScratch] }));
+				fireSessionAdded(agentHost, 'nested-wl', { title: 'Quick', workingDirectories: [sessionScratch.toString()], workspaceless: true, listsMintedDefaultChat: false });
+				const quickSession = provider.getSessions().find(s => AgentSession.id(s.resource.toString()) === 'nested-wl')!;
+				provider.getSessionConfig(quickSession.sessionId, quickSession.mainChat.get().resource);
+				const quickUri = AgentSession.uri('copilotcli', 'nested-wl').toString();
+				const quickDefault = buildDefaultChatUri(quickUri);
+				const quickMeta = withSessionScratchFolders(withSessionWorkspaceless(undefined, true), [sessionScratch.toString()]);
+				const quickDirectories = [sessionScratch.toString(), other.toString()];
+				agentHost.setSessionState('nested-wl', 'copilotcli', makeState([
+					makeChatSummary(quickDefault, '', ProtocolSessionStatus.Idle, [sessionScratch.toString()]),
+					makeChatSummary(buildChatUri(quickUri, 'foldered'), 'Foldered', ProtocolSessionStatus.Idle, [other.toString()]),
+				], { defaultChat: quickDefault, meta: quickMeta, workingDirectories: quickDirectories }));
+				fireSessionSummaryChanged(agentHost, 'nested-wl', { workingDirectories: quickDirectories, _meta: quickMeta });
+
+				assert.deepStrictEqual({
+					workspace: describeSupport(provider, workspaceSession),
+					workspaceless: describeSupport(provider, quickSession),
+				}, {
+					workspace: { sessionFolder: repo.toString(), sessionFolderWorktree: undefined, multipleFolders: true, browseActions: true },
+					workspaceless: { sessionFolder: undefined, sessionFolderWorktree: undefined, multipleFolders: true, browseActions: true },
+				});
+			}));
+
+			test('reports whether the session folder is the session\'s worktree, with its branch and repository', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const checkout = setupWorkspaceSession(provider, 'nested-checkout');
+
+				const worktree = URI.file('/work/repo.worktrees/fix-it');
+				const worktreeSession = setupMultiChatSession(provider, 'nested-worktree', [repo]);
+				const sessionUri = AgentSession.uri('copilotcli', 'nested-worktree').toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				const meta = withSessionGitState(undefined, { branchName: 'agents/fix-it', baseBranchName: 'main' });
+				agentHost.setSessionState('nested-worktree', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [worktree.toString()]),
+				], { defaultChat, meta, workingDirectories: [worktree.toString()] }));
+				fireSessionSummaryChanged(agentHost, 'nested-worktree', {
+					project: { uri: repo.toString(), displayName: 'repo' },
+					workingDirectories: [worktree.toString()],
+					_meta: meta,
+				});
+
+				const describe = (session: ISession) => {
+					const support = provider.getNestedChatWorkspaceSupport(session.sessionId, session.mainChat.get().resource, undefined);
+					return support && { sessionFolder: support.sessionFolder?.toString(), sessionFolderWorktree: support.sessionFolderWorktree };
+				};
+				assert.deepStrictEqual({ checkout: describe(checkout), worktree: describe(worktreeSession) }, {
+					checkout: { sessionFolder: repo.toString(), sessionFolderWorktree: undefined },
+					worktree: { sessionFolder: worktree.toString(), sessionFolderWorktree: { branch: 'agents/fix-it', repositoryLabel: 'repo' } },
+				});
+			}));
+
+			test('reports the worktree of the session folder when the session workspace lists another folder first', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const worktree = URI.file('/work/repo.worktrees/fix-it');
+				const session = setupMultiChatSession(provider, 'nested-aggregate', [repo]);
+				const sessionUri = AgentSession.uri('copilotcli', 'nested-aggregate').toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				const meta = withSessionGitState(undefined, { branchName: 'agents/fix-it', baseBranchName: 'main' });
+				agentHost.setSessionState('nested-aggregate', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [worktree.toString()]),
+				], { defaultChat, meta, workingDirectories: [worktree.toString()] }));
+				fireSessionSummaryChanged(agentHost, 'nested-aggregate', {
+					project: { uri: repo.toString(), displayName: 'repo' },
+					workingDirectories: [repo.toString(), worktree.toString()],
+					_meta: meta,
+				});
+
+				const support = provider.getNestedChatWorkspaceSupport(session.sessionId, session.mainChat.get().resource, undefined);
+				assert.deepStrictEqual({
+					folders: session.workspace.get()?.folders.map(folder => folder.workingDirectory.toString()),
+					sessionFolder: support?.sessionFolder?.toString(),
+					sessionFolderWorktree: support?.sessionFolderWorktree,
+				}, {
+					folders: [repo.toString(), worktree.toString()],
+					sessionFolder: worktree.toString(),
+					sessionFolderWorktree: { branch: undefined, repositoryLabel: 'repo' },
+				});
+			}));
+
+			test('never offers a quick chat\'s own scratch folder, even when the host doesn\'t publish it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const sessionScratch = URI.file('/home/user/.copilot/chats/quick-unpublished');
+				agentHost.addSession(createSession('nested-wl-primary', { summary: 'Quick', quickChat: true, workingDirectories: [sessionScratch] }));
+				fireSessionAdded(agentHost, 'nested-wl-primary', { title: 'Quick', workingDirectories: [sessionScratch.toString()], workspaceless: true, listsMintedDefaultChat: false });
+				const quickSession = provider.getSessions().find(s => AgentSession.id(s.resource.toString()) === 'nested-wl-primary')!;
+				provider.getSessionConfig(quickSession.sessionId, quickSession.mainChat.get().resource);
+				const quickUri = AgentSession.uri('copilotcli', 'nested-wl-primary').toString();
+				const quickDefault = buildDefaultChatUri(quickUri);
+				const quickMeta = withSessionWorkspaceless(undefined, true);
+				const quickDirectories = [sessionScratch.toString(), other.toString()];
+				agentHost.setSessionState('nested-wl-primary', 'copilotcli', makeState([
+					makeChatSummary(quickDefault, '', ProtocolSessionStatus.Idle, [sessionScratch.toString()]),
+					makeChatSummary(buildChatUri(quickUri, 'sharing'), 'Sharing', ProtocolSessionStatus.Idle, [sessionScratch.toString()]),
+					makeChatSummary(buildChatUri(quickUri, 'foldered'), 'Foldered', ProtocolSessionStatus.Idle, [other.toString()]),
+				], { defaultChat: quickDefault, meta: quickMeta, workingDirectories: quickDirectories }));
+				fireSessionSummaryChanged(agentHost, 'nested-wl-primary', { workingDirectories: quickDirectories, _meta: quickMeta });
+
+				assert.deepStrictEqual(describeSupport(provider, quickSession), { sessionFolder: undefined, sessionFolderWorktree: undefined, multipleFolders: true, browseActions: true });
+			}));
+
+			test('a single-folder agent may only give a nested chat the session folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(false);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-single');
+				const chat = await provider.createNewChat(session.sessionId);
+				const outcome = async (workspace: INestedChatWorkspace) => {
+					try {
+						await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, workspace, 'Fix the bug');
+						return 'applied';
+					} catch (error) {
+						return error instanceof NestedChatWorkspaceError ? error.kind : 'unexpected';
+					}
+				};
+
+				assert.deepStrictEqual({
+					multipleFolders: provider.getNestedChatWorkspaceSupport(session.sessionId, chat.resource, undefined)?.multipleFolders,
+					sessionFolder: await outcome({ kind: 'folder', folder: repo, isolation: 'folder' }),
+					sessionFolderWorktree: await outcome({ kind: 'folder', folder: repo, isolation: 'worktree', baseBranch: 'main' }),
+					otherFolder: await outcome({ kind: 'folder', folder: other, isolation: 'folder' }),
+					scratch: await outcome({ kind: 'scratch' }),
+					requested: agentHost.chatWorkspaceRequests.map(request => request.workspace.kind),
+				}, {
+					multipleFolders: false,
+					sessionFolder: 'applied',
+					sessionFolderWorktree: 'notSupported',
+					otherFolder: 'notSupported',
+					scratch: 'notSupported',
+					requested: ['folder'],
+				});
+			}));
+
+			test('applyNestedChatWorkspace asks the host to give the untitled chat the chosen folder, worktree, or scratch folder', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-apply');
+				const chat = await provider.createNewChat(session.sessionId);
+
+				await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, { kind: 'folder', folder: other, isolation: 'folder' }, 'ignored');
+				await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, { kind: 'folder', folder: repo, isolation: 'worktree', baseBranch: 'main' }, 'Fix the bug');
+				await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, { kind: 'scratch' }, 'ignored');
+
+				const minted = agentHost.createdChats.at(-1)?.chat.toString();
+				assert.deepStrictEqual({
+					requests: agentHost.chatWorkspaceRequests.map(({ chat, workspace }) => ({ chat: chat.toString(), workspace: workspace.kind === 'folder' ? { ...workspace, folder: workspace.folder.toString() } : workspace })),
+					createdWithWorkspace: agentHost.createdChats.some(call => call.options?.workspace !== undefined),
+					untitled: chat.status.get() === SessionStatus.Untitled,
+				}, {
+					requests: [
+						{ chat: minted, workspace: { kind: 'folder', folder: other.toString(), isolation: 'folder' } },
+						{ chat: minted, workspace: { kind: 'folder', folder: repo.toString(), isolation: 'worktree', baseBranch: 'main', prompt: 'Fix the bug' } },
+						{ chat: minted, workspace: { kind: 'scratch' } },
+					],
+					createdWithWorkspace: false,
+					untitled: true,
+				});
+			}));
+
+			test('applyNestedChatWorkspace maps a host refusal to NestedChatWorkspaceError', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-refused');
+				const chat = await provider.createNewChat(session.sessionId);
+				stub(agentHost, 'setChatWorkspace').callsFake(async () => {
+					// A host may send a serialized error with its stack; only the reason is shown.
+					throw new Error('Error: not a git repository\n    at prepare (file:///host/agentService.js:1:1)');
+				});
+
+				const folderError = await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, { kind: 'folder', folder: other, isolation: 'worktree', baseBranch: undefined }, 'Fix the bug').then(() => undefined, e => e);
+				const scratchError = await provider.applyNestedChatWorkspace(session.sessionId, chat.resource, { kind: 'scratch' }, 'Fix the bug').then(() => undefined, e => e);
+
+				assert.deepStrictEqual([folderError, scratchError].map(error => ({
+					kind: error instanceof NestedChatWorkspaceError ? error.kind : undefined,
+					message: error instanceof Error ? error.message : undefined,
+				})), [
+					{ kind: 'refused', message: 'The nested session could not be created in other: not a git repository' },
+					{ kind: 'refused', message: 'The nested session could not be created in a new folder: not a git repository' },
+				]);
+			}));
+
+			test('applyNestedChatWorkspace refuses a chat outside the session or already started without asking the host', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const requested = new ResourceSet();
+				const provider = createProvider(disposables, agentHost, undefined, {
+					getChatModel: resource => requested.has(resource) ? new class extends mock<IChatModel>() { override readonly hasRequests = true; }() : undefined,
+				});
+				const session = setupWorkspaceSession(provider, 'nested-started');
+				const sending = await provider.createNewChat(session.sessionId);
+				requested.add(sending.resource);
+				const sent = session.chats.get().find(chat => chat.resource.fragment === 'other')!;
+				const outcome = async (chat: URI) => {
+					const error = await provider.applyNestedChatWorkspace(session.sessionId, chat, { kind: 'folder', folder: other, isolation: 'folder' }, 'Fix the bug').then(() => undefined, e => e);
+					return error instanceof NestedChatWorkspaceError ? `${error.kind}: ${error.message}` : error;
+				};
+
+				const alreadyStarted = 'refused: The nested session already started, so its workspace can\'t change.';
+				assert.deepStrictEqual({
+					notInSession: await outcome(session.resource.with({ fragment: 'unknown' })),
+					sent: await outcome(sent.resource),
+					requestInFlight: await outcome(sending.resource),
+					requests: agentHost.chatWorkspaceRequests.length,
+				}, {
+					notInSession: alreadyStarted,
+					sent: alreadyStarted,
+					requestInFlight: alreadyStarted,
+					requests: 0,
+				});
+			}));
+
+			test('resolves folder isolation, default branch, and branch completions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				enableCreateChatWorkspace(true);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-folder-info');
+				agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', branch: 'develop' } };
+				agentHost.branchCompletionItems = [{ value: 'feature/a', label: 'feature/a' }];
+
+				const chat = session.mainChat.get().resource;
+				const info = await provider.resolveNestedChatFolder(session.sessionId, chat, other, CancellationToken.None);
+				const branches = await provider.getNestedChatBranches(session.sessionId, chat, other, 'feat', CancellationToken.None);
+				agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: ['folder'], default: 'folder', sessionMutable: false } }), values: {} };
+				const folderOnly = await provider.resolveNestedChatFolder(session.sessionId, chat, other, CancellationToken.None);
+
+				assert.deepStrictEqual({
+					info,
+					branches,
+					folderOnly,
+					resolvedFolders: agentHost.resolveSessionConfigRequests.map(request => request.workingDirectory?.toString()),
+					completion: agentHost.branchCompletionRequests.map(request => ({ property: request.property, query: request.query, workingDirectory: request.workingDirectory?.toString() })),
+				}, {
+					info: { supportsWorktree: true, defaultBranch: 'develop' },
+					branches: ['feature/a'],
+					folderOnly: { supportsWorktree: false, defaultBranch: undefined },
+					resolvedFolders: [other.toString(), other.toString(), other.toString()],
+					completion: [{ property: 'branch', query: 'feat', workingDirectory: other.toString() }],
+				});
+			}));
+
+			test('a draft using another harness gets that agent\'s folders, folder facts, and branches; a same-harness draft the session\'s', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, [AgentHostCreateChatWorkspaceCapabilityMetaKey]: true } }, undefined);
+				// The session's agent gives each chat its own folders; the other agent doesn't.
+				agentHost.setAgents([
+					{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true }, multipleWorkingDirectories: {} } } as AgentInfo,
+					{ provider: 'claude', displayName: 'Claude', description: '', models: [], capabilities: { multipleChats: {} } } as AgentInfo,
+				]);
+				const provider = createProvider(disposables, agentHost);
+				const session = setupWorkspaceSession(provider, 'nested-harness');
+				const sessionUri = AgentSession.uri('copilotcli', 'nested-harness').toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				const claudeDraft: ChatSummary = { ...makeChatSummary(buildChatUri(sessionUri, 'claude-draft'), '', ProtocolSessionStatus.Idle), provider: 'claude' };
+				const sameDraft = makeChatSummary(buildChatUri(sessionUri, 'same-draft'), '', ProtocolSessionStatus.Idle);
+				agentHost.setSessionState('nested-harness', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [repo.toString()]), claudeDraft, sameDraft,
+				], { defaultChat, workingDirectories: [repo.toString()] }));
+				const claude = session.chats.get().find(chat => chat.resource.fragment === 'claude-draft')!.resource;
+				const same = session.chats.get().find(chat => chat.resource.fragment === 'same-draft')!.resource;
+				agentHost.resolveSessionConfigResult = { schema: createVSCodeSessionConfigSchema(), values: { isolation: 'worktree', branch: 'develop' } };
+				agentHost.resolveSessionConfigRequests.length = 0;
+
+				const claudeInfo = await provider.resolveNestedChatFolder(session.sessionId, claude, other, CancellationToken.None);
+				await provider.getNestedChatBranches(session.sessionId, claude, other, 'feat', CancellationToken.None);
+				const sameInfo = await provider.resolveNestedChatFolder(session.sessionId, same, other, CancellationToken.None);
+				await provider.getNestedChatBranches(session.sessionId, same, other, 'feat', CancellationToken.None);
+
+				assert.deepStrictEqual({
+					multipleFolders: {
+						claude: provider.getNestedChatWorkspaceSupport(session.sessionId, claude, undefined)?.multipleFolders,
+						same: provider.getNestedChatWorkspaceSupport(session.sessionId, same, undefined)?.multipleFolders,
+					},
+					info: { claude: claudeInfo, same: sameInfo },
+					resolvedProviders: agentHost.resolveSessionConfigRequests.map(request => request.provider),
+					completionProviders: agentHost.branchCompletionRequests.map(request => request.provider),
+				}, {
+					multipleFolders: { claude: false, same: true },
+					info: { claude: { supportsWorktree: true, defaultBranch: 'develop' }, same: { supportsWorktree: true, defaultBranch: 'develop' } },
+					resolvedProviders: ['claude', 'claude', 'copilotcli', 'copilotcli'],
+					completionProviders: ['claude', 'copilotcli'],
+				});
+			}));
+
+			test('a draft whose agent is disabled by policy is offered no workspace choices', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+				agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, [AgentHostCreateChatWorkspaceCapabilityMetaKey]: true } }, undefined);
+				agentHost.setAgents([
+					{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true }, multipleWorkingDirectories: {} } } as AgentInfo,
+					{ provider: 'claude', displayName: 'Claude', description: '', models: [], capabilities: { multipleChats: {}, multipleWorkingDirectories: {} } } as AgentInfo,
+				]);
+				const setting = 'chat.agentHost.claudeAgent.enabled';
+				const configurationService = new class extends TestConfigurationService {
+					override inspect<T>(key: string) {
+						const value = super.inspect<T>(key);
+						return { ...value, policyValue: key === setting ? value.value : undefined };
+					}
+				}({ [setting]: false });
+				const provider = createProvider(disposables, agentHost, undefined, { configurationService, isSessionsWindow: true });
+				const session = setupWorkspaceSession(provider, 'nested-policy');
+				const sessionUri = AgentSession.uri('copilotcli', 'nested-policy').toString();
+				const defaultChat = buildDefaultChatUri(sessionUri);
+				agentHost.setSessionState('nested-policy', 'copilotcli', makeState([
+					makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [repo.toString()]),
+					{ ...makeChatSummary(buildChatUri(sessionUri, 'claude-draft'), '', ProtocolSessionStatus.Idle), provider: 'claude' },
+				], { defaultChat, workingDirectories: [repo.toString()] }));
+				const claude = session.chats.get().find(chat => chat.resource.fragment === 'claude-draft')!.resource;
+
+				const error = await provider.resolveNestedChatFolder(session.sessionId, claude, other, CancellationToken.None).then(() => undefined, e => e);
+				assert.deepStrictEqual({
+					support: provider.getNestedChatWorkspaceSupport(session.sessionId, claude, undefined),
+					error: error instanceof NestedChatWorkspaceError ? error.kind : error,
+				}, { support: undefined, error: 'notSupported' });
+			}));
+		});
+
 		test('sendRequest keeps a peer chat model loaded while dispatching', async () => {
 			const loadedResources = new Set<string>();
 			const disposedResources: string[] = [];
@@ -11454,7 +17012,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		test('setModel updates the active peer chat model without changing the default chat model', () => {
-			const activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 			const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 			const session = setupMultiChatSession(provider, 'multi-active-model');
 			const sessionUri = AgentSession.uri('copilotcli', 'multi-active-model').toString();
@@ -11467,7 +17025,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			const peer = session.chats.get().find(c => c.resource.fragment === 'peer-1');
 			assert.ok(peer);
-			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as IActiveSession, undefined);
+			activeSession.set({ sessionId: session.sessionId, activeChat: constObservable(peer!) } as ITestSessionWithChat, undefined);
 
 			provider.setModel(session.sessionId, peer!.resource, 'agent-host-copilotcli:peer-model', ChatModelSource.Chosen);
 
@@ -11565,11 +17123,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		test('releases removed advertised default-chat output across repeated replacements', () => {
 			const rawId = 'replaced-default-output';
-			const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 			const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 			const session = setupMultiChatSession(provider, rawId);
 			assert.ok(session instanceof AgentHostSessionAdapter);
-			activeSession.set(upcastPartial<IActiveSession>({ ...session, activeChat: session.mainChat }), undefined);
+			activeSession.set(upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat }), undefined);
 
 			// eslint-disable-next-line local/code-no-bracket-notation-for-identifiers -- Check private cache identity without exposing a test-only API.
 			const output = session['_sessionOutput'];
@@ -11713,11 +17271,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 			agentHost.fireAction({
 				channel: subagentChat,
-				action: {
-					type: ActionType.ChatTurnComplete,
-					turnId: 'turn-1',
-					duration: 1000,
-				},
+				action: chatTurnComplete('turn-1', 1000),
 				serverSeq: 1,
 				origin: undefined,
 			} as ActionEnvelope);
@@ -11823,39 +17377,6 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(changes.length, 0);
 	});
 
-	// ---- Refresh on turnComplete -------
-
-	test('turnComplete action triggers session refresh', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
-		agentHost.addSession(createSession('turn-sess', { summary: 'Before', modifiedTime: 1000 }));
-
-		const provider = createProvider(disposables, agentHost);
-		provider.getSessions();
-		await timeout(0);
-
-		// Update on connection side
-		agentHost.addSession(createSession('turn-sess', { summary: 'After', modifiedTime: 5000 }));
-
-		const changes: ISessionChangeEvent[] = [];
-		disposables.add(provider.onDidChangeSessions(e => changes.push(e)));
-
-		agentHost.fireAction({
-			channel: buildDefaultChatUri(AgentSession.uri('copilotcli', 'turn-sess').toString()),
-			action: {
-				type: ActionType.ChatTurnComplete,
-				turnId: 'turn-1',
-				duration: 1000,
-			},
-			serverSeq: 1,
-			origin: undefined,
-		} as ActionEnvelope);
-
-		await timeout(0);
-
-		assert.ok(changes.length > 0);
-		const updatedSession = provider.getSessions().find(s => s.title.get() === 'After');
-		assert.ok(updatedSession);
-	}));
-
 	// ---- Session data adapter -------
 
 	test('session adapter has correct workspace from working directory', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -11891,13 +17412,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		test(`the main chat's changesets come from the advertised default chat only, never the first chat (${advertisesDefault})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 			agentHost.advertisesMintedDefaultChat = false;
 			agentHost.addSession(createSession('first-chat-changesets', { summary: 'First Chat', workingDirectory: URI.file('/repo') }));
-			const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+			const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 			const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 			provider.getSessions();
 			await timeout(0);
 			const session = provider.getSessions().find(candidate => candidate.title.get() === 'First Chat');
 			assert.ok(session);
-			activeSession.set(session as IActiveSession, undefined);
+			activeSession.set(session as ITestSessionWithChat, undefined);
 
 			const firstChat = buildChatUri(AgentSession.uri('copilotcli', 'first-chat-changesets'), 'first');
 			agentHost.setChatState(firstChat, {
@@ -11927,14 +17448,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 	test('Last Turn Changes keeps live chat edits until the host changeset updates', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const workingDirectory = URI.file('/repo');
 		agentHost.addSession(createSession('live-turn-changes', { summary: 'Live Turn Changes', workingDirectory }));
-		const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		provider.getSessions();
 		await timeout(0);
 
 		const session = provider.getSessions().find(candidate => candidate.title.get() === 'Live Turn Changes');
 		assert.ok(session);
-		activeSession.set(session as IActiveSession, undefined);
+		activeSession.set(session as ITestSessionWithChat, undefined);
 
 		const sessionUri = AgentSession.uri('copilotcli', 'live-turn-changes').toString();
 		const chatUri = buildDefaultChatUri(sessionUri);
@@ -12055,14 +17576,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 	test('Last Turn Changes ignores a trailing host notice turn', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const workingDirectory = URI.file('/repo');
 		agentHost.addSession(createSession('notice-turn-changes', { summary: 'Notice Turn Changes', workingDirectory }));
-		const activeSession = observableValue<IActiveSession | undefined>('activeSession', undefined);
+		const activeSession = observableValue<ITestSessionWithChat | undefined>('activeSession', undefined);
 		const provider = createProvider(disposables, agentHost, undefined, { activeSession });
 		provider.getSessions();
 		await timeout(0);
 
 		const session = provider.getSessions().find(candidate => candidate.title.get() === 'Notice Turn Changes');
 		assert.ok(session);
-		activeSession.set(session as IActiveSession, undefined);
+		activeSession.set(session as ITestSessionWithChat, undefined);
 		assert.ok(session instanceof AgentHostSessionAdapter);
 
 		const sessionUri = AgentSession.uri('copilotcli', 'notice-turn-changes').toString();
@@ -12148,7 +17669,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const provider = createProvider(disposables, agentHost, undefined, { pathService, labelService });
 		provider.getSessions();
 		await timeout(0);
-		const copilotStateHome = URI.joinPath(buildLocalSessionStateUri(await pathService.userHome({ preferLocal: true })), 'copilot-session');
+		const copilotStateHome = URI.joinPath(buildLocalSessionStateUri(URI.file('/home/test/.copilot')), 'copilot-session');
 		const getHomeLabel = (resource: URI): string | undefined => {
 			const home = labelService.getUriHome(resource);
 			return home ? labelService.getUriLabel(home) : undefined;
@@ -12212,7 +17733,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		provider.getSessions();
 		await timeout(0);
-		const stateHome = URI.joinPath(buildLocalSessionStateUri(userHome), 'session-42');
+		const stateHome = URI.joinPath(buildLocalSessionStateUri(URI.joinPath(userHome, '.copilot')), 'session-42');
 		const resource = URI.joinPath(stateHome, 'artifact.md');
 		const home = labelService.getUriHome(resource);
 
@@ -12248,7 +17769,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 	test('registers the SDK session state home from recorded artifacts', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const userHome = URI.file('/home/test');
-		const sdkStateHome = URI.joinPath(buildLocalSessionStateUri(userHome), 'sdk-session');
+		const sdkStateHome = URI.joinPath(buildLocalSessionStateUri(URI.joinPath(userHome, '.copilot')), 'sdk-session');
 		const artifactUri = URI.joinPath(sdkStateHome, 'files', 'plan.md');
 		const metadata = createSession('ahp-session', { summary: 'Artifact Session' });
 		agentHost.addSession({
@@ -12295,13 +17816,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.schema.required?.includes('branch') === true);
+		await waitForSessionConfig(provider, session, config => config?.schema.required?.includes('branch') === true);
 
 		assert.strictEqual(session.loading.get(), true);
 	});
 
 	test('visible cached session stays loading until its chat catalog hydrates', () => {
-		const visibleSessions = observableValue<readonly (IActiveSession | undefined)[]>('visibleSessions', []);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
 		agentHost.addSession(createSession('cached-auth-loading', { summary: 'Cached' }));
 
 		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
@@ -12311,11 +17832,11 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.ok(session);
 		assert.strictEqual(session!.loading.get(), false);
 
-		const visibleSession = new class extends mock<IActiveSession>() {
+		const visibleSession = new class extends mock<ITestSessionWithChat>() {
 			override readonly resource = session!.resource;
 		}();
 		visibleSessions.set([visibleSession], undefined);
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.strictEqual(session!.loading.get(), true);
 
 		const sessionUri = AgentSession.uri('copilotcli', 'cached-auth-loading').toString();
@@ -12337,6 +17858,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(session!.loading.get(), false);
 	});
 
+	test('a cached session shown only in a window stays loading until its chat catalog hydrates', () => {
+		const windowSessions = observableValue<readonly ITestSessionWithChat[]>('windowSessions', []);
+		agentHost.addSession(createSession('window-loading', { summary: 'Windowed' }));
+		const provider = createProvider(disposables, agentHost, undefined, { windowSessions });
+		fireSessionAdded(agentHost, 'window-loading', { title: 'Windowed' });
+		const session = provider.getSessions().find(s => s.title.get() === 'Windowed')!;
+		const notShown = session.loading.get();
+
+		windowSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat, detachedChat: session.mainChat.get().resource })], undefined);
+		const whileLoading = session.loading.get();
+		const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'window-loading').toString());
+		agentHost.setSessionState('window-loading', 'copilotcli', {
+			provider: 'copilotcli', title: 'Windowed', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], defaultChat,
+			chats: [{ resource: defaultChat, title: '', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() }],
+		});
+
+		assert.deepStrictEqual({ notShown, whileLoading, hydrated: session.loading.get() }, { notShown: false, whileLoading: true, hydrated: false });
+	});
+
 	test('new session defers backend startup until authentication settles', async () => {
 		agentHost.setAuthenticationPending(true);
 		const provider = createProvider(disposables, agentHost);
@@ -12351,7 +17891,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
-			config: provider.getSessionConfig(session.sessionId),
+			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
 			loading: true,
 			createdSessions: 0,
@@ -12360,13 +17900,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		agentHost.setAuthenticationPending(false);
-		await waitForSessionConfig(provider, session.sessionId, () => !provider.isSessionConfigResolving(session.sessionId).get());
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
 
 		assert.deepStrictEqual({
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
-			config: provider.getSessionConfig(session.sessionId),
+			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
 			loading: false,
 			createdSessions: 1,
@@ -12390,7 +17930,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
-			config: provider.getSessionConfig(session.sessionId),
+			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
 			loading: true,
 			createdSessions: 0,
@@ -12399,13 +17939,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		agentHost.setAuthenticationPending(false);
-		await waitForSessionConfig(provider, session.sessionId, config => config?.schema.required?.includes('branch') === true);
+		await waitForSessionConfig(provider, session, config => config?.schema.required?.includes('branch') === true);
 
 		assert.deepStrictEqual({
 			loading: session.loading.get(),
 			createdSessions: agentHost.createdSessionUris.length,
 			resolveRequests: agentHost.resolveSessionConfigRequests.length,
-			config: provider.getSessionConfig(session.sessionId),
+			config: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource),
 		}, {
 			loading: true,
 			createdSessions: 1,
@@ -12497,6 +18037,35 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('a scoped listing lists the session a draft graduates into, not the draft, once the draft was listed', async () => {
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			sendRequest: async (): Promise<ChatSendResult> => ({ kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never }),
+		});
+		// Who learns of the replacement, such as the sessions management service, subscribed before the scope was set
+		const atReplacement: string[][] = [];
+		disposables.add(provider.onDidReplaceSession(({ from, to }) => atReplacement.push(provider.getSessions().map(listed => listed === to ? 'committed' : listed === from ? 'draft' : listed.sessionId))));
+		// Every folder: the scope lists every session, through its own listing
+		provider.setListingScope({ folders: constObservable([]) });
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		const ownRawId = AgentSession.id(chat.resource);
+		const request = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await timeout(0);
+		const draftListed = provider.getSessions().some(listed => listed.sessionId === session.sessionId);
+
+		fireSessionAdded(agentHost, ownRawId, { title: 'Own Session' });
+		const committed = await request;
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			draftListed,
+			atReplacement,
+			listed: provider.getSessions().map(listed => listed === committed ? 'committed' : listed.sessionId === session.sessionId ? 'draft' : listed.sessionId),
+			all: provider.getAllSessions().map(listed => listed === committed ? 'committed' : listed.sessionId),
+		}, { draftListed: true, atReplacement: [['committed']], listed: ['committed'], all: ['committed'] });
+	});
+
 	test('sendRequest ignores same-type session-added notifications until its own session appears', async () => {
 		const provider = createProvider(disposables, agentHost, undefined, {
 			openSession: true,
@@ -12543,12 +18112,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		await timeout(30_001);
 		agentHost.addSession(createSession(ownRawId, { summary: 'Committed Late' }));
-		agentHost.fireAction({
-			channel: buildDefaultChatUri(AgentSession.uri('copilotcli', ownRawId).toString()),
-			action: { type: ActionType.ChatTurnComplete },
-			serverSeq: 1,
-			origin: undefined,
-		} as ActionEnvelope);
+		fireSessionAdded(agentHost, ownRawId, { title: 'Committed Late' });
 		await timeout(0);
 
 		const committed = await request;
@@ -12617,17 +18181,103 @@ suite('LocalAgentHostSessionsProvider', () => {
 		agentHost.addSession(createSession(rawId, { summary: 'Committed Session' }));
 		fireSessionAdded(agentHost, rawId, { title: 'Committed Session' });
 		const advertised = provider.getSessions().filter(candidate => isEqual(candidate.resource, session.resource));
+		const foundIsDraft = provider.getSession(session.resource) === session;
 		agentHost.listSessionsBarrier.complete();
 		await request;
 
 		assert.deepStrictEqual({
 			count: advertised.length,
 			isDraft: advertised[0] === session,
+			foundIsDraft,
 			resources: advertised.map(candidate => candidate.resource.toString()),
 		}, {
 			count: 1,
 			isDraft: true,
+			foundIsDraft: true,
 			resources: [session.resource.toString()],
+		});
+	});
+
+	test('archiving a new session before its first request commits archives the draft and then the committed session', async () => {
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			sendRequest: async (): Promise<ChatSendResult> => ({ kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never }),
+		});
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		const draftAdvertised = new DeferredPromise<void>();
+		disposables.add(provider.onDidChangeSessions(e => {
+			if (e.added.includes(session)) {
+				draftAdvertised.complete();
+			}
+		}));
+		const request = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await draftAdvertised.p;
+		const rawId = AgentSession.id(session.resource);
+		const archiveDispatches = () => agentHost.dispatchedActions
+			.filter(dispatched => dispatched.action.type === ActionType.SessionIsArchivedChanged)
+			.map(dispatched => ({ session: AgentSession.id(dispatched.channel), action: dispatched.action }));
+
+		agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+			if (action.type === ActionType.SessionIsArchivedChanged) {
+				agentHost.dispatchedActions.push({ channel, action, clientId: agentHost.clientId, clientSeq: 0 });
+			}
+			return { channel, action, serverSeq: 1, origin: undefined };
+		};
+		await provider.archiveSession(session.sessionId);
+		const beforeCommit = { draftArchived: session.isArchived.get(), dispatched: archiveDispatches() };
+		agentHost.addSession(createSession(rawId, { summary: 'Committed Session' }));
+		fireSessionAdded(agentHost, rawId, { title: 'Committed Session' });
+		const committed = await request;
+
+		assert.deepStrictEqual({
+			beforeCommit,
+			committedArchived: committed.isArchived.get(),
+			dispatched: archiveDispatches(),
+		}, {
+			beforeCommit: { draftArchived: true, dispatched: [] },
+			committedArchived: true,
+			dispatched: [{ session: rawId, action: { type: ActionType.SessionIsArchivedChanged, isArchived: true } }],
+		});
+	});
+
+	test('unarchiving a new session after the host announces it but before commit is not undone at commit', async () => {
+		const provider = createProvider(disposables, agentHost, undefined, {
+			openSession: true,
+			sendRequest: async (): Promise<ChatSendResult> => ({ kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never }),
+		});
+		await timeout(0);
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		const chat = await provider.createNewChat(session.sessionId);
+		const draftAdvertised = new DeferredPromise<void>();
+		disposables.add(provider.onDidChangeSessions(e => {
+			if (e.added.includes(session)) {
+				draftAdvertised.complete();
+			}
+		}));
+		agentHost.listSessionsBarrier = new DeferredPromise<void>();
+		const request = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await draftAdvertised.p;
+		const rawId = AgentSession.id(session.resource);
+
+		await provider.archiveSession(session.sessionId);
+		agentHost.addSession(createSession(rawId, { summary: 'Committed Session' }));
+		fireSessionAdded(agentHost, rawId, { title: 'Committed Session' });
+		await provider.unarchiveSession(session.sessionId);
+		const draftArchived = session.isArchived.get();
+		agentHost.listSessionsBarrier.complete();
+		const committed = await request;
+
+		assert.deepStrictEqual({
+			draftArchived,
+			committedArchived: committed.isArchived.get(),
+			dispatched: agentHost.dispatchedActions
+				.filter(dispatched => dispatched.action.type === ActionType.SessionIsArchivedChanged)
+				.map(dispatched => dispatched.action),
+		}, {
+			draftArchived: false,
+			committedArchived: false,
+			dispatched: [{ type: ActionType.SessionIsArchivedChanged, isArchived: false }],
 		});
 	});
 
@@ -12728,7 +18378,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				},
 			});
 			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session.sessionId, config => config?.values.isolation === 'worktree');
+			await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
 
 			const chat = await provider.createNewChat(session.sessionId);
 			const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello', title: 'Pull Request', hideFromTranscript: true, metadata, onDidCreateResponse });
@@ -12828,6 +18478,49 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 	// ---- Running session config seeding (from SessionState.config) -------
 
+	test('Automation capture snapshots a running session without copying definition-owned configuration', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('capture-running', { summary: 'Capture Running' }));
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'Capture Running')!;
+		provider.getSessionOwnConfig(session.sessionId);
+		let resolved = false;
+		const capture = provider.getAutomationSessionConfiguration(session.sessionId).then(value => {
+			resolved = true;
+			return value;
+		});
+		const config: SessionConfigState = {
+			schema: {
+				type: 'object', properties: {
+					autoApprove: { type: 'string', title: 'Approvals', chatMutable: true },
+					isolation: { type: 'string', title: 'Isolation' },
+					mode: { type: 'string', title: 'Mode' },
+				},
+			},
+			values: { autoApprove: 'autoApprove', isolation: 'worktree', mode: 'plan' },
+		};
+		const chat = { resource: 'ahp-chat:/captured-main', title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		const model = { id: 'test-model', config: { reasoningEffort: 'high' } };
+		agentHost.setSessionState('capture-running', 'copilotcli', {
+			provider: 'copilotcli', title: 'Capture Running', status: ProtocolSessionStatus.Idle,
+			lifecycle: SessionLifecycle.Ready, activeClients: [], defaultChat: chat.resource, chats: [chat], config,
+		});
+		await timeout(0);
+		const resolvedBeforeChat = resolved;
+		agentHost.setChatState(chat.resource, { ...chat, turns: [], config: { values: { autoApprove: 'default' } }, draft: { text: '', origin: { kind: MessageKind.User }, model } });
+		const captured = await capture;
+		config.values.mode = 'agent';
+		model.config.reasoningEffort = 'low';
+		assert.deepStrictEqual({ resolvedBeforeChat, template: captured?.sessionTemplate }, {
+			resolvedBeforeChat: false,
+			template: {
+				modelId: 'agent-host-copilotcli:test-model', modelConfiguration: { reasoningEffort: 'high' },
+				config: { autoApprove: 'default', mode: 'plan' },
+			},
+		});
+	}));
+
 	test('getSessionConfig seeds running config from session state subscription with full schema', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		agentHost.addSession(createSession('seed-1', { summary: 'Seeded Session' }));
 		const provider = createProvider(disposables, agentHost);
@@ -12838,7 +18531,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// Initially the cache has nothing for this session — the picker reads
 		// `undefined` while the subscription kicks off (and starts subscribing).
-		assert.strictEqual(provider.getSessionConfig(session!.sessionId), undefined);
+		assert.strictEqual(provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource), undefined);
 
 		// Now have the fake host hydrate the session-state snapshot with a
 		// config containing one mutable and one read-only property.
@@ -12861,12 +18554,12 @@ suite('LocalAgentHostSessionsProvider', () => {
 		};
 		agentHost.setSessionState('seed-1', 'copilotcli', fakeState);
 
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
 		// The full schema + values are retained (non-mutable values are
 		// required by the JSONC settings editor to round-trip via replace
 		// semantics without dropping server-side config).
-		const seeded = provider.getSessionConfig(session!.sessionId);
+		const seeded = provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.deepStrictEqual({
 			properties: Object.keys(seeded?.schema.properties ?? {}).sort(),
 			values: seeded?.values,
@@ -12901,7 +18594,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		};
 		agentHost.setSessionState('seed-schema', 'copilotcli', fullState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.schema.properties['codex.networkAccessEnabled'] !== undefined);
+		await waitForSessionConfig(provider, session!, c => c?.schema.properties['codex.networkAccessEnabled'] !== undefined);
 
 		agentHost.setSessionState('seed-schema', 'copilotcli', {
 			...fullState,
@@ -12917,8 +18610,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		assert.deepStrictEqual({
-			properties: Object.keys(provider.getSessionConfig(session!.sessionId)?.schema.properties ?? {}).sort(),
-			values: provider.getSessionConfig(session!.sessionId)?.values,
+			properties: Object.keys(provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.schema.properties ?? {}).sort(),
+			values: provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.values,
 		}, {
 			properties: ['codex.networkAccessEnabled', 'codex.sandboxMode'],
 			values: { 'codex.sandboxMode': 'workspace-write', 'codex.networkAccessEnabled': false },
@@ -12934,7 +18627,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.ok(session);
 
 		// Trigger lazy subscription
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		const sessionUriStr = AgentSession.uri('copilotcli', 'seed-2').toString();
 		assert.strictEqual(agentHost.sessionSubscribeCounts.get(sessionUriStr), 1);
 		assert.strictEqual(agentHost.sessionUnsubscribeCounts.get(sessionUriStr) ?? 0, 0);
@@ -12955,13 +18648,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const sessionUriStr = AgentSession.uri('copilotcli', 'idle-1').toString();
 
 		// Initial access subscribes.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.strictEqual(agentHost.sessionSubscribeCounts.get(sessionUriStr), 1);
 		assert.strictEqual(agentHost.sessionUnsubscribeCounts.get(sessionUriStr) ?? 0, 0);
 
 		// Repeated access within the idle window does not re-subscribe.
 		await timeout(20_000);
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.strictEqual(agentHost.sessionSubscribeCounts.get(sessionUriStr), 1, 'still one wire subscribe');
 		assert.strictEqual(agentHost.sessionUnsubscribeCounts.get(sessionUriStr) ?? 0, 0, 'no unsubscribe yet (timer reset)');
 
@@ -12970,7 +18663,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.strictEqual(agentHost.sessionUnsubscribeCounts.get(sessionUriStr), 1, 'wire unsubscribe after idle window');
 
 		// Re-access after release re-subscribes.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.strictEqual(agentHost.sessionSubscribeCounts.get(sessionUriStr), 2, 'fresh subscribe after release');
 	}));
 
@@ -13037,6 +18730,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			headRef: 'feature',
 			headSha: 'head',
 			baseRef: 'main',
+			baseSha: 'base',
 			isDraft: false,
 			createdAt: new Date(0).toISOString(),
 			updatedAt: new Date(0).toISOString(),
@@ -13055,7 +18749,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		const session = provider.getSessions().find(s => s.title.get() === 'PR Session');
 		assert.ok(session);
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('github-stable', 'copilotcli', {
 			provider: 'copilotcli',
 			title: 'PR Session',
@@ -13110,7 +18804,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// Force a session-state subscription and push git coords so the session
 		// resolves owner/repo/branch and looks up its PR number.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('pr-sticky', 'copilotcli', {
 			provider: 'copilotcli', title: 'PR Session', status: ProtocolSessionStatus.Idle,
 			lifecycle: SessionLifecycle.Ready,
@@ -13166,7 +18860,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 
 		// Force a session-state subscription and push GitHub state carrying a PR URL so
 		// the session detects the pull request while its live model is still empty.
-		provider.getSessionConfig(session!.sessionId);
+		provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		agentHost.setSessionState('pr-default-icon', 'copilotcli', {
 			provider: 'copilotcli', title: 'PR Session', status: ProtocolSessionStatus.Idle,
 			lifecycle: SessionLifecycle.Ready,
@@ -13229,7 +18923,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		const session = provider.getSessions().find(candidate => candidate.title.get() === 'Completed Session');
 		assert.ok(session);
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const mergeState = withSessionSourceControlState(undefined, {
 			merge: { commit: 'merge-commit' },
@@ -13291,7 +18985,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const session = provider.getSessions().find(s => s.title.get() === 'PR Session');
 		assert.ok(session);
 
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('pr-baseline', 'copilotcli', {
 			provider: 'copilotcli', title: 'PR Session', status: ProtocolSessionStatus.Idle,
 			lifecycle: SessionLifecycle.Ready,
@@ -13330,7 +19024,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		const session = provider.getSessions().find(candidate => candidate.title.get() === 'PR Associations');
 		assert.ok(session);
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const inherited = 'https://github.com/owner/repo/pull/41';
 		const selected = 'https://github.com/owner/repo/pull/42';
@@ -13383,7 +19077,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const session = provider.getSessions().find(s => s.title.get() === 'Artifact Session');
 		assert.ok(session);
 
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		const meta = withSessionArtifacts(withSessionGitHubState(undefined, 'file:///repo', {
 			owner: 'owner',
 			repo: 'repo',
@@ -13432,6 +19126,42 @@ suite('LocalAgentHostSessionsProvider', () => {
 			],
 		});
 	}));
+
+	test('offers a session the nest drop from list data alone: one unarchived chat besides its subagents, with the host able to move sessions (Block 4)', async () => {
+		const chatsOf = (rawId: string, kinds: readonly ('default' | 'peer')[]) => kinds.map((kind, index) => ({ chat: URI.parse(index === 0 ? buildDefaultChatUri(`copilotcli:/${rawId}`) : `${buildDefaultChatUri(`copilotcli:/${rawId}`)}-${index}`), kind }));
+		agentHost.addSession(createSession('move-single', { chats: chatsOf('move-single', ['default']) }));
+		agentHost.addSession(createSession('move-target'));
+		agentHost.addSession(createSession('move-multi', { chats: chatsOf('move-multi', ['default', 'peer']) }));
+		agentHost.addSession(createSession('move-archived', { status: ProtocolSessionStatus.Idle | ProtocolSessionStatus.IsArchived }));
+		const subagentSessionUri = AgentSession.uri('copilotcli', 'move-subagent').toString();
+		agentHost.addSession(createSession('move-subagent', {
+			chats: [
+				{ chat: URI.parse(buildDefaultChatUri(subagentSessionUri)), kind: 'default' },
+				{ chat: URI.parse(buildSubagentChatUri(subagentSessionUri, 'tool-call')), kind: 'peer', origin: { kind: ProtocolChatOriginKind.Tool, chat: buildDefaultChatUri(subagentSessionUri), toolCallId: 'tool-call' } },
+			],
+		}));
+		const provider = createProvider(disposables, agentHost);
+		await timeout(0);
+		const rawIds = ['move-single', 'move-target', 'move-multi', 'move-archived', 'move-subagent'];
+		const sessions = rawIds.map(rawId => provider.getSessions().find(session => AgentSession.id(session.resource.toString()) === rawId)!);
+		const answers = () => sessions.map(session => provider.canMoveSessionUnder(session.sessionId));
+		const wireOpsBefore = agentHost.wireOps.length;
+		const before = answers();
+		await assert.rejects(() => provider.moveSessionUnder(sessions[0].sessionId, sessions[1].sessionId, undefined), /can't be moved/);
+		agentHost.initializeResult.set({ ...agentHost.initializeResult.get(), _meta: { ...agentHost.initializeResult.get()._meta, 'vscode.sessionMove': true } }, undefined);
+		const after = answers();
+		const wireOpsAfterAnswering = agentHost.wireOps.length;
+
+		await provider.moveSessionUnder(sessions[0].sessionId, sessions[1].sessionId, undefined);
+
+		assert.deepStrictEqual({ before, after, nothingLoadedToAnswer: wireOpsAfterAnswering === wireOpsBefore, moved: agentHost.movedSessions }, {
+			before: [false, false, false, false, false],
+			// Without `vscode.movable`: any single-chat, unarchived session. Subagent chats move with their default chat.
+			after: [true, true, false, false, true],
+			nothingLoadedToAnswer: true,
+			moved: [{ session: AgentSession.uri('copilotcli', 'move-single').toString(), destination: AgentSession.uri('copilotcli', 'move-target').toString(), after: undefined }],
+		});
+	});
 
 	test('gates external session import on the host capability and waits for ownership metadata', async () => {
 		agentHost.addSession(createSession('import-session', { _meta: withSessionExternal(undefined, true) }));
@@ -13510,7 +19240,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 		const session = provider.getSessions().find(s => s.title.get() === 'Reappear Session');
 		assert.ok(session);
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 
 		const recordedAndDiscovered = withSessionArtifacts(withSessionGitHubState(undefined, 'file:///repo', {
 			owner: 'owner',
@@ -13561,7 +19291,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		const session = provider.getSessions().find(s => s.title.get() === 'Unsurfaced Session');
 		assert.ok(session);
 
-		provider.getSessionConfig(session.sessionId);
+		provider.getSessionConfig(session.sessionId, session.mainChat.get().resource);
 		agentHost.setSessionState('pr-unsurfaced', 'copilotcli', {
 			provider: 'copilotcli', title: 'Unsurfaced Session', status: ProtocolSessionStatus.Idle,
 			lifecycle: SessionLifecycle.Ready,
@@ -13603,6 +19333,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 	test('replaceSessionConfig only replaces sessionMutable, non-readOnly values and preserves everything else', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		agentHost.addSession(createSession('rep-1', { summary: 'Replace Session' }));
 		const agentMergeFolders = { 'file:///repo': { enabled: true } };
+		const modelConfiguration = { 'custom-chat:/one': { models: {} } };
 		const provider = createProvider(disposables, agentHost);
 		provider.getSessions();
 		await timeout(0);
@@ -13616,9 +19347,10 @@ suite('LocalAgentHostSessionsProvider', () => {
 					autoApprove: { type: 'string', title: 'Auto Approve', enum: ['default', 'autoApprove'], sessionMutable: true },
 					isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'] }, // non-mutable
 					branch: { type: 'string', title: 'Branch', enum: ['main'], sessionMutable: true, readOnly: true }, // readOnly
+					[agentModelConfigurationReportKey]: { type: 'object', title: 'Runtime model configuration', readOnly: true },
 				},
 			},
-			values: { autoApprove: 'default', isolation: 'worktree', branch: 'main', [SessionConfigKey.AgentMergeFolders]: agentMergeFolders },
+			values: { autoApprove: 'default', isolation: 'worktree', branch: 'main', [SessionConfigKey.AgentMergeFolders]: agentMergeFolders, [agentModelConfigurationReportKey]: modelConfiguration },
 		};
 		const fakeState: SessionState = {
 			provider: 'copilotcli', title: 'Replace Session', status: ProtocolSessionStatus.Idle,
@@ -13628,7 +19360,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			config,
 		};
 		agentHost.setSessionState('rep-1', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
 		// Caller attempts to change everything — including non-mutable
 		// `isolation`, readOnly `branch`, and an unknown `rogue` key. Only
@@ -13651,8 +19383,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 			replace: true,
 		});
 
-		const latest = provider.getSessionConfig(session!.sessionId);
-		assert.deepStrictEqual(latest?.values, { autoApprove: 'autoApprove', isolation: 'worktree', branch: 'main', [SessionConfigKey.AgentMergeFolders]: agentMergeFolders });
+		const latest = provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
+		assert.deepStrictEqual(latest?.values, { autoApprove: 'autoApprove', isolation: 'worktree', branch: 'main', [SessionConfigKey.AgentMergeFolders]: agentMergeFolders, [agentModelConfigurationReportKey]: modelConfiguration });
 	}));
 
 	test('running session config writes clamp autoApprove to default when policy disables global auto-approve', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -13682,9 +19414,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 			config,
 		};
 		agentHost.setSessionState('policy-write', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
-		await provider.setSessionConfigValue(session!.sessionId, SessionConfigKey.AutoApprove, 'autopilot');
+		await provider.setSessionConfigValue(session!.sessionId, session!.mainChat.get().resource, SessionConfigKey.AutoApprove, 'autopilot');
 		const sessionUri = AgentSession.uri('copilotcli', 'policy-write').toString();
 		const setConfigChanged = agentHost.dispatchedActions.find(d => d.action.type === ActionType.SessionConfigChanged && d.channel === sessionUri);
 
@@ -13698,7 +19430,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual({
 			setAction: setConfigChanged?.action,
 			replaceAction: replaceConfigChanged?.action,
-			latestValues: provider.getSessionConfig(session!.sessionId)?.values,
+			latestValues: provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.values,
 		}, {
 			setAction: {
 				type: ActionType.SessionConfigChanged,
@@ -13711,6 +19443,675 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 			latestValues: { autoApprove: 'default', isolation: 'folder' },
 		});
+	}));
+
+	function perChatSession(rawId: string, chatMutable: boolean, options?: { readonly storageService?: IStorageService; readonly withoutChatState?: boolean; readonly peerFromTool?: boolean }) {
+		agentHost.addSession(createSession(rawId, { summary: rawId }));
+		// A chat's own config is subscribed while the chat is active in a visible session.
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions, ...(options?.storageService ? { storageService: options.storageService } : {}) });
+		provider.getSessions();
+		const chat = `ahp-chat:/${rawId}`;
+		const peer = `ahp-chat:/${rawId}-peer`;
+		const summary: ChatSummary = { resource: chat, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		const peerSummary: ChatSummary = { resource: peer, title: 'Peer', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), ...(options?.peerFromTool ? { origin: { kind: ProtocolChatOriginKind.Tool, chat, toolCallId: 'tool-call' } } : {}) };
+		const config: SessionConfigState = {
+			schema: {
+				type: 'object',
+				properties: {
+					autoApprove: { type: 'string', title: 'Auto Approve', enum: ['default', 'autoApprove'], sessionMutable: true, ...(chatMutable ? { chatMutable: true } : {}) },
+					isolation: { type: 'string', title: 'Isolation', enum: ['folder', 'worktree'], sessionMutable: true },
+				},
+			},
+			values: { autoApprove: 'default', isolation: 'worktree' },
+		};
+		// Metadata changes keep the session's config and chat catalog, as the host's reducer does.
+		const chats = [summary, peerSummary];
+		const state = (meta?: Record<string, unknown>): SessionState => ({
+			provider: 'copilotcli', title: rawId, status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats, defaultChat: chat, config,
+			...(meta ? { _meta: meta } : {}),
+		});
+		agentHost.setSessionState(rawId, 'copilotcli', state());
+		const setChatState = () => {
+			// The chat's own values, including one its session's schema does not let it set.
+			agentHost.setChatState(chat, { ...summary, turns: [], config: { values: { autoApprove: 'autoApprove', isolation: 'folder' } } });
+			agentHost.setChatState(peer, { ...peerSummary, turns: [] });
+		};
+		if (!options?.withoutChatState) {
+			setChatState();
+		}
+		const show = (session: ISession, ...activeChats: URI[]) => visibleSessions.set(
+			(activeChats.length > 0 ? activeChats : [session.mainChat.get().resource]).map(resource => upcastPartial<ITestSessionWithChat>({ ...session, activeChat: constObservable(upcastPartial<IChat>({ resource })) })),
+			undefined);
+		return { provider, chat, peer, summary, peerSummary, state, setChatState, show, visibleSessions, sessionUri: AgentSession.uri('copilotcli', rawId).toString() };
+	}
+
+	test('comparison permissions use the nested caller values and wait for its own configuration', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary, show } = perChatSession('comparison-nested-source', true, { withoutChatState: true });
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'comparison-nested-source')!;
+		await waitForSessionConfig(provider, session, config => !!config);
+		const peerResource = session.chats.get().find(chat => !isEqual(chat.resource, session.mainChat.get().resource))!.resource;
+		show(session, peerResource);
+		const before = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource);
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		await timeout(0);
+		const permission = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource);
+		const translated = provider.getComparisonPermissionOptionForSession(session.sessionId, 'claude', peerResource);
+		assert.deepStrictEqual({
+			before, permission: permission?.id, translated: translated?.id,
+		}, { before: undefined, permission: 'autoApprove', translated: 'bypassPermissions' });
+	}));
+
+	test('configuration leases await hidden chat values and survive visibility changes until every lease is released', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary, show, visibleSessions } = perChatSession('leased-config', true, { withoutChatState: true });
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'leased-config')!;
+		await waitForSessionConfig(provider, session, config => !!config);
+		const peerResource = session.chats.get().find(chat => !isEqual(chat.resource, session.mainChat.get().resource))!.resource;
+		await timeout(60_000);
+		let ready = false;
+		const pending = provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None).then(lease => {
+			ready = true;
+			return disposables.add(lease);
+		});
+		await timeout(0);
+		const beforeState = { ready, permission: provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource)?.id };
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		const first = await pending;
+		const second = disposables.add(await provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None));
+		show(session, peerResource);
+		visibleSessions.set([], undefined);
+		first.dispose();
+		await timeout(60_000);
+		const live = () => (agentHost.sessionSubscribeCounts.get(peer) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(peer) ?? 0);
+		const retained = { live: live(), permission: provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource)?.id };
+		second.dispose();
+		await timeout(60_000);
+		assert.deepStrictEqual({ beforeState, retained, released: live() }, {
+			beforeState: { ready: false, permission: undefined },
+			retained: { live: 1, permission: 'autoApprove' },
+			released: 0,
+		});
+	}));
+
+	for (const outcome of ['cancelled', 'disconnected', 'disposed', 'failed'] as const) {
+		test(`configuration leases release subscriptions when ${outcome} without falling back to parent permissions`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { provider, peer } = perChatSession(`config-${outcome}`, true, { withoutChatState: true });
+			await timeout(0);
+			const session = provider.getSessions().find(session => session.title.get() === `config-${outcome}`)!;
+			await waitForSessionConfig(provider, session, config => !!config);
+			const peerResource = session.chats.get().find(chat => !isEqual(chat.resource, session.mainChat.get().resource))!.resource;
+			const cancellation = disposables.add(new CancellationTokenSource());
+			const pending = provider.acquireSessionConfig(session.sessionId, peerResource, cancellation.token);
+			const rejected = assert.rejects(pending, outcome === 'failed' ? /Config unavailable/ : /Cancel/);
+			await timeout(0);
+			switch (outcome) {
+				case 'cancelled': cancellation.cancel(); break;
+				case 'disconnected': agentHost.fireAgentHostExit(); break;
+				case 'disposed': provider.dispose(); break;
+				case 'failed': agentHost.fireSessionStateError(URI.parse(peer), new Error('Config unavailable')); break;
+			}
+			await rejected;
+			await timeout(60_000);
+			assert.strictEqual((agentHost.sessionSubscribeCounts.get(peer) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(peer) ?? 0), 0);
+		}));
+	}
+
+	test('a configuration lease whose session state arrives as the provider is disposed subscribes to no chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, state } = perChatSession('config-disposed-on-state', true, { withoutChatState: true });
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'config-disposed-on-state')!;
+		await waitForSessionConfig(provider, session, config => !!config);
+		const peerResource = session.chats.get().find(chat => !isEqual(chat.resource, session.mainChat.get().resource))!.resource;
+		const chatSubscriptions = () => agentHost.wireOps.filter(op => op.startsWith('subscribe:ahp-chat:')).length;
+
+		// The lease waits for the session's state, which arrives as the provider is disposed: in the same stack, before the
+		// lease's wait resumes
+		agentHost.clearSessionState('config-disposed-on-state', 'copilotcli');
+		const before = chatSubscriptions();
+		const pending = provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None);
+		const rejected = assert.rejects(pending);
+		agentHost.setSessionState('config-disposed-on-state', 'copilotcli', state());
+		provider.dispose();
+		await rejected;
+		await timeout(60_000);
+
+		assert.strictEqual(chatSubscriptions() - before, 0);
+	}));
+
+	test('a configuration lease whose chat state arrives as the provider is disposed takes no further chat of its chain', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, chat, peer, peerSummary } = perChatSession('config-disposed-on-chat', true, { withoutChatState: true, peerFromTool: true });
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'config-disposed-on-chat')!;
+		await waitForSessionConfig(provider, session, config => !!config);
+		const peerResource = session.chats.get().find(candidate => !isEqual(candidate.resource, session.mainChat.get().resource))!.resource;
+		const subscriptions = (resource: string) => agentHost.wireOps.filter(op => op === `subscribe:${resource}`).length;
+
+		// A subagent's config chain is its own chat, then its parent's. The lease waits for the subagent's chat state, which
+		// arrives as the provider is disposed: in the same stack, before the lease's wait resumes
+		const parentBefore = subscriptions(chat);
+		const pending = provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None);
+		const rejected = assert.rejects(pending, /Cancel/);
+		await timeout(0);
+		const peerSubscribed = subscriptions(peer) > 0;
+		agentHost.setChatState(peer, { ...peerSummary, turns: [] });
+		provider.dispose();
+		await rejected;
+		await timeout(60_000);
+
+		assert.deepStrictEqual({ peerSubscribed, parentSubscriptions: subscriptions(chat) - parentBefore }, { peerSubscribed: true, parentSubscriptions: 0 });
+	}));
+
+	test('a configuration lease whose session or chat state arrives as the provider is disposed in a microtask queued with it ends there', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const outcomes: Record<string, unknown> = {};
+		for (const variant of ['session', 'chat'] as const) {
+			const rawId = `config-queued-dispose-${variant}`;
+			const { provider, chat, peer, peerSummary, state } = perChatSession(rawId, true, { withoutChatState: true, peerFromTool: true });
+			await timeout(0);
+			const session = provider.getSessions().find(session => session.title.get() === rawId)!;
+			await waitForSessionConfig(provider, session, config => !!config);
+			const peerResource = session.chats.get().find(candidate => !isEqual(candidate.resource, session.mainChat.get().resource))!.resource;
+			// Once disposed, the provider holds no chat of the session: also none the lease subscribed to before the dispose ran
+			const live = (resource: string) => (agentHost.sessionSubscribeCounts.get(resource) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(resource) ?? 0);
+
+			if (variant === 'session') {
+				agentHost.clearSessionState(rawId, 'copilotcli');
+			}
+			const pending = provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None);
+			const rejected = assert.rejects(pending, /Cancel/);
+			if (variant === 'session') {
+				agentHost.setSessionState(rawId, 'copilotcli', state());
+			} else {
+				await timeout(0);
+				agentHost.setChatState(peer, { ...peerSummary, turns: [] });
+			}
+			queueMicrotask(() => provider.dispose());
+			await rejected;
+			await timeout(60_000);
+			outcomes[variant] = { peer: live(peer), parent: live(chat) };
+		}
+
+		// The leak tracker of the suite checks that nothing registered on the disposed lease
+		assert.deepStrictEqual(outcomes, { session: { peer: 0, parent: 0 }, chat: { peer: 0, parent: 0 } });
+	}));
+
+	test('resolves creation isolation for the selected harness and workspace without creating a draft', async () => {
+		agentHost.setAgents([
+			{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] } as AgentInfo,
+			{ provider: 'claude', displayName: 'Claude', description: '', models: [] } as AgentInfo,
+		]);
+		const provider = createProvider(disposables, agentHost);
+		const workspace = URI.file('/target-project');
+		agentHost.resolveSessionConfigHandler = request => ({
+			schema: createVSCodeSessionConfigSchema({ isolation: { type: 'string', title: 'Isolation', enum: request.provider === 'claude' ? ['folder'] : ['folder', 'worktree'] } }),
+			values: {},
+		});
+		const results = await Promise.all(['copilotcli', 'claude'].map(type => provider.resolveSessionConfigForCreation(workspace, type, CancellationToken.None)));
+		assert.deepStrictEqual({
+			requests: agentHost.resolveSessionConfigRequests.map(request => ({ provider: request.provider, workspace: request.workingDirectory?.toString(), config: request.config })),
+			isolation: results.map(result => result.schema.properties.isolation.enum),
+			created: agentHost.createSessionConfigs.length,
+		}, {
+			requests: ['copilotcli', 'claude'].map(provider => ({ provider, workspace: workspace.toString(), config: undefined })),
+			isolation: [['folder', 'worktree'], ['folder']],
+			created: 0,
+		});
+	});
+
+	test('offers only the creation permission choices a resolved configuration can apply and policy allows, also for a quick chat', async () => {
+		agentHost.setAgents([{ provider: 'claude', displayName: 'Claude', description: '', models: [] } as AgentInfo]);
+		const provider = createProvider(disposables, agentHost);
+		const restricted = createProvider(disposables, agentHost, undefined, { configurationService: createPolicyRestrictedConfigurationService() });
+		agentHost.resolveSessionConfigHandler = () => ({
+			schema: createVSCodeSessionConfigSchema({ permissionMode: { type: 'string', title: 'Permissions', enum: ['default', 'acceptEdits', 'plan', 'bypassPermissions'] } }),
+			values: {},
+		});
+		const config = await provider.resolveSessionConfigForCreation(undefined, 'claude', CancellationToken.None);
+		assert.deepStrictEqual({
+			workspace: agentHost.resolveSessionConfigRequests.map(request => request.workingDirectory?.toString()),
+			applicable: provider.getPermissionOptionsForCreation('claude', config).map(option => option.id),
+			policyRestricted: restricted.getPermissionOptionsForCreation('claude', config).map(option => option.id),
+		}, {
+			workspace: [undefined],
+			applicable: ['default', 'acceptEdits', 'plan', 'bypassPermissions'],
+			policyRestricted: ['default', 'plan'],
+		});
+	});
+
+	test('a failed leased chat does not inherit parent permissions and can be explicitly reacquired', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary } = perChatSession('leased-config-error', true);
+		await timeout(0);
+		const session = provider.getSessions().find(session => session.title.get() === 'leased-config-error')!;
+		await waitForSessionConfig(provider, session, config => !!config);
+		const peerResource = session.chats.get().find(chat => !isEqual(chat.resource, session.mainChat.get().resource))!.resource;
+		const first = disposables.add(await provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None));
+		agentHost.fireSessionStateError(URI.parse(peer), new Error('Config unavailable'));
+		const failed = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource);
+		first.dispose();
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		const second = disposables.add(await provider.acquireSessionConfig(session.sessionId, peerResource, CancellationToken.None));
+		const restored = provider.getComparisonPermissionOptionForSession(session.sessionId, 'copilotcli', peerResource);
+		second.dispose();
+		assert.deepStrictEqual({ failed, restored: restored?.id }, { failed: undefined, restored: 'autoApprove' });
+	}));
+
+	test('a chat backed by another agent renders and writes its config against its own schema from its state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary, state, show } = perChatSession('own-schema', true, { withoutChatState: true });
+		const otherPeerSummary: ChatSummary = { ...peerSummary, provider: 'otheragent' };
+		const sessionState = state();
+		agentHost.setSessionState('own-schema', 'copilotcli', { ...sessionState, chats: sessionState.chats.map(summary => summary.resource === peer ? otherPeerSummary : summary) });
+		// The host publishes the chat agent's chat-settable schema on the chat.
+		const ownSchema: SessionConfigState['schema'] = {
+			type: 'object',
+			properties: {
+				effort: { type: 'string', title: 'Effort', enum: ['low', 'medium', 'high'], default: 'medium', chatMutable: true },
+				verbose: { type: 'boolean', title: 'Verbose', default: false, chatMutable: true },
+			},
+		};
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'own-schema')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const peerResource = session.chats.get().find(chat => chat.harness === 'otheragent')!.resource;
+		show(session, peerResource);
+		const requestsBefore = agentHost.resolveSessionConfigRequests.length;
+		const configBefore = provider.getSessionConfig(session.sessionId, peerResource);
+		const resolvingBefore = provider.isSessionConfigResolving(session.sessionId, peerResource).get();
+		agentHost.setChatState(peer, { ...otherPeerSummary, turns: [], config: { schema: ownSchema, values: { effort: 'high' } } });
+		await timeout(0);
+
+		const config = provider.getSessionConfig(session.sessionId, peerResource);
+		await assert.rejects(provider.setSessionConfigValue(session.sessionId, peerResource, 'isolation', 'folder'), /not writable/);
+		agentHost.dispatchedActions.length = 0;
+		await provider.setSessionConfigValue(session.sessionId, peerResource, 'effort', 'low');
+
+		assert.deepStrictEqual({
+			configBefore,
+			resolvingBefore,
+			resolvingAfter: provider.isSessionConfigResolving(session.sessionId, peerResource).get(),
+			resolveRequests: agentHost.resolveSessionConfigRequests.length - requestsBefore,
+			config,
+			dispatched: agentHost.dispatchedActions.map(({ channel, action }) => ({ channel, action })),
+		}, {
+			// Never the session agent's settings while the chat's state is unknown.
+			configBefore: undefined,
+			resolvingBefore: true,
+			resolvingAfter: false,
+			resolveRequests: 0,
+			config: { schema: ownSchema, values: { effort: 'high', verbose: false } },
+			dispatched: [{ channel: peer, action: { type: ActionType.ChatConfigChanged, config: { effort: 'low' } } }],
+		});
+	}));
+
+	test('a chat on its session\'s agent has the session\'s session-wide values and its own values, or their defaults, for what it may set (chats with their own agents on)', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary, show } = perChatSession('same-agent', true);
+		// A host publishes complete chat values while its chats may use their own agents.
+		agentHost.setRootState({ agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true } } } as AgentInfo], config: { schema: { type: 'object', properties: { [ChatProvidersConfigKey.Enabled]: { type: 'boolean', title: 'Multiple Chat Providers' } } }, values: { [ChatProvidersConfigKey.Enabled]: true } } });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'same-agent')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const peerResource = session.chats.get().find(chat => chat.resource.toString() !== session.mainChat.get().resource.toString())!.resource;
+		show(session, peerResource);
+		const requestsBefore = agentHost.resolveSessionConfigRequests.length;
+		// The peer's values set nothing: a property it may set falls back to its default, not the session's value.
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: {} } });
+		await timeout(0);
+		const unset = provider.getSessionConfig(session.sessionId, peerResource)?.values;
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: { autoApprove: 'autoApprove', isolation: 'folder' } } });
+		await timeout(0);
+
+		assert.deepStrictEqual({
+			unset,
+			set: provider.getSessionConfig(session.sessionId, peerResource)?.values,
+			resolveRequests: agentHost.resolveSessionConfigRequests.length - requestsBefore,
+		}, {
+			unset: { isolation: 'worktree' },
+			// `isolation` is session-wide: the chat's value for it never applies.
+			set: { isolation: 'worktree', autoApprove: 'autoApprove' },
+			resolveRequests: 0,
+		});
+	}));
+
+	test('a visible session\'s active chat keeps its config subscription until it is no longer visible, and held resolving observables follow it', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		agentHost.addSession(createSession('pinned', { summary: 'pinned' }));
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+		provider.getSessions();
+		const chat = 'ahp-chat:/pinned';
+		const summary: ChatSummary = { resource: chat, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		agentHost.setSessionState('pinned', 'copilotcli', {
+			provider: 'copilotcli', title: 'pinned', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [summary], defaultChat: chat,
+			config: { schema: { type: 'object', properties: { autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true, chatMutable: true } } }, values: { autoApprove: 'default' } },
+		});
+		agentHost.setChatState(chat, { ...summary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'pinned')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const live = () => (agentHost.sessionSubscribeCounts.get(chat) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(chat) ?? 0);
+		const read = () => ({
+			resolving: provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get(),
+			autoApprove: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.autoApprove,
+		});
+		await timeout(60_000);
+		// Reading a chat that is not shown never subscribes it.
+		const idle = { live: live(), ...read() };
+		// Observables held across subscription changes: one taken before it, one while it is held.
+		const heldFromIdle = provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource);
+		const observed: boolean[] = [];
+		disposables.add(autorun(reader => { observed.push(heldFromIdle.read(reader)); }));
+		visibleSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat })], undefined);
+		await timeout(60_000);
+		const whileVisible = { live: live(), ...read() };
+		const heldFromVisible = provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource);
+		visibleSessions.set([], undefined);
+		await timeout(60_000);
+		const afterRelease = { live: live(), ...read(), held: [heldFromIdle.get(), heldFromVisible.get()] };
+		// Pickers that saw it resolving are told to re-read once the chat is subscribed again.
+		let changes = 0;
+		disposables.add(provider.onDidChangeSessionConfig(() => changes++));
+		visibleSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat })], undefined);
+		const shownAgain = { ...read(), notified: changes > 0, held: [heldFromIdle.get(), heldFromVisible.get()] };
+		// A reconnect drops the previous connection's subscriptions.
+		agentHost.fireAgentHostExit();
+		agentHost.fireAgentHostStart();
+		const afterReconnect = [heldFromIdle.get(), heldFromVisible.get()];
+
+		// While visible, the session's chat details hold two more references; the third is the chat's config,
+		// the fourth follows its draft agent.
+		assert.deepStrictEqual({ idle, whileVisible, afterRelease, shownAgain, afterReconnect, observed }, {
+			idle: { live: 0, resolving: true, autoApprove: 'default' },
+			whileVisible: { live: 4, resolving: false, autoApprove: 'autoApprove' },
+			afterRelease: { live: 0, resolving: true, autoApprove: 'default', held: [true, true] },
+			shownAgain: { resolving: false, autoApprove: 'autoApprove', notified: true, held: [false, false] },
+			afterReconnect: [true, true],
+			observed: [true, false, true, false, true],
+		});
+	}));
+
+	test('the active chat of a session shown only in a window keeps its config subscription while another session is active, and writes go to that chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const windowSessions = observableValue<readonly ITestSessionWithChat[]>('windowSessions', []);
+		// Another session is the active one, and the grid shows only it.
+		const other = upcastPartial<ITestSessionWithChat>({ sessionId: 'other', providerId: 'other', resource: URI.parse('other:/other'), activeChat: constObservable(upcastPartial<IChat>({ resource: URI.parse('other:/other') })) });
+		agentHost.addSession(createSession('windowed', { summary: 'windowed' }));
+		const provider = createProvider(disposables, agentHost, undefined, { activeSession: constObservable(other), visibleSessions: constObservable([other]), windowSessions });
+		provider.getSessions();
+		const chat = 'ahp-chat:/windowed';
+		const summary: ChatSummary = { resource: chat, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		agentHost.setSessionState('windowed', 'copilotcli', {
+			provider: 'copilotcli', title: 'windowed', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [summary], defaultChat: chat,
+			config: { schema: { type: 'object', properties: { autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true, chatMutable: true } } }, values: { autoApprove: 'default' } },
+		});
+		agentHost.setChatState(chat, { ...summary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'windowed')!;
+		const chatResource = session.mainChat.get().resource;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const read = () => ({
+			resolving: provider.isSessionConfigResolving(session.sessionId, chatResource).get(),
+			autoApprove: provider.getSessionConfig(session.sessionId, chatResource)?.values.autoApprove,
+		});
+		await timeout(60_000);
+		const notShown = read();
+		windowSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: session.mainChat, detachedChat: chatResource })], undefined);
+		await timeout(60_000);
+		const inWindow = read();
+		const dispatchedBefore = agentHost.dispatchedActions.length;
+		await provider.setSessionConfigValue(session.sessionId, chatResource, 'autoApprove', 'default');
+		const written = agentHost.dispatchedActions.slice(dispatchedBefore).map(({ channel, action }) => ({ channel, action }));
+		windowSessions.set([], undefined);
+		await timeout(60_000);
+
+		assert.deepStrictEqual({ notShown, inWindow, written, windowClosed: read().resolving }, {
+			notShown: { resolving: true, autoApprove: 'default' },
+			inWindow: { resolving: false, autoApprove: 'autoApprove' },
+			written: [{ channel: chat, action: { type: ActionType.ChatConfigChanged, config: { autoApprove: 'default' } } }],
+			windowClosed: true,
+		});
+	}));
+
+	test('a chat\'s config is resolving until its own values arrive, and a peer\'s choice is not remembered for new sessions', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const storageService: IStorageService = disposables.add(new InMemoryStorageService());
+		const { provider, peer, setChatState, show } = perChatSession('resolving', true, { storageService, withoutChatState: true });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'resolving')!;
+		const chatResource = session.mainChat.get().resource;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const peerResource = session.resource.with({ fragment: peer });
+		const read = () => ({
+			resolving: provider.isSessionConfigResolving(session.sessionId, chatResource).get(),
+			// The peer's state arrives without values of its own.
+			peerResolving: provider.isSessionConfigResolving(session.sessionId, peerResource).get(),
+			autoApprove: provider.getSessionConfig(session.sessionId, chatResource)?.values.autoApprove,
+		});
+		const hidden = read();
+		show(session, chatResource, peerResource);
+		const before = read();
+		let changes = 0;
+		disposables.add(provider.onDidChangeSessionConfig(() => changes++));
+		setChatState();
+		const after = { ...read(), changes };
+
+		await provider.setSessionConfigValue(session.sessionId, peerResource, 'autoApprove', 'autoApprove');
+		const afterPeer = storageService.get(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE);
+		await provider.setSessionConfigValue(session.sessionId, chatResource, 'autoApprove', 'default');
+
+		assert.deepStrictEqual({ hidden, before, after, afterPeer, afterDefault: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE) }, {
+			hidden: { resolving: true, peerResolving: true, autoApprove: 'default' },
+			before: { resolving: true, peerResolving: true, autoApprove: 'default' },
+			after: { resolving: false, peerResolving: false, autoApprove: 'autoApprove', changes: 2 },
+			afterPeer: undefined,
+			afterDefault: { autoApprove: 'default' },
+		});
+	}));
+
+	test('a chat writes a property it may set for itself even when the session\'s value is fixed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		agentHost.addSession(createSession('chat-only', { summary: 'chat-only' }));
+		const provider = createProvider(disposables, agentHost);
+		provider.getSessions();
+		const chat = 'ahp-chat:/chat-only';
+		const summary: ChatSummary = { resource: chat, title: 'Main', status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString() };
+		agentHost.setSessionState('chat-only', 'copilotcli', {
+			provider: 'copilotcli', title: 'chat-only', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [summary], defaultChat: chat,
+			config: { schema: { type: 'object', properties: { autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], chatMutable: true } } }, values: { autoApprove: 'default' } },
+		});
+		agentHost.setChatState(chat, { ...summary, turns: [] });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'chat-only')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		agentHost.dispatchedActions.length = 0;
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, 'autoApprove', 'autoApprove');
+		assert.deepStrictEqual(agentHost.dispatchedActions.map(({ channel, action }) => ({ channel, action })), [
+			{ channel: chat, action: { type: ActionType.ChatConfigChanged, config: { autoApprove: 'autoApprove' } } },
+		]);
+	}));
+
+	for (const currentHost of [true, false]) {
+		test(`a peer chat writes what it may set to itself, while the main chat's writes go to the session on a host that applies them to the default chat, else to the default chat (current host: ${currentHost})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			// A host that applies session writes to its default chat always publishes this root config key.
+			const agents = (agentHost.rootState.value as RootState).agents;
+			// A current host with chats with their own agents on applies session writes to its default chat.
+			agentHost.setRootState(currentHost ? { agents, config: { schema: { type: 'object', properties: { [ChatProvidersConfigKey.Enabled]: { type: 'boolean', title: 'Multiple Chat Providers' } } }, values: { [ChatProvidersConfigKey.Enabled]: true } } } : { agents });
+			const { provider, chat, peer, summary, sessionUri, show } = perChatSession(`per-chat-${currentHost}`, true);
+			await timeout(0);
+			const session = provider.getSessions().find(s => s.title.get() === `per-chat-${currentHost}`)!;
+			const chatResource = session.mainChat.get().resource;
+			const peerResource = session.resource.with({ fragment: peer });
+			await waitForSessionConfig(provider, session, c => !!c);
+			show(session, chatResource, peerResource);
+			await waitForSessionConfig(provider, session, c => c?.values.autoApprove === 'autoApprove');
+			const read = provider.getSessionConfig(session.sessionId, chatResource)?.values;
+			let changes = 0;
+			disposables.add(provider.onDidChangeSessionConfig(() => changes++));
+			agentHost.setChatState(chat, { ...summary, turns: [], config: { values: { autoApprove: 'default' } } });
+			const afterHostChange = { values: provider.getSessionConfig(session.sessionId, chatResource)?.values, changes };
+
+			agentHost.dispatchedActions.length = 0;
+			await provider.setSessionConfigValue(session.sessionId, chatResource, 'autoApprove', 'autoApprove');
+			await provider.setSessionConfigValue(session.sessionId, chatResource, 'isolation', 'folder');
+			await provider.setSessionConfigValue(session.sessionId, peerResource, 'autoApprove', 'autoApprove');
+
+			assert.deepStrictEqual({
+				read,
+				own: provider.getSessionOwnConfig(session.sessionId)?.values,
+				afterHostChange,
+				dispatched: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.SessionConfigChanged || action.type === ActionType.ChatConfigChanged).map(({ channel, action }) => ({ channel, action })),
+			}, {
+				read: { autoApprove: 'autoApprove', isolation: 'worktree' },
+				own: { autoApprove: currentHost ? 'autoApprove' : 'default', isolation: 'folder' },
+				afterHostChange: { values: { autoApprove: 'default', isolation: 'worktree' }, changes: 1 },
+				// Each change is written once: to the session on a current host, to the default chat on an older one.
+				dispatched: [
+					currentHost
+						? { channel: sessionUri, action: { type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } } }
+						: { channel: chat, action: { type: ActionType.ChatConfigChanged, config: { autoApprove: 'autoApprove' } } },
+					{ channel: sessionUri, action: { type: ActionType.SessionConfigChanged, config: { isolation: 'folder' } } },
+					{ channel: peer, action: { type: ActionType.ChatConfigChanged, config: { autoApprove: 'autoApprove' } } },
+				],
+			});
+		}));
+	}
+
+	test('a host that lets no chat set a property keeps it session-wide', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, sessionUri } = perChatSession('older-host', false);
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'older-host')!;
+		const chatResource = session.mainChat.get().resource;
+		await waitForSessionConfig(provider, session, c => c?.values.autoApprove === 'default');
+		const read = provider.getSessionConfig(session.sessionId, chatResource)?.values;
+
+		agentHost.dispatchedActions.length = 0;
+		await provider.setSessionConfigValue(session.sessionId, chatResource, 'autoApprove', 'autoApprove');
+
+		assert.deepStrictEqual({
+			read,
+			dispatched: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.SessionConfigChanged || action.type === ActionType.ChatConfigChanged).map(({ channel, action }) => ({ channel, action })),
+		}, {
+			read: { autoApprove: 'default', isolation: 'worktree' },
+			dispatched: [{ channel: sessionUri, action: { type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } } }],
+		});
+	}));
+
+	test('a chat\'s sandbox state is its own, or the session\'s when it has none', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, chat, state } = perChatSession('sandbox-state', true);
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'sandbox-state')!;
+		const chatResource = session.mainChat.get().resource;
+		await waitForSessionConfig(provider, session, c => !!c);
+		agentHost.setSessionState('sandbox-state', 'copilotcli', state(withSessionSandboxState(undefined, { enabled: true })));
+		const sessionOnly = provider.getSessionSandboxEnabled(session.sessionId, chatResource);
+		let changes = 0;
+		disposables.add(provider.onDidChangeSessionConfig(() => changes++));
+		// Only the chat's applied state changes.
+		agentHost.setSessionState('sandbox-state', 'copilotcli', state(withChatSandboxState(withSessionSandboxState(undefined, { enabled: true }), chat, { enabled: false })));
+		const chatOwn = provider.getSessionSandboxEnabled(session.sessionId, chatResource);
+
+		assert.deepStrictEqual({ sessionOnly, chatOwn, changes }, { sessionOnly: true, chatOwn: false, changes: 1 });
+	}));
+
+	test('a subagent shows the values of the chat that spawned it, and its writes change that chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visibleSessions', []);
+		agentHost.addSession(createSession('spawned', { summary: 'spawned' }));
+		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
+		provider.getSessions();
+		const chat = 'ahp-chat:/spawned';
+		const peer = 'ahp-chat:/spawned-peer';
+		const subagent = 'ahp-chat:/spawned-subagent';
+		const nested = 'ahp-chat:/spawned-nested';
+		const summary = (resource: string, title: string, origin?: ChatOrigin): ChatSummary => ({ resource, title, status: ProtocolSessionStatus.Idle, modifiedAt: new Date(0).toISOString(), ...(origin ? { origin } : {}) });
+		const chats = [
+			summary(chat, 'Main'),
+			summary(peer, 'Peer'),
+			summary(subagent, 'Subagent', { kind: ProtocolChatOriginKind.Tool, chat: peer, toolCallId: 't1' }),
+			summary(nested, 'Nested', { kind: ProtocolChatOriginKind.Tool, chat: subagent, toolCallId: 't2' }),
+		];
+		agentHost.setSessionState('spawned', 'copilotcli', {
+			provider: 'copilotcli', title: 'spawned', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], chats, defaultChat: chat,
+			config: { schema: { type: 'object', properties: { autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true, chatMutable: true } } }, values: { autoApprove: 'default' } },
+			// Only the peer's runtime reports a sandbox state, here a rejected change; its subagents run in it.
+			_meta: withChatSandboxState(withSessionSandboxState(undefined, { enabled: false }), peer, { enabled: true, rejectedSelection: true, error: { clientId: 'c', clientSeq: 1, message: 'rejected' } }),
+		});
+		agentHost.setChatState(chat, { ...chats[0], turns: [] });
+		agentHost.setChatState(subagent, { ...chats[2], turns: [] });
+		agentHost.setChatState(nested, { ...chats[3], turns: [] });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'spawned')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const nestedResource = session.resource.with({ fragment: nested });
+		const read = () => ({
+			resolving: provider.isSessionConfigResolving(session.sessionId, nestedResource).get(),
+			autoApprove: provider.getSessionConfig(session.sessionId, nestedResource)?.values.autoApprove,
+			sandbox: provider.getSessionSandboxEnabled(session.sessionId, nestedResource),
+			sandboxFailed: provider.hasSessionSandboxChangeError(session.sessionId, nestedResource),
+			sandboxRejected: provider.hasSessionSandboxRejectedSelection(session.sessionId, nestedResource),
+		});
+		const hidden = read();
+		visibleSessions.set([upcastPartial<ITestSessionWithChat>({ ...session, activeChat: constObservable(upcastPartial<IChat>({ resource: nestedResource })) })], undefined);
+		// Resolving until every chat it takes values from has arrived.
+		const beforePeer = read();
+		agentHost.setChatState(peer, { ...chats[1], turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		const shown = read();
+		const live = [chat, peer, subagent, nested].map(resource => (agentHost.sessionSubscribeCounts.get(resource) ?? 0) - (agentHost.sessionUnsubscribeCounts.get(resource) ?? 0));
+		agentHost.dispatchedActions.length = 0;
+		await provider.setSessionConfigValue(session.sessionId, nestedResource, 'autoApprove', 'default');
+
+		assert.deepStrictEqual({ hidden, beforePeer, shown, live, dispatched: agentHost.dispatchedActions.map(({ channel, action }) => ({ channel, action })) }, {
+			hidden: { resolving: true, autoApprove: 'default', sandbox: true, sandboxFailed: true, sandboxRejected: true },
+			beforePeer: { resolving: true, autoApprove: 'default', sandbox: true, sandboxFailed: true, sandboxRejected: true },
+			shown: { resolving: false, autoApprove: 'autoApprove', sandbox: true, sandboxFailed: true, sandboxRejected: true },
+			// The subagent, the subagent that spawned it and the peer are subscribed for their values; the main
+			// chat only by the visible session's chat details. The shown subagent is also followed for its draft agent.
+			live: [2, 1, 1, 2],
+			dispatched: [{ channel: peer, action: { type: ActionType.ChatConfigChanged, config: { autoApprove: 'default' } } }],
+		});
+	}));
+
+	test('a chat whose config subscription fails shows its session\'s values and is subscribed again once its session\'s catalog changes', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, peer, peerSummary, state, show } = perChatSession('failing', true, { withoutChatState: true });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'failing')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		const peerResource = session.resource.with({ fragment: peer });
+		const read = () => ({
+			subscribes: agentHost.sessionSubscribeCounts.get(peer) ?? 0,
+			resolving: provider.isSessionConfigResolving(session.sessionId, peerResource).get(),
+			autoApprove: provider.getSessionConfig(session.sessionId, peerResource)?.values.autoApprove,
+		});
+		show(session, peerResource);
+		// E.g. a restored chat the host cannot serve yet.
+		agentHost.fireSessionStateError(URI.parse(peer), new Error('Resource not found'));
+		const failed = read();
+		// Neither re-reading nor an unrelated session change retries it.
+		agentHost.setSessionState('failing', 'copilotcli', state({ unrelated: true }));
+		await timeout(60_000);
+		const waiting = read();
+		// The session's catalog changes: the chat is subscribed again and shows its own values.
+		const base = state();
+		agentHost.setSessionState('failing', 'copilotcli', { ...base, chats: base.chats.map(chat => chat.resource === peer ? { ...chat, title: 'Restored' } : chat) });
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: { values: { autoApprove: 'autoApprove' } } });
+		const retried = read();
+
+		// Each count includes the shown chat's draft agent follower, which is not retried.
+		assert.deepStrictEqual({ failed, waiting, retried }, {
+			failed: { subscribes: 2, resolving: false, autoApprove: 'default' },
+			waiting: { subscribes: 2, resolving: false, autoApprove: 'default' },
+			retried: { subscribes: 3, resolving: false, autoApprove: 'autoApprove' },
+		});
+	}));
+
+	test('a visible session\'s active chat the session\'s catalog does not list is never subscribed for its config', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { provider, show, chat, summary, state } = perChatSession('unlisted', true, { withoutChatState: true });
+		// A listed subagent whose spawning chat the catalog no longer lists.
+		const subagent = 'ahp-chat:/unlisted-subagent';
+		const unlisted = 'ahp-chat:/unlisted-gone';
+		const base = state();
+		agentHost.setSessionState('unlisted', 'copilotcli', { ...base, chats: [...base.chats, { ...summary, resource: subagent, title: 'Subagent', origin: { kind: ProtocolChatOriginKind.Tool, chat: unlisted, toolCallId: 't' } }] });
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === 'unlisted')!;
+		await waitForSessionConfig(provider, session, c => !!c);
+		show(session, session.resource.with({ fragment: subagent }));
+		// The shown subagent is subscribed for its config and followed for its draft agent; its unlisted spawning chat is not.
+		assert.deepStrictEqual([subagent, unlisted, chat].map(resource => agentHost.sessionSubscribeCounts.get(resource) ?? 0), [2, 0, 2]);
 	}));
 
 	test('running session config write re-resolves schema-dependent properties', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
@@ -13739,7 +20140,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			config,
 		};
 		agentHost.setSessionState('schema-write', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values['codex.sandboxMode'] === 'workspace-write');
+		await waitForSessionConfig(provider, session!, c => c?.values['codex.sandboxMode'] === 'workspace-write');
 
 		agentHost.resolveSessionConfigResult = {
 			schema: {
@@ -13751,13 +20152,13 @@ suite('LocalAgentHostSessionsProvider', () => {
 			values: { 'codex.sandboxMode': 'read-only' },
 		};
 
-		await provider.setSessionConfigValue(session!.sessionId, 'codex.sandboxMode', 'read-only');
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.schema.properties['codex.networkAccessEnabled'] === undefined);
+		await provider.setSessionConfigValue(session!.sessionId, session!.mainChat.get().resource, 'codex.sandboxMode', 'read-only');
+		await waitForSessionConfig(provider, session!, c => c?.schema.properties['codex.networkAccessEnabled'] === undefined);
 
 		assert.deepStrictEqual({
 			resolveConfig: agentHost.resolveSessionConfigRequests.at(-1)?.config,
-			properties: Object.keys(provider.getSessionConfig(session!.sessionId)?.schema.properties ?? {}).sort(),
-			values: provider.getSessionConfig(session!.sessionId)?.values,
+			properties: Object.keys(provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.schema.properties ?? {}).sort(),
+			values: provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.values,
 		}, {
 			resolveConfig: { 'codex.sandboxMode': 'read-only', 'codex.networkAccessEnabled': false },
 			properties: ['codex.sandboxMode'],
@@ -13773,8 +20174,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		assert.deepStrictEqual({
-			properties: Object.keys(provider.getSessionConfig(session!.sessionId)?.schema.properties ?? {}).sort(),
-			values: provider.getSessionConfig(session!.sessionId)?.values,
+			properties: Object.keys(provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.schema.properties ?? {}).sort(),
+			values: provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource)?.values,
 		}, {
 			properties: ['codex.sandboxMode'],
 			values: { 'codex.sandboxMode': 'read-only' },
@@ -13801,14 +20202,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 			provider: 'copilotcli', title: 'Sandbox Rollback', status: ProtocolSessionStatus.Idle,
 			lifecycle: SessionLifecycle.Ready, activeClients: [], chats: [], config,
 		});
-		await waitForSessionConfig(provider, session.sessionId, value => value?.values.sandboxEnabled === 'on');
+		await waitForSessionConfig(provider, session, value => value?.values.sandboxEnabled === 'on');
 		const initialRequests = agentHost.resolveSessionConfigRequests.length;
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.SandboxEnabled, 'off');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.SandboxEnabled, 'off');
 		const sandboxRequests = agentHost.resolveSessionConfigRequests.length - initialRequests;
-		const optimistic = provider.getSessionConfig(session.sessionId)?.values.sandboxEnabled;
+		const optimistic = provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values.sandboxEnabled;
 		const barrier = agentHost.resolveSessionConfigBarrier = new DeferredPromise<void>();
 		agentHost.resolveSessionConfigResult = { ...config, values: { sandboxEnabled: 'off', mode: 'plan' } };
-		await provider.setSessionConfigValue(session.sessionId, SessionConfigKey.Mode, 'plan');
+		await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Mode, 'plan');
 		agentHost.fireAction({
 			channel: AgentSession.uri('copilotcli', 'sandbox-rollback').toString(),
 			serverSeq: 1, origin: undefined,
@@ -13816,7 +20217,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		await barrier.complete();
 		await timeout(0);
-		assert.deepStrictEqual({ sandboxRequests, optimistic, values: provider.getSessionConfig(session.sessionId)?.values }, {
+		assert.deepStrictEqual({ sandboxRequests, optimistic, values: provider.getSessionConfig(session.sessionId, session.mainChat.get().resource)?.values }, {
 			sandboxRequests: 0, optimistic: 'off', values: { sandboxEnabled: 'on', mode: 'plan' },
 		});
 	}));
@@ -13847,7 +20248,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			config,
 		};
 		agentHost.setSessionState('rep-2', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
 		const before = agentHost.dispatchedActions.length;
 		// Caller re-asserts the same editable value; everything else either
@@ -13949,7 +20350,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		};
 		agentHost.setSessionState('cfg-merge', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
 		agentHost.fireAction({
 			channel: AgentSession.uri('copilotcli', 'cfg-merge').toString(),
@@ -13961,7 +20362,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			origin: undefined,
 		} as ActionEnvelope);
 
-		const updated = provider.getSessionConfig(session!.sessionId);
+		const updated = provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.deepStrictEqual(updated?.values, { autoApprove: 'autoApprove', isolation: 'worktree' });
 	}));
 
@@ -13991,7 +20392,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 		};
 		agentHost.setSessionState('cfg-replace', 'copilotcli', fakeState);
-		await waitForSessionConfig(provider, session!.sessionId, c => c?.values.autoApprove === 'default');
+		await waitForSessionConfig(provider, session!, c => c?.values.autoApprove === 'default');
 
 		agentHost.fireAction({
 			channel: AgentSession.uri('copilotcli', 'cfg-replace').toString(),
@@ -14005,7 +20406,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		} as ActionEnvelope);
 
 		// `mode` is dropped because it wasn't re-asserted in the replace payload.
-		const updated = provider.getSessionConfig(session!.sessionId);
+		const updated = provider.getSessionConfig(session!.sessionId, session!.mainChat.get().resource);
 		assert.deepStrictEqual(updated?.values, { autoApprove: 'autoApprove', isolation: 'worktree' });
 	}));
 
@@ -14014,14 +20415,14 @@ suite('LocalAgentHostSessionsProvider', () => {
 		// must stay subscribed so a host-spawned subagent's `chatAdded` keeps
 		// reaching the catalog past the idle-release window.
 		agentHost.addSession(createSession('subagent-live', { summary: 'Lead' }));
-		const visibleSessions = observableValue<readonly (IActiveSession | undefined)[]>('visible', []);
+		const visibleSessions = observableValue<readonly (ITestSessionWithChat | undefined)[]>('visible', []);
 		const provider = createProvider(disposables, agentHost, undefined, { visibleSessions });
 		provider.getSessions();
 		await timeout(0);
 		const session = provider.getSessions()[0];
 
 		// The session's view is on screen: its state subscription must be pinned.
-		visibleSessions.set([new class extends mock<IActiveSession>() {
+		visibleSessions.set([new class extends mock<ITestSessionWithChat>() {
 			override readonly resource = session.resource;
 		}()], undefined);
 
@@ -14060,16 +20461,414 @@ suite('LocalAgentHostSessionsProvider', () => {
 			'both subagents should reach the catalog after the idle window while the session stays visible',
 		);
 	}));
+	suite('sessions of several folders', () => {
+		const api = URI.file('/work/api');
+		const web = URI.file('/work/web');
+		const projectFile = URI.file('/work/project.code-workspace');
+
+		function setAgentWorkingDirectories(multipleWorkingDirectories: boolean): void {
+			agentHost.setAgents([{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { multipleChats: { fork: true }, ...(multipleWorkingDirectories ? { multipleWorkingDirectories: {} } : {}) } } as AgentInfo]);
+		}
+
+		setup(() => setAgentWorkingDirectories(true));
+
+		test('creates a draft in all its folders, with its workspace configuration', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { workspaceConfig: { uri: projectFile, name: 'Project', folders: [api, web] } });
+			await timeout(0);
+			assert.deepStrictEqual({
+				folders: session.workspace.get()?.folders.map(folder => folder.root.toString()),
+				workspaceConfig: session.workspace.get()?.workspaceConfig?.name,
+				created: agentHost.createSessionWorkingDirectories.map(directories => directories?.map(String)),
+				multiRoot: readSessionMultiRootMetadata(agentHost.createSessionConfigs[0]?.metadata),
+				firstSend: provider.getNewSessionCreation(session.resource)?.workingDirectories.map(String),
+			}, {
+				folders: [api.toString(), web.toString()],
+				workspaceConfig: 'Project',
+				created: [[api.toString(), web.toString()]],
+				multiRoot: { workspaceFile: projectFile.toString() },
+				firstSend: [api.toString(), web.toString()],
+			});
+		});
+
+		test('a draft of several folders gives each repository its own Uncommitted changeset once its backend session exists, whose Checkout checks out that repository', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const single = provider.createNewSession(api, provider.sessionTypes[0].id);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			const owner = (folder: URI) => URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(backend.toString(), getWorkingDirectoryScopeId([folder.toString()])))).toString();
+			const uncommitted = session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			assert.deepStrictEqual({
+				web: uncommitted?.resource?.toString(),
+				api: session.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				cached: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted,
+				notAFolder: session.getRepositoryChangeset?.(URI.file('/elsewhere'), UNCOMMITTED_CHANGES_CHANGESET_ID),
+				// A draft of one folder has no repository changesets: its changes are its chat's
+				singleFolder: single.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { web: owner(web), api: owner(api), cached: true, notAFolder: undefined, singleFolder: undefined });
+		});
+
+		test('an agent of one working directory gets no other folders, and its draft of a workspace keeps the workspace for its first request', async () => {
+			setAgentWorkingDirectories(false);
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { workspaceConfig: { uri: projectFile, name: 'Project', folders: [api, web] } });
+			await timeout(0);
+			fireSessionAdded(agentHost, 'project', { workingDirectories: [api.toString(), web.toString()] });
+			const creation = provider.getNewSessionCreation(session.resource);
+			assert.deepStrictEqual({
+				folders: session.workspace.get()?.folders.map(folder => folder.root.toString()),
+				firstSend: creation?.workingDirectories.map(String),
+				firstSendMultiRoot: readSessionMultiRootMetadata(creation?.metadata),
+				capabilities: provider.getSessions().find(candidate => candidate.resource.path.endsWith('/project'))?.capabilities.get().supportsChatFolders,
+			}, {
+				folders: [api.toString()],
+				firstSend: [api.toString()],
+				firstSendMultiRoot: { workspaceFile: projectFile.toString() },
+				capabilities: undefined,
+			});
+		});
+
+		test('a draft lets its chat add folders as its agent can, but not a quick chat or outside the Agents window', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const draft = provider.createNewSession(api, provider.sessionTypes[0].id);
+			const quickChat = provider.createQuickChat(provider.sessionTypes[0].id);
+			const editorWindowDraft = createProvider(disposables, agentHost, undefined, { isSessionsWindow: false }).createNewSession(api, provider.sessionTypes[0].id);
+			const supported = () => [draft, quickChat, editorWindowDraft].map(session => session.capabilities.get().supportsChatFolders === true);
+			const withAgent = supported();
+			setAgentWorkingDirectories(false);
+			assert.deepStrictEqual({ withAgent, withoutAgent: supported() }, { withAgent: [true, false, false], withoutAgent: [false, false, false] });
+		});
+
+		test('a draft reports the Git state of its other folders as the host reads them', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			const webRepository = () => session.workspace.get()?.folders[1]?.gitRepository;
+			const before = webRepository()?.isRepository?.get();
+			let workspaceUpdates = 0;
+			disposables.add(runOnChange(session.workspace, () => workspaceUpdates++));
+			agentHost.setSessionState(AgentSession.id(agentHost.createdSessionUris.at(-1)!), provider.sessionTypes[0].id, {
+				provider: provider.sessionTypes[0].id,
+				title: '',
+				status: ProtocolSessionStatus.Idle,
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+				chats: [],
+				// The Git state of both folders in one update
+				_meta: withFolderScopeGitState(withSessionGitState(undefined, { branchName: 'feature' }), getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]),
+			});
+			await timeout(0);
+			const updatesForGitState = workspaceUpdates;
+			const afterGitState = { isRepository: webRepository()?.isRepository?.get(), branchName: webRepository()?.branchName };
+			// The host finds that both folders are in one repository, without a change of their Git state
+			agentHost.setSessionState(AgentSession.id(agentHost.createdSessionUris.at(-1)!), provider.sessionTypes[0].id, {
+				provider: provider.sessionTypes[0].id,
+				title: '',
+				status: ProtocolSessionStatus.Idle,
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+				chats: [],
+				_meta: withSessionRepositories(withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]), {
+					[getWorkingDirectoryKey(api.toString())]: [{ root: api.toString(), kind: 'folder' }],
+					[getWorkingDirectoryKey(web.toString())]: [{ root: api.toString(), kind: 'folder' }],
+				}),
+			});
+			await timeout(0);
+			assert.deepStrictEqual({
+				before,
+				afterGitState,
+				updatesForGitState,
+				repositories: session.workspace.get()?.repositories?.map(repository => [repository.root.toString(), repository.kind]),
+			}, {
+				before: false,
+				afterGitState: { isRepository: true, branchName: 'main' },
+				updatesForGitState: 1,
+				repositories: [[api.toString(), 'folder']],
+			});
+		});
+
+		test('does not create a draft whose other folder is untrusted', async () => {
+			const provider = createProvider(disposables, agentHost, undefined, { untrustedUris: [web] });
+			provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			assert.deepStrictEqual(agentHost.createdSessionUris, []);
+		});
+
+		test('creates a draft in its default folder only outside the Agents window', async () => {
+			const provider = createProvider(disposables, agentHost, undefined, { isSessionsWindow: false });
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			assert.deepStrictEqual({
+				folders: session.workspace.get()?.folders.map(folder => folder.root.toString()),
+				created: agentHost.createSessionWorkingDirectories.map(directories => directories?.map(String)),
+				firstSend: provider.getNewSessionCreation(session.resource),
+			}, { folders: [api.toString()], created: [[api.toString()]], firstSend: undefined });
+		});
+
+		test('reports the host\'s folder state and the workspace configuration of a session', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'project', { workingDirectories: [api.toString(), web.toString()] });
+			fireSessionAdded(agentHost, 'quick', { workingDirectories: [api.toString()], workspaceless: true });
+			let meta = withSessionMultiRootMetadata(undefined, { workspaceFile: projectFile.toString() });
+			meta = withSessionNonRepositoryFolders(meta, [getWorkingDirectoryKey(web.toString())]);
+			meta = withSessionRepositories(meta, { [getWorkingDirectoryKey(api.toString())]: [{ root: api.toString(), kind: 'folder' }] });
+			fireSessionMetaChanged(agentHost, 'project', meta);
+			const session = provider.getSessions().find(candidate => candidate.resource.path.endsWith('/project'))!;
+			const quickChat = provider.getSessions().find(candidate => candidate.resource.path.endsWith('/quick'))!;
+			const workspace = session.workspace.get();
+			assert.deepStrictEqual({
+				workspaceConfig: { name: workspace?.workspaceConfig?.name, folders: workspace?.workspaceConfig?.folders.map(String) },
+				webIsRepository: workspace?.folders[1].gitRepository?.isRepository?.get(),
+				repositories: workspace?.repositories?.map(repository => [repository.root.toString(), repository.kind]),
+				capabilities: session.capabilities.get().supportsChatFolders,
+				quickChatCapabilities: quickChat.capabilities.get().supportsChatFolders,
+			}, {
+				// Recorded without a name or folders, as an editor window records it
+				workspaceConfig: { name: 'project', folders: [api.toString(), web.toString()] },
+				webIsRepository: false,
+				repositories: [[api.toString(), 'folder']],
+				capabilities: true,
+				// The host refuses folders for a quick chat
+				quickChatCapabilities: undefined,
+			});
+		});
+
+		test('updates a found repository\'s Git state on the same branch', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'nested', { workingDirectories: [api.toString()] });
+			const lib = URI.file('/work/api/lib');
+			const meta = (uncommittedChanges: number) => withFolderScopeGitState(
+				withSessionRepositories(undefined, { [getWorkingDirectoryKey(api.toString())]: [{ root: api.toString(), kind: 'folder' }, { root: lib.toString(), kind: 'nested' }] }),
+				getWorkingDirectoryScopeId([lib.toString()]), { branchName: 'feature', uncommittedChanges }, [lib.toString()]);
+			const session = provider.getSessions().find(candidate => candidate.resource.path.endsWith('/nested'))!;
+			const libChanges = () => session.workspace.get()?.repositories?.find(repository => repository.root.toString() === lib.toString())?.gitRepository?.uncommittedChanges;
+			fireSessionMetaChanged(agentHost, 'nested', meta(1));
+			const before = libChanges();
+			fireSessionMetaChanged(agentHost, 'nested', meta(3));
+			assert.deepStrictEqual({ before, after: libChanges() }, { before: 1, after: 3 });
+		});
+
+		test('adds and removes a chat folder through the host', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'project', { workingDirectories: [api.toString(), web.toString()] });
+			const session = provider.getSessions()[0];
+			const chat = session.mainChat.get().resource;
+			const docs = URI.file('/work/docs');
+			const dispatched: string[] = [];
+			agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+				dispatched.push(`${action.type} ${channel === AgentSession.uri('copilotcli', 'project').toString() ? 'session' : 'chat'} ${(action as { directory?: string }).directory}`);
+				return { channel, action, serverSeq: 1, origin: undefined };
+			};
+			await provider.addChatFolder(session.sessionId, chat, docs);
+			await provider.removeChatFolder(session.sessionId, chat, web);
+			await assert.rejects(provider.removeChatFolder(session.sessionId, chat, api), /default folder/);
+			assert.deepStrictEqual(dispatched, [
+				`${ActionType.SessionWorkingDirectorySet} session ${docs.toString()}`,
+				`${ActionType.ChatWorkingDirectorySet} chat ${docs.toString()}`,
+				`${ActionType.ChatWorkingDirectoryRemoved} chat ${web.toString()}`,
+				// No other chat works in it
+				`${ActionType.SessionWorkingDirectoryRemoved} session ${web.toString()}`,
+			]);
+		});
+
+		function addProject(rawId: string, sessionFolders: readonly URI[], chatFolders: readonly URI[]): void {
+			const backend = AgentSession.uri('copilotcli', rawId);
+			agentHost.addSession(createSession(rawId, {
+				workingDirectories: sessionFolders,
+				chats: [{ chat: URI.parse(buildDefaultChatUri(backend)), kind: 'default', workingDirectories: chatFolders.map(String) }],
+			}));
+		}
+
+		test('rolls back the session\'s half of a chat folder the chat refused, and finishes a removal on retry', async () => {
+			// The state a removal leaves when it fails after the chat's half: the chat no longer works in `web`
+			addProject('retry', [api, web], [api]);
+			// A chat whose default folder is `web`, which also works in the session's default folder
+			addProject('primary', [api, web], [web, api]);
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const retry = provider.getSessions().find(candidate => candidate.resource.path.endsWith('/retry'))!;
+			const primary = provider.getSessions().find(candidate => candidate.resource.path.endsWith('/primary'))!;
+			const docs = URI.file('/work/docs');
+			const dispatched: string[] = [];
+			agentHost.dispatchConfirmed = async (channel, _subscription, action) => {
+				const directory = (action as { directory?: string }).directory;
+				dispatched.push(`${action.type} ${directory}`);
+				const rejected = action.type === ActionType.ChatWorkingDirectorySet || (action.type === ActionType.SessionWorkingDirectoryRemoved && directory === web.toString());
+				return { channel, action, serverSeq: 1, origin: undefined, ...(rejected ? { rejectionReason: 'Refused' } : {}) };
+			};
+			await assert.rejects(provider.addChatFolder(retry.sessionId, retry.mainChat.get().resource, docs), /Refused/);
+			// The session's half is refused: the chat's removal stands
+			await provider.removeChatFolder(retry.sessionId, retry.mainChat.get().resource, web);
+			await provider.removeChatFolder(primary.sessionId, primary.mainChat.get().resource, api);
+			assert.deepStrictEqual(dispatched, [
+				`${ActionType.SessionWorkingDirectorySet} ${docs.toString()}`,
+				`${ActionType.ChatWorkingDirectorySet} ${docs.toString()}`,
+				`${ActionType.SessionWorkingDirectoryRemoved} ${docs.toString()}`,
+				// The retry: only the session's half is left
+				`${ActionType.SessionWorkingDirectoryRemoved} ${web.toString()}`,
+				// The session keeps its default folder
+				`${ActionType.ChatWorkingDirectoryRemoved} ${api.toString()}`,
+			]);
+		});
+
+		test('surfaces the host\'s refusal of a chat folder', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'project', { workingDirectories: [api.toString()] });
+			const session = provider.getSessions()[0];
+			agentHost.dispatchConfirmed = async (channel, _subscription, action) => ({ channel, action, serverSeq: 1, origin: undefined, rejectionReason: 'Session is workspace-less' });
+			await assert.rejects(provider.addChatFolder(session.sessionId, session.mainChat.get().resource, web), /Session is workspace-less/);
+		});
+
+		test('does not support chat folders outside the Agents window', async () => {
+			const provider = createProvider(disposables, agentHost, undefined, { isSessionsWindow: false });
+			await timeout(0);
+			fireSessionAdded(agentHost, 'project', { workingDirectories: [api.toString()] });
+			const session = provider.getSessions()[0];
+			assert.strictEqual(session.capabilities.get().supportsChatFolders, undefined);
+			await assert.rejects(provider.addChatFolder(session.sessionId, session.mainChat.get().resource, web));
+		});
+
+		test('detaches only the workspace configurations on this host', async () => {
+			const calls: string[][] = [];
+			agentHost.detachSessionsFromWorkspace = async files => {
+				calls.push(files.map(String));
+				return [];
+			};
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			await provider.detachSessionsFromWorkspace([projectFile, toAgentHostUri(projectFile, 'remote-a'), projectFile.with({ scheme: Schemas.vscodeRemote, authority: 'ssh-remote+box' })]);
+			// Another host's file alone is not sent
+			await provider.detachSessionsFromWorkspace([toAgentHostUri(projectFile, 'remote-a')]);
+			assert.deepStrictEqual(calls, [[projectFile.toString()]]);
+		});
+
+		for (const kind of agentHostConnectionKinds) {
+			test(`gives a repository of a session its own Branch and Uncommitted changesets, observed only while its changes are (${kind.name})`, async () => {
+				agentHost.resourceUris = kind.resourceUris;
+				const provider = createProvider(disposables, agentHost);
+				await timeout(0);
+				fireSessionAdded(agentHost, 'repositories', { workingDirectories: [api.toString(), web.toString()] });
+				// As the host records two folders that are each a repository: the Git state of the second folder's scope, without repository records
+				fireSessionMetaChanged(agentHost, 'repositories', withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]));
+				const session = provider.getSessions()[0];
+				const owner = URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
+				const uncommittedOwner = URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
+				const changeset = session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID);
+				const uncommitted = session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID);
+				const subscriptions = () => agentHost.sessionSubscribeCounts.get(owner) ?? 0;
+				const before = subscriptions();
+				const observed = session.mainChat.get().observeChanges!();
+				const reader = autorun(r => changeset?.operations.read(r));
+				const during = subscriptions();
+				reader.dispose();
+				observed.dispose();
+				assert.deepStrictEqual({
+					resource: changeset?.resource?.toString(),
+					cached: session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID) === changeset,
+					notARepository: session.getRepositoryChangeset?.(kind.toClient(URI.file('/elsewhere')), BRANCH_CHANGES_CHANGESET_ID),
+					// Its Uncommitted changeset too, whose Commit commits that repository's changes only, named as the chats' is
+					uncommitted: { resource: uncommitted?.resource?.toString(), label: uncommitted?.label, description: uncommitted?.description, cached: session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted },
+					// The other changesets are the chats' only
+					session: session.getRepositoryChangeset?.(kind.toClient(web), SESSION_CHANGES_CHANGESET_ID),
+					turn: session.getRepositoryChangeset?.(kind.toClient(web), TURN_CHANGES_CHANGESET_ID),
+					before,
+					during,
+				}, {
+					resource: owner, cached: true, notARepository: undefined,
+					uncommitted: { resource: uncommittedOwner, label: uncommittedChangesetLabel(), description: uncommittedChangesetDescription(), cached: true },
+					session: undefined, turn: undefined, before: 0, during: 1,
+				});
+			});
+		}
+
+		test('scopes a folder\'s own repository by the folder, also below the repository\'s root', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const apiSource = URI.file('/work/api/src');
+			fireSessionAdded(agentHost, 'subfolder', { workingDirectories: [apiSource.toString(), web.toString()] });
+			fireSessionMetaChanged(agentHost, 'subfolder', withSessionRepositories(undefined, {
+				[getWorkingDirectoryKey(apiSource.toString())]: [{ root: api.toString(), kind: 'folder' }],
+				[getWorkingDirectoryKey(web.toString())]: [{ root: web.toString(), kind: 'folder' }],
+			}));
+			const session = provider.getSessions()[0];
+			const ownerOf = (folder: URI) => URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'subfolder').toString(), getWorkingDirectoryScopeId([folder.toString()])))).toString();
+			assert.deepStrictEqual({
+				repositories: session.workspace.get()?.repositories?.map(repository => repository.root.toString()),
+				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID)?.resource?.toString(),
+			}, { repositories: [api.toString(), web.toString()], api: ownerOf(apiSource) });
+		});
+
+		test('keeps the Agent Merge state of repositories whose roots differ only in case apart on a file system that compares paths by case', async () => {
+			const provider = createProvider(disposables, agentHost, undefined, { extUri: new ExtUri(() => false) });
+			await timeout(0);
+			const [upper, lower] = [URI.file('/work/Mono'), URI.file('/work/mono')];
+			fireSessionAdded(agentHost, 'case', { workingDirectories: [upper.toString(), lower.toString()] });
+			const session = provider.getSessions()[0];
+			const chat = session.mainChat.get().resource;
+			assert.strictEqual(provider.getAgentMergeClientStateObservable(session.sessionId, chat, upper) === provider.getAgentMergeClientStateObservable(session.sessionId, chat, lower), false);
+		});
+
+		test('gives the one repository of a session that also has a folder in no repository its own Branch changeset', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			const notes = URI.file('/work/notes');
+			fireSessionAdded(agentHost, 'mixed', { workingDirectories: [api.toString(), notes.toString()] });
+			fireSessionMetaChanged(agentHost, 'mixed', withSessionRepositories(undefined, {
+				[getWorkingDirectoryKey(api.toString())]: [{ root: api.toString(), kind: 'folder' }],
+			}));
+			const session = provider.getSessions()[0];
+			const owner = URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'mixed').toString(), getWorkingDirectoryScopeId([api.toString()])))).toString();
+			assert.deepStrictEqual({
+				repositories: session.workspace.get()?.repositories?.map(repository => repository.root.toString()),
+				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				notes: session.getRepositoryChangeset?.(notes, BRANCH_CHANGES_CHANGESET_ID),
+			}, { repositories: [api.toString()], api: owner, notes: undefined });
+		});
+
+		test('gives a session of several folders no repository changesets from a host that does not list their repositories', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'aggregate', { workingDirectories: [api.toString(), web.toString()] });
+			const session = provider.getSessions()[0];
+			assert.deepStrictEqual({
+				repositories: session.workspace.get()?.repositories,
+				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID),
+				web: session.getRepositoryChangeset?.(web, BRANCH_CHANGES_CHANGESET_ID),
+				webUncommitted: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { repositories: undefined, api: undefined, web: undefined, webUncommitted: undefined });
+		});
+
+		test('gives a session of one folder no repository changesets', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			fireSessionAdded(agentHost, 'single', { workingDirectories: [api.toString()] });
+			assert.strictEqual(provider.getSessions()[0].getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID), undefined);
+		});
+
+		test('treats a host without detach as having no sessions to detach', async () => {
+			const provider = createProvider(disposables, agentHost);
+			await timeout(0);
+			agentHost.detachSessionsFromWorkspace = async () => { throw new ProtocolError(JsonRpcErrorCodes.MethodNotFound, 'Method not found'); };
+			await provider.detachSessionsFromWorkspace([projectFile]);
+			agentHost.detachSessionsFromWorkspace = async () => { throw new Error('disk full'); };
+			await assert.rejects(provider.detachSessionsFromWorkspace([projectFile]), /disk full/);
+		});
+	});
 });
 
 suite.skip('LocalAgentHostSessionsProvider - active-session branch changeset subscription', () => {
 	const disposables = new DisposableStore();
 	let agentHost: MockAgentHostService;
-	let activeSession: ISettableObservable<IActiveSession | undefined>;
+	let activeSession: ISettableObservable<ITestSessionWithChat | undefined>;
 
 	setup(() => {
 		agentHost = disposables.add(new MockAgentHostService());
-		activeSession = observableValue<IActiveSession | undefined>('test.activeSession', undefined);
+		activeSession = observableValue<ITestSessionWithChat | undefined>('test.activeSession', undefined);
 	});
 
 	teardown(() => {
@@ -14078,13 +20877,13 @@ suite.skip('LocalAgentHostSessionsProvider - active-session branch changeset sub
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	function makeActive(rawId: string, sessionType: string = 'copilotcli', status: SessionStatus = SessionStatus.Completed): IActiveSession {
+	function makeActive(rawId: string, sessionType: string = 'copilotcli', status: SessionStatus = SessionStatus.Completed): ITestSessionWithChat {
 		return {
 			// providerId: 'unused',
 			sessionType,
 			resource: URI.from({ scheme: `agent-host-${sessionType}`, path: `/${rawId}` }),
 			status: constObservable(status),
-		} as unknown as IActiveSession;
+		} as unknown as ITestSessionWithChat;
 	}
 
 	function branchChangesKeyFor(rawId: string, sessionType: string = 'copilotcli'): string {

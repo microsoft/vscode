@@ -8,10 +8,12 @@ import { equals } from '../../../base/common/arrays.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Disposable, DisposableMap, DisposableStore } from '../../../base/common/lifecycle.js';
+import { Schemas } from '../../../base/common/network.js';
 import { autorun, derived, observableFromEvent } from '../../../base/common/observable.js';
-import { isObject } from '../../../base/common/types.js';
+import { isDefined, isObject } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { IAgentHostPeerChatPersistenceService } from './agentHostPeerChatStore.js';
+import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { localize } from '../../../nls.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -20,24 +22,31 @@ import {
 	buildSessionChangesetUri,
 	buildTurnChangesetUri,
 	buildUncommittedChangesetUri,
+	buildWorkingSetChangesetUri,
 	parseChangesetUri,
+	parseTurnChangesetUri,
 	ChangesetKind,
 	buildDefaultChangesetCatalog,
 	parseFolderChangesetOwnerUri,
 } from '../common/changesetUri.js';
 import { IDiffComputeService } from '../common/diffComputeService.js';
+import { getChangesetFileStatus, withLegacyChangesetFile } from '../common/agentHostProtocolTransition.js';
+import { IAgentHostSessionStateStore, readSessionBaseBranch, SessionStateMirrorFlush, type ISessionStateSnapshot } from '../common/agentHostSessionStateStore.js';
 import { ISessionDatabase, ISessionDataService } from '../common/sessionDataService.js';
 import type { ChangesetState, ChangesSummary } from '../common/state/protocol/state.js';
 import { addMillisecondsToTimestamp } from '../common/state/protocol/common/timestamps.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import {
 	ChangesetStatus,
+	ChangesetFileStatus,
 	ChatOriginKind,
 	type ChangesetFile,
 	type ISessionFileDiff,
 	type SessionConfigState,
 	type URI as ProtocolURI,
+	readFolderScopeGitState,
 	readSessionGitState,
+	readSessionWorkspaceless,
 	isAhpChatChannel,
 	isHostNoticeTurn,
 	lastAttributableTurnId,
@@ -45,19 +54,23 @@ import {
 	withSessionGitState,
 } from '../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
-import { IAgentConfigurationService } from './agentConfigurationService.js';
-import { IAgentHostGitService, META_DIFF_BASE_BRANCH, resolveDiffBaseBranchName } from '../common/agentHostGitService.js';
+import { isChatWorkspaceless } from './agentChatContext.js';
+import { IAgentConfigurationService, getSessionSummaryWorkingDirectories } from './agentConfigurationService.js';
+import { IAgentHostGitService } from '../common/agentHostGitService.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
 import { NodeWorkerDiffComputeService } from './diffComputeService.js';
-import { computeSessionDiffs, computeTurnDiffs, computeUnionedDiffs, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
-import { IAgentHostChangesetService, IPersistedChangesetMetadata, IRestoredChangesetDiffs, CHANGESET_DB_METADATA_KEYS, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, getScopedBranchChangesetMetadataKey, META_CHANGES_SUMMARY, META_CHANGESET_BRANCH, META_CHANGESET_SESSION, META_LEGACY_DIFFS, StaticChangesetKind, ChangesetDiffStrategy } from '../common/agentHostChangesetService.js';
+import { computeSessionDiffs, computeTurnDiffs, computeTurnsDiffs, computeUnionedDiffs, computeWorkingSetFiles, type IIncrementalDiffOptions, type ISessionDiffSource } from './sessionDiffAggregator.js';
+import { getFileEditResourceKey } from './fileEditPath.js';
+import { IAgentHostChangesetService, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY, StaticChangesetKind, ChangesetDiffStrategy, type IRefreshBranchChangesetOptions, type ITrackedSessionDatabases, type ITrackedTurnDatabase } from '../common/agentHostChangesetService.js';
 import { IAgentHostChangesetSubscriptionService } from '../common/agentHostChangesetSubscriptionService.js';
 import { IAgentHostChangesetOperationService } from '../common/agentHostChangesetOperationService.js';
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { extUriBiasedIgnorePathCase, relativePath } from '../../../base/common/resources.js';
-import { isMultiRootSession } from '../common/agentHostWorkingDirectories.js';
-import { resolveSessionRepositories } from './agentHostSessionRepositories.js';
+import { getWorkingDirectoryScopeId, isMultiRootSession } from '../common/agentHostWorkingDirectories.js';
+import { readChangesetFolderFailures, withChangesetFolderFailures, type IChangesetFolderFailure } from '../common/meta/agentChangesetFolderFailuresMeta.js';
+import { equals as objectEquals } from '../../../base/common/objects.js';
+import { readNestedRepositoryRoots, resolveSessionRepositories } from './agentHostSessionRepositories.js';
 import { dedupeSessionFileDiffs } from './agentHostMultiRootDiff.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { reportAgentHostStaticChangesetComputed, reportAgentHostTurnChangesetComputed, type IMultiRootTurnDiffMetrics, type StaticChangesetOutcome, type TurnChangesetOutcome } from './agentHostChangesetTelemetry.js';
@@ -66,8 +79,10 @@ import { AgentSession } from '../common/agent.js';
 import { IAgentHostWorktreeIsolation, type IAgentHostWorktreePendingState } from './shared/worktreeIsolation.js';
 import { getSummaryChangesetKind, resolveChangesetSubscriptions } from './agentHostChangesetSummary.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { resolveAgentMergeOwningChat, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
+import { getSessionSummarySources } from './agentHostChatsInUse.js';
+import { getDiffBaseBranch, isFolderOnlyScope, readSessionFolderScopeGitState, resolveAgentMergeOwningChat, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
+import { IAgentHostFileEditCoordinator } from './agentHostFileEditCoordinator.js';
 
 /**
  * Maximum number of per-repository git diffs a multi-folder fan-out runs at
@@ -78,19 +93,33 @@ import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.
  * unbounded number of git processes at once.
  */
 const MAX_DIFF_REPOSITORY_CONCURRENCY = 5;
+/** Most folders of an owner whose uncommitted changes are listed, as for the Git state of a session's folders. */
+const MAX_UNCOMMITTED_FOLDERS = 16;
+
+/** One repository's turn changes; `failure` when neither Git nor its tracked edits could compute them. */
+interface IRepositoryTurnDiffs {
+	readonly diffs: readonly ISessionFileDiff[];
+	readonly usedFallback: boolean;
+	readonly failure?: IFailedRepository;
+}
+
+/** A repository of a changeset of several folders whose changes could not be computed. */
+interface IFailedRepository {
+	readonly root: URI;
+	readonly error: unknown;
+}
+
+/** A repository's {@link IAgentHostGitService.getBranchDiffFingerprint}, with the base branch it was taken against. */
+interface IRepositoryFingerprint {
+	readonly fingerprint: string;
+	readonly baseBranch: string | undefined;
+}
 
 function staticChangesetUri(owner: ProtocolURI, kind: StaticChangesetKind): ProtocolURI {
 	return kind === 'branch'
 		? buildBranchChangesetUri(owner)
 		: buildSessionChangesetUri(owner);
 }
-
-function persistKeyFor(kind: StaticChangesetKind): string {
-	return kind === 'branch'
-		? META_CHANGESET_BRANCH
-		: META_CHANGESET_SESSION;
-}
-
 
 /**
  * A per-turn diff computation result: the merged file diffs to publish, the
@@ -99,15 +128,23 @@ function persistKeyFor(kind: StaticChangesetKind): string {
  * for single-root turns and for a resolve failure, so telemetry never fabricates
  * fan-out values.
  */
+/** A chat's latest turn; `chat` is `undefined` when the session has a single chat whose id is not needed. */
+interface ILatestChatTurn {
+	readonly chat: URI | undefined;
+	readonly turnId: string;
+}
+
 interface ITurnDiffResult {
 	readonly diffs: readonly ISessionFileDiff[];
+	/** The folders whose changes could not be computed, for a turn of several folders. */
+	readonly failures?: readonly IChangesetFolderFailure[];
 	readonly outcome: 'computed' | 'resolveFailed';
 	readonly multiRoot?: IMultiRootTurnDiffMetrics;
 }
 
 type GitTurnDiffSource =
 	| { readonly strategy: 'git' }
-	| { readonly strategy: 'auto'; readonly trackedSession: ProtocolURI; readonly db: ISessionDatabase };
+	| { readonly strategy: 'auto'; readonly trackedSession: ProtocolURI; readonly trackedStorage: ProtocolURI; readonly db: ISessionDatabase };
 
 interface IStaticChangesetRequest {
 	readonly changedTurnId: string | undefined;
@@ -118,7 +155,13 @@ interface IStaticChangesetRequest {
 }
 
 type BranchDiffResult =
-	| { readonly kind: 'ready'; readonly diffs: readonly ISessionFileDiff[] }
+	| {
+		readonly kind: 'ready';
+		readonly diffs: readonly ISessionFileDiff[];
+		readonly failures?: readonly IChangesetFolderFailure[];
+		/** Whether a repository was diffed against another base branch than its fingerprint was taken against. */
+		readonly fingerprintOutdated?: boolean;
+	}
 	| { readonly kind: 'nonGit' }
 	| { readonly kind: 'failed' };
 
@@ -148,42 +191,23 @@ function computeChangesSummaryFromLiveState(
 	return summariseDiffs(sessionDiffs);
 }
 
-/** Aggregates persisted diffs for an unopened session without a cached summary. */
-function computeChangesSummaryFromPersistedDiffs(
-	sessionDiffs: readonly ISessionFileDiff[] | undefined,
-): ChangesSummary | undefined {
-	return summariseDiffs(sessionDiffs);
-}
-
-/**
- * Parses a JSON-serialised {@link ISessionFileDiff}[] blob from session
- * metadata. Returns `undefined` for missing or malformed input, logging a
- * warning that names `sessionUri` and `kind` so operators can correlate the
- * failure with a specific session/changeset slot. Never throws.
- */
-function tryParsePersistedDiffs(raw: string | undefined, sessionUri: string, kind: string, log: ILogService): ISessionFileDiff[] | undefined {
-	if (!raw) {
-		return undefined;
-	}
-	try {
-		return JSON.parse(raw) as ISessionFileDiff[];
-	} catch (err) {
-		log.warn(`[AgentHostChangesetService] Failed to parse persisted ${kind} diffs for ${sessionUri}: ${toErrorMessage(err)}`);
-		return undefined;
-	}
-}
-
 export class AgentHostChangesetService extends Disposable implements IAgentHostChangesetService {
 	declare readonly _serviceBrand: undefined;
 
 	/** Shared diff compute service for calculating line-level diffs in a worker thread. */
 	private readonly _diffComputeService: IDiffComputeService;
 	/** Serializes per-session diff computations to avoid races with stale previousDiffs. */
-	private readonly _diffComputationSequencer = new SequencerByKey<string>();
+	protected readonly _diffComputationSequencer = new SequencerByKey<string>();
+	/** Listeners and database references of the static changeset computations in flight, released when the service is disposed. */
+	private readonly _staticComputeResources = this._register(new DisposableStore());
 	/** Per-owner debounce timers for mid-turn Session Changes computation. */
 	private readonly _debouncedSessionDiffTimers = this._register(new DisposableMap<string>());
 	/** Per-chat debounce timers for mid-turn chat Session Changes aggregates. */
 	private readonly _debouncedChatSummaryTimers = this._register(new DisposableMap<string>());
+	/** Owners whose Working Set computation is queued but has not started. */
+	private readonly _queuedWorkingSets = new Set<ProtocolURI>();
+	/** Working Sets published since their owner was added, whose files mark the ones an agent is editing. */
+	private readonly _publishedWorkingSets = new Set<ProtocolURI>();
 	/** Chats whose Session Changes aggregate is queued but has not started computing. */
 	private readonly _queuedChatSummaries = new Set<ProtocolURI>();
 	/** Per-canonical-owner debounce timers for mid-turn Branch Changes computation. */
@@ -191,20 +215,27 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	/** Per-`(session, turnId)` debounce timers for mid-turn per-turn changeset recomputation. */
 	private readonly _perTurnDebouncedDiffTimers = this._register(new DisposableMap<string>());
 	private readonly _perTurnDebouncedDiffTimerKeys = new Set<string>();
+	/** Latest queued background recompute per owner and turn, excluding the running job. */
+	private readonly _queuedTurnRecomputes = new Map<string, { last: Promise<ProtocolURI> | undefined }>();
 	private readonly _activeStaticComputes = new Set<ProtocolURI>();
 	private readonly _incrementalTrackerBaselines = new WeakSet<readonly ChangesetFile[]>();
 	private readonly _scheduledStaticRecomputes = new Map<string, {
-		readonly requests: IStaticChangesetRequest[];
+		requests: IStaticChangesetRequest[];
 	}>();
 	private readonly _unavailableBranchOwners = new Set<ProtocolURI>();
 	private readonly _failedBranchOwners = new Set<ProtocolURI>();
+	/** What each Branch changeset owner's last successful computation was based on; an equal fingerprint means the computation would reproduce it. */
+	private readonly _branchDiffFingerprints = new Map<ProtocolURI, string>();
+	/** Counts the forced refreshes of each Branch changeset owner, so that a computation already running when one arrives does not record its fingerprint. */
+	private readonly _branchForcedRefreshes = new Map<ProtocolURI, number>();
+	/** The diffs of each repository of a multi-folder Branch changeset owner with the fingerprint they were computed at, so that a change in one repository does not diff the others. */
+	private readonly _branchRepositoryDiffs = new Map<ProtocolURI, ReadonlyMap<string, { readonly fingerprint: string; readonly diffs: readonly ISessionFileDiff[] }>>();
 	private readonly _uncommittedRootObservers = this._register(new DisposableMap<ProtocolURI>());
 	private readonly _branchChangesetOwners = new Map<ProtocolURI, ProtocolURI>();
-	private readonly _restoredBranchChangesetOwners = new Set<ProtocolURI>();
-	private readonly _pendingBranchChangesetRestores = new Map<ProtocolURI, Promise<void>>();
 	private static readonly _DIFF_DEBOUNCE_MS = 5000;
 
 	private readonly _worktree: IAgentHostWorktreePendingState;
+	protected readonly _pendingSummaryWrites = new Set<Promise<void>>();
 
 	constructor(
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
@@ -221,11 +252,26 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		@IAgentHostWorktreeIsolation worktree: IAgentHostWorktreeIsolation,
 		@IAgentHostPeerChatPersistenceService private readonly _chatPersistence: IAgentHostPeerChatPersistenceService,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
+		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
+		@IAgentHostProviderService private readonly _providerService: IAgentHostProviderService,
+		@IAgentHostFileEditCoordinator private readonly _fileEditCoordinator: IAgentHostFileEditCoordinator,
 	) {
 		super();
 		this._worktree = worktree;
 		this._diffComputeService = this._createDiffComputeService();
 		this._register(this._changesetSubscriptions.onDidChangeSessionSubscriptions(owner => this._observeUncommittedRoot(owner)));
+		this._register(this._fileEditCoordinator.onDidChangeEditing(resource => this._publishWorkingSetEditing(resource)));
+		this._register(this._fileEditCoordinator.onDidStoreFileEdit(({ chat: chatUri, turnId }) => {
+			const chat = chatUri.toString();
+			if (this._chatOwnership.getChatOwner(chat) === undefined) {
+				return;
+			}
+			if (turnId && this._stateManager.getActiveTurnId(chat) === turnId) {
+				this.onToolCallEditsApplied(chat, turnId);
+			} else {
+				this._onTrackedEditsChanged(chat, turnId ? [turnId] : []);
+			}
+		}));
 	}
 
 	/** Creates the diff-count service; overridable so tests can supply a synchronous in-process computer. */
@@ -262,42 +308,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	registerStaticChangesets(session: ProtocolURI): void {
 		const branchChangesetOwner = this._getBranchChangesetOwner(session);
 		this._stateManager.registerChangeset(buildBranchChangesetUri(branchChangesetOwner));
-		this._restoreScopedBranchChangeset(branchChangesetOwner);
 		this._stateManager.registerChangeset(buildUncommittedChangesetUri(session));
 		if (!isAhpChatChannel(session)) {
 			this._stateManager.registerChangeset(buildSessionChangesetUri(session));
-		}
-	}
-
-	private _restoreScopedBranchChangeset(owner: ProtocolURI): void {
-		if (this._restoredBranchChangesetOwners.has(owner) || this._pendingBranchChangesetRestores.has(owner)) {
-			return;
-		}
-
-		const task = this._doRestoreScopedBranchChangeset(owner);
-		this._pendingBranchChangesetRestores.set(owner, task);
-		void task.then(() => {
-			this._restoredBranchChangesetOwners.add(owner);
-		}, err => {
-			this._logService.warn(`[AgentHostChangesetService] Failed to restore folder-scoped Branch Changes for ${owner}`, err);
-		}).finally(() => {
-			this._pendingBranchChangesetRestores.delete(owner);
-		});
-	}
-
-	private async _doRestoreScopedBranchChangeset(owner: ProtocolURI): Promise<void> {
-		const scope = parseFolderChangesetOwnerUri(owner);
-		if (!scope) {
-			return;
-		}
-
-		const ref = this._sessionDataService.openDatabase(URI.parse(scope.sessionUri));
-		try {
-			const raw = await ref.object.getMetadata(getScopedBranchChangesetMetadataKey(scope.scopeId));
-			const diffs = tryParsePersistedDiffs(raw, scope.sessionUri, 'folder-scoped branch', this._logService);
-			this._seedIfEmpty(owner, 'branch', diffs);
-		} finally {
-			ref.dispose();
 		}
 	}
 
@@ -313,35 +326,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 	}
 
-	parsePersistedStaticChangesets(sessionUri: ProtocolURI, metadata: IPersistedChangesetMetadata): IRestoredChangesetDiffs {
-		const persistedBranch = tryParsePersistedDiffs(metadata.branchRaw, sessionUri, 'branch', this._logService);
-
-		// Legacy `diffs` is the migration fallback for the session-wide
-		// changeset only — it never carried uncommitted state.
-		const persistedSession = tryParsePersistedDiffs(metadata.sessionRaw, sessionUri, 'session', this._logService)
-			?? tryParsePersistedDiffs(metadata.legacyRaw, sessionUri, 'session (legacy)', this._logService);
-
-		return { branch: persistedBranch, session: persistedSession };
-	}
-
-	applyPersistedStaticChangesets(sessionUri: ProtocolURI, diffs: IRestoredChangesetDiffs): void {
-		// `seedIfEmpty`: only reseed persisted diffs when the matching live
-		// changeset state is absent or empty. Live state (e.g. from a prior
-		// refresh in this lifetime) is always more authoritative than a
-		// potentially-stale persisted blob; without this guard a fresh
-		// `restorePersistedStaticChangesets` call would clobber it.
-		this._seedIfEmpty(sessionUri, 'branch', diffs.branch);
-		this._seedIfEmpty(sessionUri, 'session', diffs.session);
-	}
-
-	restorePersistedStaticChangesets(sessionUri: ProtocolURI, metadata: IPersistedChangesetMetadata): IRestoredChangesetDiffs {
-		const parsed = this.parsePersistedStaticChangesets(sessionUri, metadata);
-		this.applyPersistedStaticChangesets(sessionUri, parsed);
-		return parsed;
-	}
-
 	persistChangesSummary(sessionUri: ProtocolURI, summary: ChangesSummary): void {
-		this._persistSessionFlag(sessionUri, META_CHANGES_SUMMARY, JSON.stringify(summary));
+		const session = URI.parse(sessionUri);
+		const write = this._sessionStateStore.writeMetadata(session, session, { [META_CHANGES_SUMMARY]: JSON.stringify(summary) }, SessionStateMirrorFlush.Coalesced).catch(err => {
+			this._logService.warn(`[AgentHostChangesetService] Failed to persist ${META_CHANGES_SUMMARY}`, err);
+		});
+		this._pendingSummaryWrites.add(write);
+		const untrack = () => this._pendingSummaryWrites.delete(write);
+		write.then(untrack, untrack);
 	}
 
 	getListMetadataKeys(sessionUri: ProtocolURI): Record<string, true> | undefined {
@@ -350,17 +342,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		if (liveSummaryChanges) {
 			return undefined;
 		}
-		// Prefer persisted counts until the session is opened and recomputed.
-		// Cold isolation is only available after the metadata read, so require both possible sources.
-		if ([buildSessionChangesetUri(sessionUri), buildBranchChangesetUri(this._getBranchChangesetOwner(sessionUri))].every(uri => this._stateManager.getChangesetState(uri)?.status === ChangesetStatus.Ready)) {
-			return CHANGES_SUMMARY_METADATA_KEYS;
-		}
-		// Cold session: nothing live to lean on, so read the full set (summary
-		// plus the persisted diff blobs, which may be the only remaining source).
-		return CHANGESET_DB_METADATA_KEYS;
+		// Only the durable summary is read for unopened sessions.
+		return CHANGES_SUMMARY_METADATA_KEYS;
 	}
 
-	computeListEntryChanges(sessionUri: ProtocolURI, metadata: Record<string, string | undefined>): ChangesSummary | undefined {
+	computeListEntryChanges(sessionUri: ProtocolURI, metadata: Record<string, string | undefined>, persistMigration: boolean): ChangesSummary | undefined {
 		// Loaded session: the caller has already projected
 		// `state.summary.changes` onto the entry. Nothing to overlay.
 		if (this._stateManager.getSessionState(sessionUri)) {
@@ -385,24 +371,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		const liveChanges = computeChangesSummaryFromLiveState(this._stateManager.getChangesetState(staticChangesetUri(changesetOwner, kind)));
 		if (liveChanges) {
 			// Migrate the changes summary to the new storage mechanism.
-			this.persistChangesSummary(sessionUri, liveChanges);
+			if (persistMigration) {
+				this.persistChangesSummary(sessionUri, liveChanges);
+			}
 			return liveChanges;
-		}
-
-		// No live source — try persisted blobs (if the caller batched them).
-		const restored = this.parsePersistedStaticChangesets(sessionUri, kind === ChangesetKind.Branch
-			? { branchRaw: metadata[META_CHANGESET_BRANCH] }
-			: { sessionRaw: metadata[META_CHANGESET_SESSION], legacyRaw: metadata[META_LEGACY_DIFFS] });
-
-		// `listSessions` must not seed full changeset state for every row; it
-		// only parses persisted blobs enough to render the chip aggregate.
-		// Once the session is opened via `restoreSession`, the live overlay in
-		// `AgentService.listSessions` replaces this parse-only aggregate.
-		const persistedChanges = computeChangesSummaryFromPersistedDiffs(restored[kind]);
-		if (persistedChanges) {
-			// Migrate the changes summary to the new storage mechanism.
-			this.persistChangesSummary(sessionUri, persistedChanges);
-			return persistedChanges;
 		}
 
 		return undefined;
@@ -434,22 +406,13 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		return this._activeStaticComputes.has(changesetUri);
 	}
 
-	private _seedIfEmpty(session: ProtocolURI, kind: StaticChangesetKind, diffs: readonly ISessionFileDiff[] | undefined): void {
-		if (!diffs) {
-			return;
-		}
-		const owner = kind === 'branch' ? this._getBranchChangesetOwner(session) : session;
-		const changesetUri = staticChangesetUri(owner, kind);
-		const existing = this._stateManager.getChangesetState(changesetUri);
-		if (this._stateManager.hasCompletedChangesetResult(changesetUri) || (existing && existing.files.length > 0)) {
-			return;
-		}
-		this.restoreStaticChangeset(owner, kind, diffs);
-	}
-
 	refreshChangesetCatalog(session: ProtocolURI): void {
 		const state = this._stateManager.getSessionState(session);
 		if (!state || state?.lifecycle === SessionLifecycle.Failed) {
+			return;
+		}
+		// A chat that is not in memory, such as an archived one, has no catalogue to update; it is published when the chat becomes available.
+		if (isAhpChatChannel(session) && !this._stateManager.getChatState(session)) {
 			return;
 		}
 
@@ -469,8 +432,13 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			}
 			: state;
 		const sessionUri = this._containingSessionUri(session);
-		this._stateManager.setChangesets(session, buildDefaultChangesetCatalog(session, this._chatOwnership.isRegisteredDefaultChat(session), catalogState, branchChangesetOwner,
-			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat)));
+		const sessionWorkspaceless = readSessionWorkspaceless(state._meta);
+		const workspaceless = chatOwned ? isChatWorkspaceless(this._stateManager, session, this._sessionStateStore.peek(URI.parse(sessionUri)), sessionWorkspaceless) : sessionWorkspaceless;
+		const source = resolveBranchChangesetScopeForOwner(this._stateManager, branchChangesetOwner)?.sourceUri ?? session;
+		const baseBranch = this._getBranchBaseBranch(source, this._sessionStateStore.peek(URI.parse(sessionUri)));
+		const hasNestedRepositories = chatOwned && this._getDiscoveredRepositoryRoots(session, this._getEffectiveWorkingDirectories(session)).length > 0;
+		this._stateManager.setChangesets(session, buildDefaultChangesetCatalog(session, this._chatOwnership.isRegisteredDefaultChat(session), workspaceless, catalogState, branchChangesetOwner,
+			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat), baseBranch, hasNestedRepositories));
 	}
 
 	private _getBranchChangesetOwner(owner: ProtocolURI): ProtocolURI {
@@ -490,29 +458,31 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			?? this._configurationService.getEffectiveWorkingDirectories(owner);
 	}
 
+	/**
+	 * The database holding the tracked edits of a changeset owner: the
+	 * recorded storage of the chat (a session's own tracked edits are its
+	 * default chat's). File-edit content URIs embed it, so it must address the
+	 * database itself, never a chat URI or owner derived for it.
+	 *
+	 * Throws for a chat with no recorded storage (not registered, or removed):
+	 * its database is unknown, and opening one at its URI would create it.
+	 */
 	private _getTrackedDatabaseUri(owner: ProtocolURI): ProtocolURI {
 		const source = resolveBranchChangesetScopeForOwner(this._stateManager, owner)?.sourceUri ?? owner;
-		return this._chatOwnership.isRegisteredDefaultChat(source) ? this._containingSessionUri(source) : source;
+		const chat = isAhpChatChannel(source) ? source : this._chatOwnership.getDefaultChat(source);
+		const recorded = chat === undefined ? undefined : this._chatOwnership.getChatStorageResource(chat);
+		if (recorded !== undefined) {
+			return recorded;
+		}
+		if (!isAhpChatChannel(source)) {
+			// A session whose default chat is not registered (yet): the session's own database.
+			return source;
+		}
+		throw new Error(`No recorded storage for chat ${source}`);
 	}
 
 	private _getSessionSummaryWorkingDirectories(session: ProtocolURI): readonly ProtocolURI[] | undefined {
-		const state = this._stateManager.getSessionState(session);
-		if (!state) {
-			return undefined;
-		}
-
-		const workingDirectories: ProtocolURI[] = [];
-		const seen = new Set<ProtocolURI>();
-		for (const owner of [session, ...state.chats.map(chat => chat.resource)]) {
-			for (const workingDirectory of this._configurationService.getEffectiveWorkingDirectories(owner) ?? []) {
-				if (!seen.has(workingDirectory)) {
-					seen.add(workingDirectory);
-					workingDirectories.push(workingDirectory);
-				}
-			}
-		}
-
-		return workingDirectories.length ? workingDirectories : undefined;
+		return getSessionSummaryWorkingDirectories(this._stateManager, session);
 	}
 
 	private _getBranchSummaryOwners(session: ProtocolURI): readonly ProtocolURI[] {
@@ -522,11 +492,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 
 		const owners: ProtocolURI[] = [];
-		const defaultChat = this._chatOwnership.getDefaultChat(session);
-		for (const candidate of [
-			...(defaultChat !== undefined ? [defaultChat] : []),
-			...state.chats.map(chat => chat.resource).filter(candidate => candidate !== defaultChat),
-		]) {
+		for (const candidate of getSessionSummarySources(this._stateManager, session, this._chatOwnership.getDefaultChat(session))) {
 			const scope = resolveBranchChangesetScopeForSource(this._stateManager, candidate);
 			if (!scope.workingDirectories.length) {
 				continue;
@@ -555,7 +521,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			}
 			const changeset = this._stateManager.getChangesetState(buildBranchChangesetUri(owner));
 			if (changeset?.status !== ChangesetStatus.Ready) {
-				if (!this._activeStaticComputes.has(buildBranchChangesetUri(owner))) {
+				if (changeset?.status !== ChangesetStatus.Error && !this._activeStaticComputes.has(buildBranchChangesetUri(owner))) {
 					this.refreshBranchChangeset(owner);
 				}
 				return;
@@ -574,17 +540,30 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		this._stateManager.setSessionSummaryChanges(session, summary);
 	}
 
-	refreshBranchChangeset(session: ProtocolURI): void {
+	refreshBranchSummary(session: ProtocolURI): void {
+		this._updateBranchSummary(session);
+	}
+
+	refreshBranchChangeset(session: ProtocolURI, options?: IRefreshBranchChangesetOptions): void {
 		const branchChangesetOwner = this._getBranchChangesetOwner(session);
 		if (!this._hasWorkingDirectory(branchChangesetOwner)) {
 			return;
 		}
 		this._unavailableBranchOwners.delete(branchChangesetOwner);
 		this._failedBranchOwners.delete(branchChangesetOwner);
+		if (options?.force || options?.baseBranchChanged) {
+			this._branchDiffFingerprints.delete(branchChangesetOwner);
+			this._branchRepositoryDiffs.delete(branchChangesetOwner);
+			this._branchForcedRefreshes.set(branchChangesetOwner, (this._branchForcedRefreshes.get(branchChangesetOwner) ?? 0) + 1);
+		}
+		if (options?.baseBranchChanged) {
+			// Reported as `Computing` rather than `Recomputing`, so clients show that the files they keep are no result yet.
+			this._stateManager.forgetCompletedChangesetResult(buildBranchChangesetUri(branchChangesetOwner));
+		}
 		this._scheduleStaticRecompute(branchChangesetOwner, 'branch');
 	}
 
-	refreshSessionChangeset(session: ProtocolURI, strategy: ChangesetDiffStrategy = 'auto'): void {
+	refreshSessionChangeset(session: ProtocolURI, strategy: ChangesetDiffStrategy = 'fileEditTracker'): void {
 		if (isAhpChatChannel(session)) {
 			this._refreshChatSessionChangeset(session);
 			return;
@@ -606,6 +585,116 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return;
 		}
 		this._scheduleStaticRecompute(chat, 'session', changedTurnId, false, clientContext, 'fileEditTracker');
+	}
+
+	refreshWorkingSetChangeset(owner: ProtocolURI): void {
+		if (!this._hasSubscription(owner, buildWorkingSetChangesetUri(owner)) || !this._hasWorkingDirectory(owner)) {
+			return;
+		}
+		// A computation that has not started yet reads the latest edits once it does.
+		if (this._queuedWorkingSets.has(owner)) {
+			return;
+		}
+		this._queuedWorkingSets.add(owner);
+		this._markChangesetComputing(buildWorkingSetChangesetUri(owner));
+		void this._diffComputationSequencer.queue(`${owner}\u0000${ChangesetKind.WorkingSet}`, () => {
+			this._queuedWorkingSets.delete(owner);
+			return this._computeWorkingSetChangeset(owner);
+		});
+	}
+
+	/**
+	 * Computes and publishes the Working Set of `owner` from the same tracked
+	 * edits as its Session Changes. Git can't tell which changes were accepted,
+	 * so the Working Set never uses it.
+	 */
+	private async _computeWorkingSetChangeset(owner: ProtocolURI): Promise<void> {
+		if (this._isVirtualWorkspace(owner)) {
+			this._publishEmptyChangeset(owner, buildWorkingSetChangesetUri(owner));
+			return;
+		}
+
+		if (this._store.isDisposed) {
+			return;
+		}
+		const changesetUri = buildWorkingSetChangesetUri(owner);
+		this._activeStaticComputes.add(changesetUri);
+		this._markChangesetComputing(changesetUri);
+		const computeDisposables = this._staticComputeResources.add(new DisposableStore());
+		try {
+			const tracked = computeDisposables.add(this.openTrackedSessionDatabases(owner));
+			const sources = tracked.sources.map(source => ({ sessionUri: source.storage, db: source.db }));
+			const files = await computeWorkingSetFiles(sources, this._diffComputeService, tracked.folderScope);
+			// A queued refresh may include a completed edit that these snapshots missed.
+			if (!this._store.isDisposed && !this._queuedWorkingSets.has(owner)) {
+				// Clients can echo a file's nonce to bind an operation to the changes they showed.
+				// They also disable operations on a file while an agent edits it, see `_publishWorkingSetEditing`.
+				const nonces = new Map(files.map(file => [file.diff, file.nonce]));
+				const statuses = new Map(this._stateManager.getChangesetState(changesetUri)?.files.map(file => [file.id, getChangesetFileStatus(file)]));
+				this._publishChangesetDiffs(owner, changesetUri, files.map(file => file.diff), undefined, diff => {
+					const id = diff.after?.uri ?? diff.before?.uri;
+					return {
+						nonce: nonces.get(diff),
+						status: ((id ? statuses.get(id) : undefined) ?? 0) & ~ChangesetFileStatus.Editing
+							| (id && this._fileEditCoordinator.isEditing(URI.parse(id)) ? ChangesetFileStatus.Editing : 0),
+					};
+				});
+				this._publishedWorkingSets.add(changesetUri);
+			}
+		} catch (err) {
+			if (!this._store.isDisposed) {
+				this._logService.warn(`[AgentHostChangesetService] Failed to compute the working set of ${owner}`, err);
+				this._stateManager.dispatchServerAction(changesetUri, {
+					type: ActionType.ChangesetStatusChanged,
+					status: ChangesetStatus.Error,
+					error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
+				});
+			}
+		} finally {
+			this._activeStaticComputes.delete(changesetUri);
+			this._staticComputeResources.delete(computeDisposables);
+			if (!this._store.isDisposed) {
+				this._stateManager.onChangesetLivenessChanged();
+			}
+		}
+	}
+
+	/** Recomputes the Working Sets that include the tracked edits of `owner`: its own and its session's. */
+	private _refreshWorkingSetChangesets(owner: ProtocolURI): void {
+		this.refreshWorkingSetChangeset(owner);
+		const session = this._containingSessionUri(owner);
+		if (session !== owner) {
+			this.refreshWorkingSetChangeset(session);
+		}
+	}
+
+	/** Marks files at edit start, and clears the mark only with a freshly computed Working Set. */
+	private _publishWorkingSetEditing(resource: URI): void {
+		const editing = this._fileEditCoordinator.isEditing(resource);
+		const fileKey = getFileEditResourceKey(resource);
+		for (const changesetUri of this._publishedWorkingSets) {
+			const state = this._stateManager.getChangesetState(changesetUri);
+			if (!state) {
+				this._publishedWorkingSets.delete(changesetUri);
+				continue;
+			}
+			for (const file of state.files) {
+				const id = file.edit.after?.uri ?? file.edit.before?.uri;
+				if (id && !!(getChangesetFileStatus(file) & ChangesetFileStatus.Editing) !== editing && getFileEditResourceKey(URI.parse(id)) === fileKey) {
+					if (editing) {
+						this._stateManager.dispatchServerAction(changesetUri, {
+							type: ActionType.ChangesetFileSet,
+							file: withLegacyChangesetFile({ ...file, status: getChangesetFileStatus(file) | ChangesetFileStatus.Editing }),
+						});
+					} else {
+						const parsed = parseChangesetUri(changesetUri);
+						if (parsed) {
+							this.refreshWorkingSetChangeset(parsed.ownerUri);
+						}
+					}
+				}
+			}
+		}
 	}
 
 	/**
@@ -635,17 +724,16 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 					this.refreshBranchChangeset(parsed.ownerUri);
 					break;
 				case ChangesetKind.Session:
-					// Keep checkpoint-backed shell edits when a Git state refresh
-					// arrives after the end-of-turn checkpoint computation.
 					this.refreshSessionChangeset(session);
+					break;
+				case ChangesetKind.WorkingSet:
+					this.refreshWorkingSetChangeset(parsed.ownerUri);
 					break;
 				case ChangesetKind.Uncommitted:
 					void this.computeUncommittedChangeset(session);
 					break;
 				case ChangesetKind.Turn:
-					if (parsed.turnId !== undefined) {
-						void this.computeTurnChangeset(session, parsed.turnId, 'fileEditTracker');
-					}
+					void this.computeTurnChangeset(parsed.ownerUri, parsed.turnId, 'fileEditTracker');
 					break;
 			}
 		}
@@ -653,7 +741,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 
 	computeTurnChangeset(session: ProtocolURI, turnId: string, strategy: ChangesetDiffStrategy = 'auto'): Promise<ProtocolURI> {
 		// Turn telemetry is emitted at the turn boundary (onTurnComplete); this subscribe-triggered recompute does not report.
-		return this._queueTurnChangeset(session, turnId, false, undefined, strategy);
+		return this._queueTurnChangeset(session, turnId, 'explicit', undefined, strategy);
 	}
 
 	private async _computeTurnChangeset(session: ProtocolURI, turnId: string, provider: string | undefined, clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto'): Promise<ProtocolURI> {
@@ -686,6 +774,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				outcome = result.outcome;
 				fileCount = result.diffs.length;
 				this._publishChangesetDiffs(session, turnUri, result.diffs);
+				this._setChangesetFolderFailures(session, turnUri, result.failures ?? []);
 			} catch (err) {
 				this._logService.warn(`[AgentHostChangesetService] Failed to compute turn diffs for ${session}/${turnId}`, err);
 				this._stateManager.dispatchServerAction(turnUri, {
@@ -714,125 +803,28 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	}
 
 	async computeCompareTurnsChangeset(session: ProtocolURI, originalTurnId: string, modifiedTurnId: string): Promise<ProtocolURI> {
-		const compareUri = this._stateManager.registerChangeset(buildCompareTurnsChangesetUri(session, originalTurnId, modifiedTurnId));
-		let ref: ReturnType<ISessionDataService['openDatabase']>;
-		try {
-			ref = this._sessionDataService.openDatabase(URI.parse(this._getTrackedDatabaseUri(session)));
-		} catch (err) {
-			this._logService.warn(`[AgentHostChangesetService] Failed to open session database for compare-turns diff: ${session}`, err);
-			this._stateManager.dispatchServerAction(compareUri, {
-				type: ActionType.ChangesetStatusChanged,
-				status: ChangesetStatus.Error,
-				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
-			});
-			return compareUri;
+		if (this._isVirtualWorkspace(session)) {
+			return this._publishEmptyChangeset(session, buildCompareTurnsChangesetUri(session, originalTurnId, modifiedTurnId));
 		}
+
+		const compareUri = this._stateManager.registerChangeset(buildCompareTurnsChangesetUri(session, originalTurnId, modifiedTurnId));
 		try {
-			const workingDirectories = this._getEffectiveWorkingDirectories(session);
-			const workingDirectoryUris = workingDirectories?.map(workingDirectory => URI.parse(workingDirectory)) ?? [];
-			const sessionUri = URI.parse(this._containingSessionUri(session));
-			if (isMultiRootSession(workingDirectories)) {
-				const { gitRepositories, nonGitDirectories } = await resolveSessionRepositories(workingDirectoryUris, this._gitService);
-				if (nonGitDirectories.length > 0) {
-					this._stateManager.dispatchServerAction(compareUri, {
-						type: ActionType.ChangesetStatusChanged,
-						status: ChangesetStatus.Error,
-						error: { errorType: 'computeFailed', message: 'Compare requires git-backed folders.' },
-					});
-					return compareUri;
-				}
-				const perRepoDiffs: ISessionFileDiff[][] = [];
-				for (const repository of gitRepositories) {
-					const [originalCurrentRef, modifiedPair] = await Promise.all([
-						this._checkpointService.getTurnCheckpointPair(sessionUri, originalTurnId, repository).then(p => p?.current),
-						this._checkpointService.getTurnCheckpointPair(sessionUri, modifiedTurnId, repository),
-					]);
-					if (!originalCurrentRef || !modifiedPair) {
-						this._stateManager.dispatchServerAction(compareUri, {
-							type: ActionType.ChangesetStatusChanged,
-							status: ChangesetStatus.Error,
-							error: { errorType: 'computeFailed', message: `No checkpoint available for ${repository.toString()}; compare requires git-backed sessions.` },
-						});
-						return compareUri;
-					}
-					if (originalCurrentRef === modifiedPair.current) {
-						perRepoDiffs.push([]);
-						continue;
-					}
-					const diffs = await this._gitService.computeFileDiffsBetweenRefs(repository, {
-						sessionUri: session,
-						fromRef: originalCurrentRef,
-						toRef: modifiedPair.current,
-					});
-					if (diffs === undefined) {
-						this._stateManager.dispatchServerAction(compareUri, {
-							type: ActionType.ChangesetStatusChanged,
-							status: ChangesetStatus.Error,
-							error: { errorType: 'computeFailed', message: `Failed to compute compare-turns diff from git (${originalCurrentRef}..${modifiedPair.current}).` },
-						});
-						return compareUri;
-					}
-					perRepoDiffs.push([...diffs]);
-				}
-				this._publishChangesetDiffs(session, compareUri, dedupeSessionFileDiffs(perRepoDiffs));
-				return compareUri;
+			const turnIds = (this._stateManager.getSessionState(session)?.turns ?? []).map(turn => turn.id);
+			const originalIndex = turnIds.indexOf(originalTurnId);
+			const modifiedIndex = turnIds.indexOf(modifiedTurnId);
+			if (originalIndex === -1 || modifiedIndex < originalIndex) {
+				throw new Error(localize('compareTurnsUnavailable', "The compared turns are not available."));
 			}
-			const workingDir = workingDirectoryUris[0];
-			const [originalCurrentRef, modifiedPair] = await Promise.all([
-				this._checkpointService.getTurnCheckpointPair(sessionUri, originalTurnId, workingDir).then(p => p?.current),
-				this._checkpointService.getTurnCheckpointPair(sessionUri, modifiedTurnId, workingDir),
-			]);
-			if (!originalCurrentRef || !modifiedPair) {
-				// One of the turns has no checkpoint — either it's an
-				// unknown id, the session isn't git-backed, or the
-				// baseline / capture failed. No edit-tracker fallback
-				// exists for between-two-turns comparisons.
-				const missing = !originalCurrentRef && !modifiedPair
-					? 'both turns'
-					: !originalCurrentRef
-						? 'original turn'
-						: 'modified turn';
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: `No checkpoint available for ${missing}; compare requires git-backed sessions.` },
-				});
-				return compareUri;
+			const comparedTurnIds = turnIds.slice(originalIndex + 1, modifiedIndex + 1);
+			await Promise.all(comparedTurnIds.map(turnId => this._waitForTurnEdits(session, turnId)));
+			const storage = this._getTrackedDatabaseUri(session);
+			const ref = this._sessionDataService.openDatabase(URI.parse(storage));
+			try {
+				const folderScope = this._getTrackedEditFolderScope(session, this._configurationService.getEffectiveWorkingDirectories(session));
+				this._publishChangesetDiffs(session, compareUri, await computeTurnsDiffs(storage, ref.object, this._diffComputeService, comparedTurnIds, folderScope));
+			} finally {
+				ref.dispose();
 			}
-			if (originalCurrentRef === modifiedPair.current) {
-				// Same endpoint on both sides — diff is empty by
-				// construction (covers compare(turn, turn) and the no-op
-				// turn case where two adjacent turns share a ref).
-				this._publishChangesetDiffs(session, compareUri, []);
-				return compareUri;
-			}
-			if (!workingDir) {
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: 'No working directory recorded for session; compare requires git-backed sessions.' },
-				});
-				return compareUri;
-			}
-			const diffs = await this._gitService.computeFileDiffsBetweenRefs(workingDir, {
-				sessionUri: session,
-				fromRef: originalCurrentRef,
-				toRef: modifiedPair.current,
-			});
-			if (diffs === undefined) {
-				// `computeFileDiffsBetweenRefs` returns undefined to signal a
-				// git failure (not a git work tree, bad ref, transport error,
-				// etc.) and an empty array to signal "no changes". Collapsing
-				// both into [] would mask real failures as an empty Ready
-				// snapshot — surface the failure explicitly instead.
-				this._stateManager.dispatchServerAction(compareUri, {
-					type: ActionType.ChangesetStatusChanged,
-					status: ChangesetStatus.Error,
-					error: { errorType: 'computeFailed', message: `Failed to compute compare-turns diff from git (${originalCurrentRef}..${modifiedPair.current}).` },
-				});
-				return compareUri;
-			}
-			this._publishChangesetDiffs(session, compareUri, diffs);
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to compute compare-turns diffs for ${session}/${originalTurnId}/${modifiedTurnId}`, err);
 			this._stateManager.dispatchServerAction(compareUri, {
@@ -840,8 +832,6 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				status: ChangesetStatus.Error,
 				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
 			});
-		} finally {
-			ref.dispose();
 		}
 		return compareUri;
 	}
@@ -863,15 +853,19 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return;
 		}
 		const directory = observableFromEvent(this, this._stateManager.onDidChangeSessionWorkingDirectories, () => this._getEffectiveWorkingDirectories(owner)?.[0]);
+		// Of several folders, any one becoming a repository makes the owner's uncommitted changes available
+		const folders = observableFromEvent(this, this._stateManager.onDidChangeSessionWorkingDirectories, () => this._getMultiFolderUncommittedDirectories(owner)?.map(folder => folder.toString()).join('\n'));
 		const availability = derived(this, reader => {
+			const others = folders.read(reader)?.split('\n').slice(1).map(folder => this._gitService.hasGitRoot(URI.parse(folder))) ?? [];
 			const primary = this._parseUncommittedDirectory(directory.read(reader));
-			return primary ? this._gitService.hasGitRoot(primary) : undefined;
+			return primary ? [this._gitService.hasGitRoot(primary), ...others] : undefined;
 		});
 		let previousDirectory: string | undefined;
 		let previousAvailability: boolean | undefined;
 		this._uncommittedRootObservers.set(owner, autorun(reader => {
 			const primary = directory.read(reader);
-			const hasRoot = availability.read(reader)?.read(reader);
+			const roots = availability.read(reader)?.map(root => root.read(reader));
+			const hasRoot = roots === undefined ? undefined : roots.some(root => root === true) ? true : roots.every(root => root === false) ? false : undefined;
 			const directoryChanged = primary !== previousDirectory;
 			const recovered = !directoryChanged && previousAvailability !== true && hasRoot === true;
 			previousDirectory = primary;
@@ -892,9 +886,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	}
 
 	private _isUncommittedUnavailable(session: ProtocolURI): boolean {
-		const directory = this._parseUncommittedDirectory(this._getEffectiveWorkingDirectories(session)?.[0]);
-		return !!directory
-			&& this._gitService.hasGitRoot(directory).get() === false
+		const folders = this._getMultiFolderUncommittedDirectories(session);
+		// Of several folders, unavailable only when none is a repository and none has a repository found inside it; a
+		// folder whose Git root is still unknown may be one.
+		const directories = folders
+			? (this._getDiscoveredRepositoryRoots(session, this._getEffectiveWorkingDirectories(session)).length ? [] : folders)
+			: [this._parseUncommittedDirectory(this._getEffectiveWorkingDirectories(session)?.[0])].filter(isDefined);
+		return directories.length > 0
+			&& directories.every(directory => this._gitService.hasGitRoot(directory).get() === false)
 			&& this._stateManager.getChangesetState(buildUncommittedChangesetUri(session))?.status === ChangesetStatus.Error;
 	}
 
@@ -903,7 +902,8 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return undefined;
 		}
 		try {
-			return URI.parse(directory);
+			const resource = URI.parse(directory);
+			return resource.scheme === Schemas.file ? resource : undefined;
 		} catch (error) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to parse uncommitted working directory ${directory}`, error);
 			return undefined;
@@ -928,12 +928,18 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		let outcome: StaticChangesetOutcome = 'error';
 		let fileCount: number | undefined;
 		try {
-			const diffs = await this._computeUncommittedDiffs(session);
-			if (diffs === undefined) {
+			const result = await this._computeUncommittedDiffs(session);
+			if (!this._stateManager.getSessionState(this._containingSessionUri(session))) {
+				// Removed while its folders were diffed
+				outcome = 'preserved';
+				return uncommittedUri;
+			}
+			if (result === undefined) {
 				// Git unavailable (no working directory, not a git work
 				// tree, or the git command returned nothing). Surface as
 				// Error rather than preserving cached state — no SDK
 				// edit-tracker fallback exists for the uncommitted slot.
+				this._setChangesetFolderFailures(session, uncommittedUri, []);
 				this._stateManager.dispatchServerAction(uncommittedUri, {
 					type: ActionType.ChangesetStatusChanged,
 					status: ChangesetStatus.Error,
@@ -943,8 +949,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				return uncommittedUri;
 			}
 
-			this._publishChangesetDiffs(session, uncommittedUri, diffs);
-			fileCount = diffs.length;
+			this._publishChangesetDiffs(session, uncommittedUri, result.diffs);
+			this._setChangesetFolderFailures(session, uncommittedUri, result.failures);
+			fileCount = result.diffs.length;
 			outcome = 'computed';
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to compute uncommitted diffs for ${session}`, err);
@@ -970,41 +977,173 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		return uncommittedUri;
 	}
 
-	private async _computeUncommittedDiffs(session: ProtocolURI): Promise<readonly ISessionFileDiff[] | undefined> {
+	/**
+	 * The folders whose uncommitted changes an owner of several folders lists (a project, a session created in several
+	 * folders, one a chat added a folder to, or an editor window multi-root session): every folder of the owner, at most
+	 * {@link MAX_UNCOMMITTED_FOLDERS}. `undefined` for an owner of one folder, which lists that folder's.
+	 */
+	private _getMultiFolderUncommittedDirectories(owner: ProtocolURI): readonly URI[] | undefined {
+		const workingDirectories = this._getEffectiveWorkingDirectories(owner);
+		const directories = (workingDirectories ?? []).map(directory => this._parseUncommittedDirectory(directory)).filter(isDefined).slice(0, MAX_UNCOMMITTED_FOLDERS);
+		// A folder with repositories found inside it lists each of them, as several folders do
+		return directories.length > 1 || (directories.length && this._getDiscoveredRepositoryRoots(owner, workingDirectories).length) ? directories : undefined;
+	}
+
+	/**
+	 * The repositories the Git state service found inside the owner's folders, other than the folders' own (see
+	 * `vscode.sessionRepositories`). Empty when no folder has repositories in its immediate subfolders.
+	 */
+	private _getDiscoveredRepositoryRoots(owner: ProtocolURI, workingDirectories: readonly string[] | undefined): URI[] {
+		return readNestedRepositoryRoots(this._stateManager.getSessionState(this._containingSessionUri(owner))?._meta, workingDirectories);
+	}
+
+	/**
+	 * Each repository's uncommitted changes. A repository that fails is reported as failed folders and its changes are
+	 * left out; only when every repository fails is nothing published.
+	 */
+	private async _computeMultiFolderUncommittedDiffs(session: ProtocolURI, directories: readonly URI[]): Promise<{ readonly diffs: readonly ISessionFileDiff[]; readonly failures: readonly IChangesetFolderFailure[] } | undefined> {
+		const { repositories: gitRepositories, unresolved } = await this._resolveBranchRepositories(session, directories.map(directory => directory.toString()));
+		if (!gitRepositories.length) {
+			return undefined;
+		}
+		const limiter = new Limiter<{ readonly diffs?: readonly ISessionFileDiff[]; readonly failure?: IFailedRepository }>(MAX_DIFF_REPOSITORY_CONCURRENCY);
+		const perRepo = await Promise.all(gitRepositories.map(root => limiter.queue(async () => {
+			try {
+				const diffs = await this._gitService.computeSessionFileDiffs(root, { sessionUri: session });
+				return diffs ? { diffs } : { failure: { root, error: undefined } };
+			} catch (error) {
+				this._logService.warn(`[AgentHostChangesetService] Uncommitted git diff computation failed for ${session} in ${root.toString()}`, error);
+				return { failure: { root, error } };
+			}
+		}))).finally(() => limiter.dispose());
+		const failedRepositories = perRepo.map(result => result.failure).filter(isDefined);
+		if (failedRepositories.length === gitRepositories.length) {
+			return undefined;
+		}
+		return {
+			diffs: dedupeSessionFileDiffs(perRepo.map(result => result.diffs).filter(isDefined)),
+			failures: this._toFolderFailures(directories, [...unresolved, ...failedRepositories]),
+		};
+	}
+
+	private async _computeUncommittedDiffs(session: ProtocolURI): Promise<{ readonly diffs: readonly ISessionFileDiff[]; readonly failures: readonly IChangesetFolderFailure[] } | undefined> {
+		const folders = this._getMultiFolderUncommittedDirectories(session);
+		if (folders) {
+			return this._computeMultiFolderUncommittedDiffs(session, folders);
+		}
 		const workingDirectoryUri = this._parseUncommittedDirectory(this._getEffectiveWorkingDirectories(session)?.[0]);
 		if (!workingDirectoryUri) {
 			return undefined;
 		}
 
-		return this._gitService.computeSessionFileDiffs(workingDirectoryUri, {
+		const diffs = await this._gitService.computeSessionFileDiffs(workingDirectoryUri, {
 			sessionUri: session,
 		});
+		return diffs && { diffs, failures: [] };
+	}
+
+	/**
+	 * For a turn changeset, matches the turn changesets of the same owner that are older than it, by the owner's turn
+	 * order, and those of turns the owner no longer has. `'notLatest'` for a turn that is not the owner's latest, such as
+	 * an older or paged-out turn computed later, or one an edit and resend dropped: it records nothing. A turn outside the
+	 * loaded window of an owner whose older turns are paged out is older than every listed one. Without the owner's
+	 * state, the turn is its latest.
+	 */
+	private _olderTurnChangesets(changeset: ProtocolURI): ((key: string) => boolean) | 'notLatest' | undefined {
+		const turn = parseTurnChangesetUri(changeset);
+		if (!turn) {
+			return undefined;
+		}
+		const chatState = isAhpChatChannel(turn.chatUri) ? this._stateManager.getChatState(turn.chatUri) : undefined;
+		const sessionState = chatState ? undefined : this._stateManager.getSessionState(turn.chatUri);
+		const state = chatState ?? sessionState;
+		// The default chat's turns are its session's
+		const turnsNextCursor = chatState ? chatState.turnsNextCursor : sessionState?.defaultChat ? this._stateManager.getChatState(sessionState.defaultChat)?.turnsNextCursor : undefined;
+		const order = [...(state?.turns ?? []).map(candidate => candidate.id), ...(state?.activeTurn ? [state.activeTurn.id] : [])];
+		const position = (turnId: string) => {
+			const index = order.indexOf(turnId);
+			return index < 0 ? undefined : index;
+		};
+		const written = position(turn.turnId) ?? (!state ? Number.POSITIVE_INFINITY : turnsNextCursor !== undefined ? Number.NEGATIVE_INFINITY : undefined);
+		// Only the owner's latest turn records its failures, whatever order the turns are computed in
+		if (written === undefined || written < order.length - 1) {
+			return 'notLatest';
+		}
+		return key => {
+			const other = key === changeset ? undefined : parseTurnChangesetUri(key);
+			return other?.chatUri === turn.chatUri && (position(other.turnId) ?? Number.NEGATIVE_INFINITY) < written;
+		};
+	}
+
+	/**
+	 * Records the folders whose changes `changeset` could not compute, in its session's metadata; none clears them. Only
+	 * the latest turn of an owner keeps its failures: a turn's record replaces those of older turns, not of newer ones.
+	 * The record changes only when a folder or its reason does, not with the error's own text, which can vary from one
+	 * try to the next.
+	 */
+	private _setChangesetFolderFailures(owner: ProtocolURI, changeset: ProtocolURI, failures: readonly IChangesetFolderFailure[]): void {
+		const session = this._containingSessionUri(owner);
+		const meta = this._stateManager.getSessionState(session)?._meta;
+		if (!this._stateManager.getSessionState(session)) {
+			return;
+		}
+		const replaces = this._olderTurnChangesets(changeset);
+		if (replaces === 'notLatest') {
+			return;
+		}
+		const recorded = readChangesetFolderFailures(meta);
+		const identity = (entries: readonly IChangesetFolderFailure[] | undefined) => (entries ?? []).map(({ folder, message }) => ({ folder, message }));
+		if (objectEquals(identity(recorded[changeset]), identity(failures)) && !Object.keys(recorded).some(key => replaces?.(key))) {
+			return;
+		}
+		this._stateManager.setSessionMeta(session, withChangesetFolderFailures(meta, changeset, failures, replaces));
 	}
 
 	private async _computeTurnDiffs(session: ProtocolURI, db: ISessionDatabase, turnId: string, strategy: 'auto' | 'fileEditTracker'): Promise<ITurnDiffResult> {
+		if (this._isVirtualWorkspace(session)) {
+			return { diffs: [], outcome: 'computed' };
+		}
+
 		const trackedSource = this._openTrackedTurnSource(session, db, turnId);
 		// Multi-folder sessions aggregate every folder's changes; single- and
 		// zero-folder sessions keep the existing single-repo behavior exactly.
 		try {
-			if (!trackedSource.sessionUri) {
+			if (!trackedSource.owner) {
 				if (strategy !== 'auto') {
 					throw new Error(localize('ambiguousTurnDiff', "Cannot compute turn changes because the turn belongs to more than one chat."));
 				}
 				return { diffs: [], outcome: 'computed' };
 			}
-			if (strategy === 'fileEditTracker') {
-				const folderScope = this._getTrackedEditFolderScope(trackedSource.sessionUri, this._configurationService.getEffectiveWorkingDirectories(trackedSource.sessionUri));
-				return { diffs: await computeTurnDiffs(trackedSource.sessionUri, trackedSource.db, this._diffComputeService, turnId, folderScope), outcome: 'computed' };
+			const pendingEdits = this._waitForTurnEdits(trackedSource.owner, turnId);
+			if (pendingEdits) {
+				await pendingEdits;
 			}
-			return await this._computeTurnDiffsUsingGit(trackedSource.sessionUri, turnId, { strategy, trackedSession: trackedSource.sessionUri, db: trackedSource.db });
+			if (strategy === 'fileEditTracker') {
+				const folderScope = this._getTrackedEditFolderScope(trackedSource.owner, this._configurationService.getEffectiveWorkingDirectories(trackedSource.owner));
+				return { diffs: await computeTurnDiffs(trackedSource.storage, trackedSource.db, this._diffComputeService, turnId, folderScope), outcome: 'computed' };
+			}
+			return await this._computeTurnDiffsUsingGit(trackedSource.owner, turnId, { strategy, trackedSession: trackedSource.owner, trackedStorage: trackedSource.storage, db: trackedSource.db });
 		} finally {
 			trackedSource.dispose();
 		}
 	}
 
+	/** Returns a native persistence barrier without introducing a wait for providers that do not need one. */
+	private _waitForTurnEdits(owner: ProtocolURI, turnId: string): Promise<void> | undefined {
+		const session = this._containingSessionUri(owner);
+		const chat = this._chatOwnership.getChatOwner(owner) !== undefined ? owner : this._chatOwnership.getDefaultChat(session);
+		// The chat's own agent writes its edits.
+		return chat ? this._providerService.getProviderForChat(session, chat)?.waitForTurnEdits?.(URI.parse(chat), turnId) : undefined;
+	}
+
 	private async _computeTurnDiffsUsingGit(session: ProtocolURI, turnId: string, source: GitTurnDiffSource): Promise<ITurnDiffResult> {
+		if (this._isVirtualWorkspace(session)) {
+			return { diffs: [], outcome: 'computed' };
+		}
+
 		const workingDirectories = this._configurationService.getEffectiveWorkingDirectories(session);
-		if (isMultiRootSession(workingDirectories)) {
+		// Each repository on its own, also of one folder with repositories found inside it
+		if (this._hasMultipleRepositories(session, workingDirectories)) {
 			return this._computeMultiFolderTurnDiffs(session, turnId, workingDirectories!, source);
 		}
 		const diffs = await this._computeSingleFolderTurnDiffs(session, turnId, source);
@@ -1020,7 +1159,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 */
 	private async _computeSingleFolderTurnDiffs(session: ProtocolURI, turnId: string, source: GitTurnDiffSource): Promise<readonly ISessionFileDiff[]> {
 		const workingDir = await this._resolveWorkingDirectory(session);
-		const pair = await this._checkpointService.getTurnCheckpointPair(URI.parse(this._containingSessionUri(session)), turnId, workingDir);
+		const pair = await this._checkpointService.getTurnCheckpointPair(URI.parse(this._containingSessionUri(session)), this._checkpointChat(session), turnId, workingDir);
 		if (pair && pair.parent !== pair.current) {
 			if (workingDir) {
 				const fromRefDiffs = await this._gitService.computeFileDiffsBetweenRefs(workingDir, {
@@ -1056,16 +1195,23 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 		// Fallback: SDK-tracked file_edits aggregator, scoped to the owning chat's working directories.
 		const folderScope = this._getTrackedEditFolderScope(source.trackedSession, this._configurationService.getEffectiveWorkingDirectories(source.trackedSession));
-		return computeTurnDiffs(source.trackedSession, source.db, this._diffComputeService, turnId, folderScope);
+		return computeTurnDiffs(source.trackedStorage, source.db, this._diffComputeService, turnId, folderScope);
 	}
 
-	private _openTrackedTurnSource(session: ProtocolURI, defaultDatabase: ISessionDatabase, turnId: string): { readonly sessionUri: ProtocolURI | undefined; readonly db: ISessionDatabase; dispose(): void } {
+	/**
+	 * The chat (or session) a turn's tracked edits belong to, and the database
+	 * holding them (its recorded storage). `owner` is undefined when the turn
+	 * id is ambiguous.
+	 */
+	private _openTrackedTurnSource(session: ProtocolURI, defaultDatabase: ISessionDatabase, turnId: string): { readonly owner: ProtocolURI | undefined; readonly storage: ProtocolURI; readonly db: ISessionDatabase; dispose(): void } {
 		if (isAhpChatChannel(session)) {
-			return { sessionUri: this._getTrackedDatabaseUri(session), db: defaultDatabase, dispose: () => { } };
+			const storage = this._getTrackedDatabaseUri(session);
+			// The default chat's turns are the session's: its identity for folders and checkpoints is the session.
+			return { owner: this._chatOwnership.isRegisteredDefaultChat(session) ? this._containingSessionUri(session) : session, storage, db: defaultDatabase, dispose: () => { } };
 		}
 		const sessionState = this._stateManager.getSessionState(session);
 		if (!sessionState) {
-			return { sessionUri: session, db: defaultDatabase, dispose: () => { } };
+			return { owner: session, storage: this._getTrackedDatabaseUri(session), db: defaultDatabase, dispose: () => { } };
 		}
 
 		const owningResources: ProtocolURI[] = [];
@@ -1084,15 +1230,16 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 
 		if (owningResources.length > 1) {
 			this._logService.warn(`[AgentHostChangesetService] Turn id ${turnId} is shared by multiple chats in ${session}; skipping ambiguous tracked-file fallback`);
-			return { sessionUri: undefined, db: defaultDatabase, dispose: () => { } };
+			return { owner: undefined, storage: session, db: defaultDatabase, dispose: () => { } };
 		}
 		if (owningResources.length === 0 || owningResources[0] === session) {
-			return { sessionUri: session, db: defaultDatabase, dispose: () => { } };
+			return { owner: session, storage: this._getTrackedDatabaseUri(session), db: defaultDatabase, dispose: () => { } };
 		}
 
 		const chat = owningResources[0];
-		const chatDatabase = this._sessionDataService.openDatabase(URI.parse(chat));
-		return { sessionUri: chat, db: chatDatabase.object, dispose: () => chatDatabase.dispose() };
+		const storage = this._getTrackedDatabaseUri(chat);
+		const chatDatabase = this._sessionDataService.openDatabase(URI.parse(storage));
+		return { owner: chat, storage, db: chatDatabase.object, dispose: () => chatDatabase.dispose() };
 	}
 
 	/**
@@ -1125,14 +1272,23 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		if (source.strategy === 'git' && nonGitDirectories.length > 0) {
 			throw new Error(localize('turnGitDiffNonGitFolders', "Cannot compute all turn changes using Git because the session includes non-Git folders."));
 		}
+		// The repositories found inside the folders too. Turn checkpoints are captured only for the folders' own
+		// repositories, so a found one's turn changes come from the edits the agent's tools recorded, as for a non-Git
+		// folder: edits made otherwise, such as in a terminal, are not seen there. A Git-only computation leaves them out.
+		if (source.strategy !== 'git') {
+			const discovered = this._getDiscoveredRepositoryRoots(session, workingDirectories)
+				.filter(root => !gitRepositories.some(repository => this._isEqualOrInside(repository, root) && this._isEqualOrInside(root, repository)))
+				.slice(0, MAX_UNCOMMITTED_FOLDERS);
+			nonGitDirectories = [...nonGitDirectories, ...discovered];
+		}
 
 		// Diff every resolved repository, but bound how many per-repo git diffs
 		// run at once so a many-repository session cannot spawn an unbounded
 		// number of git processes (see MAX_DIFF_REPOSITORY_CONCURRENCY).
-		const limiter = new Limiter<{ readonly diffs: readonly ISessionFileDiff[]; readonly usedFallback: boolean }>(MAX_DIFF_REPOSITORY_CONCURRENCY);
+		const limiter = new Limiter<IRepositoryTurnDiffs>(MAX_DIFF_REPOSITORY_CONCURRENCY);
 		const [perRepoDiffs, nonGitDiffs] = await Promise.all([
 			Promises.settled(gitRepositories.map(repoRoot => limiter.queue(() => this._computeRepoTurnDiffs(session, sessionUri, turnId, repoRoot, source)))),
-			source.strategy === 'git' ? [] : this._computeNonGitTurnDiffsFromTrackedEdits(session, source.trackedSession, source.db, turnId, nonGitDirectories),
+			source.strategy === 'git' ? [] : this._computeNonGitTurnDiffsFromTrackedEdits(session, source.trackedStorage, source.db, turnId, nonGitDirectories),
 		]).finally(() => limiter.dispose());
 
 		// Merge every source, keeping the first occurrence of each file. The git
@@ -1140,8 +1296,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		// a DB-tracked edit for the same file, and files are compared with the
 		// agent host's path-case bias (see `dedupeSessionFileDiffs`).
 		const diffs = dedupeSessionFileDiffs([...perRepoDiffs.map(r => r.diffs), nonGitDiffs]);
+		const failedRepositories = perRepoDiffs.map(r => r.failure).filter(isDefined);
+		// Every folder failing is a failed changeset, not an empty one
+		if (failedRepositories.length && failedRepositories.length === gitRepositories.length && !nonGitDirectories.length) {
+			throw failedRepositories[0].error instanceof Error ? failedRepositories[0].error : new Error(localize('turnChangesAllFoldersFailed', "The changes of the turn could not be computed in any folder."));
+		}
 		return {
 			diffs,
+			failures: this._toFolderFailures(workingDirectoryUris, failedRepositories),
 			outcome: 'computed',
 			multiRoot: {
 				uniqueGitFolderCount: gitRepositories.length,
@@ -1160,15 +1322,15 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * that fallback was taken. Missing checkpoints are expected for older turns;
 	 * actual git failures are logged as errors.
 	 */
-	private async _computeRepoTurnDiffs(session: ProtocolURI, sessionUri: URI, turnId: string, repoRoot: URI, source: GitTurnDiffSource): Promise<{ readonly diffs: readonly ISessionFileDiff[]; readonly usedFallback: boolean }> {
+	private async _computeRepoTurnDiffs(session: ProtocolURI, sessionUri: URI, turnId: string, repoRoot: URI, source: GitTurnDiffSource): Promise<IRepositoryTurnDiffs> {
 		try {
-			const pair = await this._checkpointService.getTurnCheckpointPair(sessionUri, turnId, repoRoot);
+			const pair = await this._checkpointService.getTurnCheckpointPair(sessionUri, this._checkpointChat(session), turnId, repoRoot);
 			if (!pair) {
 				if (source.strategy === 'git') {
 					throw new Error(localize('turnGitDiffRepositoryCheckpointsUnavailable', "No checkpoint pair is available to compute turn changes in '{0}' using Git.", repoRoot.fsPath));
 				}
 				this._logService.trace(`[AgentHostChangesetService] No checkpoint pair for multi-folder turn ${session}/${turnId} in repository ${repoRoot.toString()}; falling back to tracked edits for that repository.`);
-				return { diffs: await this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedSession, source.db, turnId, repoRoot), usedFallback: true };
+				return this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedStorage, source.db, turnId, repoRoot);
 			}
 			if (pair.parent === pair.current) {
 				// A no-op turn checkpoint reuses the parent ref — the diff is
@@ -1186,7 +1348,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 					throw new Error(localize('turnGitDiffRepositoryUnavailable', "Git diff is unavailable for the requested turn in '{0}'.", repoRoot.fsPath));
 				}
 				this._logService.error(`[AgentHostChangesetService] Git turn diff unavailable for multi-folder turn ${session}/${turnId} in repository ${repoRoot.toString()}; falling back to tracked edits for that repository.`);
-				return { diffs: await this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedSession, source.db, turnId, repoRoot), usedFallback: true };
+				return this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedStorage, source.db, turnId, repoRoot);
 			}
 			return { diffs, usedFallback: false };
 		} catch (err) {
@@ -1194,7 +1356,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				throw err;
 			}
 			this._logService.error(`[AgentHostChangesetService] Failed to compute git turn diff for multi-folder turn ${session}/${turnId} in repository ${repoRoot.toString()}; falling back to tracked edits for that repository.`, err);
-			return { diffs: await this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedSession, source.db, turnId, repoRoot), usedFallback: true };
+			return this._computeRepoTurnDiffsFromTrackedEdits(session, source.trackedStorage, source.db, turnId, repoRoot);
 		}
 	}
 
@@ -1210,12 +1372,12 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * Logs and returns an empty list if the fallback itself fails, so the folder
 	 * contributes nothing rather than failing the whole turn.
 	 */
-	private async _computeRepoTurnDiffsFromTrackedEdits(session: ProtocolURI, trackedSession: ProtocolURI, db: ISessionDatabase, turnId: string, repoRoot: URI): Promise<readonly ISessionFileDiff[]> {
+	private async _computeRepoTurnDiffsFromTrackedEdits(session: ProtocolURI, trackedStorage: ProtocolURI, db: ISessionDatabase, turnId: string, repoRoot: URI): Promise<IRepositoryTurnDiffs> {
 		try {
-			return await computeTurnDiffs(trackedSession, db, this._diffComputeService, turnId, [repoRoot]);
+			return { diffs: await computeTurnDiffs(trackedStorage, db, this._diffComputeService, turnId, [repoRoot]), usedFallback: true };
 		} catch (err) {
 			this._logService.error(`[AgentHostChangesetService] Tracked-edit fallback turn diff failed for multi-folder turn ${session}/${turnId} in repository ${repoRoot.toString()}`, err);
-			return [];
+			return { diffs: [], usedFallback: true, failure: { root: repoRoot, error: err } };
 		}
 	}
 
@@ -1231,12 +1393,12 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * and logs and returns an empty list on failure, so this never fails the
 	 * whole turn.
 	 */
-	private async _computeNonGitTurnDiffsFromTrackedEdits(session: ProtocolURI, trackedSession: ProtocolURI, db: ISessionDatabase, turnId: string, nonGitDirectories: readonly URI[]): Promise<readonly ISessionFileDiff[]> {
+	private async _computeNonGitTurnDiffsFromTrackedEdits(session: ProtocolURI, trackedStorage: ProtocolURI, db: ISessionDatabase, turnId: string, nonGitDirectories: readonly URI[]): Promise<readonly ISessionFileDiff[]> {
 		if (nonGitDirectories.length === 0) {
 			return [];
 		}
 		try {
-			return await computeTurnDiffs(trackedSession, db, this._diffComputeService, turnId, nonGitDirectories);
+			return await computeTurnDiffs(trackedStorage, db, this._diffComputeService, turnId, nonGitDirectories);
 		} catch (err) {
 			this._logService.error(`[AgentHostChangesetService] Failed to compute non-git tracked-edit turn diff for multi-folder turn ${session}/${turnId}`, err);
 			return [];
@@ -1259,6 +1421,18 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		return uris;
 	}
 
+	private _isVirtualWorkspace(owner: ProtocolURI): boolean {
+		const directory = this._getEffectiveWorkingDirectories(owner)?.[0];
+		return directory !== undefined && URI.parse(directory).scheme !== Schemas.file;
+	}
+
+	/** Virtual workspaces have no disk-backed changes, so their advertised changesets settle as empty rather than stay computing. */
+	private _publishEmptyChangeset(session: ProtocolURI, changesetUri: ProtocolURI): ProtocolURI {
+		const uri = this._stateManager.registerChangeset(changesetUri);
+		this._publishChangesetDiffs(session, uri, []);
+		return uri;
+	}
+
 	/**
 	 * Returns the roots that `owner`'s tracked file edits are scoped to. The
 	 * edit tracker records every file the agent edits, including files outside
@@ -1274,7 +1448,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		if (!workingDirectories?.length && !this._hasChatWorkingDirectoriesOverride(owner)) {
 			return undefined;
 		}
-		return this._parseWorkingDirectoryUris(owner, workingDirectories ?? []);
+		return this._parseWorkingDirectoryUris(owner, workingDirectories ?? []).filter(directory => directory.scheme === Schemas.file);
 	}
 
 	/**
@@ -1320,14 +1494,14 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		return { diffs: dedupeSessionFileDiffs([...gitDiffs, trackedDiffs]), usedFallback: trackedRoots.length > 0 };
 	}
 
-	private async _computeRepositoryCheckpointDiffs(session: ProtocolURI, gitRepositories: readonly URI[], latestTurnIds: readonly string[]): Promise<readonly (readonly ISessionFileDiff[] | undefined)[]> {
+	private async _computeRepositoryCheckpointDiffs(session: ProtocolURI, gitRepositories: readonly URI[], latestTurnIds: readonly ILatestChatTurn[]): Promise<readonly (readonly ISessionFileDiff[] | undefined)[]> {
 		const limiter = new Limiter<readonly ISessionFileDiff[] | undefined>(MAX_DIFF_REPOSITORY_CONCURRENCY);
 		return Promises.settled(gitRepositories.map(repoRoot =>
 			limiter.queue(() => this._computeSessionCheckpointDiffs(session, repoRoot, latestTurnIds))
 		)).finally(() => limiter.dispose());
 	}
 
-	private async _computeBranchDiffs(session: ProtocolURI, db: ISessionDatabase, workingDirectory: string | undefined): Promise<BranchDiffResult> {
+	private async _computeBranchDiffs(session: ProtocolURI, workingDirectory: string | undefined, repositoryFingerprints?: ReadonlyMap<string, IRepositoryFingerprint>): Promise<BranchDiffResult> {
 		if (!workingDirectory) {
 			return { kind: 'nonGit' };
 		}
@@ -1341,10 +1515,15 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 
 		try {
-			const baseBranch = await this._resolveBranchBaseBranch(session, db);
-			const diffs = await this._gitService.computeSessionFileDiffs(workingDirectoryUri, { sessionUri: session, baseBranch });
+			const baseBranch = await this._resolveBranchBaseBranch(session);
+			const recorded = repositoryFingerprints?.size === 1 ? repositoryFingerprints.get(workingDirectoryUri.toString()) : undefined;
+			const fingerprint = recorded && recorded.baseBranch === baseBranch ? recorded.fingerprint : undefined;
+			const diffs = await this._gitService.computeSessionFileDiffs(workingDirectoryUri, { sessionUri: session, baseBranch, fingerprint });
 			if (diffs) {
-				return { kind: 'ready', diffs };
+				// The fingerprint was taken for exactly this repository and base, or it does not describe this result (such as
+				// repositories found inside the folder that are gone since)
+				const planMatches = !repositoryFingerprints || (repositoryFingerprints.size === 1 && !!recorded && recorded.baseBranch === baseBranch);
+				return { kind: 'ready', diffs, fingerprintOutdated: !planMatches };
 			}
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Branch git diff computation failed for ${session} in ${workingDirectory}`, err);
@@ -1360,10 +1539,98 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 	}
 
-	private async _computeMultiFolderBranchDiffs(session: ProtocolURI, db: ISessionDatabase, workingDirectories: readonly string[]): Promise<BranchDiffResult> {
+	/**
+	 * The base branch the diff of one repository of an owner's changeset is taken against: `ownerBaseBranch` for the
+	 * repository of the owner's first folder, and for any other repository (a repository found inside a folder, or the
+	 * repository of another folder) the base branch recorded in its own Git state. Another repository without a recorded
+	 * base branch has none, so its diff starts at `HEAD` rather than at a ref of the first folder's base branch name that
+	 * may exist in an unrelated repository.
+	 */
+	private _getRepositoryBaseBranch(owner: ProtocolURI, workingDirectories: readonly string[], discovered: readonly URI[], repoRoot: URI, ownerBaseBranch: string | undefined): string | undefined {
+		const meta = this._stateManager.getSessionState(this._containingSessionUri(owner))?._meta;
+		if (discovered.some(root => this._isEqualOrInside(root, repoRoot) && this._isEqualOrInside(repoRoot, root))) {
+			return getDiffBaseBranch(readFolderScopeGitState(meta, getWorkingDirectoryScopeId([repoRoot.toString()])));
+		}
+		const [first, ...others] = workingDirectories;
+		if (first === undefined || this._isEqualOrInside(URI.parse(first), repoRoot)) {
+			return ownerBaseBranch;
+		}
+		const folder = others.find(candidate => this._isEqualOrInside(URI.parse(candidate), repoRoot));
+		return folder === undefined ? undefined : getDiffBaseBranch(readFolderScopeGitState(meta, getWorkingDirectoryScopeId([folder])));
+	}
+
+	/**
+	 * The repositories of a Branch changeset of several folders, or of one folder with repositories found inside it: the
+	 * folders' repositories and the found ones, at most {@link MAX_UNCOMMITTED_FOLDERS}. Both the changeset and its
+	 * fingerprint use this, so a change to any repository or to its base branch changes the fingerprint.
+	 */
+	private async _resolveBranchRepositories(owner: ProtocolURI, workingDirectories: readonly string[]): Promise<{ readonly repositories: URI[]; readonly discovered: URI[]; readonly unresolved: IFailedRepository[] }> {
+		const discovered = this._getDiscoveredRepositoryRoots(owner, workingDirectories);
+		// A folder whose repository cannot be looked up is reported as failed; the others are still listed
+		const unresolved: IFailedRepository[] = [];
+		const resolved = await resolveSessionRepositories(workingDirectories.slice(0, MAX_UNCOMMITTED_FOLDERS).map(directory => URI.parse(directory)), this._gitService, (directory, error) => {
+			this._logService.warn(`[AgentHostChangesetService] Failed to resolve the repository of ${directory.toString()} for ${owner}`, error);
+			unresolved.push({ root: directory, error });
+		});
+		return { repositories: this._withDiscoveredRepositories(resolved.gitRepositories, discovered, MAX_UNCOMMITTED_FOLDERS), discovered, unresolved };
+	}
+
+	/**
+	 * Whether `child` is `parent` or inside it. A URI's string form lower-cases a Windows drive letter, so a repository root
+	 * Git reports as `C:` and a folder sent as `c:` compare equal on every platform.
+	 */
+	private _isEqualOrInside(child: URI, parent: URI): boolean {
+		return extUriBiasedIgnorePathCase.isEqualOrParent(URI.parse(child.toString()), URI.parse(parent.toString()));
+	}
+
+	/** The working directories in each failed repository, with a reason for the user. */
+	private _toFolderFailures(workingDirectories: readonly URI[], failedRepositories: readonly IFailedRepository[]): IChangesetFolderFailure[] {
+		const failures: IChangesetFolderFailure[] = [];
+		const toFailure = (folder: URI, failed: IFailedRepository): IChangesetFolderFailure => {
+			const detail = failed.error === undefined ? undefined : toErrorMessage(failed.error);
+			return {
+				folder: folder.toString(),
+				message: localize('folderChangesFailed', "The changes of this folder could not be computed."),
+				...(detail ? { detail } : {}),
+			};
+		};
+		for (const workingDirectory of workingDirectories) {
+			const failed = failedRepositories.find(repository => this._isEqualOrInside(workingDirectory, repository.root));
+			if (failed) {
+				failures.push(toFailure(workingDirectory, failed));
+			}
+		}
+		// A repository found inside a folder is reported by its own root
+		for (const failed of failedRepositories) {
+			if (!workingDirectories.some(workingDirectory => this._isEqualOrInside(workingDirectory, failed.root))) {
+				failures.push(toFailure(failed.root, failed));
+			}
+		}
+		return failures;
+	}
+
+	/** `roots` followed by the `discovered` roots it does not have yet, at most `limit`. */
+	private _withDiscoveredRepositories(roots: readonly URI[], discovered: readonly URI[], limit: number): URI[] {
+		const result = [...roots];
+		for (const root of discovered) {
+			if (!result.some(candidate => this._isEqualOrInside(candidate, root) && this._isEqualOrInside(root, candidate))) {
+				result.push(root);
+			}
+		}
+		return result.slice(0, limit);
+	}
+
+	/** Whether the changesets of `owner` list each repository: an owner of several folders, or of one with repositories found inside it. */
+	private _hasMultipleRepositories(owner: ProtocolURI, workingDirectories: readonly string[] | undefined): boolean {
+		return isMultiRootSession(workingDirectories) || this._getDiscoveredRepositoryRoots(owner, workingDirectories).length > 0;
+	}
+
+	private async _computeMultiFolderBranchDiffs(session: ProtocolURI, workingDirectories: readonly string[], repositoryFingerprints?: ReadonlyMap<string, IRepositoryFingerprint>): Promise<BranchDiffResult> {
 		let gitRepositories: URI[];
+		let discovered: URI[];
+		let unresolved: IFailedRepository[];
 		try {
-			({ gitRepositories } = await resolveSessionRepositories(workingDirectories.map(directory => URI.parse(directory)), this._gitService));
+			({ repositories: gitRepositories, discovered, unresolved } = await this._resolveBranchRepositories(session, workingDirectories));
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to resolve repositories for branch changeset ${session}`, err);
 			return { kind: 'failed' };
@@ -1374,32 +1641,62 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 
 		let baseBranch: string | undefined;
 		try {
-			baseBranch = await this._resolveBranchBaseBranch(session, db);
+			baseBranch = await this._resolveBranchBaseBranch(session);
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to resolve the base branch for branch changeset ${session}`, err);
 			return { kind: 'failed' };
 		}
-		const limiter = new Limiter<readonly ISessionFileDiff[] | undefined>(MAX_DIFF_REPOSITORY_CONCURRENCY);
+		const limiter = new Limiter<{ readonly diffs?: readonly ISessionFileDiff[]; readonly failure?: IFailedRepository }>(MAX_DIFF_REPOSITORY_CONCURRENCY);
+		// The plan the fingerprint was taken for no longer matches: its repositories or their bases changed in between
+		let fingerprintOutdated = !!repositoryFingerprints && (repositoryFingerprints.size !== gitRepositories.length || gitRepositories.some(root => !repositoryFingerprints.has(root.toString())));
+		const previousDiffs = this._branchRepositoryDiffs.get(session);
+		const forcedRefreshes = this._branchForcedRefreshes.get(session);
+		const computedDiffs = new Map<string, { readonly fingerprint: string; readonly diffs: readonly ISessionFileDiff[] }>();
 		const perRepoDiffs = await Promises.settled(gitRepositories.map(repoRoot => limiter.queue(async () => {
 			try {
-				return await this._gitService.computeSessionFileDiffs(repoRoot, { sessionUri: session, baseBranch });
+				const repositoryBaseBranch = this._getRepositoryBaseBranch(session, workingDirectories, discovered, repoRoot, baseBranch);
+				// A fingerprint taken against another base branch (the base changed since) does not describe this diff
+				const recorded = repositoryFingerprints?.get(repoRoot.toString());
+				if (repositoryFingerprints && recorded?.baseBranch !== repositoryBaseBranch) {
+					fingerprintOutdated = true;
+				}
+				const fingerprint = recorded && recorded.baseBranch === repositoryBaseBranch ? recorded.fingerprint : await this._gitService.getBranchDiffFingerprint?.(repoRoot, repositoryBaseBranch);
+				// A cached diff is reused only for the same repository state and the same base branch
+				const cacheKey = fingerprint === undefined ? undefined : JSON.stringify([repositoryBaseBranch ?? null, fingerprint]);
+				const previous = previousDiffs?.get(repoRoot.toString());
+				if (cacheKey !== undefined && previous?.fingerprint === cacheKey) {
+					computedDiffs.set(repoRoot.toString(), previous);
+					return { diffs: previous.diffs };
+				}
+				const diffs = await this._gitService.computeSessionFileDiffs(repoRoot, { sessionUri: session, baseBranch: repositoryBaseBranch, fingerprint });
+				if (diffs && cacheKey !== undefined) {
+					computedDiffs.set(repoRoot.toString(), { fingerprint: cacheKey, diffs });
+				}
+				return diffs ? { diffs } : { failure: { root: repoRoot, error: undefined } };
 			} catch (err) {
 				this._logService.warn(`[AgentHostChangesetService] Branch git diff computation failed for ${session} in ${repoRoot.toString()}`, err);
-				return undefined;
+				return { failure: { root: repoRoot, error: err } };
 			}
 		}))).finally(() => limiter.dispose());
-		if (perRepoDiffs.some(diffs => diffs === undefined)) {
+		if (forcedRefreshes === this._branchForcedRefreshes.get(session)) {
+			this._branchRepositoryDiffs.set(session, computedDiffs);
+		}
+		const failedRepositories = perRepoDiffs.map(result => result.failure).filter(isDefined);
+		// Every repository failing is a failed changeset; otherwise the repositories that loaded are published.
+		if (failedRepositories.length === gitRepositories.length) {
 			return { kind: 'failed' };
 		}
 
 		return {
 			kind: 'ready',
-			diffs: dedupeSessionFileDiffs(perRepoDiffs.filter((diffs): diffs is readonly ISessionFileDiff[] => diffs !== undefined)),
+			diffs: dedupeSessionFileDiffs(perRepoDiffs.map(result => result.diffs).filter(isDefined)),
+			failures: this._toFolderFailures(workingDirectories.map(directory => URI.parse(directory)), [...unresolved, ...failedRepositories]),
+			fingerprintOutdated,
 		};
 	}
 
 	/** Missing checkpoints return undefined; failed Git computations must not publish partial results. */
-	private async _computeSessionCheckpointDiffs(session: ProtocolURI, workingDirectory: URI, latestTurnIds: readonly string[]): Promise<readonly ISessionFileDiff[] | undefined> {
+	private async _computeSessionCheckpointDiffs(session: ProtocolURI, workingDirectory: URI, latestTurnIds: readonly ILatestChatTurn[]): Promise<readonly ISessionFileDiff[] | undefined> {
 		if (latestTurnIds.length === 0) {
 			return undefined;
 		}
@@ -1409,8 +1706,8 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return undefined;
 		}
 		let pair: Awaited<ReturnType<IAgentHostCheckpointService['getTurnCheckpointPair']>>;
-		for (const turnId of latestTurnIds) {
-			pair = await this._checkpointService.getTurnCheckpointPair(sessionUri, turnId, workingDirectory);
+		for (const { chat, turnId } of latestTurnIds) {
+			pair = await this._checkpointService.getTurnCheckpointPair(sessionUri, chat, turnId, workingDirectory);
 			if (pair) {
 				break;
 			}
@@ -1441,6 +1738,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 
 	onToolCallEditsApplied(session: ProtocolURI, turnId: string, clientContext?: IAgentHostClientTelemetryContext): void {
 		this._scheduleDebouncedDiffComputation(session, turnId, clientContext);
+		this._refreshWorkingSetChangesets(session);
 		this._scheduleChatChangesSummary(session, true);
 		// Per-turn URIs have no catalogue chip aggregates, so skip the
 		// recompute entirely when no client is observing this turn. The
@@ -1478,24 +1776,168 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 		this._scheduleStaticRecompute(this._containingSessionUri(session), 'session', turnId, true, clientContext, 'fileEditTracker');
 		this._scheduleChatChangesSummary(session, false);
+		// The hook runs for the chat and for its session, so each refreshes its own Working Set.
+		this.refreshWorkingSetChangeset(session);
 	}
 
 	onSessionTruncated(session: ProtocolURI): void {
 		// Turns were removed — recompute from scratch (no changedTurnId).
 		this._scheduleBranchRecompute(session, undefined, true);
 		this._scheduleStaticRecompute(session, 'session', undefined, true, undefined, 'fileEditTracker');
+		this._refreshWorkingSetChangesets(session);
 		for (const chat of this._stateManager.getSessionState(session)?.chats ?? []) {
 			this._refreshChatSessionChangeset(chat.resource);
 			this._scheduleChatChangesSummary(chat.resource, false);
+			this._refreshWorkingSetChangesets(chat.resource);
 		}
+	}
+
+	openTrackedTurnDatabase(owner: ProtocolURI, turnId: string): ITrackedTurnDatabase | undefined {
+		// Resolves the database and folder scope exactly as the `fileEditTracker`
+		// per-turn computation does, so callers see the same file identities.
+		const ref = this._sessionDataService.openDatabase(URI.parse(this._getTrackedDatabaseUri(owner)));
+		let source: { readonly owner: ProtocolURI | undefined; readonly storage: ProtocolURI; readonly db: ISessionDatabase; dispose(): void };
+		try {
+			source = this._openTrackedTurnSource(owner, ref.object, turnId);
+		} catch (err) {
+			ref.dispose();
+			throw err;
+		}
+		const turnOwner = source.owner;
+		if (!turnOwner) {
+			source.dispose();
+			ref.dispose();
+			return undefined;
+		}
+		let others: ReturnType<ISessionDataService['openDatabase']>[];
+		try {
+			others = this._openOtherSessionChangesSources(turnOwner, source.storage);
+		} catch (err) {
+			source.dispose();
+			ref.dispose();
+			throw err;
+		}
+		return {
+			db: source.db,
+			folderScope: this._getTrackedEditFolderScope(turnOwner, this._configurationService.getEffectiveWorkingDirectories(turnOwner)),
+			otherChatDatabases: others.map(other => other.object),
+			dispose: () => {
+				for (const other of others) {
+					other.dispose();
+				}
+				source.dispose();
+				ref.dispose();
+			},
+		};
+	}
+
+	openTrackedSessionDatabases(owner: ProtocolURI): ITrackedSessionDatabases {
+		// Mirrors the `fileEditTracker` Session Changes computation in
+		// `_doComputeStaticChangeset`: same databases, directories, and scope.
+		const isChat = isAhpChatChannel(owner);
+		const workingDirectories = isChat
+			? this._getEffectiveWorkingDirectories(owner)
+			: this._getSessionSummaryWorkingDirectories(owner);
+		const storage = this._getTrackedDatabaseUri(owner);
+		const ref = this._sessionDataService.openDatabase(URI.parse(storage));
+		let peers: { sessionUri: ProtocolURI; chat: ProtocolURI; ref: ReturnType<ISessionDataService['openDatabase']> }[] = [];
+		let others: ReturnType<ISessionDataService['openDatabase']>[] = [];
+		try {
+			if (isChat) {
+				others = this._openOtherSessionChangesSources(owner, storage);
+			} else {
+				peers = this._openPeerChatSources(owner, true);
+			}
+		} catch (err) {
+			ref.dispose();
+			throw err;
+		}
+		return {
+			sources: [
+				// Databases are keyed by storage, which differs from the chat once it moves between sessions.
+				{ chat: isChat ? owner : this._chatOwnership.getDefaultChat(owner) ?? owner, storage, db: ref.object },
+				...peers.map(peer => ({ chat: peer.chat, storage: peer.sessionUri, db: peer.ref.object })),
+			],
+			otherChatDatabases: others.map(other => other.object),
+			workingDirectories,
+			folderScope: this._getTrackedEditFolderScope(owner, workingDirectories),
+			dispose: () => {
+				for (const peer of peers) {
+					peer.ref.dispose();
+				}
+				for (const other of others) {
+					other.dispose();
+				}
+				ref.dispose();
+			},
+		};
+	}
+
+	/**
+	 * Opens the databases whose edits the containing session's Session Changes
+	 * combine with those in `storage`: the session's own and each peer chat's.
+	 */
+	private _openOtherSessionChangesSources(owner: ProtocolURI, storage: ProtocolURI): ReturnType<ISessionDataService['openDatabase']>[] {
+		const session = this._containingSessionUri(owner);
+		const sessionStorage = this._getTrackedDatabaseUri(session);
+		const others = sessionStorage === storage ? [] : [this._sessionDataService.openDatabase(URI.parse(sessionStorage))];
+		try {
+			for (const peer of this._openPeerChatSources(session, true)) {
+				if (peer.sessionUri === storage) {
+					peer.ref.dispose();
+				} else {
+					others.push(peer.ref);
+				}
+			}
+		} catch (err) {
+			for (const other of others) {
+				other.dispose();
+			}
+			throw err;
+		}
+		return others;
+	}
+
+	onFileEditsDiscarded(owner: ProtocolURI, turnIds: readonly string[]): void {
+		this._onTrackedEditsChanged(owner, turnIds);
+	}
+
+	onFileEditsAccepted(chat: ProtocolURI): void {
+		this._refreshWorkingSetChangesets(chat);
+	}
+
+	private _onTrackedEditsChanged(owner: ProtocolURI, turnIds: readonly string[]): void {
+		// Snapshots arriving late and discarded edits both invalidate prior results: recompute from scratch.
+		for (const turnId of turnIds) {
+			this._cancelDebouncedTurnDiffComputation(owner, turnId);
+			if (this._hasSubscription(owner, buildTurnChangesetUri(owner, turnId))) {
+				this._scheduleTurnRecompute(owner, turnId);
+			}
+		}
+		if (this._hasSubscription(owner, buildUncommittedChangesetUri(owner))) {
+			this._scheduleUncommittedRecompute(owner, undefined);
+		}
+		if (isAhpChatChannel(owner)) {
+			this._refreshChatSessionChangeset(owner);
+		}
+		if (this._shouldScheduleBranchRecompute(owner)) {
+			this._scheduleBranchRecompute(owner, undefined, false);
+		}
+		this._scheduleStaticRecompute(this._containingSessionUri(owner), 'session', undefined, false, undefined, 'fileEditTracker');
+		this._scheduleChatChangesSummary(owner, false);
+		this._refreshWorkingSetChangesets(owner);
 	}
 
 	onChangesetOwnerRemoved(owner: ProtocolURI): void {
 		this._debouncedBranchDiffTimers.deleteAndDispose(owner);
 		this._debouncedSessionDiffTimers.deleteAndDispose(owner);
 		this._debouncedChatSummaryTimers.deleteAndDispose(owner);
+		this._publishedWorkingSets.delete(buildWorkingSetChangesetUri(owner));
 		this._unavailableBranchOwners.delete(owner);
 		this._failedBranchOwners.delete(owner);
+		this._branchDiffFingerprints.delete(owner);
+		this._branchForcedRefreshes.delete(owner);
+		this._branchRepositoryDiffs.delete(owner);
 		this._uncommittedRootObservers.deleteAndDispose(owner);
 		for (const [key, scheduled] of this._scheduledStaticRecomputes) {
 			if (key.startsWith(`${owner}\u0000`)) {
@@ -1508,6 +1950,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			if (key.startsWith(prefix)) {
 				this._perTurnDebouncedDiffTimers.deleteAndDispose(key);
 				this._perTurnDebouncedDiffTimerKeys.delete(key);
+			}
+		}
+		for (const key of this._queuedTurnRecomputes.keys()) {
+			if (key.startsWith(prefix)) {
+				this._queuedTurnRecomputes.delete(key);
 			}
 		}
 	}
@@ -1593,6 +2040,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * same database and folder scope as the chat's own Session Changes entry.
 	 */
 	private async _computeChatChangesSummary(chat: ProtocolURI): Promise<void> {
+		if (this._isVirtualWorkspace(chat)) {
+			this._setChatChangesSummary(chat, []);
+			return;
+		}
+
 		// An explicit empty folder scope is a valid no-access scope that aggregates to zero
 		// changes, so only defer while the session's worktree is still being set up.
 		if (!this._isChatChangesSummaryOwner(chat) || this._worktree.isWorkingDirectoryPending(AgentSession.id(this._containingSessionUri(chat)))) {
@@ -1600,9 +2052,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 		const workingDirectories = this._getEffectiveWorkingDirectories(chat);
 		const folderScope = this._getTrackedEditFolderScope(chat, workingDirectories);
-		const trackedUri = this._getTrackedDatabaseUri(chat);
+		let trackedUri: ProtocolURI;
 		let ref: ReturnType<ISessionDataService['openDatabase']>;
 		try {
+			trackedUri = this._getTrackedDatabaseUri(chat);
 			ref = this._sessionDataService.openDatabase(URI.parse(trackedUri));
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to open chat database for Session Changes: ${chat}`, err);
@@ -1679,6 +2132,11 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		}
 	}
 
+	/** The chat whose turn a changeset of `owner` reads; `undefined` when the owner is no chat and the turn's chat is not known. */
+	private _checkpointChat(owner: ProtocolURI): URI | undefined {
+		return isAhpChatChannel(owner) ? URI.parse(owner) : undefined;
+	}
+
 	/** The session that contains a session, chat or folder changeset owner; an unregistered chat stands for itself. */
 	private _containingSessionUri(owner: ProtocolURI): ProtocolURI {
 		return parseFolderChangesetOwnerUri(owner)?.sessionUri ?? (isAhpChatChannel(owner) ? this._chatOwnership.getChatOwner(owner) : undefined) ?? owner;
@@ -1723,13 +2181,42 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * are logged inside `computeTurnChangeset` and do not fail the turn.
 	 */
 	private _scheduleTurnRecompute(session: ProtocolURI, turnId: string, reportTelemetry: boolean = false, clientContext?: IAgentHostClientTelemetryContext): void {
-		void this._queueTurnChangeset(session, turnId, reportTelemetry, clientContext, 'fileEditTracker');
+		void this._queueTurnChangeset(session, turnId, reportTelemetry ? 'turnComplete' : 'background', clientContext, 'fileEditTracker');
 	}
 
-	private _queueTurnChangeset(session: ProtocolURI, turnId: string, reportTelemetry: boolean, clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto'): Promise<ProtocolURI> {
-		const provider = reportTelemetry ? this._getTelemetryProvider(session) : undefined;
-		this._markChangesetComputing(buildTurnChangesetUri(session, turnId));
-		return this._diffComputationSequencer.queue(`${session}\u0000turn\u0000${turnId}`, () => this._computeTurnChangeset(session, turnId, provider, clientContext, strategy));
+	private _queueTurnChangeset(session: ProtocolURI, turnId: string, source: 'explicit' | 'turnComplete' | 'background', clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto'): Promise<ProtocolURI> {
+		const key = `${session}\u0000turn\u0000${turnId}`;
+		const turnUri = buildTurnChangesetUri(session, turnId);
+		const provider = source === 'turnComplete' ? this._getTelemetryProvider(session) : undefined;
+		const compute = () => this._computeTurnChangeset(session, turnId, provider, clientContext, strategy);
+		if (source !== 'background') {
+			this._markChangesetComputing(turnUri);
+			return this._diffComputationSequencer.queue(key, compute);
+		}
+		if (this._store.isDisposed) {
+			return Promise.resolve(turnUri);
+		}
+
+		const pending = this._queuedTurnRecomputes.get(key) ?? { last: undefined };
+		// A queued background job reads the latest edits when it starts. Only
+		// join the tail so explicit and turn-complete jobs keep their ordering.
+		if (pending.last && pending.last === this._diffComputationSequencer.peek(key)) {
+			return pending.last;
+		}
+		this._queuedTurnRecomputes.set(key, pending);
+		const job: Promise<ProtocolURI> = this._diffComputationSequencer.queue(key, async () => {
+			if (this._queuedTurnRecomputes.get(key) !== pending) {
+				return turnUri; // The owner was removed.
+			}
+			// Once a job starts it may miss later writes, so allow a follow-up.
+			if (pending.last === job) {
+				this._queuedTurnRecomputes.delete(key);
+			}
+			return this._store.isDisposed ? turnUri : compute();
+		});
+		pending.last = job;
+		this._markChangesetComputing(turnUri);
+		return job;
 	}
 
 	private _scheduleUncommittedRecompute(session: ProtocolURI, turnId: string | undefined, reportTelemetry: boolean = false, clientContext?: IAgentHostClientTelemetryContext): void {
@@ -1754,12 +2241,16 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * Schedules a static changeset (`branch` or `session`) recompute,
 	 * serialised per-session so back-to-back triggers don't race against
 	 * stale `previousDiffs` reads. Fire-and-forget — failures are logged
-	 * but do not fail the turn.
+	 * but do not fail the turn. A Branch computation that succeeds serves the
+	 * requests queued before it read Git, except those that report telemetry.
 	 */
 	private _scheduleStaticRecompute(session: ProtocolURI, kind: StaticChangesetKind, changedTurnId?: string, reportTelemetry: boolean = false, clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto'): void {
 		const provider = reportTelemetry ? this._getTelemetryProvider(session) : undefined;
 		const key = `${session}\u0000${kind}`;
-		const statusBeforeRefresh = this._markChangesetComputing(staticChangesetUri(session, kind));
+		// A Branch changeset that is current stays so until the computation finds its inputs changed.
+		const statusBeforeRefresh = this._mayReuseBranchChangeset(session, kind)
+			? this._stateManager.getChangesetState(staticChangesetUri(session, kind))
+			: this._markChangesetComputing(staticChangesetUri(session, kind));
 		const existing = this._scheduledStaticRecomputes.get(key);
 		const request: IStaticChangesetRequest = { changedTurnId, statusBeforeRefresh, provider, clientContext, strategy };
 		if (existing) {
@@ -1784,7 +2275,13 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			try {
 				while (scheduled.requests.length > 0) {
 					const request = scheduled.requests.shift()!;
-					await this._doComputeStaticChangeset(session, kind, request.changedTurnId, request.statusBeforeRefresh, request.provider, request.clientContext, request.strategy);
+					let queuedBeforeGitRead: readonly IStaticChangesetRequest[] = [];
+					await this._doComputeStaticChangeset(session, kind, request.changedTurnId, request.statusBeforeRefresh, request.provider, request.clientContext, request.strategy, () => queuedBeforeGitRead = [...scheduled.requests]);
+					// A recorded fingerprint means the computation succeeded, so it saw the changes behind the requests queued before it read Git.
+					// Requests that report telemetry still run, so that each reports an outcome.
+					if (queuedBeforeGitRead.length > 0 && this._branchDiffFingerprints.has(session)) {
+						scheduled.requests = scheduled.requests.filter(queued => queued.provider !== undefined || !queuedBeforeGitRead.includes(queued));
+					}
 				}
 			} finally {
 				if (this._scheduledStaticRecomputes.get(key) === scheduled) {
@@ -1792,6 +2289,57 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				}
 			}
 		});
+	}
+
+	private _mayReuseBranchChangeset(owner: ProtocolURI, kind: StaticChangesetKind): boolean {
+		return kind === ChangesetKind.Branch
+			&& this._branchDiffFingerprints.has(owner)
+			&& this._stateManager.getChangesetState(buildBranchChangesetUri(owner))?.status === ChangesetStatus.Ready;
+	}
+
+	/**
+	 * A token for the inputs of the Branch changeset of `owner`: the folder's repositories, the base branch and
+	 * what each repository's {@link IAgentHostGitService.getBranchDiffFingerprint} reports. `undefined` when
+	 * they cannot all be determined cheaply, in which case the changeset must be computed. `onWillReadGit` runs
+	 * once the base branch is known, before the repositories and their Git state are read.
+	 */
+	private async _computeBranchFingerprint(owner: ProtocolURI, workingDirectories: readonly string[] | undefined, onWillReadGit?: () => void): Promise<{ readonly fingerprint: string; readonly repositories: ReadonlyMap<string, IRepositoryFingerprint> } | undefined> {
+		if (!workingDirectories?.length) {
+			return undefined;
+		}
+		try {
+			const baseBranch = await this._resolveBranchBaseBranch(owner);
+			onWillReadGit?.();
+			let directories: URI[];
+			let discovered: URI[] = [];
+			if (this._hasMultipleRepositories(owner, workingDirectories)) {
+				let unresolved: IFailedRepository[];
+				({ repositories: directories, discovered, unresolved } = await this._resolveBranchRepositories(owner, workingDirectories));
+				if (unresolved.length) {
+					return undefined;
+				}
+			} else {
+				directories = [URI.parse(workingDirectories[0])];
+			}
+			if (!directories.length) {
+				return undefined;
+			}
+			// Each repository with the base branch its diff uses, so a change of a folder's own base changes the fingerprint
+			const multipleRepositories = this._hasMultipleRepositories(owner, workingDirectories);
+			const baseBranches = directories.map(directory => multipleRepositories ? this._getRepositoryBaseBranch(owner, workingDirectories, discovered, directory, baseBranch) : baseBranch);
+			const limiter = new Limiter<string | undefined>(MAX_DIFF_REPOSITORY_CONCURRENCY);
+			const fingerprints = await Promise.all(directories.map((directory, index) => limiter.queue(async () => this._gitService.getBranchDiffFingerprint?.(directory, baseBranches[index])))).finally(() => limiter.dispose());
+			if (fingerprints.some(fingerprint => fingerprint === undefined)) {
+				return undefined;
+			}
+			return {
+				fingerprint: JSON.stringify([workingDirectories, baseBranch, directories.map(directory => directory.toString()), baseBranches, fingerprints]),
+				repositories: new Map(directories.map((directory, index) => [directory.toString(), { fingerprint: fingerprints[index]!, baseBranch: baseBranches[index] }])),
+			};
+		} catch (err) {
+			this._logService.debug(`[AgentHostChangesetService] Could not fingerprint the branch changeset of ${owner}`, err);
+			return undefined;
+		}
 	}
 
 	private _scheduleBranchRecompute(session: ProtocolURI, changedTurnId: string | undefined, reportTelemetry: boolean, clientContext?: IAgentHostClientTelemetryContext): void {
@@ -1812,7 +2360,12 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		return previous;
 	}
 
-	private async _doComputeStaticChangeset(session: ProtocolURI, kind: StaticChangesetKind, changedTurnId?: string, statusBeforeRefresh?: ChangesetState, provider?: string, clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto'): Promise<void> {
+	private async _doComputeStaticChangeset(session: ProtocolURI, kind: StaticChangesetKind, changedTurnId?: string, statusBeforeRefresh?: ChangesetState, provider?: string, clientContext?: IAgentHostClientTelemetryContext, strategy: ChangesetDiffStrategy = 'auto', onWillReadBranchGit?: () => void): Promise<void> {
+		if (this._isVirtualWorkspace(session)) {
+			this._publishEmptyChangeset(session, staticChangesetUri(session, kind));
+			return;
+		}
+
 		const changesetUri = staticChangesetUri(session, kind);
 		const stopWatch = StopWatch.create();
 		const summarySession = this._containingSessionUri(session);
@@ -1842,12 +2395,44 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				}, clientContext);
 			}
 		};
+		if (this._store.isDisposed) {
+			// A recompute queued before the service was disposed never starts.
+			return;
+		}
+		let branchFingerprint: string | undefined;
+		let repositoryFingerprints: ReadonlyMap<string, IRepositoryFingerprint> | undefined;
+		const forcedRefreshes = this._branchForcedRefreshes.get(session);
+		// A forced refresh queued a computation that follows this one, which publishes the result in its place.
+		const isOutdatedBranchComputation = () => kind === ChangesetKind.Branch && forcedRefreshes !== this._branchForcedRefreshes.get(session);
+		if (kind === ChangesetKind.Branch) {
+			const fingerprinted = await this._computeBranchFingerprint(session, workingDirectories, onWillReadBranchGit);
+			branchFingerprint = fingerprinted?.fingerprint;
+			repositoryFingerprints = fingerprinted?.repositories;
+			const published = this._stateManager.getChangesetState(changesetUri);
+			const reusable = published?.status === ChangesetStatus.Ready ? published : statusBeforeRefresh?.status === ChangesetStatus.Ready ? statusBeforeRefresh : undefined;
+			if (branchFingerprint !== undefined && reusable && branchFingerprint === this._branchDiffFingerprints.get(session)) {
+				this._logService.trace(`[AgentHostChangesetService] Branch changeset of ${session} is current; skipping its computation`);
+				this._restoreStaticChangesetStatus(changesetUri, reusable);
+				// The operations follow Git state the fingerprint does not cover, such as the commits ahead of the upstream.
+				this._changesetOperationService.updateOperations(session, changesetUri);
+				// A computation asked to report telemetry, as at the end of a turn, reports that its result was current.
+				outcome = 'unchanged';
+				emitStaticTelemetry();
+				return;
+			}
+			if (this._store.isDisposed) {
+				return;
+			}
+		}
 		this._activeStaticComputes.add(changesetUri);
 		const current = this._markChangesetComputing(changesetUri);
 		const statusBeforeCompute = current?.status === ChangesetStatus.Ready || current?.status === ChangesetStatus.Error ? current : statusBeforeRefresh;
-		let ref: ReturnType<ISessionDataService['openDatabase']>;
+		// The Branch changeset is computed from Git alone.
+		let ref: ReturnType<ISessionDataService['openDatabase']> | undefined;
 		try {
-			ref = this._sessionDataService.openDatabase(URI.parse(this._getTrackedDatabaseUri(session)));
+			if (kind !== ChangesetKind.Branch) {
+				ref = this._sessionDataService.openDatabase(URI.parse(this._getTrackedDatabaseUri(session)));
+			}
 		} catch (err) {
 			this._logService.warn(`[AgentHostChangesetService] Failed to open session database for ${kind} diff computation: ${session}`, err);
 			if (kind === 'session' && strategy !== 'auto') {
@@ -1858,7 +2443,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 					error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
 				});
 			} else {
-				this._restoreStaticChangesetStatus(changesetUri, statusBeforeCompute);
+				this._restoreOrEndStaticChangeset(changesetUri, statusBeforeCompute, err instanceof Error ? err.message : String(err));
 			}
 			this._activeStaticComputes.delete(changesetUri);
 			this._stateManager.onChangesetLivenessChanged();
@@ -1867,8 +2452,16 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return;
 		}
 
-		const computeDisposables = new DisposableStore();
-		computeDisposables.add(ref);
+		const computeDisposables = this._staticComputeResources.add(new DisposableStore());
+		if (ref) {
+			computeDisposables.add(ref);
+		}
+		const sessionDatabase = (): ISessionDatabase => {
+			if (!ref) {
+				throw new Error(`The session database of ${session} was not opened for its ${kind} computation`);
+			}
+			return ref.object;
+		};
 		let summaryInvalidated = false;
 		computeDisposables.add(this._stateManager.onDidChangeSessionConfig(event => {
 			if (event.session === this._containingSessionUri(session) && getSummaryChangesetKind(event.previous?.values) !== getSummaryChangesetKind(event.current?.values)) {
@@ -1891,23 +2484,32 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			let branchResult: BranchDiffResult | undefined;
 			let diffs: readonly ISessionFileDiff[] | undefined;
 			let incrementalTrackerBaseline = false;
-			if (kind === 'branch' && isMultiRootSession(workingDirectories)) {
-				branchResult = await this._computeMultiFolderBranchDiffs(session, ref.object, workingDirectories!);
+			if (kind === 'branch' && this._hasMultipleRepositories(session, workingDirectories)) {
+				branchResult = await this._computeMultiFolderBranchDiffs(session, workingDirectories!, repositoryFingerprints);
 				diffs = branchResult.kind === 'ready' ? branchResult.diffs : undefined;
 			} else if (kind === 'branch') {
-				branchResult = await this._computeBranchDiffs(session, ref.object, workingDirectories?.[0]);
+				branchResult = await this._computeBranchDiffs(session, workingDirectories?.[0], repositoryFingerprints);
 				diffs = branchResult.kind === 'ready' ? branchResult.diffs : undefined;
 			} else if (strategy !== 'fileEditTracker' && !useActiveTurnEdits) {
 				if (isMultiRootSession(workingDirectories)) {
-					const result = await this._computeMultiFolderSessionDiffs(session, ref.object, workingDirectories!, strategy);
+					const result = await this._computeMultiFolderSessionDiffs(session, sessionDatabase(), workingDirectories!, strategy);
 					diffs = result.diffs;
 					usedEditTrackerFallback = result.usedFallback;
 				} else {
 					diffs = await this._tryComputeSessionGitDiffs(session, strategy);
 				}
 			}
+			if (this._store.isDisposed) {
+				// Disposal released the database reference and listeners; nothing is published for a disposed service.
+				return;
+			}
+			if (isOutdatedBranchComputation()) {
+				outcome = 'preserved';
+				return;
+			}
 			if (!diffs) {
 				if (kind === 'branch') {
+					this._setChangesetFolderFailures(session, changesetUri, []);
 					// Tracked edits cannot substitute for a branch diff; preserve the cached changeset.
 					this._logService.debug(`[AgentHostChangesetService] Branch git diff unavailable for ${session}; preserving cached changeset. previousStatus=${statusBeforeCompute?.status ?? 'unknown'} cachedFiles=${this._stateManager.getChangesetState(changesetUri)?.files.length ?? 0}`);
 					if (branchResult?.kind === 'nonGit') {
@@ -1917,7 +2519,10 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 						this._unavailableBranchOwners.delete(session);
 						this._failedBranchOwners.add(session);
 					}
-					this._restoreStaticChangesetStatus(changesetUri, statusBeforeCompute);
+					// Also when the folder is no Git repository (any more), like an archived session's removed worktree.
+					this._restoreOrEndStaticChangeset(changesetUri, statusBeforeCompute, branchResult?.kind === 'nonGit'
+						? localize('branchChangesNoRepository', "Branch changes are unavailable because the session's folder is not a Git repository or no longer exists.")
+						: localize('branchChangesUnavailable', "Branch changes could not be computed."));
 					if (branchResult?.kind === 'nonGit' && summaryKind === ChangesetKind.Branch) {
 						this._updateBranchSummary(summarySession);
 					}
@@ -1933,7 +2538,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				try {
 					if (peerSources.length > 0) {
 						const sources: ISessionDiffSource[] = [
-							{ sessionUri: this._getTrackedDatabaseUri(session), db: ref.object },
+							{ sessionUri: this._getTrackedDatabaseUri(session), db: sessionDatabase() },
 							...peerSources.map(p => ({ sessionUri: p.sessionUri, db: p.ref.object })),
 						];
 						// TODO (debt): multi-chat always does a full recompute
@@ -1951,7 +2556,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 								incrementalUsed = true;
 							}
 						}
-						diffs = await computeSessionDiffs(this._getTrackedDatabaseUri(session), ref.object, this._diffComputeService, incremental, folderScope);
+						diffs = await computeSessionDiffs(this._getTrackedDatabaseUri(session), sessionDatabase(), this._diffComputeService, incremental, folderScope);
 						incrementalTrackerBaseline = true;
 					}
 				} finally {
@@ -1962,8 +2567,15 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			}
 
 			const reviewed = kind === ChangesetKind.Branch
-				? await this._computeReviewedInfo(session, ref.object)
+				? await this._computeReviewedInfo(session)
 				: undefined;
+			if (this._store.isDisposed) {
+				return;
+			}
+			if (isOutdatedBranchComputation()) {
+				outcome = 'preserved';
+				return;
+			}
 			const currentWorkingDirectories = kind === 'session' && !isAhpChatChannel(session)
 				? this._getSessionSummaryWorkingDirectories(session)
 				: this._getEffectiveWorkingDirectories(session);
@@ -1974,6 +2586,8 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			}
 
 			this._publishChangesetDiffs(session, changesetUri, diffs, reviewed);
+			const folderFailures = branchResult?.kind === 'ready' ? branchResult.failures ?? [] : [];
+			this._setChangesetFolderFailures(session, changesetUri, folderFailures);
 			const published = this._stateManager.getChangesetState(changesetUri);
 			if (incrementalTrackerBaseline && published) {
 				this._incrementalTrackerBaselines.add(published.files);
@@ -1981,29 +2595,18 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			if (kind === 'branch') {
 				this._unavailableBranchOwners.delete(session);
 				this._failedBranchOwners.delete(session);
+				// A result that cannot be tied to the current fingerprint must not keep an older one, which a later state could
+				// match; nor may a result with failed folders, so the next refresh computes them again.
+				// Nor a result computed for another plan than the fingerprint's, such as a base branch that changed in between.
+				const fingerprintOutdated = branchResult?.kind === 'ready' && !!branchResult.fingerprintOutdated;
+				if (branchFingerprint !== undefined && !folderFailures.length && !fingerprintOutdated && forcedRefreshes === this._branchForcedRefreshes.get(session)) {
+					this._branchDiffFingerprints.set(session, branchFingerprint);
+				} else {
+					this._branchDiffFingerprints.delete(session);
+				}
 			}
 			fileCount = diffs.length;
 			outcome = 'computed';
-
-			// Persist the file list so a subsequent `listSessions` /
-			// `restoreSession` can reseed the changeset before the first
-			// post-restart compute completes.
-			const persistenceOwner = kind === ChangesetKind.Branch ? this._getTrackedDatabaseUri(session) : session;
-			if (kind === ChangesetKind.Branch) {
-				const scope = parseFolderChangesetOwnerUri(session);
-				if (scope) {
-					this._persistSessionFlag(scope.sessionUri, getScopedBranchChangesetMetadataKey(scope.scopeId), JSON.stringify(diffs));
-				}
-			}
-			if (!isAhpChatChannel(persistenceOwner)) {
-				this._persistSessionFlag(persistenceOwner, persistKeyFor(kind), JSON.stringify(diffs));
-				if (kind === ChangesetKind.Branch) {
-					// Migration: also overwrite the legacy `'diffs'` key with the
-					// session-changeset payload so older readers stay correct
-					// during the rollout window.
-					this._persistSessionFlag(persistenceOwner, META_LEGACY_DIFFS, JSON.stringify(diffs));
-				}
-			}
 
 			if (kind === ChangesetKind.Session) {
 				if (!isAhpChatChannel(session)) {
@@ -2023,18 +2626,25 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				}
 			}
 		} catch (err) {
-			this._logService.warn(`[AgentHostChangesetService] Failed to compute ${kind} diffs`, err);
-			this._stateManager.dispatchServerAction(changesetUri, {
-				type: ActionType.ChangesetStatusChanged,
-				status: ChangesetStatus.Error,
-				error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
-			});
+			if (!this._store.isDisposed) {
+				this._logService.warn(`[AgentHostChangesetService] Failed to compute ${kind} diffs`, err);
+				this._stateManager.dispatchServerAction(changesetUri, {
+					type: ActionType.ChangesetStatusChanged,
+					status: ChangesetStatus.Error,
+					error: { errorType: 'computeFailed', message: err instanceof Error ? err.message : String(err) },
+				});
+			}
 			outcome = 'error';
 		} finally {
+			if (kind === 'branch' && outcome !== 'computed') {
+				this._branchDiffFingerprints.delete(session);
+			}
 			this._activeStaticComputes.delete(changesetUri);
-			this._stateManager.onChangesetLivenessChanged();
-			computeDisposables.dispose();
-			emitStaticTelemetry();
+			this._staticComputeResources.delete(computeDisposables);
+			if (!this._store.isDisposed) {
+				this._stateManager.onChangesetLivenessChanged();
+				emitStaticTelemetry();
+			}
 		}
 	}
 
@@ -2048,11 +2658,41 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		if (!previous || previous.status === ChangesetStatus.Computing || previous.status === ChangesetStatus.Recomputing) {
 			return;
 		}
+		if (this._hasChangesetStatus(changesetUri, previous.status, previous.status === ChangesetStatus.Error ? previous.error : undefined)) {
+			return;
+		}
 		this._stateManager.dispatchServerAction(changesetUri, {
 			type: ActionType.ChangesetStatusChanged,
 			status: previous.status,
 			...(previous.status === ChangesetStatus.Error ? { error: previous.error } : {}),
 		});
+	}
+
+	/**
+	 * Ends a computation that has no new result: restores an earlier ready or error result, and otherwise reports
+	 * `message` as an error. Stored changeset diffs are not read back after a restart, so without an earlier result
+	 * the changeset would otherwise stay computing.
+	 */
+	private _restoreOrEndStaticChangeset(changesetUri: ProtocolURI, previous: ChangesetState | undefined, message: string): void {
+		if (previous?.status === ChangesetStatus.Ready || previous?.status === ChangesetStatus.Error) {
+			this._restoreStaticChangesetStatus(changesetUri, previous);
+			return;
+		}
+		const error = { errorType: 'computeFailed', message };
+		if (this._hasChangesetStatus(changesetUri, ChangesetStatus.Error, error)) {
+			return;
+		}
+		this._logService.warn(`[AgentHostChangesetService] ${changesetUri} has no result and no earlier one to keep: ${message}`);
+		this._stateManager.dispatchServerAction(changesetUri, {
+			type: ActionType.ChangesetStatusChanged,
+			status: ChangesetStatus.Error,
+			error,
+		});
+	}
+
+	private _hasChangesetStatus(changesetUri: ProtocolURI, status: ChangesetStatus, error: ChangesetState['error']): boolean {
+		const current = this._stateManager.getChangesetState(changesetUri);
+		return current?.status === status && current.error?.errorType === error?.errorType && current.error?.message === error?.message;
 	}
 
 	/**
@@ -2073,7 +2713,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * (fileSet, fileRemoved) and moves the changeset to `ready` once the
 	 * fresh file list has been applied.
 	 */
-	private _publishChangesetDiffs(session: ProtocolURI, changesetUri: ProtocolURI, diffs: readonly ISessionFileDiff[], reviewed?: { readonly repoRoot: URI; readonly paths: ReadonlySet<string> }): void {
+	private _publishChangesetDiffs(session: ProtocolURI, changesetUri: ProtocolURI, diffs: readonly ISessionFileDiff[], reviewed?: { readonly repoRoot: URI; readonly paths: ReadonlySet<string> }, getFileDetails?: (edit: ISessionFileDiff) => Pick<ChangesetFile, 'nonce' | 'status'>): void {
 		// Get the available operations for this changeset. This call assumes that at this point
 		// the git state of the session is up-to-date as it is being used to determine the available
 		// operations. Long term this should be replaced with a more robust mechanism.
@@ -2085,22 +2725,24 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			if (!id) {
 				continue;
 			}
+			const details = getFileDetails?.(edit);
 			if (reviewed) {
 				const relPath = relativePath(reviewed.repoRoot, URI.parse(id));
 				files.push({
 					id, edit,
 					reviewed: relPath
 						? reviewed.paths.has(relPath)
-						: false
+						: false,
+					...details,
 				});
 			} else {
-				files.push({ id, edit });
+				files.push({ id, edit, ...details });
 			}
 		}
 
 		this._stateManager.dispatchServerAction(changesetUri, {
 			type: ActionType.ChangesetContentChanged,
-			files,
+			files: files.map(withLegacyChangesetFile),
 			operations: operations
 				? [...operations]
 				: undefined,
@@ -2124,16 +2766,17 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * databases with the session DB. Returns an empty array for single-chat
 	 * sessions. Callers MUST dispose every returned `ref`.
 	 */
-	private _openPeerChatSources(session: ProtocolURI, requireAllSources = false): { sessionUri: ProtocolURI; ref: ReturnType<ISessionDataService['openDatabase']> }[] {
+	private _openPeerChatSources(session: ProtocolURI, requireAllSources = false): { sessionUri: ProtocolURI; chat: ProtocolURI; ref: ReturnType<ISessionDataService['openDatabase']> }[] {
 		const chats = this._stateManager.getSessionState(session)?.chats ?? [];
-		const sources: { sessionUri: ProtocolURI; ref: ReturnType<ISessionDataService['openDatabase']> }[] = [];
+		const sources: { sessionUri: ProtocolURI; chat: ProtocolURI; ref: ReturnType<ISessionDataService['openDatabase']> }[] = [];
 		for (const chat of chats) {
 			if (this._chatOwnership.isDefaultChat(session, chat.resource)) {
 				continue;
 			}
 			try {
-				const ref = this._sessionDataService.openDatabase(URI.parse(chat.resource));
-				sources.push({ sessionUri: chat.resource, ref });
+				const storage = this._getTrackedDatabaseUri(chat.resource);
+				const ref = this._sessionDataService.openDatabase(URI.parse(storage));
+				sources.push({ sessionUri: storage, chat: chat.resource, ref });
 			} catch (err) {
 				this._logService.warn(`[AgentHostChangesetService] Failed to open peer chat database for session changes: ${chat.resource}`, err);
 				if (requireAllSources) {
@@ -2151,27 +2794,27 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * Returns the latest completed attributable turn across chats, whose
 	 * checkpoint represents the session's shared working tree.
 	 */
-	private _latestTurnIdAcrossChats(session: ProtocolURI): string | undefined {
+	private _latestTurnIdAcrossChats(session: ProtocolURI): ILatestChatTurn | undefined {
 		return this._latestTurnIdsAcrossChats(session)[0];
 	}
 
-	private _latestTurnIdsAcrossChats(session: ProtocolURI): readonly string[] {
+	private _latestTurnIdsAcrossChats(session: ProtocolURI): readonly ILatestChatTurn[] {
 		const sessionState = this._stateManager.getSessionState(session);
 		if (!sessionState) {
 			return [];
 		}
 		if (isAhpChatChannel(session)) {
 			const turnId = lastAttributableTurnId(sessionState.turns);
-			return turnId ? [turnId] : [];
+			return turnId ? [{ chat: URI.parse(session), turnId }] : [];
 		}
 
 		const chats = sessionState.chats ?? [];
 		if (chats.length <= 1) {
 			const turnId = lastAttributableTurnId(sessionState.turns);
-			return turnId ? [turnId] : [];
+			return turnId ? [{ chat: chats.length === 1 ? URI.parse(chats[0].resource) : undefined, turnId }] : [];
 		}
 
-		const turns: { readonly id: string; readonly completedAt: string }[] = [];
+		const turns: { readonly chat: URI; readonly id: string; readonly completedAt: string }[] = [];
 		for (const chat of chats) {
 			const chatTurns = this._chatOwnership.isDefaultChat(session, chat.resource)
 				? sessionState.turns
@@ -2183,9 +2826,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			const completedAt = lastTurn.startedAt
 				? addMillisecondsToTimestamp(lastTurn.startedAt, lastTurn.duration ?? 0)
 				: chat.modifiedAt;
-			turns.push({ id: lastTurn.id, completedAt });
+			turns.push({ chat: URI.parse(chat.resource), id: lastTurn.id, completedAt });
 		}
-		return turns.sort((a, b) => b.completedAt.localeCompare(a.completedAt)).map(turn => turn.id);
+		return turns.sort((a, b) => b.completedAt.localeCompare(a.completedAt)).map(turn => ({ chat: turn.chat, turnId: turn.id }));
 	}
 
 	/** Computes Session Changes between the baseline and latest turn checkpoints. */
@@ -2202,15 +2845,15 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return undefined;
 		}
 
-		const latestTurnId = this._latestTurnIdAcrossChats(session);
-		if (!latestTurnId) {
+		const latestTurn = this._latestTurnIdAcrossChats(session);
+		if (!latestTurn) {
 			return undefined;
 		}
 
 		const sessionUri = URI.parse(this._containingSessionUri(session));
 		const [baseline, pair] = await Promise.all([
 			this._checkpointService.getBaselineCheckpoint(sessionUri),
-			this._checkpointService.getTurnCheckpointPair(sessionUri, latestTurnId),
+			this._checkpointService.getTurnCheckpointPair(sessionUri, latestTurn.chat, latestTurn.turnId),
 		]);
 		if (!baseline || !pair) {
 			return undefined;
@@ -2232,24 +2875,36 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	}
 
 	/**
-	 * Resolves the Branch Changes base branch, reused by the diff computation
-	 * and the review-status lookup so both are keyed on the same baseline.
+	 * Resolves the Branch Changes base branch exactly as recorded, reused by the
+	 * diff computation and the review-status lookup so both are keyed on the
+	 * same baseline.
 	 */
-	private async _resolveBranchBaseBranch(session: ProtocolURI, db: ISessionDatabase): Promise<string | undefined> {
-		const source = resolveBranchChangesetScopeForOwner(this._stateManager, session)?.sourceUri ?? session;
+	private async _resolveBranchBaseBranch(session: ProtocolURI): Promise<string | undefined> {
+		const scope = resolveBranchChangesetScopeForOwner(this._stateManager, session);
+		// A folder of the session on its own is diffed against its own base, not the conversation's folder's.
+		if (scope && isFolderOnlyScope(this._stateManager, scope)) {
+			return getDiffBaseBranch(readSessionFolderScopeGitState(this._stateManager, scope));
+		}
+		const source = scope?.sourceUri ?? session;
+		const snapshot = await this._sessionStateStore.load(URI.parse(this._containingSessionUri(source)));
+		return this._getBranchBaseBranch(source, snapshot);
+	}
+
+	/** Selects the persisted folder base before the Git-state fallback for both the catalogue and diff computation. */
+	private _getBranchBaseBranch(source: ProtocolURI, snapshot: ISessionStateSnapshot | undefined): string | undefined {
 		const isSessionFolder = resolveGitHubStateFolder(this._stateManager, source).isSessionFolder;
 		const sourceIsDefaultChat = this._chatOwnership.isRegisteredDefaultChat(source);
-		const persistedBaseBranch = !sourceIsDefaultChat || isSessionFolder
-			? await db.getMetadata(META_DIFF_BASE_BRANCH)
+		const persistedBaseBranch = snapshot && (!sourceIsDefaultChat || isSessionFolder)
+			? readSessionBaseBranch(snapshot, sourceIsDefaultChat ? undefined : source)
 			: undefined;
-		const gitStateBaseBranch = this._gitStateService.getSessionGitState?.(source)?.baseBranchName
+		const gitStateBaseBranch = this._gitStateService.getSessionGitState?.(source)?.baseBranchRef
 			?? (isSessionFolder && (!isAhpChatChannel(source) || sourceIsDefaultChat)
-				? readSessionGitState(this._stateManager.getSessionState(this._containingSessionUri(source))?._meta)?.baseBranchName
+				? readSessionGitState(this._stateManager.getSessionState(this._containingSessionUri(source))?._meta)?.baseBranchRef
 				: undefined);
 		if (!persistedBaseBranch && gitStateBaseBranch) {
-			this._logService.debug(`[AgentHostChangesetService] Using _meta.git base branch fallback for Branch Changes in ${session}: ${gitStateBaseBranch}`);
+			this._logService.debug(`[AgentHostChangesetService] Using _meta.git base branch fallback for Branch Changes in ${source}: ${gitStateBaseBranch}`);
 		}
-		return resolveDiffBaseBranchName(persistedBaseBranch, gitStateBaseBranch);
+		return persistedBaseBranch || gitStateBaseBranch;
 	}
 
 	/**
@@ -2258,7 +2913,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 	 * of reviewed repo-relative paths. Returns `undefined` when the session has
 	 * no git working directory (review status is then simply omitted).
 	 */
-	private async _computeReviewedInfo(session: ProtocolURI, db: ISessionDatabase): Promise<{ readonly repoRoot: URI; readonly paths: ReadonlySet<string> } | undefined> {
+	private async _computeReviewedInfo(session: ProtocolURI): Promise<{ readonly repoRoot: URI; readonly paths: ReadonlySet<string> } | undefined> {
 		const workingDirectory = this._getEffectiveWorkingDirectories(session)?.[0];
 		if (!workingDirectory) {
 			return undefined;
@@ -2276,26 +2931,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			return undefined;
 		}
 
-		const baseBranch = await this._resolveBranchBaseBranch(session, db);
+		const baseBranch = await this._resolveBranchBaseBranch(session);
 		const paths = await this._reviewService.getReviewedPaths(session, workingDirectoryUri, baseBranch);
 
 		return { repoRoot, paths };
-	}
-
-	/**
-	 * Persists a session metadata key/value pair to the session database.
-	 * Counterpart in `agentSideEffects.ts` (`AgentSideEffects._persistSessionFlag`):
-	 * keep both copies in sync if the signature changes. Duplicated rather
-	 * than lifted because the two consumers persist disjoint metadata
-	 * (changeset diffs here vs. customTitle / isRead / isArchived /
-	 * configValues there) and a shared util would only have two callers.
-	 */
-	private _persistSessionFlag(session: ProtocolURI, key: string, value: string): void {
-		const ref = this._sessionDataService.openDatabase(URI.parse(session));
-		ref.object.setMetadata(key, value).catch(err => {
-			this._logService.warn(`[AgentHostChangesetService] Failed to persist ${key}`, err);
-		}).finally(() => {
-			ref.dispose();
-		});
 	}
 }

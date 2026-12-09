@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import electron from 'electron';
+import { Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
@@ -50,12 +51,37 @@ interface ISerializedWindowState {
 	readonly uiState: IWindowUIState;
 }
 
+/**
+ * Restores the windows of the previous session exactly as they were, for example
+ * minimized, after the application restarted while the user was away.
+ */
+export interface IExactRestoreState {
+
+	/**
+	 * macOS: hide the application again after showing its windows.
+	 */
+	readonly hideApplication: boolean;
+}
+
+function isExactRestoreState(value: unknown): value is IExactRestoreState {
+	const candidate = value as Partial<IExactRestoreState> | undefined;
+	return !!candidate && typeof candidate === 'object' && typeof candidate.hideApplication === 'boolean';
+}
+
 export class WindowsStateHandler extends Disposable {
 
 	private static readonly windowsStateStorageKey = 'windowsState';
+	private static readonly exactRestoreStorageKey = 'windowsExactRestore';
 
 	get state() { return this._state; }
 	private readonly _state: IWindowsState;
+
+	/**
+	 * Whether to restore the windows of the previous session exactly as they were.
+	 */
+	readonly exactRestore: IExactRestoreState | undefined;
+
+	private nextExactRestore: IExactRestoreState | undefined = undefined;
 
 	private lastClosedState: IWindowState | undefined = undefined;
 
@@ -66,13 +92,39 @@ export class WindowsStateHandler extends Disposable {
 		@IStateService private readonly stateService: IStateService,
 		@ILifecycleMainService private readonly lifecycleMainService: ILifecycleMainService,
 		@ILogService private readonly logService: ILogService,
-		@IConfigurationService private readonly configurationService: IConfigurationService
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		private readonly app: Event.NodeEventEmitter = electron.app
 	) {
 		super();
 
 		this._state = restoreWindowsState(this.stateService.getItem<ISerializedWindowsState>(WindowsStateHandler.windowsStateStorageKey));
+		this.exactRestore = this.takeExactRestore();
 
 		this.registerListeners();
+	}
+
+	private takeExactRestore(): IExactRestoreState | undefined {
+		const exactRestore = this.stateService.getItem<unknown>(WindowsStateHandler.exactRestoreStorageKey);
+		if (exactRestore === undefined) {
+			return undefined;
+		}
+
+		this.stateService.removeItem(WindowsStateHandler.exactRestoreStorageKey); // only applies to the next startup
+		if (!isExactRestoreState(exactRestore)) {
+			return undefined;
+		}
+
+		this.logService.info('[WindowsStateHandler] restoring windows exactly');
+
+		return exactRestore;
+	}
+
+	/**
+	 * Restores the windows exactly as they are on the next startup, if the
+	 * application quits without veto. Pass `undefined` to cancel.
+	 */
+	setNextExactRestore(exactRestore: IExactRestoreState | undefined): void {
+		this.nextExactRestore = exactRestore;
 	}
 
 	private registerListeners(): void {
@@ -80,15 +132,20 @@ export class WindowsStateHandler extends Disposable {
 		// When a window looses focus, save all windows state. This allows to
 		// prevent loss of window-state data when OS is restarted without properly
 		// shutting down the application (https://github.com/microsoft/vscode/issues/87171)
-		electron.app.on('browser-window-blur', () => {
+		this._register(Event.fromNodeEventEmitter<void>(this.app, 'browser-window-blur', () => undefined)(() => {
 			if (!this.shuttingDown) {
 				this.saveWindowsState();
 			}
-		});
+		}));
 
 		// Handle various lifecycle events around windows
 		this._register(this.lifecycleMainService.onBeforeCloseWindow(window => this.onBeforeCloseWindow(window)));
 		this._register(this.lifecycleMainService.onBeforeShutdown(() => this.onBeforeShutdown()));
+		this._register(this.lifecycleMainService.onWillShutdown(() => {
+			if (this.nextExactRestore) {
+				this.stateService.setItem(WindowsStateHandler.exactRestoreStorageKey, this.nextExactRestore); // fires only when no window vetoed the shutdown
+			}
+		}));
 		this._register(this.windowsMainService.onDidChangeWindowsCount(e => {
 			if (e.newCount - e.oldCount > 0) {
 				// clear last closed window state when a new window opens. this helps on macOS where
@@ -152,6 +209,7 @@ export class WindowsStateHandler extends Disposable {
 		// on macOS.
 		// https://github.com/electron/electron/issues/34367
 		const displaysWithFullScreenWindow = new Set<number | undefined>();
+		const exact = !!this.nextExactRestore;
 
 		const currentWindowsState: IWindowsState = {
 			openedWindows: [],
@@ -167,7 +225,7 @@ export class WindowsStateHandler extends Disposable {
 			}
 
 			if (activeWindow) {
-				currentWindowsState.lastActiveWindow = this.toWindowState(activeWindow);
+				currentWindowsState.lastActiveWindow = this.toWindowState(activeWindow, exact);
 
 				if (currentWindowsState.lastActiveWindow.uiState.mode === WindowMode.Fullscreen) {
 					displaysWithFullScreenWindow.add(currentWindowsState.lastActiveWindow.uiState.display); // always allow fullscreen for active window
@@ -178,7 +236,7 @@ export class WindowsStateHandler extends Disposable {
 		// 2.) Find extension host window
 		const extensionHostWindow = this.windowsMainService.getWindows().find(window => window.isExtensionDevelopmentHost && !window.isExtensionTestHost);
 		if (extensionHostWindow) {
-			currentWindowsState.lastPluginDevelopmentHostWindow = this.toWindowState(extensionHostWindow);
+			currentWindowsState.lastPluginDevelopmentHostWindow = this.toWindowState(extensionHostWindow, exact);
 
 			if (currentWindowsState.lastPluginDevelopmentHostWindow.uiState.mode === WindowMode.Fullscreen) {
 				if (displaysWithFullScreenWindow.has(currentWindowsState.lastPluginDevelopmentHostWindow.uiState.display)) {
@@ -198,7 +256,7 @@ export class WindowsStateHandler extends Disposable {
 		// to come from the stored lastClosedWindowState on Win/Linux at least
 		if (this.windowsMainService.getWindowCount() > 1) {
 			currentWindowsState.openedWindows = this.windowsMainService.getWindows().filter(window => !window.isExtensionDevelopmentHost).map(window => {
-				const windowState = this.toWindowState(window);
+				const windowState = this.toWindowState(window, exact);
 
 				if (windowState.uiState.mode === WindowMode.Fullscreen) {
 					if (displaysWithFullScreenWindow.has(windowState.uiState.display)) {
@@ -256,14 +314,14 @@ export class WindowsStateHandler extends Disposable {
 		}
 	}
 
-	private toWindowState(window: ICodeWindow): IWindowState {
+	private toWindowState(window: ICodeWindow, exact = false): IWindowState {
 		return {
 			windowId: window.id,
 			workspace: isWorkspaceIdentifier(window.openedWorkspace) ? window.openedWorkspace : undefined,
 			folderUri: isSingleFolderWorkspaceIdentifier(window.openedWorkspace) ? window.openedWorkspace.uri : undefined,
 			backupPath: window.backupPath,
 			remoteAuthority: window.remoteAuthority,
-			uiState: window.serializeWindowState()
+			uiState: window.serializeWindowState({ exact })
 		};
 	}
 
@@ -393,7 +451,8 @@ export class WindowsStateHandler extends Disposable {
 				} else {
 					state = {
 						...lastActiveState,
-						zoomLevel: undefined // do not inherit zoom level
+						zoomLevel: undefined, // do not inherit zoom level
+						alwaysOnTop: undefined
 					};
 				}
 

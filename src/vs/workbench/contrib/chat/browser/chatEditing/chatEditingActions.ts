@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { equals } from '../../../../../base/common/arrays.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { alert } from '../../../../../base/browser/ui/aria/aria.js';
-import { basename } from '../../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../../base/common/map.js';
+import { basename, isEqual } from '../../../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../../../base/common/uri.js';
 import { isCodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
@@ -25,6 +27,7 @@ import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contex
 import { InputFocusedContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { EditorActivation } from '../../../../../platform/editor/common/editor.js';
+import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IChatRequestVariableEntry, isImplicitVariableEntry, isPromptFileVariableEntry, isPromptTextVariableEntry, isStringVariableEntry, isWorkspaceVariableEntry } from '../../common/attachments/chatVariableEntries.js';
@@ -32,10 +35,14 @@ import { isChatViewTitleActionContext } from '../../common/actions/chatActions.j
 import { ChatContextKeyExprs, ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { applyingChatEditsFailedContextKey, CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME, chatEditingResourceContextKey, chatEditingWidgetFileStateContextKey, decidedChatEditingResourceContextKey, hasAppliedChatEditsContextKey, hasUndecidedChatEditingResourceContextKey, IChatEditingService, IChatEditingSession, ModifiedFileEntryState } from '../../common/editing/chatEditingService.js';
 import { IChatService } from '../../common/chatService/chatService.js';
+import { isAgentHostSessionResource } from '../../common/chatSessionsService.js';
+import { IChatRequestModel } from '../../common/model/chatModel.js';
 import { isChatTreeItem, isRequestVM, isResponseVM } from '../../common/model/chatViewModel.js';
 import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../common/constants.js';
 import { CHAT_CATEGORY } from '../actions/chatActions.js';
 import { ChatTreeItem, IChatWidget, IChatWidgetService } from '../chat.js';
+import { ChatSessionWorkingSet } from '../widget/input/chatSessionWorkingSet.js';
+import { confirmUndoAllEdits } from './chatEditing.js';
 
 export abstract class EditingSessionAction extends Action2 {
 
@@ -87,6 +94,20 @@ export function getEditingSessionContext(accessor: ServicesAccessor, args: any[]
 
 abstract class WorkingSetAction extends EditingSessionAction {
 
+	override run(accessor: ServicesAccessor, ...args: unknown[]) {
+		// A chat that shows a session working set in place of its editing session's runs the command on the working set's files.
+		// A file's row passes its working set, since clicking its actions doesn't focus the chat, and never runs it elsewhere.
+		const rowWorkingSet = args[1] instanceof ChatSessionWorkingSet ? args[1] : undefined;
+		const sessionWorkingSet = rowWorkingSet ?? getEditingSessionContext(accessor, args)?.chatWidget.input.sessionWorkingSet;
+		if (sessionWorkingSet) {
+			const uris = URI.isUri(args[0]) ? [args[0]] : sessionWorkingSet.selectedResources;
+			if (rowWorkingSet || uris.some(uri => sessionWorkingSet.includes(uri))) {
+				return this.runSessionWorkingSetAction(accessor, sessionWorkingSet, uris);
+			}
+		}
+		return super.run(accessor, ...args);
+	}
+
 	runEditingSessionAction(accessor: ServicesAccessor, editingSession: IChatEditingSession, chatWidget: IChatWidget, ...args: unknown[]) {
 
 		const uris: URI[] = [];
@@ -104,6 +125,8 @@ abstract class WorkingSetAction extends EditingSessionAction {
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	abstract runWorkingSetAction(accessor: ServicesAccessor, editingSession: IChatEditingSession, chatWidget: IChatWidget | undefined, ...uris: URI[]): any;
+
+	abstract runSessionWorkingSetAction(accessor: ServicesAccessor, sessionWorkingSet: ChatSessionWorkingSet, uris: readonly URI[]): Promise<void> | void;
 }
 
 registerAction2(class OpenFileInDiffAction extends WorkingSetAction {
@@ -140,6 +163,10 @@ registerAction2(class OpenFileInDiffAction extends WorkingSetAction {
 			editedFile?.getEditorIntegration(pane).toggleDiff(undefined, true);
 		}
 	}
+
+	runSessionWorkingSetAction(_accessor: ServicesAccessor, sessionWorkingSet: ChatSessionWorkingSet, uris: readonly URI[]): void {
+		sessionWorkingSet.openFileChanges(uris);
+	}
 });
 
 registerAction2(class AcceptAction extends WorkingSetAction {
@@ -148,6 +175,7 @@ registerAction2(class AcceptAction extends WorkingSetAction {
 			id: 'chatEditing.acceptFile',
 			title: localize2('accept.file', 'Keep'),
 			icon: Codicon.check,
+			precondition: ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetKeepEnabled),
 			menu: [{
 				when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME), ContextKeyExpr.notIn(chatEditingResourceContextKey.key, decidedChatEditingResourceContextKey.key)),
 				id: MenuId.MultiDiffEditorFileToolbar,
@@ -155,7 +183,10 @@ registerAction2(class AcceptAction extends WorkingSetAction {
 				group: 'navigation',
 			}, {
 				id: MenuId.ChatEditingWidgetModifiedFilesToolbar,
-				when: ContextKeyExpr.equals(chatEditingWidgetFileStateContextKey.key, ModifiedFileEntryState.Modified),
+				when: ContextKeyExpr.and(
+					ContextKeyExpr.equals(chatEditingWidgetFileStateContextKey.key, ModifiedFileEntryState.Modified),
+					ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetReviewEnabled),
+				),
 				order: 0,
 				group: 'navigation'
 			}],
@@ -165,6 +196,10 @@ registerAction2(class AcceptAction extends WorkingSetAction {
 	async runWorkingSetAction(accessor: ServicesAccessor, currentEditingSession: IChatEditingSession, chatWidget: IChatWidget, ...uris: URI[]): Promise<void> {
 		await currentEditingSession.accept(...uris);
 	}
+
+	async runSessionWorkingSetAction(_accessor: ServicesAccessor, sessionWorkingSet: ChatSessionWorkingSet, uris: readonly URI[]): Promise<void> {
+		await sessionWorkingSet.keepFiles(uris);
+	}
 });
 
 registerAction2(class DiscardAction extends WorkingSetAction {
@@ -173,6 +208,7 @@ registerAction2(class DiscardAction extends WorkingSetAction {
 			id: 'chatEditing.discardFile',
 			title: localize2('discard.file', 'Undo'),
 			icon: Codicon.discard,
+			precondition: ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetUndoEnabled),
 			menu: [{
 				when: ContextKeyExpr.and(ContextKeyExpr.equals('resourceScheme', CHAT_EDITING_MULTI_DIFF_SOURCE_RESOLVER_SCHEME), ContextKeyExpr.notIn(chatEditingResourceContextKey.key, decidedChatEditingResourceContextKey.key)),
 				id: MenuId.MultiDiffEditorFileToolbar,
@@ -180,7 +216,12 @@ registerAction2(class DiscardAction extends WorkingSetAction {
 				group: 'navigation',
 			}, {
 				id: MenuId.ChatEditingWidgetModifiedFilesToolbar,
-				when: ContextKeyExpr.equals(chatEditingWidgetFileStateContextKey.key, ModifiedFileEntryState.Modified),
+				// A session working set offers Undo only while its session supports undoing changes to single files.
+				when: ContextKeyExpr.and(
+					ContextKeyExpr.equals(chatEditingWidgetFileStateContextKey.key, ModifiedFileEntryState.Modified),
+					ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetHasUndo),
+					ContextKeyExpr.or(ChatContextKeys.inChatSessionWorkingSet.negate(), ChatContextKeys.sessionWorkingSetReviewEnabled),
+				),
 				order: 1,
 				group: 'navigation'
 			}],
@@ -189,6 +230,10 @@ registerAction2(class DiscardAction extends WorkingSetAction {
 
 	async runWorkingSetAction(accessor: ServicesAccessor, currentEditingSession: IChatEditingSession, chatWidget: IChatWidget, ...uris: URI[]): Promise<void> {
 		await currentEditingSession.reject(...uris);
+	}
+
+	async runSessionWorkingSetAction(_accessor: ServicesAccessor, sessionWorkingSet: ChatSessionWorkingSet, uris: readonly URI[]): Promise<void> {
+		await sessionWorkingSet.undoFiles(uris);
 	}
 });
 
@@ -292,18 +337,8 @@ export async function discardAllEditsWithConfirmation(accessor: ServicesAccessor
 
 	// Ask for confirmation if there are any edits
 	const entries = currentEditingSession.entries.get().filter(e => e.state.get() === ModifiedFileEntryState.Modified);
-	if (entries.length > 0) {
-		const confirmation = await dialogService.confirm({
-			title: localize('chat.editing.discardAll.confirmation.title', "Undo all edits?"),
-			message: entries.length === 1
-				? localize('chat.editing.discardAll.confirmation.oneFile', "This will undo changes made in {0}. Do you want to proceed?", basename(entries[0].modifiedURI))
-				: localize('chat.editing.discardAll.confirmation.manyFiles', "This will undo changes made in {0} files. Do you want to proceed?", entries.length),
-			primaryButton: localize('chat.editing.discardAll.confirmation.primaryButton', "Yes"),
-			type: 'info'
-		});
-		if (!confirmation.confirmed) {
-			return false;
-		}
+	if (entries.length > 0 && !await confirmUndoAllEdits(dialogService, entries.map(e => e.modifiedURI))) {
+		return false;
 	}
 
 	await currentEditingSession.reject();
@@ -352,22 +387,48 @@ function filterToUserAttachedContext(attachedContext: readonly IChatRequestVaria
 	);
 }
 
-function restoreRequestToMainInputIfEmpty(widget: IChatWidget | undefined, item: ChatTreeItem): IChatRequestVariableEntry[] | undefined {
-	if (!widget || !isRequestVM(item)) {
-		return undefined;
+async function restoreRequestToMainInputIfEmpty(widget: IChatWidget | undefined, item: ChatTreeItem): Promise<void> {
+	if (!isRequestVM(item)) {
+		return;
+	}
+
+	await restoreMessageToMainInput(widget, item.messageText, item.attachedContext);
+}
+
+interface IRestoredMessage {
+	readonly text: string;
+	readonly attachedContext: readonly IChatRequestVariableEntry[] | undefined;
+}
+
+/**
+ * Restores a request message and its user attachments to the main chat input when the input is
+ * empty, or when it still holds exactly `replaceable` (a message restored earlier, with its user
+ * attachments unchanged). Otherwise leaves the user's draft untouched.
+ */
+async function restoreMessageToMainInput(widget: IChatWidget | undefined, messageText: string, attachedContext: readonly IChatRequestVariableEntry[] | undefined, replaceable?: IRestoredMessage): Promise<void> {
+	if (!widget) {
+		return;
 	}
 
 	const input = widget.inputPart;
-	if (input.inputEditor.getValue() || filterToUserAttachedContext(input.attachmentModel.attachments).length) {
-		return undefined;
+	const value = input.inputEditor.getValue();
+	const inputAttachmentIds = filterToUserAttachedContext(input.attachmentModel.attachments).map(attachment => attachment.id);
+	const isEmpty = !value && !inputAttachmentIds.length;
+	const isUnchangedRestore = !!replaceable && value === replaceable.text && equals(inputAttachmentIds, filterToUserAttachedContext(replaceable.attachedContext).map(attachment => attachment.id));
+	if (!isEmpty && !isUnchangedRestore) {
+		return;
 	}
 
 	input.focus();
-	input.setValue(item.messageText, false);
-	return filterToUserAttachedContext(item.attachedContext);
+	input.setValue(messageText, false);
+	const userAttachments = filterToUserAttachedContext(attachedContext);
+	// Replacing an earlier restore must also clear the attachments that restore added.
+	if (userAttachments.length || isUnchangedRestore) {
+		await input.restoreAttachments(userAttachments);
+	}
 }
 
-async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string): Promise<boolean> {
+async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAccessor, sessionResource: URI, requestId: string, options?: { readonly keepCheckpointOnCancel?: boolean }): Promise<boolean> {
 	const configurationService = accessor.get(IConfigurationService);
 	const dialogService = accessor.get(IDialogService);
 	const chatWidgetService = accessor.get(IChatWidgetService);
@@ -424,7 +485,9 @@ async function restoreSnapshotWithConfirmationByRequestId(accessor: ServicesAcce
 		: { confirmed: true };
 
 	if (!confirmation.confirmed) {
-		widget?.viewModel?.model.setCheckpoint(undefined);
+		if (!options?.keepCheckpointOnCancel) {
+			widget?.viewModel?.model.setCheckpoint(undefined);
+		}
 		return false;
 	}
 
@@ -551,10 +614,7 @@ registerAction2(class RestoreCheckpointAction extends Action2 {
 			return;
 		}
 
-		const userAttachments = restoreRequestToMainInputIfEmpty(widget, item);
-		if (userAttachments?.length) {
-			await widget?.inputPart.restoreAttachments(userAttachments);
-		}
+		await restoreRequestToMainInputIfEmpty(widget, item);
 	}
 });
 
@@ -597,10 +657,7 @@ registerAction2(class StartOverAction extends Action2 {
 			return;
 		}
 
-		const userAttachments = restoreRequestToMainInputIfEmpty(widget, item);
-		if (userAttachments?.length) {
-			await widget?.inputPart.restoreAttachments(userAttachments);
-		}
+		await restoreRequestToMainInputIfEmpty(widget, item);
 	}
 });
 
@@ -612,8 +669,11 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 			f1: true,
 			category: CHAT_CATEGORY,
 			icon: Codicon.discard,
+			// Omit `inChat` because the Command Palette evaluates preconditions in the active editor's
+			// context rather than a focused Chat view. The read-only/locked guards below still apply in
+			// chat editors, and `run` checks the target widget directly for sidebar chats.
 			precondition: ContextKeyExpr.and(
-				ChatContextKeys.inChatSession,
+				ChatContextKeys.enabled,
 				ContextKeyExpr.equals(`config.${ChatConfiguration.CheckpointsEnabled}`, true),
 				ContextKeyExpr.or(ChatContextKeys.lockedToCodingAgent.negate(), ChatContextKeyExprs.isAgentHostSession),
 				ChatContextKeys.readOnly.negate()
@@ -622,37 +682,91 @@ registerAction2(class RestoreLastCheckpoint extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor, ...args: unknown[]) {
-		let item = args[0] as ChatTreeItem | undefined;
+		const item = args[0];
 		const chatWidgetService = accessor.get(IChatWidgetService);
 		const chatService = accessor.get(IChatService);
+		const instantiationService = accessor.get(IInstantiationService);
 		const widget = (isChatTreeItem(item) && chatWidgetService.getWidgetBySessionResource(item.sessionResource)) || chatWidgetService.lastFocusedWidget;
-		if (!isResponseVM(item) && !isRequestVM(item)) {
-			item = widget?.getFocus();
+		const sessionResource = widget?.viewModel?.sessionResource;
+		if (!widget || !sessionResource) {
+			alert(localize('chat.restoreLastCheckpoint.noSession', 'There is no chat session to restore.'));
+			return;
 		}
-
-		const sessionResource = widget?.viewModel?.sessionResource ?? (isChatTreeItem(item) ? item.sessionResource : undefined);
-		if (!sessionResource) {
+		if (widget.isReadOnly || (widget.isLockedToCodingAgent && !isAgentHostSessionResource(sessionResource))) {
+			alert(localize('chat.restoreLastCheckpoint.unavailable', 'Checkpoints cannot be restored in this chat session.'));
 			return;
 		}
 
 		const chatModel = chatService.getSession(sessionResource);
 		if (!chatModel?.editingSession) {
-			return;
-		}
-
-		const checkpointRequest = chatModel.checkpoint;
-		if (!checkpointRequest) {
 			alert(localize('chat.restoreCheckpoint.none', 'There is no checkpoint to restore.'));
 			return;
 		}
 
-		widget?.viewModel?.model.setCheckpoint(checkpointRequest.id);
-		widget?.focusInput();
-		widget?.input.setValue(checkpointRequest.message.text, false);
+		// The command can run from the Command Palette while the target chat is hidden; never
+		// roll back a session the user cannot see.
+		if (!widget.visible && !await chatWidgetService.reveal(widget)) {
+			alert(localize('chat.restoreLastCheckpoint.noSession', 'There is no chat session to restore.'));
+			return;
+		}
+		if (widget.viewModel?.editing) {
+			// Editing a request selects it as the checkpoint without restoring any files.
+			widget.finishedEditing();
+		}
 
-		await restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id);
+		// Step back from the earliest request that is already rolled back. The checkpoint only lives in
+		// memory, while the editing session's request disablement survives reloads and redos.
+		const requests = chatModel.getRequests();
+		const previousCheckpoint = chatModel.checkpoint;
+		const firstRolledBackIndex = requests.findIndex(isRequestRolledBack);
+		const boundaryIndex = Math.min(
+			firstRolledBackIndex === -1 ? requests.length : firstRolledBackIndex,
+			previousCheckpoint ? requests.indexOf(previousCheckpoint) : requests.length
+		);
+		if (boundaryIndex <= 0) {
+			alert(localize('chat.restoreCheckpoint.none', 'There is no checkpoint to restore.'));
+			return;
+		}
+		const checkpointRequest = requests[boundaryIndex - 1];
+		// The request at the boundary is the one a previous restore put into the input, if any.
+		const previouslyRestoredRequest = boundaryIndex < requests.length ? requests[boundaryIndex] : undefined;
+
+		chatModel.setCheckpoint(checkpointRequest.id);
+		const rollBackCheckpoint = () => {
+			// Keep the new checkpoint if the files moved (e.g. a partially failed restore) or if another
+			// action has changed the checkpoint since.
+			if (chatModel.checkpoint === checkpointRequest && !isRequestRolledBack(checkpointRequest)) {
+				chatModel.setCheckpoint(previousCheckpoint?.id);
+			}
+		};
+		let confirmed: boolean;
+		try {
+			confirmed = await instantiationService.invokeFunction(accessor => restoreSnapshotWithConfirmationByRequestId(accessor, sessionResource, checkpointRequest.id, { keepCheckpointOnCancel: true }));
+		} catch (error) {
+			rollBackCheckpoint();
+			throw error;
+		}
+		if (!confirmed) {
+			rollBackCheckpoint();
+			return;
+		}
+
+		if (!isEqual(widget.viewModel?.sessionResource, sessionResource)) {
+			return;
+		}
+		await restoreMessageToMainInput(widget, checkpointRequest.message.text, checkpointRequest.attachedContext, previouslyRestoredRequest && {
+			text: previouslyRestoredRequest.message.text,
+			attachedContext: previouslyRestoredRequest.attachedContext,
+		});
 	}
 });
+
+/**
+ * Whether the editing session has rolled back the request's edits, which hides it from the transcript.
+ */
+function isRequestRolledBack(request: IChatRequestModel): boolean {
+	return !!request.shouldBeRemovedOnSend && !request.shouldBeRemovedOnSend.afterUndoStop;
+}
 
 registerAction2(class EditAction extends Action2 {
 	constructor() {
@@ -664,7 +778,7 @@ registerAction2(class EditAction extends Action2 {
 			icon: Codicon.edit,
 			keybinding: {
 				primary: KeyCode.Enter,
-				when: ContextKeyExpr.and(ChatContextKeys.inChatSession, EditorContextKeys.textInputFocus.negate(), ChatContextKeys.readOnly.negate()),
+				when: ContextKeyExpr.and(ChatContextKeys.inChatSession, EditorContextKeys.textInputFocus.negate(), EditorContextKeys.hoverFocused.negate(), ChatContextKeys.readOnly.negate()),
 				weight: KeybindingWeight.WorkbenchContrib,
 			},
 			menu: [
@@ -884,7 +998,8 @@ registerAction2(ViewPreviousEditsAction);
 
 /**
  * Workbench command to explore accepting working set changes from an extension. Executing
- * the command will accept the changes for the provided resources across all edit sessions.
+ * the command will accept the changes for the provided resources across all edit sessions,
+ * and keep them in the session working sets that chats show in place of their editing session's.
  */
 CommandsRegistry.registerCommand('_chat.editSessions.accept', async (accessor: ServicesAccessor, resources: UriComponents[]) => {
 	if (resources.length === 0) {
@@ -893,7 +1008,21 @@ CommandsRegistry.registerCommand('_chat.editSessions.accept', async (accessor: S
 
 	const uris = resources.map(resource => URI.revive(resource));
 	const chatEditingService = accessor.get(IChatEditingService);
+	const chatWidgetService = accessor.get(IChatWidgetService);
 	for (const editingSession of chatEditingService.editingSessionsObs.get()) {
 		await editingSession.accept(...uris);
 	}
+
+	// Several chats can show the same session.
+	const sessions = new ResourceSet();
+	const sessionWorkingSets = chatWidgetService.getAllWidgets().flatMap(widget => {
+		const sessionResource = widget.viewModel?.sessionResource;
+		const sessionWorkingSet = widget.input.sessionWorkingSet;
+		if (!sessionResource || !sessionWorkingSet || sessions.has(sessionResource)) {
+			return [];
+		}
+		sessions.add(sessionResource);
+		return [sessionWorkingSet];
+	});
+	await Promise.all(sessionWorkingSets.map(sessionWorkingSet => sessionWorkingSet.keepAcceptedFiles(uris)));
 });

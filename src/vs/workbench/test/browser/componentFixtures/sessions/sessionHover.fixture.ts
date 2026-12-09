@@ -13,21 +13,17 @@ import { OperatingSystem } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock } from '../../../../../base/test/common/mock.js';
+import { getSessionApplication } from '../../../../services/sessions/common/sessionApplication.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
-// eslint-disable-next-line local/code-import-patterns
-import { computePullRequestIcon, GitHubPullRequestState } from '../../../../../sessions/contrib/github/common/types.js';
-// eslint-disable-next-line local/code-import-patterns
-import { getSessionSummaryHoverData } from '../../../../../sessions/contrib/sessions/browser/sessionHoverContent.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionsProvidersService } from '../../../../../sessions/services/sessions/browser/sessionsProvidersService.js';
-// eslint-disable-next-line local/code-import-patterns
-import { IChat, IGitHubInfo, IGitHubPullRequestRef, ISession, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../sessions/services/sessions/common/session.js';
-// eslint-disable-next-line local/code-import-patterns
-import { ISessionsProvider } from '../../../../../sessions/services/sessions/common/sessionsProvider.js';
+import { computePullRequestIcon, GitHubPullRequestState } from '../../../../contrib/sessions/common/github/types.js';
+import { appendNestedStatusHoverSection, getSessionSummaryHoverData, INestedStatusHoverEntry, NestedStatusHoverSection } from '../../../../contrib/sessions/browser/sessionHoverContent.js';
+import { ISessionsProvidersService } from '../../../../contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsListModelService, SessionsListModelService } from '../../../../contrib/sessions/browser/sessionsListModelService.js';
+import { IChat, IGitHubInfo, IGitHubPullRequestRef, ISession, ISessionFileChange, ISessionFolder, ISessionType, ISessionWorkspace, SessionStatus, SessionTypeAuthRequirement } from '../../../../services/sessions/common/session.js';
+import { ISessionsProvider } from '../../../../contrib/sessions/common/sessionsProvider.js';
 import { ISessionSummaryHoverData, SessionSummaryHoverWidget } from '../../../../contrib/chat/browser/agentSessions/sessionSummaryHover.js';
-import { IPreferencesService } from '../../../../services/preferences/common/preferences.js';
-import { ComponentFixtureContext, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
+import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../fixtureUtils.js';
 
 import '../../../../../base/browser/ui/hover/hoverWidget.css';
 import '../../../../../platform/hover/browser/hover.css';
@@ -54,8 +50,9 @@ interface ISessionSpec {
 	readonly changes?: readonly { readonly insertions: number; readonly deletions: number }[];
 	readonly sessionType?: string;
 	readonly isQuickChat?: boolean;
-	/** Renders the trailing "External Session" row. */
+	/** A session still classified as external. */
 	readonly isExternal?: boolean;
+	readonly application?: string;
 }
 
 function createWorkspace(spec: IWorkspaceSpec): ISessionWorkspace {
@@ -103,6 +100,7 @@ function createSession(spec: ISessionSpec): ISession {
 		override readonly worktreePending: IObservable<boolean> = constObservable(!!spec.worktreePending);
 		override readonly isQuickChat: IObservable<boolean> = constObservable(!!spec.isQuickChat);
 		override readonly isExternal: IObservable<boolean> = constObservable(!!spec.isExternal);
+		override readonly application = constObservable(getSessionApplication(spec.application ?? 'vscode'));
 		override readonly mainChat = constObservable(new class extends mock<IChat>() {
 			override readonly changes = constObservable(changes);
 			override readonly changesets = constObservable([]);
@@ -130,12 +128,6 @@ const SESSIONS_PROVIDERS_SERVICE = new class extends mock<ISessionsProvidersServ
 const OPENER_SERVICE = new class extends mock<IOpenerService>() {
 	override async open(): Promise<boolean> {
 		return true;
-	}
-}();
-
-const PREFERENCES_SERVICE = new class extends mock<IPreferencesService>() {
-	override async openSettings(): Promise<undefined> {
-		return undefined;
 	}
 }();
 
@@ -191,7 +183,7 @@ function renderInHover(ctx: ComponentFixtureContext, content: HTMLElement): void
 
 /** The Agents window path: ISession → hover data → shared widget. */
 function renderSessionHover(ctx: ComponentFixtureContext, spec: ISessionSpec): void {
-	const data = getSessionSummaryHoverData(createSession(spec), SESSIONS_PROVIDERS_SERVICE, OPENER_SERVICE, LABEL_SERVICE, PREFERENCES_SERVICE);
+	const data = getSessionSummaryHoverData(createSession(spec), SESSIONS_PROVIDERS_SERVICE, OPENER_SERVICE, LABEL_SERVICE);
 	renderInHover(ctx, new SessionSummaryHoverWidget(data).domNode);
 }
 
@@ -200,11 +192,80 @@ function renderHoverData(ctx: ComponentFixtureContext, data: ISessionSummaryHove
 	renderInHover(ctx, new SessionSummaryHoverWidget(data).domNode);
 }
 
+function renderNestedStatus(ctx: ComponentFixtureContext, section: NestedStatusHoverSection, group = false): void {
+	const instantiationService = createEditorServices(ctx.disposableStore, {
+		colorTheme: ctx.theme,
+		additionalServices: reg => reg.defineInstance(ISessionsListModelService, new class extends mock<ISessionsListModelService>() {
+			override getStatusIcon(status: SessionStatus, isRead: boolean, isArchived: boolean, completedStateIcon?: ThemeIcon): ThemeIcon {
+				return SessionsListModelService.prototype.getStatusIcon(status, isRead, isArchived, completedStateIcon);
+			}
+		}()),
+	});
+	const content = group ? dom.$('.session-summary-hover') : new SessionSummaryHoverWidget({ title: 'Fix authentication redirect loop', providerLabel: 'Copilot' }).domNode;
+	ctx.disposableStore.add(appendNestedStatusHoverSection(content, section, instantiationService, () => { }));
+	renderInHover(ctx, content);
+}
+
+function preview(label: string, status: SessionStatus, categoryName: string, isRead = true): INestedStatusHoverEntry {
+	return { label, status, categoryName, isRead, isArchived: false, completedStateIcon: undefined, run: () => { } };
+}
+
 // ============================================================================
 // Fixtures
 // ============================================================================
 
 export default defineThemedFixtureGroup({ path: 'sessions/' }, {
+	SessionHover_NestedCounts: defineComponentFixture({
+		render: ctx => renderNestedStatus(ctx, {
+			kind: 'counts',
+			heading: '8 nested sessions',
+			rows: [
+				{ status: SessionStatus.NeedsInput, isRead: true, label: '2 input needed' },
+				{ status: SessionStatus.Error, isRead: true, label: '1 failed' },
+				{ status: SessionStatus.Completed, isRead: false, label: '3 ready to review' },
+				{ status: SessionStatus.InProgress, isRead: true, label: '2 working' },
+			],
+		}),
+	}),
+	SessionHover_NestedPreviews: defineComponentFixture({
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: ctx => renderNestedStatus(ctx, {
+			kind: 'previews',
+			heading: '8 nested sessions',
+			entries: [
+				preview('Review authentication changes', SessionStatus.NeedsInput, 'Needs input'),
+				preview('Fix the redirect test', SessionStatus.NeedsInput, 'Needs input'),
+				preview('Investigate a failing build', SessionStatus.Error, 'Failed'),
+				preview('Update documentation', SessionStatus.Completed, 'Unread', false),
+				preview('Check browser compatibility', SessionStatus.Completed, 'Unread', false),
+			],
+			more: { label: '3 more', run: () => { } },
+		}),
+	}),
+	SessionHover_GroupPreviews: defineComponentFixture({
+		render: ctx => renderNestedStatus(ctx, {
+			kind: 'previews',
+			heading: '4 sessions',
+			entries: [
+				preview('Fix authentication redirect loop', SessionStatus.NeedsInput, 'Needs input'),
+				{ ...preview('Review pull request', SessionStatus.Completed, 'PR needs attention'), completedStateIcon: computePullRequestIcon(GitHubPullRequestState.Open) },
+				preview('Update onboarding copy', SessionStatus.Completed, 'Unread', false),
+				preview('Add regression tests', SessionStatus.InProgress, 'Working'),
+			],
+			more: undefined,
+		}, true),
+	}),
+	SessionHover_GroupCounts: defineComponentFixture({
+		render: ctx => renderNestedStatus(ctx, {
+			kind: 'counts',
+			heading: '3 sessions',
+			rows: [
+				{ status: SessionStatus.Completed, isRead: true, label: '1 PR needs attention' },
+				{ status: SessionStatus.Completed, isRead: false, label: '1 ready to review' },
+				{ status: SessionStatus.InProgress, isRead: true, label: '1 working' },
+			],
+		}, true),
+	}),
 	SessionHover_Folder: defineComponentFixture({
 		render: ctx => renderSessionHover(ctx, {
 			title: 'Fix authentication redirect loop',
@@ -272,6 +333,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 			title: 'Fix authentication redirect loop',
 			workspace: { root: '/home/user/projects/vscode', branch: 'main' },
 			isExternal: true,
+			application: 'copilot-cli',
+		}),
+	}),
+	SessionHover_CreatedInApplication: defineComponentFixture({
+		render: ctx => renderSessionHover(ctx, {
+			title: 'Fix authentication redirect loop',
+			workspace: { root: '/home/user/projects/vscode', branch: 'main' },
+			application: 'copilot-cli',
 		}),
 	}),
 	SessionHover_LongValues: defineComponentFixture({

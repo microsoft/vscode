@@ -4,29 +4,35 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { distinct, insert } from '../../../../base/common/arrays.js';
-import { PauseableEmitter } from '../../../../base/common/event.js';
+import { VSBuffer } from '../../../../base/common/buffer.js';
+import { Emitter, PauseableEmitter } from '../../../../base/common/event.js';
 import * as glob from '../../../../base/common/glob.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { extname } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
+import { ILanguageService } from '../../../../editor/common/languages/language.js';
+import { IModelService } from '../../../../editor/common/services/model.js';
 import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { EditorActivation, EditorResolution } from '../../../../platform/editor/common/editor.js';
+import { ByteSize, FileOperationResult, IFileService, toFileOperationResult } from '../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { INotificationService, NotificationPriority, Severity } from '../../../../platform/notification/common/notification.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { DEFAULT_EDITOR_ASSOCIATION, EditorInputWithOptions, EditorResourceAccessor, IResourceSideBySideEditorInput, isEditorInputWithOptions, isEditorInputWithOptionsAndGroup, isResourceDiffEditorInput, isResourceMergeEditorInput, isResourceMultiDiffEditorInput, isResourceSideBySideEditorInput, isUntitledResourceEditorInput, IUntypedEditorInput, SideBySideEditor } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { SideBySideEditorInput } from '../../../common/editor/sideBySideEditorInput.js';
 import { IExtensionService } from '../../extensions/common/extensions.js';
+import { IUntitledTextEditorService } from '../../untitled/common/untitledTextEditorService.js';
 import { findGroup } from '../common/editorGroupFinder.js';
 import { IEditorGroup, IEditorGroupsService } from '../common/editorGroupsService.js';
-import { diffEditorsAssociationsSettingId, EditorAssociation, EditorAssociations, EditorInputFactoryObject, EditorMatchRule, EditorMatchRuleSource, editorsAssociationsSettingId, globMatchesResource, EditorMatches, IEditorResolverService, IEditorResolverServiceGetAllEditorsOptions, IEditorResolverServiceGetEditorMatchesOptions, IEditorResolverServiceGetEditorsOptions, isUnconfiguredUniversalOptionalEditorMatch, priorityToRank, RegisteredEditorInfo, RegisteredEditorOptions, RegisteredEditorPriority, RegisteredEditorRegistrationInfo, ResolvedEditor, ResolvedStatus, toRegisteredEditorPriorityInfo } from '../common/editorResolverService.js';
+import { diffEditorsAssociationsSettingId, EditorAssociation, EditorAssociations, EditorInputFactoryObject, EditorMatchRule, EditorMatchRuleSource, editorsAssociationsSettingId, globMatchesResource, EditorMatches, IEditorResolverService, IEditorResolverServiceGetAllEditorsOptions, IEditorResolverServiceGetEditorMatchesOptions, IEditorResolverServiceGetEditorsOptions, isUnconfiguredUniversalOptionalEditorMatch, ISetDefaultEditorOptions, IWillSetDefaultEditorEvent, priorityToRank, RegisteredEditorInfo, RegisteredEditorOptions, RegisteredEditorPriority, RegisteredEditorRegistrationInfo, ResolvedEditor, ResolvedStatus, toRegisteredEditorPriorityInfo } from '../common/editorResolverService.js';
 import { PreferredGroup } from '../common/editorService.js';
 import { CONFIGURE_DEFAULT_EDITOR_COMMAND_ID } from './openWithEditorPicker.js';
 
@@ -60,6 +66,8 @@ function normalizeRegisteredEditorInfo(editorInfo: RegisteredEditorRegistrationI
 		label: editorInfo.label,
 		detail: editorInfo.detail,
 		priority: toRegisteredEditorPriorityInfo(editorInfo.priority),
+		when: editorInfo.when,
+		maxFileSize: editorInfo.maxFileSize,
 	};
 }
 
@@ -75,6 +83,9 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 	// Events
 	private readonly _onDidChangeEditorRegistrations = this._register(new PauseableEmitter<void>());
 	readonly onDidChangeEditorRegistrations = this._onDidChangeEditorRegistrations.event;
+
+	private readonly _onWillSetDefaultEditor = this._register(new Emitter<IWillSetDefaultEditorEvent>());
+	readonly onWillSetDefaultEditor = this._onWillSetDefaultEditor.event;
 
 	// Constants
 	private static readonly cacheStorageID = 'editorOverrideService.cache';
@@ -95,7 +106,12 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		@IStorageService private readonly storageService: IStorageService,
 		@IExtensionService private readonly extensionService: IExtensionService,
 		@ILogService private readonly logService: ILogService,
-		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@IModelService private readonly modelService: IModelService,
+		@ILanguageService private readonly languageService: ILanguageService,
+		@IUntitledTextEditorService private readonly untitledTextEditorService: IUntitledTextEditorService,
+		@IFileService private readonly fileService: IFileService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 	) {
 		super();
 		// Read in the cache on statup
@@ -160,6 +176,8 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		const editorAssociationType = isResourceDiffEditorInput(untypedEditor) ? EditorAssociationType.DiffEditor : isResourceMergeEditorInput(untypedEditor) ? EditorAssociationType.MergeEditor : EditorAssociationType.Editor;
 		if (this.cache && resource && (this.resourceMatchesCache(resource) || this.resourceMatchesUserAssociation(resource, editorAssociationType))) {
 			await this.extensionService.whenInstalledExtensionsRegistered();
+			// Editors contributed by extensions may have been registered while waiting
+			this._flattenedEditors = this._flattenEditorsMap();
 		}
 
 		// Undefined resource -> untilted. Other malformed URI's are unresolvable
@@ -201,6 +219,29 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			}
 		}
 
+		const maxFileSize = selectedEditor.editorInfo.maxFileSize;
+		if (maxFileSize !== undefined && untypedEditor.options?.override === undefined) {
+			const resources = isResourceDiffEditorInput(untypedEditor)
+				? [untypedEditor.original.resource, untypedEditor.modified.resource]
+				: [resource];
+			for (const candidate of resources) {
+				if (candidate && await this.isLargerThan(candidate, maxFileSize)) {
+					const editorLabel = selectedEditor.editorInfo.label;
+					selectedEditor = this.getEditor(resource, DEFAULT_EDITOR_ASSOCIATION.id, editorAssociationType).editor;
+					if (!selectedEditor) {
+						return ResolvedStatus.NONE;
+					}
+					conflictingDefault = false;
+					this.notificationService.notify({
+						severity: Severity.Info,
+						message: localize('editorResolver.largeFileFallback', "Opened this file in the Text Editor because it is larger than {0}, the limit for the {1}. Use Reopen Editor With to open it in the {1} anyway.", ByteSize.formatSize(maxFileSize), editorLabel),
+						priority: NotificationPriority.SILENT,
+					});
+					break;
+				}
+			}
+		}
+
 		// If no override we take the selected editor id so that matches works with the isActive check
 		untypedEditor.options = { override: selectedEditor.editorInfo.id, ...untypedEditor.options };
 
@@ -222,6 +263,40 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			return { ...input, group };
 		}
 		return ResolvedStatus.ABORT;
+	}
+
+	private isEditorAvailable(editorInfo: RegisteredEditorInfo): boolean {
+		return !editorInfo.when || this.contextKeyService.contextMatchesRules(editorInfo.when);
+	}
+
+	/** Whether the editor with the given id is registered, but its `when` condition does not hold. */
+	private isUnavailableEditor(editorId: string): boolean {
+		const editor = this._registeredEditors.find(editor => editor.editorInfo.id === editorId);
+		return !!editor && !this.isEditorAvailable(editor.editorInfo);
+	}
+
+	private async isLargerThan(resource: URI, maxFileSize: number): Promise<boolean> {
+		const model = this.modelService.getModel(resource);
+		if (model) {
+			// A UTF-8 encoding has at least as many bytes as the text has UTF-16 code units.
+			if (model.getValueLength() > maxFileSize) {
+				return true;
+			}
+			return VSBuffer.fromString(model.getValue()).byteLength > maxFileSize;
+		}
+		if (!await this.fileService.canHandleResource(resource)) {
+			return false;
+		}
+		try {
+			const stat = await this.fileService.stat(resource);
+			return stat.size !== undefined && stat.size > maxFileSize;
+		} catch (error) {
+			if (toFileOperationResult(error) !== FileOperationResult.FILE_NOT_FOUND) {
+				throw error;
+			}
+			this.logService.trace('Editor size check: file does not exist yet', resource.toString());
+			return false;
+		}
 	}
 
 	private async doResolveSideBySideEditor(editor: IResourceSideBySideEditorInput, preferredGroup: PreferredGroup | undefined): Promise<ResolvedEditor> {
@@ -256,6 +331,13 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		editorFactoryObject: EditorInputFactoryObject
 	): IDisposable {
 		const registeredEditorInfo = normalizeRegisteredEditorInfo(editorInfo);
+		if (registeredEditorInfo.when) {
+			const canSupportResource = options.canSupportResource;
+			options = {
+				...options,
+				canSupportResource: resource => this.isEditorAvailable(registeredEditorInfo) && (canSupportResource?.(resource) ?? true),
+			};
+		}
 		let registeredEditor = this._editors.get(globPattern);
 		if (registeredEditor === undefined) {
 			registeredEditor = new Map<string, RegisteredEditors>();
@@ -291,18 +373,19 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 
 	getEditorMatches(resource: URI, options?: IEditorResolverServiceGetEditorMatchesOptions): EditorMatches {
 		this._flattenedEditors = this._flattenEditorsMap();
+		const patternResource = this.getResourceForPatternMatching(resource);
 
 		const associationType = options?.isDiffEditor ? EditorAssociationType.DiffEditor : EditorAssociationType.Editor;
-		const associations = this.getAssociationsForResourceByType(resource, associationType);
-		const editors = this.findMatchingEditors(resource, associationType, associations);
+		const associations = this.getAssociationsForResourceByType(patternResource, associationType);
+		const editors = this.findMatchingEditors(resource, associationType, associations, patternResource);
 		const selection = this.getDefaultEditorSelection(resource, associationType, false, editors, associations);
-		const naturalEditors = this.findMatchingEditors(resource, associationType, []);
+		const naturalEditors = this.findMatchingEditors(resource, associationType, [], patternResource);
 		const naturalSelection = this.getDefaultEditorSelection(resource, associationType, false, naturalEditors, []);
 
 		const uniqueEditors = distinct(editors, editor => editor.editorInfo.id);
 		const defaultEditorId = selection.editor?.editorInfo.id ?? DEFAULT_EDITOR_ASSOCIATION.id;
 		const naturalDefaultEditorId = naturalSelection.editor?.editorInfo.id ?? DEFAULT_EDITOR_ASSOCIATION.id;
-		const matches = uniqueEditors.map(editor => this.createEditorMatchRule(resource, associationType, editor, associations, selection));
+		const matches = uniqueEditors.map(editor => this.createEditorMatchRule(patternResource, associationType, editor, associations, selection));
 		if (!matches.some(match => match.editor.id === DEFAULT_EDITOR_ASSOCIATION.id)
 			&& (defaultEditorId === DEFAULT_EDITOR_ASSOCIATION.id || naturalDefaultEditorId === DEFAULT_EDITOR_ASSOCIATION.id)) {
 			const defaultEditor = this._registeredEditors.find(editor => editor.editorInfo.id === DEFAULT_EDITOR_ASSOCIATION.id);
@@ -316,7 +399,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 				editor: editorInfo,
 				priority: RegisteredEditorPriority.builtin,
 				source: EditorMatchRuleSource.Fallback,
-				associationPattern: this.getDefaultAssociationPattern(resource)
+				associationPattern: this.getDefaultAssociationPattern(patternResource)
 			}));
 		}
 
@@ -329,14 +412,30 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		return new EditorMatches(matches, defaultRuleIndex, naturalDefaultRuleIndex, selection.conflictingDefault);
 	}
 
-	private createEditorMatchRule(resource: URI, associationType: EditorAssociationType, editor: RegisteredEditor, associations: EditorAssociations, selection: DefaultEditorSelection): EditorMatchRule {
+	/**
+	 * Untitled resources without an associated file path have no file name to match editor globs
+	 * and associations against. Derive one from the language of their text model so that, for
+	 * example, an untitled Markdown document is offered the editors registered for `*.md`. Only
+	 * use the result for filename patterns: editors check whether they can actually open the
+	 * resource (`canSupportResource`) against the real resource.
+	 */
+	private getResourceForPatternMatching(resource: URI): URI {
+		if (resource.scheme !== Schemas.untitled || extname(resource) || this.untitledTextEditorService.isUntitledWithAssociatedResource(resource)) {
+			return resource;
+		}
+		const languageId = this.modelService.getModel(resource)?.getLanguageId();
+		const extension = languageId ? this.languageService.getExtensions(languageId).at(0) : undefined;
+		return extension ? resource.with({ path: `${resource.path}${extension}` }) : resource;
+	}
+
+	private createEditorMatchRule(patternResource: URI, associationType: EditorAssociationType, editor: RegisteredEditor, associations: EditorAssociations, selection: DefaultEditorSelection): EditorMatchRule {
 		const priority = this.getEffectivePriority(editor.editorInfo, associationType);
 		if (!selection.editor && editor.editorInfo.id === DEFAULT_EDITOR_ASSOCIATION.id) {
 			return {
 				editor: editor.editorInfo,
 				priority,
 				source: EditorMatchRuleSource.Fallback,
-				associationPattern: this.getDefaultAssociationPattern(resource)
+				associationPattern: this.getDefaultAssociationPattern(patternResource)
 			};
 		}
 
@@ -347,7 +446,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 					priority,
 					source: EditorMatchRuleSource.UserAssociation,
 					association: selection.association,
-					associationPattern: selection.association.filenamePattern ?? this.getDefaultAssociationPattern(resource, selection.editor)
+					associationPattern: selection.association.filenamePattern ?? this.getDefaultAssociationPattern(patternResource, selection.editor)
 				};
 			}
 			if (selection.source === EditorSelectionSource.EditorPriority) {
@@ -356,7 +455,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 					priority,
 					source: EditorMatchRuleSource.EditorRegistration,
 					globPattern: selection.editor.globPattern,
-					associationPattern: this.getDefaultAssociationPattern(resource, selection.editor)
+					associationPattern: this.getDefaultAssociationPattern(patternResource, selection.editor)
 				};
 			}
 		}
@@ -368,7 +467,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 				priority,
 				source: EditorMatchRuleSource.UserAssociation,
 				association,
-				associationPattern: association.filenamePattern ?? this.getDefaultAssociationPattern(resource, editor)
+				associationPattern: association.filenamePattern ?? this.getDefaultAssociationPattern(patternResource, editor)
 			};
 		}
 
@@ -377,7 +476,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			priority,
 			source: EditorMatchRuleSource.EditorRegistration,
 			globPattern: editor.globPattern,
-			associationPattern: this.getDefaultAssociationPattern(resource, editor)
+			associationPattern: this.getDefaultAssociationPattern(patternResource, editor)
 		};
 	}
 
@@ -523,14 +622,16 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		return Array.from(this._flattenedEditors.values()).flat();
 	}
 
-	setDefaultEditor(resource: URI, editorID: string, forDiffEditor?: boolean): void {
+	setDefaultEditor(resource: URI, editorID: string, forDiffEditor?: boolean, options?: ISetDefaultEditorOptions): void {
 		const settingId = forDiffEditor ? diffEditorsAssociationsSettingId : editorsAssociationsSettingId;
 		const associationType = forDiffEditor ? EditorAssociationType.DiffEditor : EditorAssociationType.Editor;
 		const matches = this.getEditorMatches(resource, { isDiffEditor: forDiffEditor });
 		const currentAssociation = matches.defaultRule.source === EditorMatchRuleSource.UserAssociation ? matches.defaultRule.association : undefined;
-		const associationPattern = matches.defaultRule.associationPattern;
-		if (editorID === matches.naturalDefaultRule.editor.id) {
+		const associationPattern = options?.associationPattern ?? matches.defaultRule.associationPattern;
+		const announce = () => this._onWillSetDefaultEditor.fire({ resource, editorId: editorID, forDiffEditor: !!forDiffEditor, source: options?.source });
+		if (!options?.associationPattern && editorID === matches.naturalDefaultRule.editor.id) {
 			if (currentAssociation && this.getDefaultEditorIdAfterRemovingAssociation(resource, associationType, settingId, associationPattern) === editorID) {
+				announce();
 				this.removeUserAssociationForSetting(settingId, associationPattern);
 				return;
 			}
@@ -539,6 +640,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			}
 		}
 
+		announce();
 		this.updateUserAssociationsForSetting(settingId, associationPattern, editorID);
 	}
 
@@ -562,13 +664,14 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 			return undefined;
 		}
 
-		let associations = this.getMatchingAssociationsForResource(resource, remainingSettingAssociations);
+		const patternResource = this.getResourceForPatternMatching(resource);
+		let associations = this.getMatchingAssociationsForResource(patternResource, remainingSettingAssociations);
 		if (associationType === EditorAssociationType.DiffEditor && associations.length === 0) {
-			associations = this.getAssociationsForResource(resource)
+			associations = this.getAssociationsForResource(patternResource)
 				.filter(association => !this.isExplicitForAssociationType(association.viewType, associationType));
 		}
 
-		const editors = this.findMatchingEditors(resource, associationType, associations);
+		const editors = this.findMatchingEditors(resource, associationType, associations, patternResource);
 		const selection = this.getDefaultEditorSelection(resource, associationType, false, editors, associations);
 		return selection.conflictingDefault ? undefined : selection.editor?.editorInfo.id ?? DEFAULT_EDITOR_ASSOCIATION.id;
 	}
@@ -626,7 +729,10 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		return settingObject;
 	}
 
-	private findMatchingEditors(resource: URI, associationType: EditorAssociationType = EditorAssociationType.Editor, userSettings = this.getAssociationsForResourceByType(resource, associationType)): RegisteredEditor[] {
+	/**
+	 * @param patternResource The resource to match editor filename patterns against, see {@link getResourceForPatternMatching}.
+	 */
+	private findMatchingEditors(resource: URI, associationType: EditorAssociationType = EditorAssociationType.Editor, userSettings = this.getAssociationsForResourceByType(resource, associationType), patternResource = resource): RegisteredEditor[] {
 		// The user setting should be respected even if the editor doesn't specify that resource in package.json
 		const matchingEditors: RegisteredEditor[] = [];
 		// Then all glob patterns
@@ -643,7 +749,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 				}
 
 				const foundInSettings = userSettings.find(setting => setting.viewType === editor.editorInfo.id);
-				if ((foundInSettings && this.getEffectivePriority(editor.editorInfo, associationType) !== RegisteredEditorPriority.exclusive) || globMatchesResource(key, resource)) {
+				if ((foundInSettings && this.getEffectivePriority(editor.editorInfo, associationType) !== RegisteredEditorPriority.exclusive) || globMatchesResource(key, patternResource)) {
 					matchingEditors.push(editor);
 				}
 			}
@@ -679,6 +785,7 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		let editors = resourceOrOptions?.excludeExclusiveEditors
 			? this._registeredEditors.filter(editor => editor.editorInfo.priority.editor !== RegisteredEditorPriority.exclusive)
 			: this._registeredEditors;
+		editors = editors.filter(editor => this.isEditorAvailable(editor.editorInfo));
 		if (resourceOrOptions?.isDiffEditor) {
 			editors = editors.filter(editor => !!editor.editorFactoryObject.createDiffEditorInput);
 		}
@@ -719,15 +826,19 @@ export class EditorResolverService extends Disposable implements IEditorResolver
 		// We only want minPriority+ if no user defined setting is found, else we won't resolve an editor
 		const minPriority = exclusiveOnly ? RegisteredEditorPriority.exclusive : RegisteredEditorPriority.builtin;
 		let possibleEditors = editors.filter(editor => priorityToRank(this.getEffectivePriority(editor.editorInfo, associationType)) >= priorityToRank(minPriority) && editor.editorInfo.id !== DEFAULT_EDITOR_ASSOCIATION.id);
+		// An association with an unavailable editor falls back to the text editor rather than to another default editor
+		const configuredViewType = associationsFromSetting[0] && this.isUnavailableEditor(associationsFromSetting[0].viewType)
+			? DEFAULT_EDITOR_ASSOCIATION.id
+			: associationsFromSetting[0]?.viewType;
 		if (possibleEditors.length === 0) {
 			const association = !exclusiveOnly ? associationsFromSetting[0] : undefined;
-			const editor = association ? this.findEditor(resource, associationType, editors, association.viewType) : undefined;
+			const editor = association && configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 			return editor && association
 				? { editor, source: EditorSelectionSource.UserAssociation, association, conflictingDefault: false }
 				: { editor: undefined, source: EditorSelectionSource.None, conflictingDefault: false };
 		}
 		// If the editor is exclusive we use that, else use the user setting, else we check canSupportResource, else take the viewtype of first possible editor
-		const configuredEditor = associationsFromSetting[0] ? this.findEditor(resource, associationType, editors, associationsFromSetting[0].viewType) : undefined;
+		const configuredEditor = configuredViewType ? this.findEditor(resource, associationType, editors, configuredViewType) : undefined;
 		const exclusiveEditor = this.getEffectivePriority(possibleEditors[0].editorInfo, associationType) === RegisteredEditorPriority.exclusive ? possibleEditors[0] : undefined;
 		if (configuredEditor && !exclusiveEditor) {
 			return {

@@ -3,15 +3,20 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { realpath } from 'fs/promises';
 import { raceTimeout } from '../../base/common/async.js';
 import { Event } from '../../base/common/event.js';
+import { isWindows } from '../../base/common/platform.js';
 import { isObject, isStringArray } from '../../base/common/types.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../base/common/lifecycle.js';
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
-import { IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
+import { GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
 import { reportAgentHostProcessError } from '../../platform/agentHost/common/agentHostProcessTelemetry.js';
+import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
+import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledErrorCode } from '../../platform/agentHost/common/missionControlEnvironment.js';
 import { createDecorator } from '../../platform/instantiation/common/instantiation.js';
 import { ILogService, ILoggerService } from '../../platform/log/common/log.js';
 import { RemoteLoggerChannelClient } from '../../platform/log/common/logIpc.js';
@@ -39,9 +44,16 @@ export interface IServerAgentHostManager {
 
 export interface IServerAgentHostManagerOptions {
 	readonly startMode?: 'eager' | 'lazy';
-	readonly githubEnvironment?: IMissionControlOptions;
+	readonly githubEnvironment?: IServerGithubEnvironmentOptions;
 	readonly onGithubEnvironmentReady?: (environmentId: string) => void;
+	/** Enterprise policy prohibits the GitHub environment; restarting the agent host cannot help. */
+	readonly onGithubEnvironmentPolicyDisabled?: (reason: string) => void;
 	readonly onRestartLimitReached?: () => void;
+}
+
+interface IServerGithubEnvironmentOptions extends IMissionControlOptions {
+	/** Automatically discovered grants that may be omitted when unavailable. */
+	readonly optionalRoots?: readonly string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,7 +61,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** Consumes the CLI's trusted bootstrap credential before spawning child processes. */
-export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IMissionControlOptions | undefined {
+export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IServerGithubEnvironmentOptions | undefined {
 	const value = env.VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS;
 	delete env.VSCODE_CLI_GITHUB_ENVIRONMENT_OPTIONS;
 	if (value === undefined) {
@@ -68,18 +80,33 @@ export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IMissionCo
 		throw new Error('Invalid GitHub environment bootstrap options');
 	}
 	const name = options.name;
+	const projects = options.projects;
+	const defaultDirectory = options.defaultDirectory;
+	const roots = options.roots;
+	const optionalRoots = options.optionalRoots;
 	if (options.baseUrl !== 'https://api.github.com' || options.live !== true
 		|| typeof options.accountId !== 'string' || !/^\d+$/.test(options.accountId)
 		|| typeof options.credential !== 'string' || !options.credential.trim()
-		|| !isStringArray(options.roots) || options.roots.length === 0 || options.roots.some(root => !root)
+		|| !isStringArray(roots) || roots.length === 0 || roots.some(root => !root)
+		|| (optionalRoots !== undefined && (!isStringArray(optionalRoots) || optionalRoots.some(root => !root)))
+		|| (projects !== undefined && (!isStringArray(projects) || projects.some(project => !project)))
+		|| (defaultDirectory !== undefined && (typeof defaultDirectory !== 'string' || !defaultDirectory))
 		|| (name !== undefined && (typeof name !== 'string' || !name.trim()))) {
 		throw new Error('Invalid GitHub environment bootstrap options');
 	}
+	if (optionalRoots?.some(root => !roots.includes(root) || projects?.includes(root) || root === defaultDirectory)) {
+		throw new Error('Invalid optional GitHub environment roots');
+	}
+	// Node realpath rejects the extended-prefix drive roots produced by Rust canonicalize.
+	const normalizeDriveRoot = (path: string) => isWindows && /^\\\\\?\\[a-zA-Z]:\\$/.test(path) ? path.slice(4) : path;
 	return {
 		baseUrl: options.baseUrl,
 		accountId: options.accountId,
 		credential: options.credential,
-		roots: options.roots,
+		roots: roots.map(normalizeDriveRoot),
+		...(optionalRoots !== undefined ? { optionalRoots: optionalRoots.map(normalizeDriveRoot) } : {}),
+		...(projects !== undefined ? { projects: projects.map(normalizeDriveRoot) } : {}),
+		...(defaultDirectory !== undefined ? { defaultDirectory: normalizeDriveRoot(defaultDirectory) } : {}),
 		name,
 		live: true,
 	};
@@ -92,6 +119,8 @@ export function readGithubEnvironmentOptions(env: NodeJS.ProcessEnv): IMissionCo
  */
 interface IConnectionTrackerService {
 	readonly onDidChangeConnectionCount: Event<number>;
+	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
 	waitForConfiguredWebSocketServer(): Promise<void>;
 }
 
@@ -110,11 +139,12 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 	private readonly _connectionStore = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _startMode: 'eager' | 'lazy';
 
-	/** Lifetime token held while sessions are active or standalone WebSocket clients are connected. */
+	/** Lifetime token held while sessions are active, standalone WebSocket clients are connected, or a client registered a GitHub environment. */
 	private readonly _lifetimeToken = this._register(new MutableDisposable());
 
 	private _hasActiveSessions = false;
 	private _connectionCount = 0;
+	private _githubEnvironmentRegistered = false;
 
 	constructor(
 		private readonly _starter: IAgentHostStarter,
@@ -173,6 +203,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 				if (this._store.isDisposed) {
 					return;
 				}
+				if (this._options.githubEnvironment && error instanceof Error && (error as { code?: unknown }).code === MissionControlPolicyDisabledErrorCode) {
+					this._logService.error(`ServerAgentHostManager: ${error.message}`);
+					this._options.onGithubEnvironmentPolicyDisabled?.(error.message);
+					throw error;
+				}
 
 				const willRestart = this._restartCount < Constants.MaxRestarts;
 				reportAgentHostProcessError(this._telemetryService, {
@@ -207,8 +242,17 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		try {
 			await this._trackClientConnections(connection);
 			if (this._options.githubEnvironment) {
+				const options = await this._getGithubEnvironmentOptions(this._options.githubEnvironment);
 				const management = ProxyChannel.toService<IAgentHostManagementService>(connection.client.getChannel(AgentHostIpcChannels.Management));
-				await management.configureMissionControl(this._options.githubEnvironment);
+				await management.setHostExecutionCredentials([GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE].map(resource => ({
+					resource: resource.resource,
+					scopes: resource.scopes_supported,
+					token: options.credential,
+				})));
+				const result = await management.configureMissionControl(options);
+				if (result) {
+					throw reviveConnectionDiagnosticError(result.error);
+				}
 				const environmentId = await management.getMissionControlEnvironmentId();
 				if (!environmentId) {
 					throw new Error('GitHub environment registration did not return an environment ID');
@@ -239,14 +283,41 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		this._connectionStore.value = connection.store;
 	}
 
-	private _handleUnexpectedExit(connection: IAgentHostConnection, e: { code: number; signal: string }): void {
+	private async _getGithubEnvironmentOptions(options: IServerGithubEnvironmentOptions): Promise<IMissionControlOptions> {
+		const { optionalRoots, ...configuration } = options;
+		const roots: string[] = [];
+		for (const root of configuration.roots) {
+			if (optionalRoots?.includes(root)) {
+				try {
+					await realpath(root);
+				} catch (error) {
+					this._logService.warn('ServerAgentHostManager: skipping unavailable automatic GitHub environment root', root, error);
+					continue;
+				}
+			}
+			roots.push(root);
+		}
+		return { ...configuration, roots, useLocalCredentials: true };
+	}
+
+	private _handleUnexpectedExit(connection: IAgentHostConnection, e: IAgentHostProcessExitEvent): void {
 		if (this._store.isDisposed || this._connection !== connection) {
 			return;
 		}
 
 		this._hasActiveSessions = false;
 		this._connectionCount = 0;
+		this._githubEnvironmentRegistered = false;
 		this._lifetimeToken.clear();
+
+		if (e.code === AgentHostRestartRequestedExitCode) {
+			this._logService.info('ServerAgentHostManager: agent host exited to restart at a client\'s request; starting it again');
+			this._connection = undefined;
+			this._connectionStore.clear();
+			this._startPromise = undefined;
+			void this.ensureStarted().catch(() => undefined);
+			return;
+		}
 
 		const willRestart = this._restartCount < Constants.MaxRestarts;
 		reportAgentHostProcessError(this._telemetryService, {
@@ -255,6 +326,7 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			code: e.code,
 			restartCount: this._restartCount,
 			willRestart,
+			exitDiagnostics: e.diagnostics,
 		});
 		this._connection = undefined;
 		this._connectionStore.clear();
@@ -320,11 +392,21 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._connectionCount = count;
 			this._updateLifetimeToken();
 		}));
+		connection.store.add(connectionTracker.onDidChangeGitHubEnvironmentRegistered(registered => {
+			this._githubEnvironmentRegistered = registered;
+			this._updateLifetimeToken();
+		}));
+		if (this._options.githubEnvironment) {
+			connection.store.add(connectionTracker.onDidWithdrawGitHubEnvironmentForPolicy(reason => {
+				this._logService.error(`ServerAgentHostManager: ${reason}`);
+				this._options.onGithubEnvironmentPolicyDisabled?.(reason);
+			}));
+		}
 		await connectionTracker.waitForConfiguredWebSocketServer();
 	}
 
 	private _updateLifetimeToken(): void {
-		if (this._hasActiveSessions || this._connectionCount > 0) {
+		if (this._hasActiveSessions || this._connectionCount > 0 || this._githubEnvironmentRegistered) {
 			this._lifetimeToken.value ??= this._serverLifetimeService.active('AgentHost');
 		} else {
 			this._lifetimeToken.clear();

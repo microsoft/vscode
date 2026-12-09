@@ -4,17 +4,20 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event } from '../../../../../base/common/event.js';
-import { CancellationError } from '../../../../../base/common/errors.js';
+import { CancellationError, isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { ISettableObservable } from '../../../../../base/common/observable.js';
+import { equals } from '../../../../../base/common/objects.js';
+import { autorun, constObservable, ISettableObservable, observableFromEvent } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { URI } from '../../../../../base/common/uri.js';
-import * as nls from '../../../../../nls.js';
-import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { AGENT_HOST_SCHEME, agentHostAuthority, normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostProtocolClient } from '../../../../../platform/agentHost/browser/agentHostProtocolClient.js';
+import { IAgentHostAdvertisedAuthenticationResolver } from '../../../../../platform/agentHost/common/agentHostAdvertisedAuthentication.js';
 import { type AgentProvider, type AuthenticateParams, type AuthenticateResult } from '../../../../../platform/agentHost/common/agent.js';
 import { type IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
-import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, getEntryAddress } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../../../../platform/agentHost/common/meta/agentHostCustomizationManagementMeta.js';
+import { IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, getEntryAddress, getWorkspaceRemoteAgentHostAddresses } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { type ProtectedResourceMetadata } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { type AgentInfo, type RootState } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { AuthRequiredReason, NotificationType, type INotification } from '../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -26,26 +29,40 @@ import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { autoAuthenticateMcpServer, authenticateAgentProtectedResourcesWithToken, authenticateProtectedResources, authenticateProtectedResourcesWithToken, AgentHostAuthenticationRecovery, AgentHostAuthTokenCache, resolveAuthenticationInteractively, revokeAuthenticationForRemovedSessions } from '../agentSessions/agentHost/agentHostAuth.js';
 import { AgentHostLanguageModelProvider, agentHostProviderSupportsAutoModel } from '../agentSessions/agentHost/agentHostLanguageModelProvider.js';
+import { IAgentHostModelRouterStatusService } from '../agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostSessionHandler } from '../agentSessions/agentHost/agentHostSessionHandler.js';
+import { AgentHostDownloadProgress } from '../agentSessions/agentHost/agentHostDownloadProgress.js';
+import { AgentHostModelCatalogErrorNotification } from '../agentSessions/agentHost/agentHostModelCatalogErrorNotification.js';
 import { IAgentHostActiveClientService } from '../agentSessions/agentHost/agentHostActiveClientService.js';
+import { IAgentHostClientCustomizationsService } from '../agentSessions/agentHost/agentHostClientCustomizationsService.js';
 import { IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from '../agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { AgentCustomizationItemProvider } from '../agentSessions/agentHost/agentCustomizationItemProvider.js';
+import { AgentHostCustomizationMarketplaceInstallProvider } from '../agentSessions/agentHost/agentHostCustomizationMarketplaceInstallProvider.js';
+import { AgentHostCustomizationHarness } from '../agentSessions/agentHost/agentHostCustomizationHarness.js';
+import { AgentHostSessionListController } from '../agentSessions/agentHost/agentHostSessionListController.js';
+import { AgentHostSessionListStore } from '../agentSessions/agentHost/agentHostSessionListStore.js';
+import { MovedChatEditorRetargeter } from '../agentSessions/agentHost/agentHostChatMoveEditors.js';
+import { Target } from '../../common/promptSyntax/promptTypes.js';
+import { readAgentModelCatalogError, readAgentModelCatalogStatus } from '../../../../../platform/agentHost/common/agentModelCatalogStatus.js';
 import { ChatSessionsExtensions, IAsyncChatSessionActivationRegistry, IChatSessionsService } from '../../common/chatSessionsService.js';
 import { ICustomizationHarnessService } from '../../common/customizationHarnessService.js';
 import { ILanguageModelsService } from '../../common/languageModels.js';
 import { IAgentHostFileSystemService } from '../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
-import { findRemoteAgentHostSessionTypeAuthority, isRemoteAgentHostSessionType, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
+import { findRemoteAgentHostSessionTypeAuthority, isCopilotAgentHostProvider, isRemoteAgentHostSessionType, remoteAgentHostSessionTypeId } from '../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { createRemoteAgentHarnessDescriptor, RemoteAgentPluginController } from './remoteAgentHostCustomizationHarness.js';
 import { RemoteAgentHostLogForwarder } from './remoteAgentHostLogForwarder.js';
-import { IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostSessionPreparation } from './remoteAgentHostConnectionCustomization.js';
+import { authenticateWithConnectionCustomization, IRemoteAgentHostConnectionCustomizationService, RemoteAgentHostSessionPreparation } from './remoteAgentHostConnectionCustomization.js';
 import { IAgentHostTerminalService } from '../../../terminal/browser/agentHostTerminalService.js';
 import { IWorkbenchEnvironmentService } from '../../../../services/environment/common/environmentService.js';
+import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
+import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { isCloudSandboxConnectionAddress } from './cloudSandboxConnectionCustomization.js';
 import { IRemoteAgentHostAuthenticationService } from './remoteAgentHostAuthentication.js';
 import { CloudSandboxModels } from './cloudSandboxModels.js';
 import { CLOUD_SANDBOX_AGENT_PROVIDER } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { getAgentHostScenarioAutomationToken } from './remoteAgentHostAuthenticationResolver.js';
 
 Registry.as<IAsyncChatSessionActivationRegistry>(ChatSessionsExtensions.AsyncActivation).register({
 	matchSessionType: sessionType => isRemoteAgentHostSessionType(sessionType),
@@ -117,6 +134,8 @@ class ConnectionState extends Disposable {
 	readonly authRecovery: AgentHostAuthenticationRecovery;
 	readonly authenticationPending: ISettableObservable<boolean>;
 	prepareSession: RemoteAgentHostSessionPreparation | undefined;
+	/** Set for hosts whose sessions the editor window lists itself. */
+	sessionList: AgentHostSessionListStore | undefined;
 
 	constructor(
 		address: string,
@@ -147,8 +166,10 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 
 	/** Per-connection state: client state + per-agent registrations. */
 	private readonly _connections = this._register(new DisposableMap<string, ConnectionState>());
+	private readonly _progressConnections = this._register(new DisposableMap<IAgentConnection, DisposableStore>());
 	private readonly _enableSmokeTestDriver: boolean;
 	private readonly _isSessionsWindow: boolean;
+	private readonly _movedChatEditors: MovedChatEditorRetargeter;
 
 	constructor(
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
@@ -164,13 +185,19 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
+		@IAgentHostClientCustomizationsService private readonly _clientCustomizations: IAgentHostClientCustomizationsService,
 		@IRemoteAgentHostConnectionCustomizationService private readonly _connectionCustomizations: IRemoteAgentHostConnectionCustomizationService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+		@IAgentHostAdvertisedAuthenticationResolver private readonly _initialAuthentication: IAgentHostAdvertisedAuthenticationResolver,
+		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
+		@IEditorService editorService: IEditorService,
+		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
 	) {
 		super();
 		this._enableSmokeTestDriver = !!environmentService.enableSmokeTestDriver;
 		this._isSessionsWindow = environmentService.isSessionsWindow;
+		this._movedChatEditors = new MovedChatEditorRetargeter(editorGroupsService, editorService);
 
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => this._reconcile()));
 		this._register(this._remoteAgentHostService.onDidChangeDisplayName(() => this._reconcile()));
@@ -184,11 +211,56 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	}
 
 	private _reconcile(): void {
+		this._reconcileProgress();
 		this._reconcileConnections();
 	}
 
+	private _reconcileProgress(): void {
+		if (this._isSessionsWindow) {
+			return; // Agents-window session providers already render host progress.
+		}
+		const connections = new Set<IAgentConnection>();
+		for (const info of this._remoteAgentHostService.connections) {
+			const connection = RemoteAgentHostConnectionStatus.isConnected(info.status) ? this._remoteAgentHostService.getConnection(info.address) : undefined;
+			if (!connection) {
+				continue;
+			}
+			connections.add(connection);
+			if (!this._progressConnections.has(connection)) {
+				const store = new DisposableStore();
+				this._progressConnections.set(connection, store);
+				const progress = store.add(this._instantiationService.createInstance(AgentHostDownloadProgress));
+				store.add(connection.onDidNotification(notification => {
+					if (notification.type === NotificationType.Progress) {
+						progress.handleProgress(notification);
+					}
+				}));
+			}
+		}
+		for (const [connection] of this._progressConnections) {
+			if (!connections.has(connection)) {
+				this._progressConnections.deleteAndDispose(connection);
+			}
+		}
+	}
+
+	/**
+	 * The hosts an editor window shows: those its workspace lists in `chat.workspaceRemoteAgentHosts`, and those its
+	 * extensions register, which it connects to alike.
+	 */
+	private _editorWindowHostAddresses(): ReadonlySet<string> {
+		const addresses = new Set(getWorkspaceRemoteAgentHostAddresses(this._configurationService));
+		for (const entry of this._remoteAgentHostService.configuredEntries) {
+			if (entry.connection.type === RemoteAgentHostEntryType.Extension) {
+				addresses.add(normalizeRemoteAgentHostAddress(entry.connection.address));
+			}
+		}
+		return addresses;
+	}
+
 	private _reconcileConnections(): void {
-		const currentConnections = this._remoteAgentHostService.connections.filter(connection => this._isSessionsWindow || isCloudSandboxConnectionAddress(connection.address));
+		const editorWindowHosts = this._isSessionsWindow ? undefined : this._editorWindowHostAddresses();
+		const currentConnections = this._remoteAgentHostService.connections.filter(connection => !editorWindowHosts || isCloudSandboxConnectionAddress(connection.address) || editorWindowHosts.has(connection.address));
 		const connectedAddresses = new Set(
 			currentConnections
 				.filter(c => RemoteAgentHostConnectionStatus.isConnected(c.status) && c.clientId !== undefined)
@@ -265,7 +337,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			store.add(connection.registerMcpAuthenticationHandler(request =>
 				this._instantiationService.invokeFunction(autoAuthenticateMcpServer,
 					{ authenticate: this._authenticateCallback(address, connection) },
-					{ scheme: AGENT_HOST_SCHEME, authority: '' }, request.serverName, request.auth)));
+					{ scheme: AGENT_HOST_SCHEME, authority: '' }, request.serverName, request.auth, request.target)));
 		}
 		connState.prepareSession = this._connectionCustomizations.get(address)?.createSessionPreparation?.(connection, store);
 
@@ -287,6 +359,11 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const authority = agentHostAuthority(address);
 		store.add(this._agentHostFileSystemService.registerAuthority(authority, connection));
 
+		// The Agents window and the cloud sandbox contribution list their own sessions.
+		if (!this._isSessionsWindow && !isCloudSandboxConnectionAddress(address)) {
+			connState.sessionList = store.add(this._instantiationService.createInstance(AgentHostSessionListStore, connection, { filterToWorkspace: false, connectionAuthority: authority }));
+		}
+
 		// React to root state changes (agent discovery)
 		store.add(connection.rootState.onDidChange(rootState => {
 			this._handleRootStateChange(address, connection, rootState);
@@ -297,6 +374,16 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const initialRootState = connection.rootState.value;
 		if (initialRootState && !(initialRootState instanceof Error)) {
 			this._handleRootStateChange(address, connection, initialRootState);
+			for (const removal of this._initialAuthentication.takePendingSessionRemovals(address)) {
+				this._instantiationService.invokeFunction(revokeAuthenticationForRemovedSessions, initialRootState.agents, removal.providerId, removal.sessions, {
+					authTokenCache: connState.authTokenCache,
+					logPrefix: '[RemoteAgentHost]',
+					isCurrent: () => this._connections.get(address) === connState,
+					authenticate: this._authenticateCallback(address, connection),
+				}).catch(error => this._logService.error(`[RemoteAgentHost] Failed to reconcile authentication removed during connection initialization for ${address}`, error));
+			}
+		} else {
+			this._initialAuthentication.takePendingSessionRemovals(address);
 		}
 
 	}
@@ -371,6 +458,15 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			return workingDirectory;
 		};
 		const isNewSession = (sessionResource: URI): boolean => this._workingDirectoryResolver.isNewSession(sessionResource);
+		const customization = this._connectionCustomizations.get(address);
+
+		if (connState.sessionList) {
+			const listController = agentStore.add(this._instantiationService.createInstance(AgentHostSessionListController, sessionType, agent.provider, connState.sessionList, hostLabel, sanitized, false));
+			agentStore.add(this._chatSessionsService.registerChatSessionItemController(sessionType, listController));
+			agentStore.add(listController.onDidMoveChat(({ from, to }) => this._movedChatEditors.retarget(from.chat, to.chat).catch(onUnexpectedError)));
+			// Local workspace folders do not exist on the host, so let it choose the directory.
+			agentStore.add(this._workingDirectoryResolver.registerResolver(sessionType, () => null, sessionResource => listController.isNewSession(sessionResource)));
+		}
 
 		// Chat session contribution
 		agentStore.add(this._chatSessionsService.registerChatSessionContribution({
@@ -378,6 +474,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			name: agentId,
 			displayName,
 			description: agent.description,
+			inputPlaceholder: customization?.inputPlaceholder?.(agent.provider),
+			icon: isCopilotAgentHostProvider(agent.provider) ? Codicon.copilot.id : undefined,
 			hideFromSessionTypePicker: !this._isSessionsWindow && isCloudSandboxConnectionAddress(address),
 			canDelegate: true,
 			requiresCustomModels: true,
@@ -405,35 +503,67 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		// The management UI remains ambient while individual sessions use their working-directory scopes.
 		const ambientScope = agentStore.add(this._activeClientService.acquireScope(sessionType, []));
 
-		const itemProvider = agentStore.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
-			sanitized,
-			(customization, clientId) => {
-				if (clientId !== undefined) {
-					// Customization came from the client; we don't allow actions on these since they're read-only reflections of client state.
-					return undefined;
-				}
-				return [{
-					id: 'remoteAgentHost.removeConfiguredPlugin',
-					label: nls.localize('remoteAgentHost.removeConfiguredPlugin', "Remove from Remote Host"),
-					icon: Codicon.trash,
-					run: () => pluginController.removeConfiguredPlugin(customization),
-				}];
-			},
-			syncedUri => this._activeClientService.getOrigin(syncedUri)
-		));
-		itemProvider.setDraftCustomAgents(ambientScope.customAgents);
-		itemProvider.setDraftCustomizations(ambientScope.customizations);
+		const modelCatalogueStatus = observableFromEvent(this, connection.rootState.onDidChange, () =>
+			readAgentModelCatalogStatus(connection.rootState.value, agent.provider));
+		agentStore.add(this._instantiationService.createInstance(AgentHostModelCatalogErrorNotification, sessionType, observableFromEvent(this, connection.rootState.onDidChange, () =>
+			readAgentModelCatalogError(connection.rootState.value, agent.provider))));
 
-		const harnessDescriptor = createRemoteAgentHarnessDescriptor(sessionType, displayName, pluginController, itemProvider, syncProvider);
-		agentStore.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
+		agentStore.add(autorun(reader => {
+			const initialized = connection.initializeResult.read(reader);
+			const hasPlugins = agent.provider === 'copilotcli' && supportsAgentHostPluginManagement(initialized);
+			const hasCatalog = agent.provider === 'copilotcli' && supportsAgentHostCatalogManagement(initialized);
+			const management = hasPlugins || hasCatalog
+				? reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationMarketplaceInstallProvider,
+					agent.provider,
+					() => this._resolveAuthenticationInteractively(address, connection, agent.protectedResources ?? []),
+					{
+						connection,
+						connectionAuthority: sanitized,
+						onDidChange: Event.map(connection.rootState.onDidChange, () => undefined),
+					},
+				))
+				: undefined;
+			const pluginManagement = hasPlugins ? management : undefined;
+			const operations = reader.store.add(this._instantiationService.createInstance(AgentHostCustomizationHarness, sessionType, {
+				management,
+				// The harness is registered again when the connection's handshake changes.
+				capabilities: constObservable({ pluginManagement: hasPlugins, catalogManagement: hasCatalog }),
+				mcpConfigurationLabel: displayName,
+			}));
+			const itemProvider = reader.store.add(this._instantiationService.createInstance(AgentCustomizationItemProvider,
+				connection,
+				(customization, clientId, sessionResource) => pluginController.getItemActions(customization, clientId, sessionResource, pluginManagement),
+				syncedUri => this._activeClientService.getOrigin(syncedUri)
+			));
+			itemProvider.setDraftCustomAgents(ambientScope.customAgents);
+			// Only the Copilot runtime runs the hooks declared in custom agent files.
+			itemProvider.setListsCustomAgentHooks(agent.provider === 'copilotcli');
+			itemProvider.setDraftCustomizations(ambientScope.customizations);
+			itemProvider.setClientPluginEnablement(pluginUri => this._clientCustomizations.getPluginEnablement(pluginUri));
+
+			const harnessDescriptor = createRemoteAgentHarnessDescriptor(
+				sessionType,
+				displayName,
+				pluginController,
+				itemProvider,
+				syncProvider,
+				agent.provider === 'copilotcli' ? Target.GitHubCopilot : undefined,
+				modelCatalogueStatus,
+				agentLabel,
+				pluginManagement,
+				hasCatalog ? management : undefined,
+				operations,
+			);
+			reader.store.add(this._customizationHarnessService.registerExternalHarness(harnessDescriptor));
+		}));
 
 		// Session handler (unified)
-		const customization = this._connectionCustomizations.get(address);
 		const sessionHandler = agentStore.add(this._instantiationService.createInstance(
 			AgentHostSessionHandler, {
 			provider: agent.provider,
 			backendSessionScheme: customization?.backendSessionScheme?.(agent.provider),
 			requiresWorkspaceTrust: customization?.requiresWorkspaceTrust,
+			retainConsumedSteeringMessages: customization?.retainConsumedSteeringMessages?.(agent.provider),
 			agentId,
 			sessionType,
 			fullName: displayName,
@@ -442,6 +572,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			connectionAuthority: sanitized,
 			extensionId: 'vscode.remote-agent-host',
 			extensionDisplayName: 'Remote Agent Host',
+			// The Agents window gates availability per session through its sessions provider.
+			supportsCanvasPresentation: this._isSessionsWindow && !isWeb && agent.provider === 'copilotcli' ? constObservable(true) : undefined,
 			resolveWorkingDirectory,
 			prepareSession: prepareSession ? async (sessionResource, token) => {
 				const directory = await prepareSession(resolveWorkingDirectory(sessionResource) ?? undefined, token);
@@ -452,6 +584,8 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			isNewSession,
 			resolveInitialSessionConfig: customization?.resolveInitialSessionConfig,
 			modelIdentifierAliases: customization?.modelIdentifierAliases,
+			isSessionTitlePlaceholder: customization?.isSessionTitlePlaceholder,
+			useSessionTitleForDefaultChat: customization?.useSessionTitleForDefaultChat ?? agent.provider === 'copilot',
 			onSessionMaterialized: sessionResource => this._chatSessionsService.notifySessionMaterialized?.(sessionResource),
 			resolveAuthentication: (resources) => this._resolveAuthenticationInteractively(address, connection, resources),
 		}));
@@ -464,7 +598,7 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 		const vendorDescriptor = { vendor, displayName, configuration: undefined, managementCommand: undefined, when: undefined };
 		this._languageModelsService.deltaLanguageModelChatProviderDescriptors([vendorDescriptor], []);
 		agentStore.add(toDisposable(() => this._languageModelsService.deltaLanguageModelChatProviderDescriptors([], [vendorDescriptor])));
-		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService));
+		const modelProvider = agentStore.add(new AgentHostLanguageModelProvider(sessionType, vendor, this._languageModelsService, uri => connection.resourceUris.fromAgentHost(uri), this._modelRouterStatusService));
 		connState.modelProviders.set(agent.provider, modelProvider);
 		agentStore.add(toDisposable(() => connState.modelProviders.delete(agent.provider)));
 		agentStore.add(this._languageModelsService.registerLanguageModelProvider(vendor, modelProvider));
@@ -512,11 +646,21 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	private async _authenticateWithConnection(address: string, connection: IAgentConnection, agents: readonly AgentInfo[]): Promise<void> {
 		const connState = this._connections.get(address);
 		const authTokenCache = connState?.authTokenCache;
+		const startedResources = agents.flatMap(agent => agent.protectedResources ?? []);
+		// The host may replace its resources while the round waits; the change that replaced them started a round for the new list.
+		// An absent or failed root state is not a replacement, so no successor would settle for it.
+		const isCurrent = () => {
+			const rootState = connection.rootState.value;
+			return this._connections.get(address) === connState
+				&& (!rootState || rootState instanceof Error
+					|| equals(startedResources, rootState.agents.flatMap(agent => agent.protectedResources ?? [])));
+		};
 		try {
 			const testToken = this._getScenarioAutomationToken();
 			if (testToken !== undefined) {
 				await authenticateAgentProtectedResourcesWithToken(agents, testToken, {
 					authTokenCache,
+					isCurrent,
 					authenticate: this._authenticateCallback(address, connection),
 				});
 				return;
@@ -524,23 +668,22 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 			await this._instantiationService.invokeFunction(authenticateProtectedResources, agents, {
 				authTokenCache,
 				logPrefix: '[RemoteAgentHost]',
+				isCurrent,
 				authenticate: this._authenticateCallback(address, connection),
 			});
 		} catch (err) {
-			this._logService.error('[RemoteAgentHost] Failed to authenticate with connection', err);
+			if (!isCancellationError(err)) {
+				this._logService.error('[RemoteAgentHost] Failed to authenticate with connection', err);
+			}
 		} finally {
-			if (connState && this._connections.get(address) === connState) {
+			if (connState && isCurrent()) {
 				connState.authenticationPending.set(false, undefined);
 			}
 		}
 	}
 
 	private _getScenarioAutomationToken(): string | undefined {
-		if (!this._enableSmokeTestDriver) {
-			return undefined;
-		}
-		const token = this._configurationService.getValue('chat.agentHost.unsafeTestToken');
-		return typeof token === 'string' && token.length > 0 ? token : undefined;
+		return getAgentHostScenarioAutomationToken(this._configurationService, this._enableSmokeTestDriver);
 	}
 
 	private _handleAuthenticationRequiredNotification(address: string, connection: IAgentConnection, notification: INotification): void {
@@ -567,10 +710,14 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 				if (this._connections.get(address) !== connState) {
 					throw new CancellationError();
 				}
+				if (!request) {
+					return false;
+				}
 				await connection.authenticate(request);
+				return true;
 			} : undefined,
 			authenticate: this._authenticateCallback(address, connection, reason),
-		}))
+		}, reason))
 			.catch(err => {
 				this._logService.error(`[RemoteAgentHost] Failed to authenticate notified resource ${protectedResource.resource}`, err);
 			})
@@ -589,28 +736,9 @@ export class RemoteAgentHostContribution extends Disposable implements IWorkbenc
 	 * envelope. The transform owns fail-closed validation, so a raw token can never reach the host.
 	 */
 	private _authenticateCallback(address: string, connection: IAgentConnection, reason?: AuthRequiredReason): (request: AuthenticateParams) => Promise<AuthenticateResult> {
-		const transform = this._connectionCustomizations.get(address)?.authenticate;
-		if (!transform) {
-			return request => connection.authenticate(request);
-		}
+		const customization = this._connectionCustomizations.get(address);
 		const connState = this._connections.get(address);
-		return async request => {
-			if (this._connections.get(address) !== connState) {
-				throw new CancellationError();
-			}
-			// An empty token is the protocol's revocation sentinel, not a credential.
-			// Token transforms substitute a live credential for an unsealed one, which
-			// would turn a sign-out into a re-authentication and leave the remote host
-			// holding a credential the user just revoked.
-			if (!request.token) {
-				return connection.authenticate(request);
-			}
-			const transformed = await transform(request, reason);
-			if (this._connections.get(address) !== connState) {
-				throw new CancellationError();
-			}
-			return connection.authenticate(transformed);
-		};
+		return request => authenticateWithConnectionCustomization(connection, request, customization, () => this._connections.get(address) === connState, reason);
 	}
 
 	/**

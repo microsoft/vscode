@@ -33,11 +33,11 @@ suite('Agents window reveal intent', () => {
 			test(`${initiallyOpen ? 'existing' : 'new'} window with reveal ${reveal ?? 'omitted'}`, () => {
 				const harness = createHarness();
 				sendAgentsWindowOpenIntent(harness.window, initiallyOpen, { context: OpenContext.API, cli }, {
-					folderUri: folder, reveal, source: AgentsWindowOpenSource.TitleBar,
+					folderUri: folder, reveal, revealRemoteAuthority: 'tunnel+box', source: AgentsWindowOpenSource.TitleBar,
 				});
 				assert.deepStrictEqual(harness.messages, initiallyOpen && reveal === undefined ? [] : [{
 					channel: 'vscode:selectAgentsFolder',
-					args: [folder.toJSON(), reveal === 'new' ? 'new' : reveal?.toJSON(), AgentsWindowOpenSource.TitleBar, false, undefined, undefined],
+					args: [folder.toJSON(), reveal === 'new' ? 'new' : reveal?.toJSON(), AgentsWindowOpenSource.TitleBar, false, undefined, undefined, 'tunnel+box'],
 				}]);
 			});
 		}
@@ -50,7 +50,7 @@ suite('Agents window reveal intent', () => {
 		sendAgentsWindowOpenIntent(harness.window, true, config, { folderUri: folder });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
-			args: [undefined, session.toJSON(), AgentsWindowOpenSource.Unknown, false, undefined, undefined],
+			args: [undefined, session.toJSON(), AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
 		}]);
 	});
 
@@ -60,7 +60,7 @@ suite('Agents window reveal intent', () => {
 			sendAgentsWindowOpenIntent(harness.window, true, { context, cli }, { folderUri: folder });
 			assert.deepStrictEqual(harness.messages, [{
 				channel: 'vscode:selectAgentsFolder',
-				args: [folder.toJSON(), undefined, AgentsWindowOpenSource.Unknown, false, undefined, undefined],
+				args: [folder.toJSON(), undefined, AgentsWindowOpenSource.Unknown, false, undefined, undefined, undefined],
 			}]);
 		});
 	}
@@ -77,10 +77,20 @@ suite('Agents window reveal intent', () => {
 			});
 			assert.deepStrictEqual(harness.messages, [{
 				channel: 'vscode:selectAgentsFolder',
-				args: [folder.toJSON(), reveal === 'new' ? 'new' : reveal?.toJSON(), AgentsWindowOpenSource.TitleBar, false, reveal === 'new' ? draft : undefined, undefined],
+				args: [folder.toJSON(), reveal === 'new' ? 'new' : reveal?.toJSON(), AgentsWindowOpenSource.TitleBar, false, reveal === 'new' ? draft : undefined, undefined, undefined],
 			}]);
 		});
 	}
+
+	test('sends the editor window\'s multi-root workspace after the other arguments', () => {
+		const harness = createHarness();
+		const workspace = { file: URI.file('/work/app.code-workspace').toJSON(), folders: [URI.file('/work/client').toJSON(), URI.file('/work/server').toJSON()] };
+		sendAgentsWindowOpenIntent(harness.window, false, { context: OpenContext.API, cli }, { folderUri: folder, source: AgentsWindowOpenSource.TitleBar, workspace });
+		assert.deepStrictEqual(harness.messages, [{
+			channel: 'vscode:selectAgentsFolder',
+			args: [folder.toJSON(), undefined, AgentsWindowOpenSource.TitleBar, false, undefined, undefined, undefined, workspace],
+		}]);
+	});
 
 	test('preserves a new-session deep link draft without a separate reveal argument', () => {
 		const harness = createHarness();
@@ -88,7 +98,7 @@ suite('Agents window reveal intent', () => {
 		sendAgentsWindowOpenIntent(harness.window, true, { context: OpenContext.LINK, cli }, { draft, source: AgentsWindowOpenSource.Link });
 		assert.deepStrictEqual(harness.messages, [{
 			channel: 'vscode:selectAgentsFolder',
-			args: [undefined, undefined, AgentsWindowOpenSource.Link, false, draft, undefined],
+			args: [undefined, undefined, AgentsWindowOpenSource.Link, false, draft, undefined, undefined],
 		}]);
 	});
 });

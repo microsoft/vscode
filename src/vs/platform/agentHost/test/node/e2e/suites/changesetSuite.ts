@@ -204,6 +204,26 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		return sessionUri;
 	}
 
+	/** Creates a session working in `folders`, the first one first. */
+	async function createSessionInFolders(folders: readonly string[], prefix: string): Promise<string> {
+		context.client.setWorkingDirectory(folders[0]);
+		await context.client.call('initialize', { channel: ROOT_STATE_URI, protocolVersions: [PROTOCOL_VERSION], clientId: `${prefix}-${config.provider}` }, 30_000);
+		await context.client.call('authenticate', { channel: ROOT_STATE_URI, resource: 'https://api.github.com', token: config.githubToken ?? resolveGitHubToken() }, 30_000);
+		const sessionUri = URI.from({ scheme: config.scheme, path: `/${generateUuid()}` }).toString();
+		const workingDirectories = folders.map(folder => URI.file(folder).toString());
+		await context.client.call('createSession', {
+			channel: sessionUri,
+			provider: config.provider,
+			workingDirectories,
+		}, 30_000);
+		createdSessions.push(sessionUri);
+		sessionWorkingDirectories.set(sessionUri, workingDirectories);
+		await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
+		await context.client.call<SubscribeResult>('subscribe', { channel: defaultChatChannel(sessionUri) });
+		context.client.clearReceived();
+		return sessionUri;
+	}
+
 	/**
 	 * Writes `file` through a host-executed bang command, so the change reaches
 	 * disk the way an agent's shell edit would rather than from the test
@@ -549,6 +569,19 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		await invokeDiscard(channel, fileUri(target));
 		assert.deepStrictEqual({ removed: existsSync(join(workspace, 'nested', 'remove.txt')), kept: readFileSync(join(workspace, 'nested', 'keep.log'), 'utf8') },
 			{ removed: false, kept: 'ignored witness' });
+	});
+
+	conformanceTest(context, 'regression coverage: discarding an untracked file in a session with a second, non-repository folder', async function () {
+		const workspace = createGitWorkspace('ahp-discard-two-folders-');
+		const other = createTestDirectory(join(tmpdir(), 'ahp-discard-other-folder-'));
+		tempDirs.push(other);
+		const session = await createSessionInFolders([workspace, other], 'discard-two-folders');
+		const channel = buildUncommittedChangesetUri(session);
+		await runBangTurn(session, 'untracked-two-folders', writeFileBase64Command('remove.txt', 'remove'), 1);
+		const [target] = await waitForChangesetFiles(channel, ['remove.txt']);
+		await waitForOperation(channel, 'discard-changes');
+		await invokeDiscard(channel, fileUri(target));
+		assert.strictEqual(existsSync(join(workspace, 'remove.txt')), false);
 	});
 
 	conformanceTest(context, 'checkout lifecycle: an unused session checks out an existing branch', async function () {
@@ -1686,7 +1719,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		const sessionUri = await createWorktreeSessionIn(workspace, 'turn-changeset-add');
 		await runBangTurn(sessionUri, 'turn-add', writeFileCommand('turn-added.txt', 'ADDED'), 1);
 
-		const state = await changesetState(buildTurnChangesetUri(sessionUri, 'turn-add'));
+		const state = await changesetState(buildTurnChangesetUri(defaultChatChannel(sessionUri), 'turn-add'));
 		const file = state.files.find(file => fileUri(file).endsWith('/turn-added.txt'));
 
 		assert.deepStrictEqual({
@@ -1707,7 +1740,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		const sessionUri = await createWorktreeSessionIn(workspace, 'turn-changeset-edit');
 		await runBangTurn(sessionUri, 'turn-edit', writeFileCommand('seed.txt', 'edited'), 1);
 
-		const state = await changesetState(buildTurnChangesetUri(sessionUri, 'turn-edit'));
+		const state = await changesetState(buildTurnChangesetUri(defaultChatChannel(sessionUri), 'turn-edit'));
 		const file = state.files.find(file => fileUri(file).endsWith('/seed.txt'));
 
 		assert.deepStrictEqual({
@@ -1726,7 +1759,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		const sessionUri = await createWorktreeSessionIn(workspace, 'turn-changeset-delete');
 		await runBangTurn(sessionUri, 'turn-delete', '!node -e "require(\'fs\').unlinkSync(process.argv[1])" seed.txt', 1);
 
-		const state = await changesetState(buildTurnChangesetUri(sessionUri, 'turn-delete'));
+		const state = await changesetState(buildTurnChangesetUri(defaultChatChannel(sessionUri), 'turn-delete'));
 		const file = state.files.find(file => fileUri(file).endsWith('/seed.txt'));
 
 		assert.deepStrictEqual({
@@ -1745,7 +1778,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		const sessionUri = await createWorktreeSessionIn(workspace, 'turn-changeset-noop');
 		await runBangTurn(sessionUri, 'turn-noop', '/rename No File Changes', 1);
 
-		const state = await changesetState(buildTurnChangesetUri(sessionUri, 'turn-noop'));
+		const state = await changesetState(buildTurnChangesetUri(defaultChatChannel(sessionUri), 'turn-noop'));
 		assert.deepStrictEqual({ status: state.status, files: state.files }, { status: 'ready', files: [] });
 	});
 
@@ -1754,7 +1787,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 		const sessionUri = await createWorktreeSessionIn(workspace, 'turn-changeset-missing');
 		await runBangTurn(sessionUri, 'turn-known', '/rename Known Turn', 1);
 
-		const state = await changesetState(buildTurnChangesetUri(sessionUri, 'missing-turn'));
+		const state = await changesetState(buildTurnChangesetUri(defaultChatChannel(sessionUri), 'missing-turn'));
 		assert.strictEqual(state.status, 'error');
 	}, false);
 
@@ -1765,7 +1798,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 
 		const state = await changesetState(buildCompareTurnsChangesetUri(sessionUri, 'turn-same', 'turn-same'));
 		assert.deepStrictEqual({ status: state.status, files: state.files }, { status: 'ready', files: [] });
-	}, false);
+	});
 
 	conformanceTest(context, 'comparing two turns reports the changes between their checkpoints', async function () {
 		const workspace = createGitWorkspace('ahp-compare-turns-edit-');
@@ -1817,9 +1850,9 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 	}, false);
 
 	if (context.tier === 'parity') {
-		const supportsProviderFileEdits = config.streamingFileCreateToolName !== undefined || config.fileOperationStrategy === 'shell';
-		const providerFileEditsEnabled = config.fileOperationStrategy !== 'shell' || context.portableShellToolReplayEnabled;
-		(config.supportsMultipleChats && supportsProviderFileEdits && providerFileEditsEnabled ? test : test.skip)('session changeset aggregates provider edits from default and peer chats', async function () {
+		// Session Changes come only from tracked file-tool edits; shell-command edits are intentionally excluded.
+		const tracksProviderFileEdits = config.fileOperationStrategy === 'fileTools' && config.streamingFileCreateToolName !== undefined;
+		(config.supportsMultipleChats && tracksProviderFileEdits ? test : test.skip)('session changeset aggregates provider edits from default and peer chats', async function () {
 			this.timeout(240_000);
 			const workspace = createGitWorkspace(`ahp-provider-session-changeset-${config.provider}-`);
 			const sessionUri = await createSessionIn(workspace, 'provider-session-changeset');
@@ -1829,13 +1862,8 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 			const sessionChangeset = buildSessionChangesetUri(sessionUri);
 			await context.client.call<SubscribeResult>('subscribe', { channel: sessionChangeset });
 
-			const createPrompt = (file: string, contents: string): string => {
-				if (config.fileOperationStrategy !== 'shell') {
-					return `Create ${file} containing exactly ${contents} using your file creation tool; do not run a shell command. Then reply exactly "created".`;
-				}
-				const command = `node -e "require('fs').writeFileSync('${file}','${contents}')"`;
-				return `Run exactly this shell command, with no modifications: \`${command}\`. Then reply exactly "created".`;
-			};
+			const createPrompt = (file: string, contents: string): string =>
+				`Create ${file} containing exactly ${contents} using your file creation tool; do not run a shell command. Then reply exactly "created".`;
 			await driveTurnToCompletion(
 				context.client,
 				sessionUri,
@@ -1870,8 +1898,7 @@ export function defineChangesetTests(context: IAgentHostE2ETestContext): void {
 				'peer-provider.txt',
 			]);
 
-			// A refresh after checkpoint capture must still include shell edits that
-			// the provider's file-edit tracker cannot report.
+			// A fresh subscription recomputes the same tracked edits.
 			await context.client.call('unsubscribe', { channel: sessionChangeset });
 			const refreshed = await changesetState(sessionChangeset);
 			assert.deepStrictEqual(refreshed.files.map(fileUri).sort(), files.map(file => fileUri(file!)).sort());

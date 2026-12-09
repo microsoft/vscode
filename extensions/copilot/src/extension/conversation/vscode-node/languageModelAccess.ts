@@ -50,7 +50,7 @@ import { formatPricingLabel, formatTokenCount, getAutoModelDescription, getAutoM
 
 /**
  * Builds a configurationSchema for the model picker based on the endpoint's supported capabilities.
- * Models that support reasoning_effort get a "Thinking Effort" dropdown in the model picker UI.
+ * Models that support reasoning_effort get an "Effort Level" dropdown in the model picker UI.
  */
 function getContextSizeOptions(endpoint: IChatEndpoint): { value: number; description: string; isDefault: boolean }[] | undefined {
 	const pricing = endpoint.tokenPricing;
@@ -267,10 +267,6 @@ export class LanguageModelAccess extends Disposable implements IExtensionContrib
 	override dispose(): void {
 		this._utilityOverridesRefresh.value?.cancel();
 		super.dispose();
-	}
-
-	get currentModels(): vscode.LanguageModelChatInformation[] {
-		return this._currentModels;
 	}
 
 	private async _registerChatProvider(): Promise<void> {
@@ -908,7 +904,10 @@ export class CopilotLanguageModelWrapper extends Disposable {
 					progress.report(new vscode.LanguageModelThinkingPart(text, delta.thinking.id, metadata));
 					thinkingActive = true;
 				}
-			} else if (thinkingActive) {
+			}
+			// Text ends the reasoning run even when it shares a delta with the last reasoning chunk.
+			// Marking the end on a later delta would put the marker between two chunks of that text.
+			if (thinkingActive && (!delta.thinking || delta.text)) {
 				progress.report(new vscode.LanguageModelThinkingPart('', '', { vscode_reasoning_done: true, ...originMetadata }));
 				thinkingActive = false;
 			}

@@ -16,19 +16,29 @@ import { GitRefType, IAgentHostGitService } from '../common/agentHostGitService.
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
+import type { IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
+import { IAgentHostGitHubService } from './agentHostGitHubService.js';
 
 export class AgentHostSyncOperationHandler implements IChangesetOperationHandler {
 
 	public static readonly OPERATION_SYNC = AGENT_HOST_SYNC_CHANGESET_OPERATION_ID;
 
+	readonly changesGitState = true;
+
 	constructor(
 		private readonly _getSessionState: (sessionKey: string) => SessionState | undefined,
-		private readonly _onSynced: (sessionKey: string) => Promise<void>,
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@IAgentHostGitStateService private readonly _gitStateService: IAgentHostGitStateService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
+		@IAgentHostGitHubService private readonly _gitHubService: IAgentHostGitHubService,
 	) { }
+
+	captureCredentialSource(params: InvokeChangesetOperationParams, source?: IAgentHostCredentialSource): IAgentHostCredentialSource | undefined {
+		const parsed = parseChangesetUri(params.channel);
+		const scope = parsed ? resolveChangesetOwnerScope(this._stateManager, parsed.ownerUri) : undefined;
+		return scope ? this._gitHubService.captureSessionCredentialSource(scope.sourceUri, source, scope.sessionUri, true) : source;
+	}
 
 	async invoke(params: InvokeChangesetOperationParams, token: CancellationToken): Promise<InvokeChangesetOperationResult> {
 		const parsed = parseChangesetUri(params.channel);
@@ -92,12 +102,6 @@ export class AgentHostSyncOperationHandler implements IChangesetOperationHandler
 		} catch (err) {
 			this._throwIfCancelled(token);
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, `Failed to sync changes: ${err instanceof Error ? err.message : String(err)}`);
-		}
-
-		try {
-			await this._onSynced(parsed.ownerUri);
-		} catch (err) {
-			this._logService.warn(`[AgentHostSyncOperationHandler] Post-sync refresh failed for ${parsed.ownerUri}: ${err instanceof Error ? err.message : String(err)}`);
 		}
 
 		return { message: { markdown: localize('agentHost.changeset.sync.synced', "Synced changes.") } };
