@@ -451,6 +451,14 @@ export class RustViewModelLines implements IViewModelLines {
 		return this._lines.getViewLineNumberOfModelPosition(modelLineNumber, modelColumn);
 	}
 
+	public getViewLineNumbersOfModelPositions(modelLineNumbers: readonly number[], modelColumns: readonly number[]): ArrayLike<number> | undefined {
+		return this._lines.getViewLineNumbersOfModelPositions?.(modelLineNumbers, modelColumns);
+	}
+
+	public convertModelDecorationRangesToViewRanges(ranges: Float64Array, wholeLine: Uint8Array): Float64Array | undefined {
+		return this._lines.convertModelDecorationRangesToViewRanges?.(ranges, wholeLine);
+	}
+
 	public getDecorationsModelRange(range: Range): Range | null {
 		const modelRanges = this._lines.getDecorationsModelRanges(range);
 		return Array.isArray(modelRanges) ? null : Range.lift(modelRanges);
@@ -591,5 +599,9 @@ class RustCoordinatesConverter implements ICoordinatesConverter {
 
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
 		return this._lines.getViewLineNumberOfModelPosition(modelLineNumber, modelColumn);
+	}
+
+	public convertModelDecorationRangesToViewRanges(ranges: Float64Array, wholeLine: Uint8Array): Float64Array | undefined {
+		return this._lines.convertModelDecorationRangesToViewRanges(ranges, wholeLine);
 	}
 }

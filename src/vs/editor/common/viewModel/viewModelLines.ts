@@ -58,6 +58,11 @@ export interface IViewModelLines extends IDisposable {
 	 * when these lines find it without building the line's data. `undefined` otherwise.
 	 */
 	getViewLineTokenMetadataAt?(viewLineNumber: number, column: number): number | undefined;
+	/**
+	 * The view line numbers of model positions, as the coordinates converter's `getViewLineNumberOfModelPosition`
+	 * gives them, when these lines convert them in one call. `undefined` otherwise.
+	 */
+	getViewLineNumbersOfModelPositions?(modelLineNumbers: readonly number[], modelColumns: readonly number[]): ArrayLike<number> | undefined;
 	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
 	getRustSource?(): RustViewLinesSource;
 	/** The editor core's cursor operations over these lines, for the view model `host`, when the core keeps them. */

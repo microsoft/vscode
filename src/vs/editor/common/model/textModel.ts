@@ -122,6 +122,21 @@ export function createTextBuffer(value: string | model.ITextBufferFactory | mode
 	return factory.create(defaultEOL);
 }
 
+/**
+ * `created`, or a buffer of the active editor core holding its text. A model's decorations, tokens and view
+ * lines come from the active core, while a buffer factory builds buffers of the core that was active when it
+ * was made: a file read while the Rust core loaded would otherwise give a model of mixed cores.
+ */
+function inActiveEditorCore(created: { textBuffer: model.ITextBuffer; disposable: IDisposable }, defaultEOL: model.DefaultEndOfLine): { textBuffer: model.ITextBuffer; disposable: IDisposable } {
+	const core = getEditorCore();
+	if (core.isOwnTextBuffer(created.textBuffer)) {
+		return created;
+	}
+	const converted = convertTextBuffer(created.textBuffer, core, defaultEOL);
+	created.disposable.dispose();
+	return converted;
+}
+
 let MODEL_ID = 0;
 
 const LIMIT_FIND_COUNT = 999;
@@ -327,7 +342,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		}
 		this._attachedEditorCount = 0;
 
-		const { textBuffer, disposable } = createTextBuffer(source, creationOptions.defaultEOL);
+		const { textBuffer, disposable } = inActiveEditorCore(createTextBuffer(source, creationOptions.defaultEOL), creationOptions.defaultEOL);
 		this._buffer = textBuffer;
 		this._bufferDisposable = disposable;
 
@@ -1904,6 +1919,10 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 	public getRangeAt(start: number, end: number): Range {
 		return this._buffer.getRangeAt(start, end - start);
+	}
+
+	public getRangesAt(offsets: Float64Array): Float64Array | undefined {
+		return this._buffer.getRangesAt?.(offsets);
 	}
 
 	private _changeDecorationImpl(ownerId: number, decorationId: string, _range: IRange): void {

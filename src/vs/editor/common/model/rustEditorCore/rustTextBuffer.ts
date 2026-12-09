@@ -121,6 +121,10 @@ export class RustTextBuffer extends Disposable implements ITextBuffer {
 		return toRange(this.buffer.getRangeAt(offset, length));
 	}
 
+	public getRangesAt(offsets: Float64Array): Float64Array | undefined {
+		return this.buffer.getRangesAt?.(offsets);
+	}
+
 	public getValueInRange(range: Range, eol: EndOfLinePreference = EndOfLinePreference.TextDefined): string {
 		if (range.isEmpty()) {
 			return '';

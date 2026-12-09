@@ -374,6 +374,8 @@ export interface RustTextBuffer {
 	getOffsetAt(lineNumber: number, column: number): number;
 	getPositionAt(offset: number): { readonly lineNumber: number; readonly column: number };
 	getRangeAt(offset: number, length: number): RustTextRange;
+	/** `getRangeAt(start, end - start)` of each `[start, end]` offset pair, four numbers per range; absent from older builds. */
+	getRangesAt?(offsets: Float64Array): Float64Array;
 	getValueInRange(range: RustTextRange, eol: 0 | 1 | 2): string;
 	getValueLengthInRange(range: RustTextRange, eol: 0 | 1 | 2): number;
 	getCharacterCountInRange(range: RustTextRange, eol: 0 | 1 | 2): number;
@@ -521,6 +523,10 @@ export interface RustViewModelLines<T extends RustInjectedText> {
 	convertModelPositionToViewPosition(modelLineNumber: number, modelColumn: number, affinity: number, allowZeroLineNumber: boolean, belowHiddenRanges: boolean): void;
 	convertModelRangeToViewRange(modelRange: RustTextRange, affinity: number): void;
 	getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number;
+	/** `getViewLineNumberOfModelPosition` of each position, in one call; absent from older builds. */
+	getViewLineNumbersOfModelPositions?(modelLineNumbers: ArrayLike<number>, modelColumns: ArrayLike<number>): Int32Array;
+	/** The view ranges of decorations' model ranges, as the view model's decorations compute them, in one call; absent from older builds. */
+	convertModelDecorationRangesToViewRanges?(ranges: Float64Array, wholeLine: Uint8Array): Float64Array;
 	/** One range from column 1 if the view range has no hidden lines, else the ranges of its visible stretches. */
 	getDecorationsModelRanges(viewRange: RustTextRange): RustTextRange | RustTextRange[];
 	getInjectedTextAt(viewLineNumber: number, viewColumn: number): T | null;

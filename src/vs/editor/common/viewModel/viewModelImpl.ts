@@ -20,7 +20,7 @@ import { Range } from '../core/range.js';
 import { ISelection, Selection } from '../core/selection.js';
 import { ICommand, ICursorState, IViewState, ScrollType } from '../editorCommon.js';
 import { IEditorConfiguration } from '../config/editorConfiguration.js';
-import { EndOfLinePreference, IAttachedView, ICursorStateComputer, IGlyphMarginLanesModel, IIdentifiedSingleEditOperation, ITextModel, PositionAffinity, TextDirection, TrackedRangeStickiness } from '../model.js';
+import { EndOfLinePreference, IAttachedView, ICursorStateComputer, IGlyphMarginLanesModel, IIdentifiedSingleEditOperation, IModelDecoration, ITextModel, PositionAffinity, TextDirection, TrackedRangeStickiness } from '../model.js';
 import { IActiveIndentGuideInfo, BracketGuideOptions, IndentGuide } from '../textModelGuides.js';
 import { ModelDecorationMinimapOptions, ModelDecorationOptions, ModelDecorationOverviewRulerOptions } from '../model/textModel.js';
 import * as textModelEvents from '../textModelEvents.js';
@@ -1034,8 +1034,10 @@ export class ViewModel extends Disposable implements IViewModel {
 
 	public getAllOverviewRulerDecorations(theme: EditorTheme): OverviewRulerDecorationsGroup[] {
 		const decorations = this.model.getOverviewRulerDecorations(this._editorId, filterValidationDecorations(this._configuration.options), filterFontDecorations(this._configuration.options));
+		const viewLineNumbers = this._getViewLineNumbersOfDecorations(decorations);
 		const result = new OverviewRulerDecorations();
-		for (const decoration of decorations) {
+		for (let i = 0; i < decorations.length; i++) {
+			const decoration = decorations[i];
 			const decorationOptions = <ModelDecorationOptions>decoration.options;
 			const opts = decorationOptions.overviewRuler;
 			if (!opts) {
@@ -1046,12 +1048,32 @@ export class ViewModel extends Disposable implements IViewModel {
 				continue;
 			}
 			const color = opts.getColor(theme.value);
-			const viewStartLineNumber = this.coordinatesConverter.getViewLineNumberOfModelPosition(decoration.range.startLineNumber, decoration.range.startColumn);
-			const viewEndLineNumber = this.coordinatesConverter.getViewLineNumberOfModelPosition(decoration.range.endLineNumber, decoration.range.endColumn);
+			const viewStartLineNumber = viewLineNumbers ? viewLineNumbers[2 * i] : this.coordinatesConverter.getViewLineNumberOfModelPosition(decoration.range.startLineNumber, decoration.range.startColumn);
+			const viewEndLineNumber = viewLineNumbers ? viewLineNumbers[2 * i + 1] : this.coordinatesConverter.getViewLineNumberOfModelPosition(decoration.range.endLineNumber, decoration.range.endColumn);
 
 			result.accept(color, decorationOptions.zIndex, viewStartLineNumber, viewEndLineNumber, lane);
 		}
 		return result.asArray;
+	}
+
+	/**
+	 * The view line numbers of the start and end of each decoration's range, two per decoration, when the view
+	 * model lines convert them in one call. `undefined` otherwise.
+	 */
+	private _getViewLineNumbersOfDecorations(decorations: readonly IModelDecoration[]): ArrayLike<number> | undefined {
+		if (decorations.length < 2 || !this._lines.getViewLineNumbersOfModelPositions) {
+			return undefined;
+		}
+		const lineNumbers = new Array<number>(2 * decorations.length);
+		const columns = new Array<number>(2 * decorations.length);
+		for (let i = 0; i < decorations.length; i++) {
+			const range = decorations[i].range;
+			lineNumbers[2 * i] = range.startLineNumber;
+			columns[2 * i] = range.startColumn;
+			lineNumbers[2 * i + 1] = range.endLineNumber;
+			columns[2 * i + 1] = range.endColumn;
+		}
+		return this._lines.getViewLineNumbersOfModelPositions(lineNumbers, columns);
 	}
 
 	private _invalidateDecorationsColorCache(): void {
@@ -1623,5 +1645,11 @@ class ViewModelCoordinatesConverter implements ICoordinatesConverter {
 
 	public getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number {
 		return this.converter.getViewLineNumberOfModelPosition(modelLineNumber, modelColumn);
+	}
+
+	/** Present only when the current converter has it, so callers don't prepare a batch it would not take. */
+	public get convertModelDecorationRangesToViewRanges(): ((ranges: Float64Array, wholeLine: Uint8Array) => Float64Array | undefined) | undefined {
+		const converter = this.converter;
+		return converter.convertModelDecorationRangesToViewRanges && ((ranges, wholeLine) => converter.convertModelDecorationRangesToViewRanges!(ranges, wholeLine));
 	}
 }

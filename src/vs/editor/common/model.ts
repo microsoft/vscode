@@ -1552,6 +1552,12 @@ export interface IReadonlyTextBuffer {
 	getOffsetAt(lineNumber: number, column: number): number;
 	getPositionAt(offset: number): Position;
 	getRangeAt(offset: number, length: number): Range;
+	/**
+	 * `getRangeAt(start, end - start)` of each `[start, end]` pair of `offsets`, as
+	 * `[startLineNumber, startColumn, endLineNumber, endColumn]` per pair, when the buffer computes them in one
+	 * call. `undefined` otherwise.
+	 */
+	getRangesAt?(offsets: Float64Array): Float64Array | undefined;
 
 	getValueInRange(range: Range, eol: EndOfLinePreference): string;
 	createSnapshot(preserveBOM: boolean): ITextSnapshot;

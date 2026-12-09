@@ -176,14 +176,42 @@ export class RustDecorationsTrees implements IDecorationsTrees {
 	/** The nodes of `[nodeId, start, end]` triples, with their offsets cached and ranges computed. */
 	private _decorations(host: IDecorationsTreesHost, triples: Float64Array, versionId: number): model.IModelDecoration[] {
 		const nodes: IntervalNode[] = new Array(triples.length / 3);
+		let stale = 0;
 		for (let i = 0, j = 0; i < triples.length; i += 3, j++) {
 			const node = this._nodes[triples[i]]!;
 			node.setCachedOffsets(triples[i + 1], triples[i + 2], versionId);
 			if (node.range === null) {
-				node.range = host.getRangeAt(node.cachedAbsoluteStart, node.cachedAbsoluteEnd);
+				stale++;
 			}
 			nodes[j] = node;
 		}
+		if (stale > 0) {
+			this._computeRanges(host, nodes, stale);
+		}
 		return <model.IModelDecoration[]>nodes;
+	}
+
+	/** The ranges of the `stale` nodes without one, in one call when the host's buffer computes them so. */
+	private _computeRanges(host: IDecorationsTreesHost, nodes: IntervalNode[], stale: number): void {
+		let ranges: Float64Array | undefined;
+		if (stale > 1 && host.getRangesAt) {
+			const offsets = new Float64Array(2 * stale);
+			for (let i = 0, k = 0; i < nodes.length; i++) {
+				if (nodes[i].range === null) {
+					offsets[k++] = nodes[i].cachedAbsoluteStart;
+					offsets[k++] = nodes[i].cachedAbsoluteEnd;
+				}
+			}
+			ranges = host.getRangesAt(offsets);
+		}
+		for (let i = 0, k = 0; i < nodes.length; i++) {
+			const node = nodes[i];
+			if (node.range === null) {
+				node.range = ranges
+					? new Range(ranges[k], ranges[k + 1], ranges[k + 2], ranges[k + 3])
+					: host.getRangeAt(node.cachedAbsoluteStart, node.cachedAbsoluteEnd);
+				k += 4;
+			}
+		}
 	}
 }

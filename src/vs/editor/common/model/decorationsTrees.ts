@@ -24,6 +24,8 @@ export function isNodeInjectedText(node: IntervalNode): boolean {
 export interface IDecorationsTreesHost {
 	getVersionId(): number;
 	getRangeAt(start: number, end: number): Range;
+	/** The ranges of `[start, end]` offset pairs, four numbers per range, when the text buffer computes them in one call. */
+	getRangesAt?(offsets: Float64Array): Float64Array | undefined;
 }
 
 /**

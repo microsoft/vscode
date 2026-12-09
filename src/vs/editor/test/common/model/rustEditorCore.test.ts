@@ -11,7 +11,7 @@ import { env } from '../../../../base/common/process.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { AccessibilitySupport } from '../../../../platform/accessibility/common/accessibility.js';
 import { MenuId } from '../../../../platform/actions/common/actions.js';
-import { TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
+import { TestColorTheme, TestThemeService } from '../../../../platform/theme/test/common/testThemeService.js';
 import { IEditorConfiguration } from '../../../common/config/editorConfiguration.js';
 import { ConfigurationChangedEvent, EditorFontLigatures, EditorFontVariations, EditorOption, editorOptionsRegistry, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, IEnvironmentalOptions } from '../../../common/config/editorOptions.js';
 import { FontInfo } from '../../../common/config/fontInfo.js';
@@ -30,7 +30,8 @@ import { EncodedTokenizationResult, IState, ITokenizationSupport, TokenizationRe
 import { ILanguageService } from '../../../common/languages/language.js';
 import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
 import { ClosingBracketKind, OpeningBracketKind } from '../../../common/languages/supports/languageBracketsConfiguration.js';
-import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, ITextModel, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
+import { EndOfLinePreference, EndOfLineSequence, IIdentifiedSingleEditOperation, IModelDecorationOptions, IModelDeltaDecoration, InjectedTextCursorStops, InjectedTextOptions, ITextModel, OverviewRulerLane, PositionAffinity, TrackedRangeStickiness } from '../../../common/model.js';
+import { EditorTheme } from '../../../common/editorTheme.js';
 import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from '../../../common/model/editorCore.js';
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
 import { RustBracketPairsTree } from '../../../common/model/rustEditorCore/rustBracketPairsTree.js';
@@ -462,6 +463,7 @@ function observeViewLines(viewModel: ViewModel, random: Random) {
 		activeIndentGuide: viewModel.getActiveIndentGuide(1 + random.int(lineCount), 1, lineCount),
 		bracketGuides: JSON.stringify(viewModel.getBracketGuidesInRangeByLine(1, lineCount, randomViewPosition(), bracketGuideOptions)),
 		decorations: viewModel.getDecorationsInViewport(new Range(1, 1, lineCount, viewModel.getLineMaxColumn(lineCount))).map(d => `${d.range}${d.options.description}`).sort(),
+		overviewRuler: viewModel.getAllOverviewRulerDecorations(new EditorTheme(new TestColorTheme())).map(group => `${group.color}:${group.data.join(',')}`),
 		// What a rendered cursor reads at a column of each line.
 		cursorCharacters: Array.from({ length: lineCount }, (_, i) => {
 			const column = 1 + random.int(viewModel.getLineMaxColumn(i + 1));
@@ -492,6 +494,22 @@ suite('Rust editor core', () => {
 		const model = createTextModel('text');
 		assert.ok(model.getTextBuffer() instanceof RustTextBuffer);
 		model.dispose();
+	});
+
+	test('a model made from a buffer factory of another core takes the active core', () => {
+		const builder = typeScriptEditorCore.createTextBufferBuilder();
+		builder.acceptChunk('a file read\r\nwhile the core loaded');
+		const factory = builder.finish();
+		const previous = getEditorCore();
+		setEditorCore(core!);
+		try {
+			const model = createTextModel(factory);
+			assert.ok(model.getTextBuffer() instanceof RustTextBuffer);
+			assert.deepStrictEqual([model.getValue(), model.getEOL()], ['a file read\r\nwhile the core loaded', '\r\n']);
+			model.dispose();
+		} finally {
+			setEditorCore(previous);
+		}
 	});
 
 	test('models match VS Code\'s through random edits', () => {
@@ -553,7 +571,7 @@ suite('Rust editor core', () => {
 	});
 
 	test('view model lines match VS Code\'s through random edits, wrapping, hidden areas and injected text', () => {
-		const seen = { wrappedLines: 0, injectedTexts: 0, hiddenAreas: 0 };
+		const seen = { wrappedLines: 0, injectedTexts: 0, hiddenAreas: 0, overviewRulerGroups: 0 };
 		for (let seed = 1; seed <= 60; seed++) {
 			const modelStore = new DisposableStore();
 			const viewStore = new DisposableStore();
@@ -580,6 +598,7 @@ suite('Rust editor core', () => {
 				assert.strictEqual(rust.created, 1, 'the view model moved to the Rust view model lines');
 
 				const injectedIds: string[][] = [[], []];
+				const rulerIds: string[][] = [[], []];
 				const log: string[] = [];
 				const both = (action: (model: TextModel, i: number) => void) => models.forEach(action);
 
@@ -631,6 +650,18 @@ suite('Rust editor core', () => {
 								after: random.chance(0.5) ? randomInjectedText(random) : undefined,
 							},
 						}));
+						// Overview ruler decorations over two more lines than each, without drawing more random
+						// numbers, which would change the scenarios of every later step.
+						const lineCount = models[0].getLineCount();
+						const rulerDecorations: IModelDeltaDecoration[] = decorations.map(({ range, options }) => ({
+							range: new Range(range.startLineNumber, range.startColumn, Math.min(lineCount, range.startLineNumber + 2), 1),
+							options: {
+								description: 'ruler',
+								isWholeLine: !options.before,
+								overviewRuler: { color: options.before ? 'red' : 'blue', position: options.after ? OverviewRulerLane.Left : OverviewRulerLane.Center },
+							},
+						}));
+						both((model, i) => rulerIds[i] = model.deltaDecorations(rulerIds[i], rulerDecorations));
 						const removed = injectedIds[0].map((_, i) => i).filter(() => random.chance(0.4));
 						both((model, i) => {
 							const added = model.deltaDecorations(removed.map(r => injectedIds[i][r]), decorations);
@@ -653,6 +684,7 @@ suite('Rust editor core', () => {
 					seen.wrappedLines += actual.lines.filter(line => line?.continuesWithWrappedLine).length;
 					seen.injectedTexts += actual.lines.filter(line => line?.inlineDecorations.length).length;
 					seen.hiddenAreas += actual.hiddenAreas.length;
+					seen.overviewRulerGroups += actual.overviewRuler.length;
 				}
 				const rustLines = rust.lines!;
 				assert.ok(rustLines.getViewLineCharContainingColumn?.(1, 1) && rustLines.getViewLineTokenMetadataAt?.(1, 1) !== undefined, 'the Rust view lines answer what a rendered cursor reads');
@@ -661,7 +693,7 @@ suite('Rust editor core', () => {
 				modelStore.dispose();
 			}
 		}
-		assert.ok(seen.wrappedLines > 0 && seen.injectedTexts > 0 && seen.hiddenAreas > 0, JSON.stringify(seen));
+		assert.ok(seen.wrappedLines > 0 && seen.injectedTexts > 0 && seen.hiddenAreas > 0 && seen.overviewRulerGroups > 0, JSON.stringify(seen));
 	});
 
 	test('a live view model keeps its view lines when its model switches editor core', () => {
