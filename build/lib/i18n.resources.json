@@ -679,7 +679,7 @@
 			"project": "vscode-workbench"
 		},
 		{
-			"name": "vs/workbench/contrib/wrapped",
+			"name": "vs/workbench/contrib/unwrapped",
 			"project": "vscode-workbench"
 		},
 		{
@@ -797,7 +797,7 @@
 			"project": "vscode-sessions"
 		},
 		{
-			"name": "vs/sessions/contrib/wrapped",
+			"name": "vs/sessions/contrib/unwrapped",
 			"project": "vscode-sessions"
 		},
 		{

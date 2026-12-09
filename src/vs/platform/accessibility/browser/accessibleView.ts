@@ -67,7 +67,7 @@ export const enum AccessibleViewProviderId {
 	EmptyFileEditorSearch = 'emptyFileEditorSearch',
 	SessionsListNotification = 'sessionsListNotification',
 	SessionsGetStarted = 'sessionsGetStarted',
-	SessionsWrapped = 'sessionsWrapped',
+	SessionsUnwrapped = 'sessionsUnwrapped',
 	SessionCanvas = 'sessionCanvas',
 	Survey = 'survey',
 	Automations = 'automations',

@@ -232,8 +232,8 @@ import './contrib/speech/browser/speech.contribution.js';
 import './contrib/chat/browser/chat.shared.contribution.js';
 import './contrib/chat/browser/chat.contribution.js';
 
-// VS Code Wrapped
-import './contrib/wrapped/browser/wrapped.contribution.js';
+// VS Code Unwrapped
+import './contrib/unwrapped/browser/unwrapped.contribution.js';
 import './contrib/chat/browser/agentSessions/agentHost/agentHost.contribution.js';
 import './contrib/chat/browser/remoteAgentHost/remoteAgentHost.contribution.js';
 import './contrib/chat/browser/chat.view.contribution.js';
