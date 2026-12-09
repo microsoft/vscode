@@ -15,6 +15,7 @@ import { withCustomizationEnablement } from '../../../../../../platform/agentHos
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { IAllowedMcpServersService } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IMcpService } from '../../../../mcp/common/mcpTypes.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
@@ -125,6 +126,7 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 		@IMcpService private readonly _mcpService: IMcpService,
 		@IConfigurationResolverService private readonly _configurationResolverService: IConfigurationResolverService,
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
+		@IAllowedMcpServersService private readonly _allowedMcpServersService: IAllowedMcpServersService,
 	) {
 		// Each recomputation returns a new object, so any change of a read observable fires the event.
 		// Plugins and MCP servers are published with their global decision, which a workspace override
@@ -154,6 +156,7 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 			this._promptsService.onDidChangeInstructions,
 			this._extensionCustomizations.onDidChange,
 			this._agenticSkills.onDidChange,
+			this._allowedMcpServersService.onDidChangeAllowedMcpServers,
 			Event.fromObservableLight(pluginsAndMcpServers),
 		) as Event<void>;
 	}
@@ -255,11 +258,11 @@ export class AgentHostClientCustomizationsService implements IAgentHostClientCus
 	}
 
 	/**
-	 * Collects MCP servers with resolved, representable configurations, excluding plugin-sourced servers, duplicate built-ins, and workspace-discovered servers other than `.vscode/mcp.json` entries.
+	 * Collects MCP servers with resolved, representable configurations, excluding policy-blocked servers, plugin-sourced servers, duplicate built-ins, and workspace-discovered servers other than `.vscode/mcp.json` entries.
 	 * Copilot-home `mcp-config.json` (`COPILOT_HOME`, otherwise `~/.copilot`) is runtime-discovered only by the window's own Copilot host on the same machine and is never forwarded.
 	 */
 	private async _collectMcpServers(sessionType: string, roots: readonly URI[]): Promise<ISyncableMcpServer[]> {
-		const resolved = await resolveMcpServersForAgentHostDelivery(this._mcpService.servers.get(), this._configurationResolverService, sessionType, roots, this._environmentService.remoteAuthority ?? null);
+		const resolved = await resolveMcpServersForAgentHostDelivery(this._mcpService.servers.get(), this._configurationResolverService, this._allowedMcpServersService, sessionType, roots, this._environmentService.remoteAuthority ?? null);
 		return resolved.flatMap(({ server, definition, delivery, projectedConfiguration }) => {
 			if (delivery !== AgentHostMcpServerDelivery.ClientForwarded || !definition || !projectedConfiguration) {
 				return [];

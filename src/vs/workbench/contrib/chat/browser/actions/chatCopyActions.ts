@@ -16,7 +16,7 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { localize, localize2 } from '../../../../../nls.js';
 import { IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, MenuId, MenuItemAction, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -142,6 +142,7 @@ export class ChatCopyActionRendering extends Disposable implements IWorkbenchCon
 	) {
 		super();
 
+		// Copy shows as a button when it's the only action of the Share menu; the toolbar looks it up in its own menu.
 		const disposable = this._register(actionViewItemService.register(MenuId.ChatMessageFooter, CopyItemActionId, (action, options) => {
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
@@ -203,6 +204,16 @@ export class CopyChatSessionLinkAction extends Action2 {
 
 export function registerChatCopyActions() {
 	registerAction2(CopyChatSessionLinkAction);
+
+	// Where Copy used to be. With only Copy, or another single action, the toolbar shows that action's own button.
+	MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, {
+		submenu: MenuId.ChatMessageFooterShare,
+		title: localize2('interactive.share.label', "Share"),
+		icon: Codicon.share,
+		group: 'navigation',
+		order: 1,
+		when: ChatContextKeys.isResponse,
+	});
 
 	// A plain paste in the chat input may become Markdown or an attachment, so
 	// keep the usual "paste without formatting" chord for verbatim text.
@@ -300,8 +311,8 @@ export function registerChatCopyActions() {
 						group: 'copy',
 					},
 					{
-						id: MenuId.ChatMessageFooter,
-						group: 'navigation',
+						id: MenuId.ChatMessageFooterShare,
+						group: '1_copy',
 						order: 1,
 						when: ContextKeyExpr.and(ChatContextKeys.isResponse, ChatContextKeys.responseIsFiltered.negate()),
 					}

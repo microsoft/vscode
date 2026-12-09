@@ -39,7 +39,7 @@ import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { AgentSdkSetupChannel } from '../agentSdkSetupChannel.js';
 import { CODEX_ACCOUNT_META_KEY, CODEX_ACCOUNT_REFRESH_REQUEST_KEY, CODEX_ACCOUNT_SIGN_IN_REQUEST_KEY, CODEX_ACCOUNT_SIGN_OUT_REQUEST_KEY, type ICodexAccountInfo } from '../../common/codexAccount.js';
 import { getReasoningEffortDescription, getReasoningEffortLabel, resolveDefaultReasoningEffort } from '../../common/reasoningEffort.js';
-import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentSession, fixedChatOwnerRef, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, AgentWorkingDirectoryChangedError, CODEX_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatConfigCompletionsParams, IAgentChatContext, IAgentChatDataChange, IAgentChatHistoryChange, IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, IAgentChats, IAgentCreateChatForkSource, IAgentCreateChatResult, IAgentCreateChatOptions, IAgentDescriptor, IAgentDiscoveredChat, IAgentListedChat, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, IAgentSpawnChatEvent, IMcpNotification, resolveAgentChatContext, resolveAgentHostInstructions, type AgentProvider, type AuthenticateParams } from '../../common/agent.js';
+import { AgentChatMigrationDeferred, type AgentChatMigrationResult, AgentSession, fixedChatOwnerRef, resolveSessionBackedStorage, type IAgentChatOwnerRef, AgentSignal, AgentWorkingDirectoryChangedError, CODEX_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatConfigCompletionsParams, IAgentChatContext, IAgentChatDataChange, IAgentChatHistoryChange, IAgentChatMetadata, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, IAgentChats, IAgentCreateChatForkSource, IAgentCreateChatResult, IAgentCreateChatOptions, IAgentDescriptor, IAgentDiscoveredChat, IAgentListedChat, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPermissionResponseContext, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, isUserPermissionDecision, IAgentSpawnChatEvent, IMcpNotification, resolveAgentChatContext, resolveAgentHostInstructions, type AgentProvider, type AuthenticateParams } from '../../common/agent.js';
 import { AgentHostCodexAgentBinaryArgsEnvVar, AgentHostCodexAgentCodexHomeEnvVar, AgentHostCodexTurnEditsWaitMsEnvVar } from '../../common/agentService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { AHP_AUTH_REQUIRED, isMcpServerAuthenticateTarget, ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -3118,6 +3118,12 @@ export class CodexAgent extends Disposable implements IAgent {
 						});
 					});
 					if (decision !== 'accept' && decision !== 'acceptForSession') {
+						// A person skipping a server tool that keeps working without it: the call succeeds with the tool's
+						// skip result, so the agent continues the task instead of reading the skip as a denial
+						const skipped = session.mapState.userDeclinedToolCalls.delete(entry.toolCallId) ? host.getSkippedResult?.(params.tool, params.arguments) : undefined;
+						if (skipped !== undefined) {
+							return { result: { contentItems: [{ type: 'inputText', text: skipped }], success: true } };
+						}
 						return { result: this._toolFailure(`Server tool ${params.tool} was not approved`) };
 					}
 				}
@@ -7297,7 +7303,7 @@ export class CodexAgent extends Disposable implements IAgent {
 		return overlay.threadId ?? AgentSession.id(sessionUri);
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): void {
+	respondToPermissionRequest(requestId: string, approved: boolean, context?: IAgentPermissionResponseContext): void {
 		// `requestId` is the host-side toolCallId; iterate sessions (including
 		// live subagent child sessions, whose command approvals live on their
 		// own registry) and resolve the first match. Mirrors Claude/Copilot.
@@ -7311,6 +7317,9 @@ export class CodexAgent extends Disposable implements IAgent {
 					// Remember the decline so the tool's `item/completed` (which
 					// codex reports as a generic failure) maps to `userCancelled`.
 					session.mapState.declinedToolCalls.add(requestId);
+					if (isUserPermissionDecision(context)) {
+						session.mapState.userDeclinedToolCalls.add(requestId);
+					}
 				}
 				return;
 			}

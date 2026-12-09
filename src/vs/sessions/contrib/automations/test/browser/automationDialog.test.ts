@@ -915,6 +915,34 @@ suite('Automation dialog creation', () => {
 		await dialog.result;
 	});
 
+	test('a new automation starts in the cloud when no other provider can run it', async () => {
+		const snapshot = (dialog: ReturnType<typeof openDialog>) => ({
+			checked: dialog.container.querySelector('[role="switch"]')?.getAttribute('aria-checked'),
+			pickerCloudMode: dialog.getPickerCloudMode(),
+		});
+		const ready = openDialog({}, cloudConfiguration(), undefined, undefined, true, true, true, undefined, { availableProviders: constObservable([{ id: 'cloud', label: 'Cloud' }]) });
+		await timeout(0);
+		const whenReady = snapshot(ready);
+		ready.cancelButton.click();
+		await ready.result;
+
+		const providers = observableValue<readonly { id: string; label: string }[]>('providers', []);
+		const connecting = openDialog({}, cloudConfiguration(), undefined, undefined, true, true, true, undefined, {
+			availableProviders: providers,
+			refresh: async () => providers.set([{ id: 'cloud', label: 'Cloud' }], undefined),
+		});
+		await timeout(0);
+		await timeout(0);
+		const afterConnecting = snapshot(connecting);
+		connecting.cancelButton.click();
+		await connecting.result;
+
+		assert.deepStrictEqual({ whenReady, afterConnecting }, {
+			whenReady: { checked: 'true', pickerCloudMode: true },
+			afterConnecting: { checked: 'true', pickerCloudMode: true },
+		});
+	});
+
 	test('reopening locally after using Cloud hides the empty Event column', async () => {
 		const cloud = openDialog({}, cloudConfiguration());
 		await cloud.setCloud(true);

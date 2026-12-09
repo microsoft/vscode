@@ -248,6 +248,8 @@ export class ModelPickerWidget extends Disposable {
 			if (this._tabbedPicker.value?.isVisible && getManagedSupportUrl(this._managedSettingsService) !== this._shownSupportUrl) {
 				this._tabbedPicker.value.hide();
 			}
+			// The organization's default model and how it ranks can change without a configuration change.
+			this._renderLabel();
 		}));
 
 		// Reflect Restricted Mode immediately when trust changes. When trust is
@@ -988,8 +990,11 @@ export class ModelPickerWidget extends Disposable {
 		const restrictedMode = reason === ModelPickerUnavailableReason.Restricted;
 		const setupRequired = reason === ModelPickerUnavailableReason.SetupRequired;
 		const unavailable = reason !== undefined;
-		const organizationDefaultModel = !unavailable && !comparisonSummary ? getOrganizationDefaultModel(this._configurationService, models) : undefined;
-		this._organizationDefaultDescription = organizationDefaultModel ? getOrganizationDefaultDescription(organizationDefaultModel.metadata.name) : undefined;
+		const organizationDefault = !unavailable && !comparisonSummary ? getOrganizationDefaultModel(this._configurationService, this._managedSettingsService.getManagedSettings(), models) : undefined;
+		// Unless enforced, the organization's model is explained only while in use; on another model it would read as a correction.
+		this._organizationDefaultDescription = organizationDefault && (organizationDefault.mode === 'enforced' || organizationDefault.model.identifier === this._selectedModel?.identifier)
+			? getOrganizationDefaultDescription(organizationDefault)
+			: undefined;
 
 		// --- Name section ---
 		const nameChildren: (HTMLElement | string)[] = [];

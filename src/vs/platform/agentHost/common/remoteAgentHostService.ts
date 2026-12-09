@@ -698,7 +698,7 @@ export function removeSSHRemoteAgentHostEntry(storageService: IStorageService, a
 }
 
 /**
- * Storage key for the addresses of SSH and WSL remotes the user disconnected.
+ * Storage key for the addresses of SSH, WSL, and Agents window WebSocket remotes the user disconnected.
  * Their entries stay known so the remote remains listed, but they are not
  * dialed until the user connects again.
  */

@@ -65,7 +65,7 @@ export const SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING = 'sessions.list.inboxAuto
 
 export const SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING = 'sessions.list.inboxHighPriority.enabled';
 
-/** Whether a decision model marks finished sessions whose last message likely needs the user, and raises them in Inbox. */
+/** Whether a decision model marks finished sessions whose last response ends in a question for the user, and raises them in Inbox. */
 export const SESSIONS_LIST_NEEDS_YOU_SETTING = 'sessions.list.needsYou.enabled';
 
 /** Whether a decision model raises finished Inbox sessions that match a priority in `~/.copilot/inbox.md`. */
@@ -98,6 +98,20 @@ export const enum AutomationSessionsListMode {
 
 /** Whether agents get tools to read and organize the Agents window Sessions list. */
 export const SESSIONS_LIST_AGENT_TOOLS_SETTING = 'sessions.list.agentTools.enabled';
+
+/**
+ * Whether the Agents window Sessions list shows each session's own status with a summary of its nested sessions' updates,
+ * and, in Compact View, the status of a collapsed session or section at the row's end.
+ */
+export const SESSIONS_LIST_NESTED_STATUS_SETTING = 'sessions.list.nestedStatus.enabled';
+
+/**
+ * Whether the Agents window Sessions list shows nested status, following {@link SESSIONS_LIST_NESTED_STATUS_SETTING}. Like the
+ * setting's registered default, it is on by default except in Stable, where an experiment can turn it on.
+ */
+export function observableSessionsListNestedStatusEnabled(configurationService: IConfigurationService, productService: IProductService): IObservable<boolean> {
+	return observableConfigValue(SESSIONS_LIST_NESTED_STATUS_SETTING, productService.quality !== 'stable', configurationService);
+}
 
 export const SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING = 'sessions.list.externalApplicationBadge';
 

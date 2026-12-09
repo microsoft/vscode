@@ -979,7 +979,7 @@ class PolicyDiagnosticsAction extends Action2 {
 			const nativeProjected = projectChannel('nativeMdm', nativeManagedSettings);
 			const serverProjected = projectChannel('server', serverManagedSettings);
 			const fileProjected = projectChannel('file', fileManagedSettings);
-			const effective = projectManagedSettings(pick.values, declaredDefinitions, message => parseErrors.push({ stage: 'effective: project', message }));
+			const effective = projectManagedSettings(pick.values, declaredDefinitions, message => parseErrors.push({ stage: 'effective: project', message }), pick.resolutions);
 
 			const rawResponse = defaultAccountService.managedSettingsRawResponse;
 			if (isObject(rawResponse)) {

@@ -53,7 +53,11 @@ import { IProductService } from '../../../../../../platform/product/common/produ
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { IPathService } from '../../../../../../platform/path/common/pathService.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
+import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder, IWorkspaceFoldersChangeEvent } from '../../../../../../platform/workspace/common/workspace.js';
+import { IMainThreadTestController, ITestService } from '../../../../testing/common/testService.js';
+import { ITestResultService, ResultChangeEvent } from '../../../../testing/common/testResultService.js';
+import { RunTestTool, TestFailureTool } from '../../../../testing/common/testingChatAgentTool.js';
+import { ITestResult } from '../../../../testing/common/testResult.js';
 import { IConfigurationResolverService } from '../../../../../services/configurationResolver/common/configurationResolver.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
@@ -74,7 +78,7 @@ import { IStorageService, InMemoryStorageService, StorageScope } from '../../../
 import { IAccessibilitySignalService } from '../../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { IAccessibilityService } from '../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { IAllowedMcpServersService, mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { IWorkbenchAssignmentService } from '../../../../../services/assignment/common/assignmentService.js';
 import { NullWorkbenchAssignmentService } from '../../../../../services/assignment/test/common/nullAssignmentService.js';
 import { ChatStateSubscription, IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
@@ -131,8 +135,34 @@ suite('AgentHostClientTools', () => {
 		mcpOptions?: { remoteAuthority?: string; servers: readonly IMcpServer[] },
 		registeredTools?: readonly IToolData[],
 		fullReferenceNames?: ReadonlyMap<string, string>,
+		testingOptions?: {
+			workspaceFolders?: readonly URI[];
+			onDidChangeWorkspaceFolders?: Event<IWorkspaceFoldersChangeEvent>;
+			testControllers?: IObservable<ReadonlyMap<string, IMainThreadTestController>>;
+			results?: () => readonly ITestResult[];
+			onResultsChanged?: Event<ResultChangeEvent>;
+		},
 	) {
 		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IWorkspaceContextService, {
+			onDidChangeWorkspaceFolders: testingOptions?.onDidChangeWorkspaceFolders ?? Event.None,
+			getWorkspace: () => ({
+				id: 'test-workspace',
+				folders: (testingOptions?.workspaceFolders ?? []).map((uri, index) => ({
+					uri,
+					name: uri.path.split('/').pop() ?? `folder-${index}`,
+					index,
+					toResource: (relativePath: string) => URI.joinPath(uri, relativePath),
+				} satisfies IWorkspaceFolder)),
+			} as Partial<IWorkspace> as IWorkspace),
+		} as Partial<IWorkspaceContextService> as IWorkspaceContextService);
+		instantiationService.stub(ITestService, {
+			testControllers: testingOptions?.testControllers ?? constObservable(new Map<string, IMainThreadTestController>()),
+		} as Partial<ITestService> as ITestService);
+		instantiationService.stub(ITestResultService, {
+			get results() { return testingOptions?.results?.() ?? []; },
+			onResultsChanged: testingOptions?.onResultsChanged ?? Event.None,
+		} as Partial<ITestResultService> as ITestResultService);
 		instantiationService.stub(IFileService, TestFileService);
 		instantiationService.stub(IAgentHostFileSystemService, {
 			ensureSyncedCustomizationProvider: () => { },
@@ -207,6 +237,15 @@ suite('AgentHostClientTools', () => {
 			setToolEnabled: () => { },
 		});
 
+		instantiationService.stub(IAllowedMcpServersService, {
+			_serviceBrand: undefined,
+			onDidChangeAllowedMcpServers: Event.None,
+			hasManagedAllowlist: false,
+			isAllowed: () => true,
+			isServerAllowedBeforeResolution: () => true,
+			isServerAllowed: () => true,
+			getServerPolicyVariableValues: () => [],
+		});
 		instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 		const service = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 		return { service, promptListings, getFullReferenceNameSnapshots: () => fullReferenceNameSnapshots };
@@ -553,6 +592,99 @@ suite('AgentHostClientTools', () => {
 			remote: await publishedTools(tools, REMOTE_COPILOT_CLI_SESSION_TYPE),
 			other: await publishedTools(tools, 'agent-host-claude'),
 		}, { local: expected, remote: expected, other: expected });
+	});
+
+	test('gates runTests and testFailure by workspace match, remote session type, controllers, and existing results', async () => {
+		const workspaceFolder = URI.file('/workspace/repo');
+		const worktreeFolder = URI.file('/workspace/repo/.worktrees/feature-1');
+		const otherFolder = URI.file('/workspace/other');
+		const tools: readonly IToolData[] = [RunTestTool.DEFINITION, TestFailureTool.DEFINITION, readFileTool];
+		const enabledToolSet = new class extends mock<IToolSet>() {
+			override readonly id = 'enabled';
+			override readonly deprecated = false;
+			override getTools(): Iterable<IToolData> { return tools; }
+		};
+
+		const controllers = observableValue<ReadonlyMap<string, IMainThreadTestController>>('controllers', new Map());
+		let currentResults: readonly ITestResult[] = [];
+		const onResultsChanged = disposables.add(new Emitter<ResultChangeEvent>());
+
+		const client = createActiveClientService(
+			constObservable(tools),
+			constObservable([enabledToolSet]),
+			undefined,
+			undefined,
+			undefined,
+			{
+				workspaceFolders: [workspaceFolder],
+				testControllers: controllers,
+				results: () => currentResults,
+				onResultsChanged: onResultsChanged.event,
+			},
+		);
+
+		const matchingScope = disposables.add(client.service.acquireScope(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, [workspaceFolder]));
+		const worktreeScope = disposables.add(client.service.acquireScope(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, [worktreeFolder]));
+		const otherScope = disposables.add(client.service.acquireScope(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, [otherFolder]));
+		const emptyRootsScope = disposables.add(client.service.acquireScope(AGENT_HOST_COPILOT_CLI_SESSION_TYPE, []));
+		const remoteScope = disposables.add(client.service.acquireScope(REMOTE_COPILOT_CLI_SESSION_TYPE, [workspaceFolder]));
+
+		const toolNames = (scope: { readonly tools: IObservable<readonly ToolDefinition[]> }) => scope.tools.get().map(t => t.name);
+
+		const initialNoControllers = {
+			matching: toolNames(matchingScope),
+			worktree: toolNames(worktreeScope),
+			other: toolNames(otherScope),
+			emptyRoots: toolNames(emptyRootsScope),
+			remote: toolNames(remoteScope),
+		};
+
+		// Results exist with 0 controllers -> testFailure becomes available only in matching local scope.
+		currentResults = [{ tasks: [{}] } as unknown as ITestResult];
+		onResultsChanged.fire({} as ResultChangeEvent);
+		const withResultsOnly = {
+			matching: toolNames(matchingScope),
+			worktree: toolNames(worktreeScope),
+			remote: toolNames(remoteScope),
+		};
+
+		// Controller registers -> both runTests and testFailure become available only in matching local scope.
+		currentResults = [];
+		onResultsChanged.fire({} as ResultChangeEvent);
+		controllers.set(new Map([['ctrl', { id: 'ctrl' } as IMainThreadTestController]]), undefined);
+		const withController = {
+			matching: toolNames(matchingScope),
+			worktree: toolNames(worktreeScope),
+			other: toolNames(otherScope),
+			emptyRoots: toolNames(emptyRootsScope),
+			remote: toolNames(remoteScope),
+		};
+
+		assert.deepStrictEqual({
+			initialNoControllers,
+			withResultsOnly,
+			withController,
+		}, {
+			initialNoControllers: {
+				matching: ['readFile'],
+				worktree: ['readFile'],
+				other: ['readFile'],
+				emptyRoots: ['readFile'],
+				remote: ['readFile'],
+			},
+			withResultsOnly: {
+				matching: ['testFailure', 'readFile'],
+				worktree: ['readFile'],
+				remote: ['readFile'],
+			},
+			withController: {
+				matching: ['runTests', 'testFailure', 'readFile'],
+				worktree: ['readFile'],
+				other: ['readFile'],
+				emptyRoots: ['readFile'],
+				remote: ['readFile'],
+			},
+		});
 	});
 
 	test('publishes Copilot-only tools to Copilot sessions only', async () => {
@@ -1315,6 +1447,22 @@ suite('AgentHostClientTools', () => {
 
 			// Use the real active-client service so the handler's tools autorun
 			// observes the mocked ILanguageModelToolsService tool sets.
+			instantiationService.stub(ITestService, {
+				testControllers: constObservable(new Map<string, IMainThreadTestController>()),
+			} as Partial<ITestService> as ITestService);
+			instantiationService.stub(ITestResultService, {
+				results: [],
+				onResultsChanged: Event.None,
+			} as Partial<ITestResultService> as ITestResultService);
+			instantiationService.stub(IAllowedMcpServersService, {
+				_serviceBrand: undefined,
+				onDidChangeAllowedMcpServers: Event.None,
+				hasManagedAllowlist: false,
+				isAllowed: () => true,
+				isServerAllowedBeforeResolution: () => true,
+				isServerAllowed: () => true,
+				getServerPolicyVariableValues: () => [],
+			});
 			instantiationService.stub(IAgentHostClientCustomizationsService, instantiationService.createInstance(AgentHostClientCustomizationsService));
 			const activeClientService = disposables.add(instantiationService.createInstance(AgentHostActiveClientService));
 			instantiationService.stub(IAgentHostActiveClientService, activeClientService);

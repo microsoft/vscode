@@ -20,7 +20,7 @@ import { ILabelService, type ResourceLabelFormatter } from '../../../label/commo
 import { AgentsWindowRemoteAgentHostService, EditorWindowRemoteAgentHostService, RemoteAgentHostService } from '../../browser/remoteAgentHostServiceImpl.js';
 import { WebSocketConnectionFactory } from '../../browser/webSocketConnectionFactory.js';
 import { InitialAuthenticationError, type IAgentHostProtocolClientOptions } from '../../browser/agentHostProtocolClient.js';
-import { addSSHRemoteAgentHostEntry, addWebSocketRemoteAgentHostEntry, getEntryAddress, getEntryTypeConfig, removeWebSocketRemoteAgentHostEntry, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, WorkspaceRemoteAgentHostsSettingId, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionAttempt, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry, type IRemoteAgentHostProtocolClient, type RemoteAgentHostConnectionObserver } from '../../common/remoteAgentHostService.js';
+import { addSSHRemoteAgentHostEntry, addWebSocketRemoteAgentHostEntry, getEntryAddress, getEntryTypeConfig, removeWebSocketRemoteAgentHostEntry, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected, WorkspaceRemoteAgentHostsSettingId, type IRawRemoteAgentHostEntry, type IRemoteAgentHostConnectionAttempt, type IRemoteAgentHostConnectionFactory, type IRemoteAgentHostConnectOptions, type IRemoteAgentHostCreatedConnection, type IRemoteAgentHostEntry, type IRemoteAgentHostProtocolClient, type RemoteAgentHostConnectionObserver } from '../../common/remoteAgentHostService.js';
 import { parseRemoteAgentHostInput } from '../../common/remoteAgentHostAddress.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../common/agentHostUri.js';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -339,6 +339,8 @@ suite('RemoteAgentHostService', () => {
 	let extensionRemoteAgentHosts: ExtensionRemoteAgentHostsService;
 	let resolveAuthentication: (address: string, agents: readonly AgentInfo[]) => Promise<readonly AuthenticateParams[]>;
 	let createdClientOptions: (IAgentHostProtocolClientOptions | undefined)[];
+	let createdTransportTokens: (string | undefined)[];
+	let createdTransportFactories: (() => unknown)[];
 
 	setup(() => {
 		configService = new TestConfigurationService();
@@ -347,6 +349,8 @@ suite('RemoteAgentHostService', () => {
 		createdClients = [];
 		createdClientInfos = [];
 		createdClientOptions = [];
+		createdTransportTokens = [];
+		createdTransportFactories = [];
 		resolveAuthentication = async () => [];
 
 		instantiationService = disposables.add(new TestInstantiationService());
@@ -382,12 +386,14 @@ suite('RemoteAgentHostService', () => {
 			createInstance: (ctor: unknown, ...args: unknown[]) => {
 				const ctorName = (ctor as { name?: string }).name;
 				if (ctorName === 'WebSocketClientTransport') {
+					createdTransportTokens.push(args[1] as string | undefined);
 					return disposables.add(new MockTransport());
 				}
 				if (ctorName === 'WebSocketConnectionFactory') {
 					return instantiationService.createInstance(ctor as new (...args: unknown[]) => IRemoteAgentHostConnectionFactory, ...args);
 				}
 				const client = new MockProtocolClient(args[0] as string);
+				createdTransportFactories.push(args[1] as () => unknown);
 				createdClientInfos.push((args[2] as IAgentHostProtocolClientOptions | undefined)?.clientInfo);
 				createdClientOptions.push(args[2] as IAgentHostProtocolClientOptions | undefined);
 				disposables.add(client);
@@ -534,6 +540,7 @@ suite('RemoteAgentHostService', () => {
 			RemoteAgentHostEntryType.Extension,
 			extensionRemoteAgentHosts.connectableEntries,
 			() => agentsWindowAgentHostClientInfo,
+			undefined,
 		))));
 		await waitForCreatedClients(1);
 		createdClients[0].connectDeferred.complete();
@@ -560,6 +567,29 @@ suite('RemoteAgentHostService', () => {
 			disconnected: { entries: 0, connections: [] },
 			reconnected: [{ address: '127.0.0.1:8445', name: 'Extension Host', status: 'connecting' }],
 			unregistered: [],
+		});
+	});
+
+	test('does not dial the user\'s WebSocket hosts while disconnected, unlike the hosts an editor window\'s workspace lists', async () => {
+		setRemoteAgentHostDisconnected(storageService, 'host1:8080', true);
+		const host2: IRemoteAgentHostEntry = { name: 'Host 2', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host2:8080' } };
+		configService.setEntries([{ name: 'Host 1', connectionToken: 'old-token', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host1:8080' } }, host2]);
+		await waitForCreatedClients(1);
+		const disconnected = { entries: service.configuredEntries.map(getEntryAddress), dialed: createdClients.length };
+		// A host's entry can change while it is disconnected; the dial that clearing the mark starts uses the saved entry.
+		configService.setEntries([{ name: 'Host 1', connectionToken: 'new-token', connection: { type: RemoteAgentHostEntryType.WebSocket, address: 'ws://host1:8080' } }, host2]);
+		setRemoteAgentHostDisconnected(storageService, 'ws://host1:8080', false);
+		await waitForCreatedClients(2);
+		createdTransportFactories[1]();
+		const reconnected = { entries: service.configuredEntries.map(getEntryAddress), dialed: createdClients.map(client => client.mockAddress), token: createdTransportTokens };
+		setRemoteAgentHostDisconnected(storageService, 'workspace:8080', true);
+		const editorWindow = disposables.add(instantiationService.createInstance(EditorWindowRemoteAgentHostService));
+		configService.setWorkspaceEntries([{ name: 'Workspace host', address: 'ws://workspace:8080' }]);
+
+		assert.deepStrictEqual({ disconnected, reconnected, editorWindow: editorWindow.configuredEntries.map(getEntryAddress) }, {
+			disconnected: { entries: ['host2:8080'], dialed: 1 },
+			reconnected: { entries: ['host1:8080', 'host2:8080'], dialed: ['host2:8080', 'host1:8080'], token: ['new-token'] },
+			editorWindow: ['workspace:8080'],
 		});
 	});
 

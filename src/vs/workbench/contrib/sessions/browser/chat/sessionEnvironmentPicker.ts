@@ -9,7 +9,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { compareFileNames } from '../../../../../base/common/comparers.js';
 import { escapeMarkdownSyntaxTokens } from '../../../../../base/common/htmlContent.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, IObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, IObservable, IReader, observableValue } from '../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { ActionListItemKind, IActionListItem, IActionListOptions } from '../../../../../platform/actionWidget/browser/actionList.js';
@@ -18,7 +18,8 @@ import { IMenuService, MenuItemAction } from '../../../../../platform/actions/co
 import { cloudSandboxAddress } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IExtensionRemoteAgentHostsService, toExtensionRemoteAgentHostEntry } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { getEntryAddress, IRemoteAgentHostService, parseWebSocketRemoteAgentHostEntries, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, type RemoteAgentHostConnection } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { normalizeRemoteAgentHostAddress } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -216,11 +217,17 @@ export class SessionEnvironmentPicker extends Disposable {
 		});
 		store.add(autorun(reader => {
 			const environment = this.selected.read(reader);
+			const status = environment && this._readUnconnectedHostStatus(environment, reader);
 			dom.clearNode(trigger);
-			dom.append(trigger, renderIcon(environment?.icon ?? Codicon.deviceDesktop));
+			const icon = !status ? environment?.icon ?? Codicon.deviceDesktop
+				: RemoteAgentHostConnectionStatus.isConnecting(status) || RemoteAgentHostConnectionStatus.isReconnecting(status) ? ThemeIcon.modify(Codicon.loading, 'spin')
+					: Codicon.debugDisconnect;
+			dom.append(trigger, renderIcon(icon));
 			const label = dom.append(trigger, dom.$('span.sessions-chat-dropdown-label'));
 			label.textContent = environment?.label ?? localize('environmentPicker.choose', "Environment");
-			const accessibleLabel = localize('environmentPicker.trigger', "Environment where the agent runs: {0}", label.textContent);
+			const accessibleLabel = status
+				? localize('environmentPicker.triggerWithStatus', "Environment where the agent runs: {0} ({1})", label.textContent, getAgentHostConnectionStatusLabel(status))
+				: localize('environmentPicker.trigger', "Environment where the agent runs: {0}", label.textContent);
 			trigger.setAttribute('aria-label', accessibleLabel);
 			if (options?.focusCommand) {
 				registerPickerKeybindingPresentation(
@@ -246,6 +253,15 @@ export class SessionEnvironmentPicker extends Disposable {
 			}
 		}));
 		return { element: slot, dispose: () => store.dispose() };
+	}
+
+	/** The status of the environment's host while it is not connected, such as a remote that lost its connection. */
+	private _readUnconnectedHostStatus(environment: ISessionCreationEnvironment, reader: IReader): RemoteAgentHostConnectionStatus | undefined {
+		// The environments are derived from the providers, so this looks up the host again once it is registered or replaced
+		this.environments.read(reader);
+		const host = this.sessionsProvidersService.getProvider(environment.providerIds[0]);
+		const status = host && isAgentHostProvider(host) ? host.connectionStatus?.read(reader) : undefined;
+		return status && !RemoteAgentHostConnectionStatus.isConnected(status) ? status : undefined;
 	}
 
 	showPicker(): void {
@@ -366,6 +382,7 @@ export class SessionEnvironmentPicker extends Disposable {
 		switch (connection?.type) {
 			case RemoteAgentHostEntryType.SSH:
 			case RemoteAgentHostEntryType.Tunnel:
+			case RemoteAgentHostEntryType.WebSocket:
 			case RemoteAgentHostEntryType.Extension:
 				return true;
 			case RemoteAgentHostEntryType.WSL:
@@ -404,8 +421,13 @@ export class SessionEnvironmentPicker extends Disposable {
 		}
 		const remoteAddress = provider.remoteAddress;
 		const configured = this.remoteAgentHostService.configuredEntries.find(entry => getEntryAddress(entry) === remoteAddress)?.connection;
-		// An extension's host that the user disconnected is not dialed, so only its registration describes it.
-		const registered = configured ? undefined : this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
-		return configured ?? (registered && toExtensionRemoteAgentHostEntry(registered).connection);
+		if (configured) {
+			return configured;
+		}
+		// A host the user disconnected is not dialed, so only its registration or its settings entry describes it.
+		const registered = this.extensionRemoteAgentHostsService.hosts.get().find(host => host.address === remoteAddress);
+		return registered ? toExtensionRemoteAgentHostEntry(registered).connection
+			: parseWebSocketRemoteAgentHostEntries(this.configurationService.getValue(RemoteAgentHostsSettingId))
+				.find(entry => entry.connection.type === RemoteAgentHostEntryType.WebSocket && normalizeRemoteAgentHostAddress(entry.connection.address) === remoteAddress)?.connection;
 	}
 }

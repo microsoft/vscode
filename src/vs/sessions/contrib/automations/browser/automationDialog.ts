@@ -1733,7 +1733,7 @@ export function renderForm(
 		const message = localize('automation.form.runInCloudUnavailable', "Unable to load cloud automations. Please try again in a few moments.");
 		setDialogMessage('operationError', { severity: 'error', text: message });
 	};
-	disposables.add(cloudSwitch.onChange(async checked => {
+	const switchCloud = async (checked: boolean) => {
 		setDialogMessage('operationError', undefined);
 		if (checked && !await connectCloud()) {
 			if (!disposables.isDisposed) {
@@ -1747,7 +1747,13 @@ export function renderForm(
 			return;
 		}
 		setRunInCloud(checked);
-	}));
+	};
+	disposables.add(cloudSwitch.onChange(checked => switchCloud(checked)));
+	// A new automation starts in the cloud when no other provider can run it.
+	if (!isEdit && showCloudSwitch && !runInCloud.get() && allowedProviders.get().every(id => getProviderConfiguration(id) !== undefined)) {
+		cloudSwitch.checked = true;
+		void switchCloud(true);
+	}
 	disposables.add(autorun(reader => {
 		if (isolationModel.isQuickChatObs.read(reader)) {
 			applyWorkspaceTarget(undefined);
@@ -2950,7 +2956,8 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			});
 			return items;
 		}
-		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME);
+		// An automation runs in a folder, not in a workspace file
+		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME && !item.item?.opensWorkspaceFile && !item.item?.createsWorkspace);
 		const noWorkspace: IActionListItem<IWorkspacePickerItem> = {
 			kind: ActionListItemKind.Action,
 			label: this._getNoWorkspaceLabel(),

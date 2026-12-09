@@ -13854,6 +13854,46 @@ suite('LocalAgentHostSessionsProvider', () => {
 			]);
 		});
 
+		test('a change of the check exclusions reads them only for the folders that run Agent Merge', async () => {
+			const agentMergeDirectory = URI.file('/workspace-agent-merge');
+			const otherDirectory = URI.file('/workspace-no-agent-merge');
+			const inspected: string[] = [];
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: { resource?: URI | null }) {
+					if (key === gitHubPullRequestMarkReadyIgnoredChecksSetting && overrides?.resource) {
+						inspected.push(overrides.resource.path);
+						return { ...super.inspect<T>(key, overrides), workspaceFolderValue: ['new-check'] as T };
+					}
+					return super.inspect<T>(key, overrides);
+				}
+			}();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			setupMultiChatSession(provider, 'ignored-checks-agent-merge', [agentMergeDirectory]);
+			setupMultiChatSession(provider, 'ignored-checks-other', [otherDirectory]);
+			const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ignored-checks-agent-merge').toString());
+			const meta = withWorkingDirectoryKey(undefined, agentMergeDirectory.toString(), agentMergeDirectory.toString());
+			agentHost.setSessionState('ignored-checks-agent-merge', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [agentMergeDirectory.toString()])], { defaultChat, meta, workingDirectories: [agentMergeDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.AgentMergeFolders]: { [getWorkingDirectoryKey(agentMergeDirectory.toString())]: { enabled: true, chat: defaultChat } } } },
+			});
+			await timeout(0);
+			inspected.length = 0;
+			const dispatchCount = agentHost.dispatchedActions.length;
+
+			// Mounting or removing a folder whose settings define the key fires this for every cached session
+			fireConfigChange(configurationService, gitHubPullRequestMarkReadyIgnoredChecksSetting);
+			await timeout(0);
+
+			const readyIgnoredChecks = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => {
+				const folders = (action as { config?: Record<string, Record<string, { readyIgnoredChecks?: readonly string[] }>> }).config?.[SessionConfigKey.AgentMergeFolders] ?? {};
+				return Object.values(folders).map(state => state.readyIgnoredChecks);
+			});
+			assert.deepStrictEqual({ inspected: [...new Set(inspected)], readyIgnoredChecks }, {
+				inspected: [agentMergeDirectory.path],
+				readyIgnoredChecks: [[['new-check']]],
+			});
+		});
+
 		test('a chat that moved away with its Agent Merge leaves its folder off for the chats that stay, at once', () => {
 			const provider = createProvider(disposables, agentHost);
 			const directory = URI.file('/workspace-moved-away');
@@ -20449,6 +20489,24 @@ suite('LocalAgentHostSessionsProvider', () => {
 				multiRoot: { workspaceFile: projectFile.toString() },
 				firstSend: [api.toString(), web.toString()],
 			});
+		});
+
+		test('a draft of several folders gives each repository its own Uncommitted changeset once its backend session exists, whose Checkout checks out that repository', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const single = provider.createNewSession(api, provider.sessionTypes[0].id);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			const owner = (folder: URI) => URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(backend.toString(), getWorkingDirectoryScopeId([folder.toString()])))).toString();
+			const uncommitted = session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			assert.deepStrictEqual({
+				web: uncommitted?.resource?.toString(),
+				api: session.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				cached: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted,
+				notAFolder: session.getRepositoryChangeset?.(URI.file('/elsewhere'), UNCOMMITTED_CHANGES_CHANGESET_ID),
+				// A draft of one folder has no repository changesets: its changes are its chat's
+				singleFolder: single.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { web: owner(web), api: owner(api), cached: true, notAFolder: undefined, singleFolder: undefined });
 		});
 
 		test('an agent of one working directory gets no other folders, and its draft of a workspace keeps the workspace for its first request', async () => {

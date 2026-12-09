@@ -37,6 +37,14 @@ import {
 	toDebugSessionAttachmentMeta,
 	toDebugVariableAttachmentMeta,
 } from '../../common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	getTestResultAttachmentMetadata,
+	isTestResultAttachment,
+	isTestResultOutputAttachment,
+	toTestResultAttachmentMeta,
+} from '../../common/meta/testingAttachments.js';
 
 /** Wraps a `_meta` bag in a minimal {@link ToolCallState} so the reader sees the right source type. */
 function toolCall(meta: Record<string, unknown> | undefined): ToolCallState {
@@ -899,6 +907,55 @@ suite('Agent host _meta readers', () => {
 				isVariable: true,
 				readValid: meta,
 				readInvalid: [undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+	});
+
+	suite('testing attachment metadata', () => {
+		test('round-trips test result metadata and rejects malformed or absent values', () => {
+			const meta = {
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				passedCount: 14,
+				failedCount: 2,
+				skippedCount: 1,
+				state: 'failed',
+				hasOutput: true,
+			};
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername"',
+				_meta: toTestResultAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isResult: isTestResultAttachment(validAttachment),
+				isOutput: isTestResultOutputAttachment({ displayKind: TestResultOutputAttachmentDisplayKind }),
+				readValid: getTestResultAttachmentMetadata(validAttachment),
+				readMinimal: getTestResultAttachmentMetadata(attachment(toTestResultAttachmentMeta({ resultId: 'run-2', testLabel: 'Test Run' }))),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ resultId: 'run-1' },
+					{ testLabel: 'only-label' },
+					{ resultId: 'run-1', testLabel: 't', id: 123 },
+					{ resultId: 'run-1', testLabel: 't', testExtId: 123 },
+					{ resultId: 'run-1', testLabel: 't', passedCount: '1' },
+					{ resultId: 'run-1', testLabel: 't', failedCount: Number.NaN },
+					{ resultId: 'run-1', testLabel: 't', skippedCount: Number.POSITIVE_INFINITY },
+					{ resultId: 'run-1', testLabel: 't', state: true },
+					{ resultId: 'run-1', testLabel: 't', hasOutput: 'yes' },
+				].map(value => getTestResultAttachmentMetadata(attachment({ 'vscode.agentHost.testResult': value }))),
+			}, {
+				isResult: true,
+				isOutput: true,
+				readValid: meta,
+				readMinimal: { resultId: 'run-2', testLabel: 'Test Run' },
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			});
 		});
 	});
