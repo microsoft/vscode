@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Limiter, raceCancellationError } from '../../../../base/common/async.js';
-import { CancellationToken, cancelOnDispose } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource, cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -15,6 +15,7 @@ import { AgentSession } from '../../../../platform/agentHost/common/agent.js';
 import { LOCAL_AGENT_HOST_SCHEME_PREFIX } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { isCopilotAgentHostProvider } from '../../../../platform/agentHost/common/agentHostSessionType.js';
 import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ICopilotHomeService } from '../../../../platform/environment/common/copilotHome.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
@@ -33,6 +34,7 @@ import { localHistoryToWrapped, agentHistoryToWrapped, copilotEventsToWrapped, a
 import { IChatPetService } from '../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { chatPetAchievements } from '../../../../workbench/contrib/chat/browser/chatPetAchievements.js';
 import { aggregateCommits, aggregateEditorActivity, aggregateWrapped, IWrappedBlobby, IWrappedCommit, IWrappedGitActivity, IWrappedEditorSave, IWrappedEditorSnapshot, IWrappedEditorUsage, IWrappedGitHub, IWrappedSnapshot, IWrappedRanking, IWrappedTurn, parseWrappedUsage, rankWrappedExtensions, rankWrappedUsage, recordWrappedUsage } from '../common/wrapped.js';
+import { isWrappedEnabled, wrappedEnabledSetting } from '../common/wrappedConfiguration.js';
 import { IWorkingCopyHistoryEntry, IWorkingCopyHistoryService, MAX_PARALLEL_HISTORY_IO_OPS } from '../../../../workbench/services/workingCopy/common/workingCopyHistory.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../editor/common/languages/modesRegistry.js';
@@ -176,9 +178,9 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 	declare readonly _serviceBrand: undefined;
 
 	private cached: IWrappedHistory | undefined;
-	private pending: Promise<IWrappedHistory> | undefined;
+	private pending: { source: CancellationTokenSource; promise: Promise<IWrappedHistory> } | undefined;
 	private progressCount = 0;
-	private readonly scanToken = cancelOnDispose(this._store);
+	private readonly disposeToken = cancelOnDispose(this._store);
 	private readonly scanProgress = this._register(new Emitter<number>());
 
 	constructor(
@@ -201,12 +203,18 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 		@ISearchService private readonly searchService: ISearchService,
 		@ICommandService private readonly commandService: ICommandService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
+		this._register(this.configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(wrappedEnabledSetting) && !isWrappedEnabled(this.configurationService)) {
+				this.pending?.source.cancel();
+			}
+		}));
 	}
 
 	async read(token: CancellationToken, progress: IProgress<number>, refresh = false): Promise<IWrappedHistory> {
-		if (token.isCancellationRequested || this.scanToken.isCancellationRequested) {
+		if (token.isCancellationRequested || this.disposeToken.isCancellationRequested || !isWrappedEnabled(this.configurationService)) {
 			throw new CancellationError();
 		}
 		if (!refresh) {
@@ -215,26 +223,40 @@ export class WrappedHistory extends Disposable implements IWrappedHistoryService
 				return this.cached;
 			}
 		}
+		if (!this.pending || this.pending.source.token.isCancellationRequested) {
+			const source = new CancellationTokenSource(this.disposeToken);
+			this.progressCount = 0;
+			const promise = this.scan(source.token).finally(() => {
+				if (this.pending?.source === source) {
+					this.pending = undefined;
+					this.progressCount = 0;
+				}
+				source.dispose();
+			});
+			this.pending = { source, promise };
+		}
+		const { promise } = this.pending;
 		const listener = this.scanProgress.event(count => progress.report(count));
 		try {
 			progress.report(this.progressCount);
-			this.pending ??= this.scan().finally(() => {
-				this.pending = undefined;
-				this.progressCount = 0;
-			});
-			return await raceCancellationError(this.pending, token);
+			return await raceCancellationError(promise, token);
 		} finally {
 			listener.dispose();
 		}
 	}
 
-	private async scan(): Promise<IWrappedHistory> {
-		const result = await this.readHistory(this.scanToken, {
+	private async scan(token: CancellationToken): Promise<IWrappedHistory> {
+		const result = await this.readHistory(token, {
 			report: count => {
-				this.progressCount = count;
-				this.scanProgress.fire(count);
+				if (!token.isCancellationRequested) {
+					this.progressCount = count;
+					this.scanProgress.fire(count);
+				}
 			},
 		});
+		if (token.isCancellationRequested) {
+			throw new CancellationError();
+		}
 		this.cached = result;
 		this.persist(result);
 		return result;

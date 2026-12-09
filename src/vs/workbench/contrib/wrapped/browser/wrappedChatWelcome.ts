@@ -3,13 +3,13 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { clearNode } from '../../../../base/browser/dom.js';
+import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { chatWelcomeContentRegistry, IChatWelcomeContentContext, IChatWelcomeContentContribution } from '../../chat/browser/viewsWelcome/chatWelcomeContent.js';
 import { ChatAgentLocation } from '../../chat/common/constants.js';
-import { createWrappedCard } from './wrappedCard.js';
+import { renderWrappedCard } from './wrappedCard.js';
 
 /**
  * Shows the VS Code Wrapped card in the center of an empty Chat.
@@ -21,20 +21,16 @@ export class WrappedChatWelcome extends Disposable implements IWorkbenchContribu
 
 	constructor(
 		@ICommandService private readonly commandService: ICommandService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this._register(chatWelcomeContentRegistry.register(this));
 	}
 
 	render(container: HTMLElement, context: IChatWelcomeContentContext): IDisposable {
-		const store = new DisposableStore();
 		if (context.widget.location !== ChatAgentLocation.Chat) {
-			return store;
+			return Disposable.None;
 		}
-		const card = createWrappedCard(this.commandService, store);
-		card.classList.add('chat-wrapped-card');
-		container.appendChild(card);
-		store.add(toDisposable(() => clearNode(container)));
-		return store;
+		return renderWrappedCard(container, this.commandService, this.configurationService, () => context.widget.focusInput(), 'chat-wrapped-card');
 	}
 }

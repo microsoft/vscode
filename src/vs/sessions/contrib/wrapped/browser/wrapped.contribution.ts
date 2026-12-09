@@ -8,7 +8,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { Disposable, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
-import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../../workbench/common/contributions.js';
@@ -17,6 +17,9 @@ import { ICustomViewService } from '../../../../workbench/contrib/sessions/brows
 import { registerSessionsListNavigationItem } from '../../../../workbench/contrib/sessions/browser/views/sessionsListNavigation.js';
 import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
 import { WRAPPED_VIEW_ID, WrappedView } from '../../../../workbench/contrib/wrapped/browser/wrappedView.js';
+import { WrappedEnabled } from '../../../../workbench/contrib/wrapped/common/wrappedConfiguration.js';
+
+const sessionsWrappedEnabled = ContextKeyExpr.and(ChatContextKeys.enabled, WrappedEnabled)!;
 
 class WrappedContribution extends Disposable {
 	static readonly ID = 'sessions.contrib.wrapped';
@@ -28,7 +31,7 @@ class WrappedContribution extends Disposable {
 		super();
 		const viewRegistration = this._register(new MutableDisposable<IDisposable>());
 		const updateRegistration = () => {
-			if (contextKeyService.contextMatchesRules(ChatContextKeys.enabled)) {
+			if (contextKeyService.contextMatchesRules(sessionsWrappedEnabled)) {
 				viewRegistration.value ??= customViewService.registerCustomView({ id: WRAPPED_VIEW_ID, ctor: new SyncDescriptor(WrappedView) });
 			} else {
 				if (customViewService.activeCustomView.get()?.id === WRAPPED_VIEW_ID) {
@@ -41,10 +44,11 @@ class WrappedContribution extends Disposable {
 			id: 'wrapped', viewId: WRAPPED_VIEW_ID,
 			label: localize('wrapped.sidebar', "VS Code Wrapped"),
 			icon: Codicon.gift,
-			when: ChatContextKeys.enabled,
+			when: sessionsWrappedEnabled,
 		}));
+		const contextKeys = new Set(sessionsWrappedEnabled.keys());
 		this._register(contextKeyService.onDidChangeContext(event => {
-			if (event.affectsSome(new Set(ChatContextKeys.enabled.keys()))) {
+			if (event.affectsSome(contextKeys)) {
 				updateRegistration();
 			}
 		}));
@@ -60,13 +64,13 @@ registerAction2(class ShowWrappedAction extends Action2 {
 			id: 'sessions.wrapped.open',
 			title: localize2('wrapped.open', "Open VS Code Wrapped"),
 			category: SessionsCategories.Sessions,
-			precondition: ChatContextKeys.enabled,
+			precondition: sessionsWrappedEnabled,
 			f1: true,
 		});
 	}
 
 	run(accessor: ServicesAccessor): void {
-		if (accessor.get(IContextKeyService).contextMatchesRules(ChatContextKeys.enabled)) {
+		if (accessor.get(IContextKeyService).contextMatchesRules(sessionsWrappedEnabled)) {
 			accessor.get(ICustomViewService).showCustomView(WRAPPED_VIEW_ID);
 		}
 	}

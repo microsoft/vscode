@@ -63,7 +63,8 @@ import { IWebviewElement, IWebviewService } from '../../webview/browser/webview.
 import './gettingStartedColors.js';
 import { GettingStartedDetailsRenderer } from './gettingStartedDetailsRenderer.js';
 import { gettingStartedCheckedCodicon, gettingStartedUncheckedCodicon } from './gettingStartedIcons.js';
-import { createWrappedCard } from '../../wrapped/browser/wrappedCard.js';
+import { renderWrappedCard } from '../../wrapped/browser/wrappedCard.js';
+import { wrappedEnabledSetting } from '../../wrapped/common/wrappedConfiguration.js';
 import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 import { IResolvedWalkthrough, IResolvedWalkthroughStep, IWalkthroughsService, hiddenEntriesConfigurationKey, parseDescription } from './gettingStartedService.js';
 import { RestoreWalkthroughsConfigurationValue, restoreWalkthroughsConfigurationKey } from './startupPage.js';
@@ -957,9 +958,9 @@ export class GettingStartedPage extends EditorPane {
 		const startList = this.buildStartList();
 		const recentList = this.buildRecentlyOpenedList();
 		const gettingStartedList = this.buildGettingStartedWalkthroughsList();
-		const wrappedCard = createWrappedCard(this.commandService, this.categoriesSlideDisposables);
 		const leftColumn = $('.categories-column.categories-column-left', {}, startList.getDomElement());
-		const rightColumn = $('.categories-column.categories-column-right', {}, wrappedCard);
+		const rightColumn = $('.categories-column.categories-column-right');
+		this.categoriesSlideDisposables.add(renderWrappedCard(rightColumn, this.commandService, this.configurationService, () => this.container.focus()));
 
 		const footerChildren: HTMLElement[] = [];
 		const agentsWindowGraphic = this.categoriesSlideDisposables.add(this.instantiationService.createInstance(AgentsWindowGraphic));
@@ -1035,6 +1036,12 @@ export class GettingStartedPage extends EditorPane {
 
 		reset(this.categoriesSlide, categoriesContainer);
 		this.categoriesPageScrollbar?.scanDomNode();
+		this.categoriesSlideDisposables.add(this.configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(wrappedEnabledSetting)) {
+				this.categoriesPageScrollbar?.scanDomNode();
+				layoutAgentsWindowGraphic();
+			}
+		}));
 		// The graphics, the banner's text and the section styles differ in height, so fit again whenever any of them changes
 		this.categoriesSlideDisposables.add(autorun(reader => {
 			const shownGraphic = graphic.read(reader);

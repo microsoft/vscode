@@ -15,6 +15,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostSavedChat } from '../../../../../platform/agentHost/common/agentHostSavedChat.js';
 import { MessageKind, TurnState } from '../../../../../platform/agentHost/common/state/protocol/channels-chat/state.js';
+import { ConfigurationTarget } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ICopilotHomeService } from '../../../../../platform/environment/common/copilotHome.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
@@ -33,6 +35,7 @@ import { IWorkingCopyHistoryEntry, IWorkingCopyHistoryService } from '../../../.
 import { rankWrappedProjects, WrappedHistory } from '../../browser/wrappedHistory.js';
 import { wrappedUsageStorageKey } from '../../browser/wrappedUsage.js';
 import { recordWrappedUsage } from '../../common/wrapped.js';
+import { wrappedEnabledSetting } from '../../common/wrappedConfiguration.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IExtensionService, IExtensionsStatus } from '../../../../services/extensions/common/extensions.js';
 import { IRecentlyOpened, IWorkspacesService } from '../../../../../platform/workspaces/common/workspaces.js';
@@ -102,7 +105,10 @@ suite('VS Code Wrapped history loading', () => {
 		const log = store.add(new NullLogService());
 		const files = store.add(new FileService(log));
 		store.add(files.registerProvider('file', store.add(new InMemoryFileSystemProvider())));
-		return { files, history: store.add(new WrappedHistory(files, environment, profiles, agent, chat, copilotHome, log, gitHub, chatPet, languageModels, workingCopyHistory, languages, storage, editors, extensions, workspaces, workspaceContext, search, commands)) };
+		const configuration = new TestConfigurationService({ [wrappedEnabledSetting]: true });
+		store.add(configuration.onDidChangeConfigurationEmitter);
+		const history = store.add(new WrappedHistory(files, environment, profiles, agent, chat, copilotHome, log, gitHub, chatPet, languageModels, workingCopyHistory, languages, storage, editors, extensions, workspaces, workspaceContext, search, commands, configuration));
+		return { files, history, configuration };
 	}
 
 	test('reuses the collected snapshot until Refresh requests newer history', async () => {
@@ -179,6 +185,44 @@ suite('VS Code Wrapped history loading', () => {
 			cached: await history.read(CancellationToken.None, progress) === backgroundResult,
 			progressReported: foregroundProgress.length > 0,
 		}, { scans: 1, shared: true, cached: true, progressReported: true });
+	});
+
+	test('disabling Wrapped cancels a shared refresh and prevents further reads until re-enabled', async () => {
+		const reached = new DeferredPromise<void>();
+		const released = new DeferredPromise<[]>();
+		let scans = 0;
+		const chat = new class extends mock<IChatService>() {
+			override async getLiveSessionItems() {
+				if (++scans === 2) {
+					await reached.complete();
+					return released.p;
+				}
+				return [];
+			}
+		};
+		const { history, configuration } = createHistory(undefined, chat);
+		const cached = await history.read(CancellationToken.None, progress);
+		const refresh = history.read(CancellationToken.None, progress, true);
+		await reached.p;
+		await configuration.setUserConfiguration(wrappedEnabledSetting, false);
+		configuration.onDidChangeConfigurationEmitter.fire({
+			source: ConfigurationTarget.USER,
+			affectedKeys: new Set([wrappedEnabledSetting]),
+			change: { keys: [wrappedEnabledSetting], overrides: [] },
+			affectsConfiguration: key => key === wrappedEnabledSetting,
+		});
+
+		await Promise.all([
+			assert.rejects(refresh, CancellationError),
+			assert.rejects(history.read(CancellationToken.None, progress), CancellationError),
+		]);
+		await released.complete([]);
+		await configuration.setUserConfiguration(wrappedEnabledSetting, true);
+		const reopened = await history.read(CancellationToken.None, progress);
+		const refreshed = await history.read(CancellationToken.None, progress, true);
+
+		assert.deepStrictEqual({ scans, cachePreserved: reopened === cached, refreshSucceeded: refreshed !== cached },
+			{ scans: 3, cachePreserved: true, refreshSucceeded: true });
 	});
 
 	test('a failed refresh preserves the last snapshot and can be retried', async () => {

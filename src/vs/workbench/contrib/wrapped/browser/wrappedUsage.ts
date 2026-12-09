@@ -7,12 +7,14 @@ import { IntervalTimer } from '../../../../base/common/async.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { ILanguageService } from '../../../../editor/common/languages/language.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../editor/common/languages/modesRegistry.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
 import { IHostService } from '../../../services/host/browser/host.js';
 import { IWrappedUsageSample, parseWrappedUsage, recordWrappedUsage } from '../common/wrapped.js';
+import { isWrappedEnabled, wrappedEnabledSetting } from '../common/wrappedConfiguration.js';
 
 const sampleIntervalMs = 60_000;
 
@@ -33,15 +35,28 @@ export class WrappedUsageTracker extends Disposable implements IWorkbenchContrib
 		@ILanguageService private readonly languageService: ILanguageService,
 		@IExtensionService private readonly extensionService: IExtensionService,
 		@IHostService private readonly hostService: IHostService,
+		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super();
-		this.record(0);
 		const timer = this._register(new IntervalTimer());
-		timer.cancelAndSet(() => {
-			if (this.hostService.hasFocus) {
-				this.record(sampleIntervalMs / 60_000);
+		const updateTracking = () => {
+			if (!isWrappedEnabled(configurationService)) {
+				timer.cancel();
+				return;
 			}
-		}, sampleIntervalMs);
+			this.record(0);
+			timer.cancelAndSet(() => {
+				if (this.hostService.hasFocus) {
+					this.record(sampleIntervalMs / 60_000);
+				}
+			}, sampleIntervalMs);
+		};
+		this._register(configurationService.onDidChangeConfiguration(event => {
+			if (event.affectsConfiguration(wrappedEnabledSetting)) {
+				updateTracking();
+			}
+		}));
+		updateTracking();
 	}
 
 	private record(minutes: number): void {
