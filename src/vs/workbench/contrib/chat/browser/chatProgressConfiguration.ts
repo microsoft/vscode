@@ -5,7 +5,6 @@
 
 import { localize } from '../../../../nls.js';
 import { IConfigurationPropertySchema } from '../../../../platform/configuration/common/configurationRegistry.js';
-import product from '../../../../platform/product/common/product.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { ConfigurationKeyValuePairs, ConfigurationMigration, Extensions, IConfigurationMigrationRegistry } from '../../../common/configuration.js';
 import { ChatConfiguration, ChatProgressAnimation, ChatProgressVerbosity, ChatResponseStats, ChatResponseStatsTokens } from '../common/constants.js';
@@ -78,7 +77,7 @@ export const chatProgressConfigurationProperties = {
 	},
 	[ChatConfiguration.ResponseStatsTokens]: {
 		type: 'string',
-		default: product.quality === 'insider' ? ChatResponseStatsTokens.Count : ChatResponseStatsTokens.Speed,
+		default: ChatResponseStatsTokens.Count,
 		enum: Object.values(ChatResponseStatsTokens),
 		enumItemLabels: [
 			localize('chat.responseStatsTokens.speed.label', "Speed"),
@@ -131,7 +130,6 @@ export const legacyChatThinkingConfigurationProperties = {
 		},
 		additionalProperties: false,
 		markdownDescription: localize('chat.agent.thinking.phrases', "Customize the loading messages shown during agent thinking and progress indicators. Use `\"mode\": \"replace\"` to use only your phrases, or `\"mode\": \"append\"` to add them to the defaults."),
-		markdownDeprecationMessage: legacyThinkingDeprecationMessage,
 		tags: ['experimental'],
 	},
 } satisfies Record<string, IConfigurationPropertySchema>;

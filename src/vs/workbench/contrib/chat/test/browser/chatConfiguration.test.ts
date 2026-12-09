@@ -9,7 +9,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/virtualScheduling/index.js';
-import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationPropertySchema, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { ConfigurationMigration, ConfigurationMigrationWorkbenchContribution, Extensions as WorkbenchConfigurationExtensions, IConfigurationMigrationRegistry } from '../../../../common/configuration.js';
 import { ChatAgentLocation, ChatConfiguration, ChatViewSessionsOpenChatIn } from '../../common/constants.js';
@@ -397,25 +397,25 @@ suite('Chat configuration', () => {
 	});
 
 	test('keeps only the legacy thinking controls that persistent progress still reads', () => {
+		const terminalTools = legacyChatThinkingConfigurationProperties[ChatConfiguration.TerminalToolsInThinking];
+		const phrases: IConfigurationPropertySchema = legacyChatThinkingConfigurationProperties[ChatConfiguration.ThinkingPhrases];
 		assert.deepStrictEqual({
 			settings: Object.keys(legacyChatThinkingConfigurationProperties),
-			deprecated: ([
-				ChatConfiguration.TerminalToolsInThinking,
-				ChatConfiguration.ThinkingPhrases,
-			] as const).map(key => {
-				const setting = legacyChatThinkingConfigurationProperties[key];
-				return {
-					default: setting.default,
-					futureDeprecation: setting.markdownDeprecationMessage?.includes('will be deprecated in a future release'),
-					progress: setting.markdownDeprecationMessage?.includes('`#chat.persistentProgress#`'),
-					verbosity: setting.markdownDeprecationMessage?.includes('`#chat.persistentProgressVerbosity#`'),
-				};
-			}),
+			terminalTools: {
+				default: terminalTools.default,
+				futureDeprecation: terminalTools.markdownDeprecationMessage.includes('will be deprecated in a future release'),
+				progress: terminalTools.markdownDeprecationMessage.includes('`#chat.persistentProgress#`'),
+				verbosity: terminalTools.markdownDeprecationMessage.includes('`#chat.persistentProgressVerbosity#`'),
+			},
+			// Custom phrases still drive the persistent progress label, so they are not deprecated.
+			phrases: {
+				default: phrases.default,
+				deprecation: phrases.markdownDeprecationMessage ?? phrases.deprecationMessage,
+			},
 		}, {
 			settings: ['chat.agent.thinking.generateTitles', 'chat.agent.thinking.terminalTools', 'chat.agent.thinking.phrases'],
-			deprecated: [true, { mode: 'append', phrases: [] }].map(value => ({
-				default: value, futureDeprecation: true, progress: true, verbosity: true,
-			})),
+			terminalTools: { default: true, futureDeprecation: true, progress: true, verbosity: true },
+			phrases: { default: { mode: 'append', phrases: [] }, deprecation: undefined },
 		});
 	});
 
