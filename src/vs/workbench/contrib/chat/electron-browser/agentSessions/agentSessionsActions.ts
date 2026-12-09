@@ -8,6 +8,7 @@ import { BaseActionViewItem, IBaseActionViewItemOptions } from '../../../../../b
 import { IManagedHover } from '../../../../../base/browser/ui/hover/hover.js';
 import { getDefaultHoverDelegate } from '../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 import { IAction } from '../../../../../base/common/actions.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
@@ -28,6 +29,7 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { KeybindingWeight } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { INativeHostService, IOpenAgentsWindowOptions } from '../../../../../platform/native/common/native.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
+import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isUntitledWorkspace, IWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
@@ -45,7 +47,7 @@ import { ChatInputNotificationSeverity, IChatInputNotificationService } from '..
 import { AGENTS_LAUNCHER_COMMAND_ID, AGENTS_LAUNCHER_COMMAND_METADATA, OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, OPEN_AGENTS_WINDOW_PRECONDITION, OPEN_AGENTS_WINDOW_COMMAND_ID, ChatAgentLocation, ChatConfiguration, CopilotHarnessIntroductionMode, getCopilotHarnessIntroductionMode } from '../../common/constants.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
-import { logExperimentTrigger, logSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
+import { logExperimentTrigger, logSettingExperimentTrigger, logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowWorkspace, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -55,7 +57,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { AGENTS_WINDOW_SWITCHER_EXPAND_ON_HOVER_TREATMENT, AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
-import { agentsWindowTitleBarIcon, observeAgentsWindowTitleBarIconExposure } from '../../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
+import { observeAgentsWindowTitleBarIconExposure } from '../../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { serializeChatDraft, UnsupportedChatDraftAttachmentError } from '../../common/attachments/chatDraft.js';
@@ -71,6 +73,7 @@ const OPEN_WORKSPACE_IN_AGENTS_WINDOW_TITLE = localize2('openWorkspaceInAgentsWi
 const OPEN_WORKSPACE_IN_AGENTS_WINDOW_CHAT_TITLE_COMMAND_ID = 'workbench.action.chat.openWorkspaceInAgentsWindow.chatTitle';
 const OPEN_WORKSPACE_IN_AGENTS_WINDOW_TITLE_BAR_COMMAND_ID = 'workbench.action.chat.openWorkspaceInAgentsWindow.titleBar';
 const COPILOT_HARNESS_INTRODUCTION_IGNORED_STORAGE_KEY = 'chat.agentsParallelWork.copilotHarnessIntroductionIgnored';
+const openInAgentsWindowIcon = registerIcon('open-in-agents-window', Codicon.agent, localize('openInAgentsWindowIcon', "Icon for the Open in Agents Window button in the title bar."));
 
 function ensureAgentModeEnabled(configurationService: IConfigurationService): void {
 	if (configurationService.getValue<boolean>(ChatConfiguration.AgentEnabled) === false) {
@@ -261,8 +264,32 @@ export class OpenWorkspaceInAgentsWindowTitleBarAction extends Action2 {
 	}
 
 	async run(accessor: ServicesAccessor): Promise<void> {
-		await accessor.get(ICommandService).executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.TitleBar });
+		const commandService = accessor.get(ICommandService);
+		const sessionResource = getRevealableChatSession(accessor.get(IChatWidgetService));
+		if (sessionResource) {
+			const configurationService = accessor.get(IConfigurationService);
+			logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession);
+			if (configurationService.getValue<boolean>(ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession) === true) {
+				await commandService.executeCommand(OpenChatSessionInAgentsWindowAction.ID, { agentsWindowOpenSource: AgentsWindowOpenSource.TitleBar }, sessionResource);
+				return;
+			}
+		}
+		await commandService.executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.TitleBar });
 	}
+}
+
+/**
+ * The saved session of the chat the user last worked in, while it is still shown in the Chat view or a chat editor,
+ * if the Agents window can show it (the session types of {@link OpenChatSessionInAgentsWindowAction}).
+ */
+function getRevealableChatSession(chatWidgetService: IChatWidgetService): URI | undefined {
+	const widget = chatWidgetService.lastFocusedWidget;
+	const resource = widget?.viewModel?.sessionResource;
+	if (!resource || !isChatWidget(widget) || !widget.visible || isUntitledChatSession(resource)) {
+		return undefined;
+	}
+	const sessionType = getChatSessionType(resource);
+	return sessionType === SessionType.CopilotCLI || sessionType === SessionType.AgentHostCopilot ? resource : undefined;
 }
 
 export class ToggleOpenInAgentsWindowTitleBarAction extends ToggleTitleBarConfigAction {
@@ -563,7 +590,7 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 		}
 		const useCodicons = this.configurationService.getValue<boolean>(AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING) === true;
 		this.element?.classList.toggle('codicon-icons', useCodicons);
-		const classNames = ThemeIcon.asClassNameArray(agentsWindowTitleBarIcon);
+		const classNames = ThemeIcon.asClassNameArray(openInAgentsWindowIcon);
 		if (useCodicons) {
 			this.iconElement.classList.add(...classNames);
 		} else {

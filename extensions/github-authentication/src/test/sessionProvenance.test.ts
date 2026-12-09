@@ -9,10 +9,11 @@ import * as vscode from 'vscode';
 import { AccountLinks } from '../common/accountLinks';
 import { isSupportedClient, isSupportedTarget } from '../common/env';
 import { Log } from '../common/logger';
+import { SecretStorageMemento } from '../common/secretStorageMemento';
 import { ExtensionHost, getFlows, GitHubTarget } from '../flows';
 import { AuthProviderType, GitHubSessionEngine, UriEventHandler } from '../github';
 import { GitHubServer, IGitHubServer, IGitHubToken } from '../githubServer';
-import { TestMemento } from './testMemento';
+import { TestSecretStorage } from './testSecretStorage';
 
 interface TestSessionProvider extends vscode.AuthenticationProvider, vscode.Disposable {
 	_persistedSessionsPromise: Promise<vscode.AuthenticationSession[]>;
@@ -42,6 +43,8 @@ suite('GitHub session provenance', () => {
 		const logger = new Log(type);
 		const emitter = new vscode.EventEmitter<vscode.AuthenticationProviderAuthenticationSessionsChangeEvent>();
 		disposables.push(emitter);
+		const linkSecrets = new TestSecretStorage();
+		disposables.push(linkSecrets);
 		let stored = JSON.stringify(initial);
 		const writes: string[] = [];
 		const changes: vscode.AuthenticationProviderAuthenticationSessionsChangeEvent[] = [];
@@ -70,7 +73,7 @@ suite('GitHub session provenance', () => {
 				logout: async (removed: vscode.AuthenticationSession) => { revocations.push(removed.id); },
 				sendAdditionalTelemetryInfo: async () => { }
 			},
-			_accountLinks: new AccountLinks(new TestMemento(), 'test.microsoftAccountLinks', logger),
+			_accountLinks: new AccountLinks(new SecretStorageMemento(linkSecrets, 'test.microsoftAccountLinks/', logger), logger),
 			_accountsSeen: new Set<string>(),
 			_transientSessions: new Map<string, { session: vscode.AuthenticationSession; expiresAt: number }>(),
 			_renewals: new Map<string, Promise<vscode.AuthenticationSession | undefined>>(),

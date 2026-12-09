@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -15,11 +15,11 @@ import { MCP_SERVER_LOGS_META_KEY } from '../../../../../platform/agentHost/comm
 import type { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationType, McpServerStatus, type AgentCustomization, type Customization, type McpServerCustomization, type PluginCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { ILoggerService, NullLoggerService, NullLogService } from '../../../../../platform/log/common/log.js';
+import { AbstractMessageLogger, ILoggerService, LogLevel, NullLoggerService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { IAgentHostActiveClientService } from '../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
-import { IAgentHostSessionsProvider } from '../../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { AgentHostCustomizationService } from '../../browser/agentHostCustomizationService.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -30,6 +30,14 @@ import { assertCodexSkillItems, createCodexSkillCustomizations } from '../../../
 
 suite('AgentHostCustomizationService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function providersService(provider: ISessionsProvider): ISessionsProvidersService {
+		return new class extends mock<ISessionsProvidersService>() {
+			override readonly onDidChangeProviders = Event.None;
+			override getProviders() { return [provider]; }
+			override getProvider<T extends ISessionsProvider>(): T { return provider as T; }
+		};
+	}
 
 	test('agents window exposes Codex workspace skills and validation failures from session discovery', async () => {
 		const sessionResource = URI.parse('agent-host-codex:///session-1');
@@ -62,10 +70,7 @@ suite('AgentHostCustomizationService', () => {
 				override getSession(): ISession { return session; }
 			}(),
 			focusedSessionHostServiceOf(observableValue<TestShown | undefined>('activeSession', { session, chat: undefined })),
-			new class extends mock<ISessionsProvidersService>() {
-				constructor(private readonly _provider: ISessionsProvider) { super(); }
-				override getProvider<T extends ISessionsProvider>(): T { return this._provider as T; }
-			}(provider),
+			providersService(provider),
 			instantiationService,
 			new NullLogService(),
 			new class extends mock<IAgentHostActiveClientService>() { }(),
@@ -75,7 +80,7 @@ suite('AgentHostCustomizationService', () => {
 		await assertCodexSkillItems(service, sessionResource, store);
 	});
 
-	function createSut(provider: IAgentHostSessionsProvider, activeClientService?: IAgentHostActiveClientService, automationDraft = false): { service: AgentHostCustomizationService; sessionResource: URI } {
+	function createSut(provider: IAgentHostSessionsProvider, activeClientService?: IAgentHostActiveClientService, automationDraft = false, loggerService = store.add(new NullLoggerService())) {
 		const sessionResource = URI.parse('agent-host-copilot:///session-1');
 		const session = new class extends mock<ISession>() {
 			override readonly resource = sessionResource;
@@ -89,27 +94,23 @@ suite('AgentHostCustomizationService', () => {
 			override getSession(resource: URI): ISession | undefined {
 				return !automationDraft && resource.toString() === sessionResource.toString() ? session : undefined;
 			}
+			override getSessionForChatResource(resource: URI) {
+				return isEqual(resource, sessionResource.with({ fragment: 'side' })) ? { session, chat: new class extends mock<IChat>() { override readonly resource = resource; } } : undefined;
+			}
 		};
 		const focusedSessionHostService = focusedSessionHostServiceOf(constObservable(undefined));
-		const sessionsProvidersService = new class extends mock<ISessionsProvidersService>() {
-			constructor(private readonly _provider: ISessionsProvider) {
-				super();
-			}
-			override getProvider<T extends ISessionsProvider>(): T | undefined {
-				return this._provider as T;
-			}
-		}(provider);
 		const instantiationService = store.add(new TestInstantiationService());
-		instantiationService.stub(ILoggerService, store.add(new NullLoggerService()));
+		instantiationService.stub(ILoggerService, loggerService);
+		const shown: string[] = [];
 		instantiationService.stub(IOutputService, {
 			getChannel: () => undefined,
 			getChannelDescriptor: () => undefined,
-			showChannel: async () => { },
+			showChannel: async id => { shown.push(id); },
 		});
 		const service = store.add(new AgentHostCustomizationService(
 			sessionsManagementService,
 			focusedSessionHostService,
-			sessionsProvidersService,
+			providersService(provider),
 			instantiationService,
 			new NullLogService(),
 			activeClientService ?? new class extends mock<IAgentHostActiveClientService>() {
@@ -117,7 +118,7 @@ suite('AgentHostCustomizationService', () => {
 			}(),
 			new TestNotificationService(),
 		));
-		return { service, sessionResource };
+		return { service, sessionResource, session, shown };
 	}
 
 	test('resolves custom agents from a hidden Automation draft', () => {
@@ -182,11 +183,7 @@ suite('AgentHostCustomizationService', () => {
 				}
 			}(),
 			focusedSessionHostServiceOf(constObservable<TestShown | undefined>({ session, chat: activeChat })),
-			new class extends mock<ISessionsProvidersService>() {
-				override getProvider<T extends ISessionsProvider>(): T {
-					return provider as unknown as T;
-				}
-			}(),
+			providersService(provider),
 			instantiationService,
 			new NullLogService(),
 			new class extends mock<IAgentHostActiveClientService>() { }(),
@@ -242,11 +239,7 @@ suite('AgentHostCustomizationService', () => {
 				}
 			}(),
 			focusedSessionHostServiceOf(constObservable<TestShown | undefined>({ session, chat: chatC })),
-			new class extends mock<ISessionsProvidersService>() {
-				override getProvider<T extends ISessionsProvider>(): T {
-					return provider as unknown as T;
-				}
-			}(),
+			providersService(provider),
 			instantiationService,
 			new NullLogService(),
 			new class extends mock<IAgentHostActiveClientService>() { }(),
@@ -359,6 +352,44 @@ suite('AgentHostCustomizationService', () => {
 			'subscribe:other-logs://tenant/server/info',
 			'unsubscribe:other-logs://tenant/server/info',
 		]);
+	});
+
+	test('side chat shows the owning session log including a denial before MCP servers were listed', async () => {
+		const changed = store.add(new Emitter<ISession | void>());
+		const messages: string[] = [];
+		const loggerService = store.add(new class extends NullLoggerService {
+			protected override doCreateLogger() {
+				return new class extends AbstractMessageLogger {
+					protected override log(_level: LogLevel, message: string) { messages.push(message); }
+				};
+			}
+		});
+		const server: McpServerCustomization = { type: CustomizationType.McpServer, id: 'opaque/server', uri: 'custom://source', name: 'context7', state: { kind: McpServerStatus.Ready } };
+		let snapshot = server;
+		const provider = new class extends mock<IAgentHostSessionsProvider>() {
+			override readonly id = LOCAL_AGENT_HOST_PROVIDER_ID;
+			override readonly onDidChangeCustomAgents = Event.None;
+			override readonly onDidChangeCustomizations = changed.event;
+			override getBackendSessionResource() { return URI.parse('other-agent://tenant/session'); }
+			override getCustomizations() { return [snapshot]; }
+			override mapAgentHostResource(resource: URI) { return resource; }
+			override getWorkingDirectory() { return undefined; }
+			override getWorkingDirectories() { return []; }
+			override getRootConfig() { return undefined; }
+		};
+		const { service, session, shown } = createSut(provider, undefined, false, loggerService);
+		changed.fire(session);
+		const message = 'sandbox network host rules deny host mcp.context7.com';
+		snapshot = { ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } };
+		changed.fire(session);
+		snapshot = server;
+		changed.fire(session);
+		const [listed] = service.getMcpServers(session.resource);
+		await service.showMcpServerLog(session.resource.with({ fragment: 'side' }), listed.id);
+		assert.deepStrictEqual({ messages, shown }, {
+			messages: [`Server 'context7' failed: ${message}`, `Server 'context7' is running`],
+			shown: [listed.logOutputChannelId],
+		});
 	});
 
 	for (const authority of ['local', 'remote-test']) {

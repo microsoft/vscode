@@ -12,8 +12,17 @@
 	outline: 0 !important;
 }
 
+.icon-select-box .icon-select-icons-container.spaced {
+	box-sizing: border-box;
+	display: flex;
+	flex-wrap: wrap;
+	align-content: flex-start;
+}
+
+/* Cells align by their tops, since a text option's baseline differs from a codicon's */
 .icon-select-box .icon-select-icons-container > .icon-container {
 	display: inline-flex;
+	vertical-align: top;
 	cursor: pointer;
 	font-size: 20px;
 	align-items: center;
@@ -21,7 +30,13 @@
 	border-radius: 5px;
 }
 
-.icon-select-box .icon-select-icons-container > .icon-container.focused {
+/* A text option, such as an emoji, takes the size of a codicon glyph */
+.icon-select-box .icon-select-icons-container > .icon-container > .icon-select-text {
+	font-size: var(--vscode-codiconFontSize, 16px);
+	line-height: 1;
+}
+
+.icon-select-box .icon-select-icons-container > .icon-container.focused:not(.current) {
 	background-color: var(--vscode-list-inactiveSelectionBackground);
 	color: var(--vscode-list-inactiveSelectionForeground);
 }
@@ -31,18 +46,7 @@
 	outline-offset: -1px;
 }
 
-.icon-select-box .icon-select-icons-container > .icon-container:hover:not(.focused) {
+.icon-select-box .icon-select-icons-container > .icon-container:hover:not(.focused, .current) {
 	background-color: var(--vscode-toolbar-hoverBackground);
 	color: var(--vscode-list-hoverForeground)
-}
-
-.icon-select-box .icon-select-id-container .icon-select-id-label {
-	height: 24px;
-	padding: 10px;
-	opacity: .8;
-}
-
-.icon-select-box .icon-select-id-container .icon-select-id-label .highlight {
-	color: var(--vscode-list-highlightForeground);
-	font-weight: bold;
 }

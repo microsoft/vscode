@@ -12,7 +12,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { autorun, observableValue } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
-import { extUri, joinPath } from '../../../../../base/common/resources.js';
+import { extUri, extUriIgnorePathCase, IExtUri, joinPath } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { StorageValue } from '../../../../../base/parts/storage/common/storage.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -21,7 +21,7 @@ import { runWithFakedTimers } from '../../../../../base/test/common/virtualSched
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
-import { FileChangesEvent, FileSystemProviderCapabilities, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
+import { FileChangesEvent, FileOperationError, FileOperationResult, FileSystemProviderCapabilities, IFileService, IFileSystemWatcher } from '../../../../../platform/files/common/files.js';
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -39,7 +39,7 @@ import { SessionWorkspacesService } from '../../browser/sessionWorkspacesService
 import { SessionWorkspacesEnabledContext } from '../../common/contextkeys.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../common/sessionConfig.js';
 import { SessionWorkspaceFile } from '../../common/sessionWorkspaceFile.js';
-import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, SessionWorkspaceError } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { localDrive, localFile, pathOf } from '../common/sessionWorkspaceTestPaths.js';
 
 suite('SessionWorkspacesService', () => {
@@ -90,9 +90,14 @@ suite('SessionWorkspacesService', () => {
 		override get capabilities(): FileSystemProviderCapabilities { return super.capabilities | FileSystemProviderCapabilities.Trash; }
 	}
 
-	async function createFileService(options?: { readonly trash?: boolean }): Promise<DelayedMoveFileService> {
+	/** An in-memory file system with a trash whose paths ignore case, like the local disk on macOS and Windows. */
+	class CaseInsensitiveInMemoryFileSystemProvider extends TrashInMemoryFileSystemProvider {
+		override get capabilities(): FileSystemProviderCapabilities { return super.capabilities & ~FileSystemProviderCapabilities.PathCaseSensitive; }
+	}
+
+	async function createFileService(options?: { readonly trash?: boolean; readonly ignorePathCase?: boolean }): Promise<DelayedMoveFileService> {
 		const fileService = disposables.add(new DelayedMoveFileService(new NullLogService()));
-		const provider = disposables.add(options?.trash === false ? new InMemoryFileSystemProvider() : new TrashInMemoryFileSystemProvider());
+		const provider = disposables.add(options?.ignorePathCase ? new CaseInsensitiveInMemoryFileSystemProvider() : options?.trash === false ? new InMemoryFileSystemProvider() : new TrashInMemoryFileSystemProvider());
 		disposables.add(fileService.registerProvider(Schemas.file, provider));
 		if (isWindows) {
 			// The file service assumes the drive root exists; seed it with the provider's own path
@@ -109,6 +114,8 @@ suite('SessionWorkspacesService', () => {
 	interface ITestOptions {
 		readonly storage?: TestStorageService;
 		readonly fileService?: FileService;
+		/** How the URI identity service compares files, with their case unless given. */
+		readonly extUri?: IExtUri;
 		/** The `.code-workspace` files VS Code opened recently, as the recent workspaces service reads them. */
 		readonly recentWorkspaceFiles?: ReturnType<typeof observableValue<readonly IVSCodeRecentWorkspaceFile[]>>;
 		/** The workspaces in VS Code's recently opened list, or the error reading it fails with. */
@@ -128,7 +135,7 @@ suite('SessionWorkspacesService', () => {
 		const instantiationService = disposables.add(new TestInstantiationService());
 		instantiationService.stub(IFileService, fileService);
 		instantiationService.stub(IStorageService, storage);
-		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri }));
+		instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options.extUri ?? extUri }));
 		instantiationService.stub(IEnvironmentService, upcastPartial<IEnvironmentService>({ untitledWorkspacesHome: localFile('/user/Workspaces') }));
 		instantiationService.stub(IConfigurationService, options.configuration ?? new TestConfigurationService({ [SESSIONS_WORKSPACES_ENABLED_SETTING]: true }));
 		instantiationService.stub(IProductService, upcastPartial<IProductService>({ quality: options.quality ?? 'insider' }));
@@ -231,6 +238,26 @@ suite('SessionWorkspacesService', () => {
 		});
 	});
 
+	test('renaming only the case of a workspace\'s name renames its owned file too, where paths ignore case', async () => {
+		const fileService = await createFileService({ ignorePathCase: true });
+		const { service } = await createService({ fileService, extUri: extUriIgnorePathCase });
+		const owned = await service.createWorkspace('Agents', [vscode, chat]);
+		const renamed = await service.updateWorkspace(owned.uri, { name: 'agents' });
+		const folder = await fileService.resolve(extUri.dirname(owned.uri));
+
+		assert.deepStrictEqual({
+			files: folder.children?.map(child => child.name),
+			file: extUri.basename(renamed.uri),
+			name: JSON.parse(await readFile(fileService, renamed.uri)).name,
+			byOldFile: service.getWorkspace(owned.uri)?.name,
+		}, {
+			files: ['agents.code-workspace'],
+			file: 'agents.code-workspace',
+			name: 'agents',
+			byOldFile: 'agents',
+		});
+	});
+
 	test('edits keep the rest of an existing workspace file', async () => {
 		const { service, fileService } = await createService();
 		const file = localFile('/work/platform.code-workspace');
@@ -247,6 +274,37 @@ suite('SessionWorkspacesService', () => {
 			opened: [{ name: 'platform', folders: ['/work/vscode'], owned: false, missing: undefined }],
 			edited: [{ name: 'Platform', folders: ['/work/vscode-docs', '/work/vscode'], owned: false, missing: undefined }],
 			content: '{\n\t// my folders\n\t"folders": [\n\t\t{\n\t\t\t"path": "vscode-docs"\n\t\t},\n\t\t{\n\t\t\t"path": "vscode"\n\t\t}\n\t],\n\t"settings": {\n\t\t"a": 1\n\t},\n\t"name": "Platform"\n}\n',
+		});
+	});
+
+	test('a read-only workspace file is refused as read-only, whether its file or its file system is, and keeps its workspace as it is', async () => {
+		const { service, fileService } = await createService();
+		const file = localFile('/work/platform.code-workspace');
+		const content = '{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }] }';
+		await fileService.writeFile(file, VSBuffer.fromString(content));
+		await service.openWorkspace(file);
+		const writeFile = fileService.writeFile.bind(fileService);
+		const refuseWith = async (result: FileOperationResult) => {
+			// A file without write permission on disk is write locked; a read-only file system denies permission
+			fileService.writeFile = (resource, ...rest) => extUri.isEqual(resource, file) ? Promise.reject(new FileOperationError('Unable to write file', result)) : writeFile(resource, ...rest);
+			try {
+				await service.updateWorkspace(file, { name: 'Platform' });
+				return undefined;
+			} catch (error) {
+				return error instanceof SessionWorkspaceError ? { code: error.code, message: error.message } : String(error);
+			}
+		};
+
+		assert.deepStrictEqual({
+			writeLocked: await refuseWith(FileOperationResult.FILE_WRITE_LOCKED),
+			permissionDenied: await refuseWith(FileOperationResult.FILE_PERMISSION_DENIED),
+			workspaces: snapshot(service.managedWorkspaces.get()),
+			content: await readFile(fileService, file),
+		}, {
+			writeLocked: { code: 'readOnly', message: 'The workspace file \'platform.code-workspace\' is read-only.' },
+			permissionDenied: { code: 'readOnly', message: 'The workspace file \'platform.code-workspace\' is read-only.' },
+			workspaces: [{ name: 'platform', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined }],
+			content,
 		});
 	});
 
@@ -275,6 +333,30 @@ suite('SessionWorkspacesService', () => {
 			ownedExists: true,
 			externalExists: false,
 		});
+	});
+
+	test('keeps every owned workspace past fifty workspaces, dropping the least recently used workspace file the user opened instead', async () => {
+		const { service, fileService } = await createService();
+		const owned = Array.from({ length: 51 }, (_, index) => `Owned ${index}`);
+		const opened = Array.from({ length: 51 }, (_, index) => `opened-${index}`);
+		const open = async (name: string) => {
+			const file = localFile(`/work/${name}.code-workspace`);
+			await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "/work/vscode" }] }'));
+			await service.openWorkspace(file);
+		};
+		await service.createWorkspace(owned[0], [vscode]);
+		await open(opened[0]);
+		for (const name of owned.slice(1)) {
+			await service.createWorkspace(name, [vscode]);
+		}
+		for (const name of opened.slice(1)) {
+			await open(name);
+		}
+
+		assert.deepStrictEqual(service.managedWorkspaces.get().map(workspace => workspace.name), [
+			...opened.slice(1).reverse(),
+			...owned.slice().reverse(),
+		]);
 	});
 
 	/** The application values of the windows of all profiles, which the main process keeps for them. */
@@ -490,6 +572,24 @@ suite('SessionWorkspacesService', () => {
 		}, { waiting: 'dropped', removedFileExists: false, workspaces: ['Platform'] });
 	});
 
+	test('an update of a workspace removed before it was asked for, as in another window, is refused, and neither writes its file again nor adds the workspace back', async () => {
+		const fileService = await createFileService();
+		const { service } = await createService({ fileService });
+		const deleted = await service.createWorkspace('Deleted', [vscode, chat]);
+		const kept = await service.createWorkspace('Kept', [vscode, docs]);
+		await service.removeWorkspace(deleted.uri, { deleteFile: true });
+		await service.removeWorkspace(kept.uri);
+		const update = (uri: URI) => service.updateWorkspace(uri, { name: 'Stale', folders: [vscode, docs] }).then(() => 'updated', error => isCancellationError(error) ? 'refused' : String(error));
+
+		assert.deepStrictEqual({
+			deleted: await update(deleted.uri),
+			kept: await update(kept.uri),
+			deletedFileExists: await fileService.exists(deleted.uri),
+			keptFileName: JSON.parse(await readFile(fileService, kept.uri)).name,
+			workspaces: service.managedWorkspaces.get().map(workspace => workspace.name),
+		}, { deleted: 'refused', kept: 'refused', deletedFileExists: false, keptFileName: 'Kept', workspaces: [] });
+	});
+
 	test('rejects a workspace without folders and a workspace file without folders', async () => {
 		const { service, fileService } = await createService();
 		const empty = localFile('/work/empty.code-workspace');
@@ -516,15 +616,84 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual(snapshot(service.managedWorkspaces.get()), [{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: true }]);
 	});
 
+	test('tells a workspace file that cannot be read from one that is gone, until it can be read again', async () => {
+		const { service, fileService } = await createService();
+		const gone = await service.createWorkspace('Gone', [vscode]);
+		const broken = await service.createWorkspace('Broken', [chat]);
+		await fileService.del(gone.uri);
+		await fileService.writeFile(broken.uri, VSBuffer.fromString('{ "folders": ['));
+		await service.refresh();
+		const flags = () => service.managedWorkspaces.get().map(workspace => `${workspace.name}: ${workspace.missing ? 'missing' : 'read'}${workspace.unreadable ? ', unreadable' : ''}`);
+		const unreadable = flags();
+		await fileService.writeFile(broken.uri, VSBuffer.fromString(`{ "folders": [{ "path": "${localDrive}/work/vscode-copilot-chat" }], "name": "Broken" }`));
+		await service.refresh();
+
+		assert.deepStrictEqual({ unreadable, fixed: flags() }, {
+			unreadable: ['Broken: missing, unreadable', 'Gone: missing'],
+			fixed: ['Broken: read', 'Gone: missing'],
+		});
+	});
+
+	test('restores a missing workspace file from what is known of the workspace, keeps one that exists again as it is, and refuses one that cannot be read', async () => {
+		const { service, fileService } = await createService();
+		const gone = await service.createWorkspace('Gone', [vscode, chat], { color: 'charts.green' });
+		const back = await service.createWorkspace('Back', [vscode, docs]);
+		const broken = await service.createWorkspace('Broken', [vscode]);
+		await fileService.del(gone.uri);
+		await fileService.del(back.uri);
+		await fileService.writeFile(broken.uri, VSBuffer.fromString('{ "folders": ['));
+		await service.refresh();
+		// Restored elsewhere, such as by git, before the workspaces service read it again
+		const backContent = `{ "folders": [{ "path": "${localDrive}/work/vscode-docs" }], "name": "Back Again" }`;
+		await fileService.writeFile(back.uri, VSBuffer.fromString(backContent));
+
+		const restored = await service.restoreWorkspaceFile(gone.uri);
+		const followed = await service.restoreWorkspaceFile(back.uri);
+		const refused = await refusal(service.restoreWorkspaceFile(broken.uri));
+
+		assert.deepStrictEqual({
+			restored: snapshot([restored]),
+			restoredColor: restored.color,
+			goneFile: JSON.parse(await readFile(fileService, gone.uri)),
+			followed: snapshot([followed]),
+			backFile: await readFile(fileService, back.uri),
+			refused,
+			brokenFile: await readFile(fileService, broken.uri),
+			workspaces: snapshot(service.managedWorkspaces.get()),
+		}, {
+			restored: [{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: undefined }],
+			restoredColor: 'charts.green',
+			goneFile: { folders: [{ path: `${localDrive}/work/vscode` }, { path: `${localDrive}/work/vscode-copilot-chat` }], name: 'Gone', color: 'charts.green' },
+			followed: [{ name: 'Back Again', folders: ['/work/vscode-docs'], owned: true, missing: undefined }],
+			backFile: backContent,
+			refused: 'Error: \'Broken.code-workspace\' is not a valid workspace file.',
+			brokenFile: '{ "folders": [',
+			workspaces: [
+				{ name: 'Broken', folders: ['/work/vscode'], owned: true, missing: true },
+				{ name: 'Back Again', folders: ['/work/vscode-docs'], owned: true, missing: undefined },
+				{ name: 'Gone', folders: ['/work/vscode', '/work/vscode-copilot-chat'], owned: true, missing: undefined },
+			],
+		});
+	});
+
 	test('resolves a workspace file without adding it, naming it after its file when it has no name', async () => {
 		const { service, fileService } = await createService();
 		const file = localFile('/work/tools.code-workspace');
 		await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }], "icon": "rocket" }'));
+		// A local file of a remote workspace, whose folder paths are on the remote and are not read
+		const mixed = localFile('/work/mixed.code-workspace');
+		await fileService.writeFile(mixed, VSBuffer.fromString(`{ "remoteAuthority": "ssh-remote+box", "folders": [{ "uri": "${vscode.toString(true)}" }, { "uri": "${docs.toString(true)}" }, { "path": "/home/me/docs" }] }`));
 
 		const resolved = await service.resolveWorkspaceFile(file);
+		const resolvedMixed = await service.resolveWorkspaceFile(mixed);
 
-		assert.deepStrictEqual({ resolved: { ...snapshot([resolved])[0], icon: resolved.icon }, workspaces: service.managedWorkspaces.get().length }, {
-			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket' },
+		assert.deepStrictEqual({
+			resolved: { ...snapshot([resolved])[0], icon: resolved.icon, skippedFolders: resolved.skippedFolders },
+			mixed: { folders: resolvedMixed.folders.map(pathOf), skippedFolders: resolvedMixed.skippedFolders },
+			workspaces: service.managedWorkspaces.get().length,
+		}, {
+			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket', skippedFolders: false },
+			mixed: { folders: ['/work/vscode', '/work/vscode-docs'], skippedFolders: true },
 			workspaces: 0,
 		});
 	});
@@ -1188,6 +1357,27 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual({ stable: await observe('stable'), insider: await observe('insider') }, {
 			stable: [{ contextKey: false, service: false }, { contextKey: true, service: true }, { contextKey: false, service: false }],
 			insider: [{ contextKey: true, service: true }, { contextKey: true, service: true }, { contextKey: false, service: false }],
+		});
+	});
+
+	test('drops a stored workspace whose folders are not all URIs and skips former files that are not, so the catalogue can be written again', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('null-folder'), name: 'Null Folder', folders: [vscode.toJSON(), null] },
+			{ uri: file('empty-folder'), name: 'Empty Folder', folders: [{}, chat.toJSON()] },
+			{ uri: file('agents'), name: 'Agents', folders: [vscode.toJSON(), chat.toJSON()], previousUris: [null, file('before'), {}, 'before'] },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({ name: workspace.name, folders: workspace.folders.map(pathOf), previousUris: workspace.previousUris?.map(pathOf) }));
+
+		const created = await refusal(service.createWorkspace('Docs', [docs]));
+		const stored: { name: string; previousUris?: unknown[] }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, created, stored: stored.map(({ name, previousUris }) => ({ name, previousUris: previousUris?.length })) }, {
+			loaded: [{ name: 'Agents', folders: ['/work/vscode', '/work/vscode-copilot-chat'], previousUris: ['/work/before.code-workspace'] }],
+			created: undefined,
+			stored: [{ name: 'Docs', previousUris: undefined }, { name: 'Agents', previousUris: 1 }],
 		});
 	});
 });

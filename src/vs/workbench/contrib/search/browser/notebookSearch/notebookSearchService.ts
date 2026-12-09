@@ -13,7 +13,7 @@ import { NotebookEditorWidget } from '../../../notebook/browser/notebookEditorWi
 import { INotebookService } from '../../../notebook/common/notebookService.js';
 import { INotebookSearchService } from '../../common/notebookSearch.js';
 import { INotebookCellMatchWithModel, INotebookFileMatchWithModel, contentMatchesToTextSearchMatches, webviewMatchesToTextSearchMatches } from './searchNotebookHelpers.js';
-import { ITextQuery, QueryType, ISearchProgressItem, ISearchComplete, ISearchConfigurationProperties, pathIncludedInQuery, ISearchService, IFolderQuery, DEFAULT_MAX_SEARCH_RESULTS } from '../../../../services/search/common/search.js';
+import { ITextQuery, QueryType, ISearchProgressItem, ISearchComplete, ISearchConfigurationProperties, createQueryResourceFilter, ISearchService, IFolderQuery, DEFAULT_MAX_SEARCH_RESULTS } from '../../../../services/search/common/search.js';
 import * as arrays from '../../../../../base/common/arrays.js';
 import { isNumber } from '../../../../../base/common/types.js';
 import { IEditorResolverService } from '../../../../services/editor/common/editorResolverService.js';
@@ -227,6 +227,7 @@ export class NotebookSearchService implements INotebookSearchService {
 		const localResults = new ResourceMap<INotebookFileMatchWithModel | null>(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 		let limitHit = false;
 
+		const includesResource = createQueryResourceFilter(query);
 		for (const widget of widgets) {
 			if (!widget.hasModel()) {
 				continue;
@@ -234,7 +235,7 @@ export class NotebookSearchService implements INotebookSearchService {
 			const askMax = (isNumber(query.maxResults) ? query.maxResults : DEFAULT_MAX_SEARCH_RESULTS) + 1;
 			const uri = widget.viewModel!.uri;
 
-			if (!pathIncludedInQuery(query, uri.fsPath)) {
+			if (!includesResource(uri)) {
 				continue;
 			}
 

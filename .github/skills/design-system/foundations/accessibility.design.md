@@ -2,7 +2,6 @@
 title: "Accessibility"
 kind: "foundation"
 isDraft: true
-order: 2
 references:
   - title: "ARIA APG: Developing a Keyboard Interface"
     url: "https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/"

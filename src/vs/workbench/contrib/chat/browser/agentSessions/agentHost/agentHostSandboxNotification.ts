@@ -19,32 +19,34 @@ import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { isAgentHostSandboxDisablingBlocked } from '../../../../../../platform/agentHost/browser/agentHostSandboxToggle.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentSandboxRequirementsReport } from '../../../../../../platform/agentHost/common/agent.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readAgentSandboxCertificate } from '../../../../../../platform/agentHost/common/meta/agentSandboxCertificate.js';
 import { readAgentSandboxDiagnostics, readAgentSandboxLocalNetworkRequired } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { readSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
-import { readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
+import { assignHostSandboxProfile, readHostSandboxProfile, setHostSandboxProfileAssignment } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { IDialogService } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
-import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
+import { updateSandboxProfile } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
 import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
-import { ITerminalInstance, ITerminalService } from '../../../../terminal/browser/terminal.js';
-import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { IChatWidgetService } from '../../chat.js';
+import { getPresentableMcpServerCustomizations, IAgentHostCustomizationService, scopedMcpServerId } from './agentHostCustomizationService.js';
+import { isLocalCopilotAgentHostSession } from './agentHostSessionUri.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
+import { IAgentHostSandboxRepairCommandRunner, IAgentHostSandboxRepairService } from './agentHostSandboxRepairService.js';
 
 type CertificateOperation = 'install' | 'rotate' | 'remove';
 
@@ -101,6 +103,8 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	private readonly _id: string;
 	private readonly _certificateId: string;
+	private readonly _mcpErrors = new Map<string, string>();
+	private readonly _showMcpOutputCommandId = `_chat.showFailedMcpOutput.${generateUuid()}`;
 	private readonly _dismissedSessions: ResourceSet;
 	private readonly _dismissedCertificateScopes: Set<string>;
 	private _certificateScope: string | undefined;
@@ -133,8 +137,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	private _installWait: CancellationTokenSource | undefined;
 	/** Cancelled on disposal, so outstanding repair waits stop and their continuations do not run. */
 	private readonly _repairLifetime = new CancellationTokenSource();
-	/** The terminal Repair runs its commands in, reused so `sudo` asks for the password once. */
-	private _repairTerminal: { readonly host: IAgentConnection; readonly instance: ITerminalInstance } | undefined;
+	/** Runs Repair's commands in a terminal; undefined in a window without terminals, which does not offer Repair. */
+	private readonly _repairCommands: IAgentHostSandboxRepairCommandRunner | undefined;
 	private _required = false;
 
 	constructor(
@@ -151,11 +155,12 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IDialogService private readonly _dialogService: IDialogService,
 		@IProductService private readonly _productService: IProductService,
 		@IStorageService private readonly _storageService: IStorageService,
-		@ITerminalService private readonly _terminalService: ITerminalService,
-		@ITerminalSandboxService private readonly _terminalSandboxService: ITerminalSandboxService,
-		@IAgentHostTerminalService private readonly _agentHostTerminalService: IAgentHostTerminalService,
+		@IAgentHostSandboxRepairService repairService: IAgentHostSandboxRepairService,
+		@IAgentHostCustomizationService mcpCustomizations: IAgentHostCustomizationService,
 	) {
 		super();
+		this._repairCommands = repairService.createCommandRunner();
+		this._register(CommandsRegistry.registerCommand(this._showMcpOutputCommandId, (_accessor, serverId: string) => mcpCustomizations.showMcpServerLog(this._sessionResource, serverId)));
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
 		this._certificateId = `agentHost.sandboxCertificate.${_sessionResource.toString()}`;
 		let dismissedSessions = AgentHostSandboxNotification._dismissedSessions.get(this._notificationService);
@@ -201,7 +206,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._register(_subscription.onDidChange(state => this._update(state)));
 		this._register(this._chatWidgetService.onDidChangeFocusedSession(() => this._updateCertificate(this._subscription.value)));
 		this._register(this._chatWidgetService.onDidChangeWidgetVisibility(() => this._updateCertificate(this._subscription.value)));
-		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._updateCertificate(this._subscription.value)));
+		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._update(this._subscription.value)));
 		if (_subscription.onDidError) {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
@@ -598,11 +603,9 @@ export class AgentHostSandboxNotification extends Disposable {
 			await this._configurationService.updateValue(key, true, ConfigurationTarget.USER);
 			return;
 		}
-		const library = readSandboxProfiles(this._storageService);
-		const saved = library.find(p => p.id === profileId);
+		const updated = updateSandboxProfile(this._storageService, current.profile.id, saved => ({ ...saved, settings: { ...saved.settings, [key]: true } }));
 		const connections = new Set([connection]);
-		if (saved) {
-			writeSandboxProfiles(this._storageService, library.map(p => p === saved ? { ...p, settings: { ...p.settings, [key]: true } } : p));
+		if (updated) {
 			for (const info of this._connectionsService.connections) {
 				if (info.connection) {
 					connections.add(info.connection);
@@ -612,12 +615,56 @@ export class AgentHostSandboxNotification extends Disposable {
 		for (const host of connections) {
 			const assigned = readHostSandboxProfile(host);
 			if (assigned && assigned.id === profileId) {
-				setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true } });
+				// Send the whole saved profile, so a host with an older copy catches up with this machine's other
+				// settings too. A profile that is only on the host has nothing else to send, so only its setting changes.
+				if (updated) {
+					assignHostSandboxProfile(host, updated);
+				} else {
+					setHostSandboxProfileAssignment(host, { ...assigned, sandbox: { ...assigned.sandbox, allowLocalNetwork: true }, updatedAt: Date.now() });
+				}
+			}
+		}
+	}
+
+	private _updateMcpErrors(state: SessionState | Error | undefined): void {
+		if (!isLocalCopilotAgentHostSession(this._sessionResource)) {
+			return;
+		}
+		const active = new Set<string>();
+		if (state && !(state instanceof Error) && !this._chatEntitlementService.sentiment.hidden) {
+			for (const { server, plugin } of getPresentableMcpServerCustomizations(state.customizations ?? [])) {
+				if (server.state.kind !== McpServerStatus.Error || !isCustomizationEnabled(server) || (plugin && !isCustomizationEnabled(plugin))) {
+					continue;
+				}
+				const detail = server.state.error.message;
+				const id = `agentHost.mcpServerFailed.${JSON.stringify([this._sessionResource.toString(), server.id])}`;
+				active.add(id);
+				if (this._mcpErrors.get(id) === detail) {
+					continue;
+				}
+				this._mcpErrors.set(id, detail);
+				this._notificationService.setNotification({
+					id,
+					severity: ChatInputNotificationSeverity.Warning,
+					message: localize('agentHost.mcpServerFailed', "MCP server '{0}' failed", server.name),
+					description: detail,
+					actions: [{ kind: ChatInputNotificationActionKind.Command, label: localize('agentHost.showMcpOutput', "Show Output"), commandId: this._showMcpOutputCommandId, commandArgs: [scopedMcpServerId(this._sessionResource, server.id)], keepOpen: true }],
+					dismissible: true,
+					autoDismissOnMessage: false,
+					sessionResources: [this._sessionResource],
+				});
+			}
+		}
+		for (const id of this._mcpErrors.keys()) {
+			if (!active.has(id)) {
+				this._notificationService.deleteNotification(id);
+				this._mcpErrors.delete(id);
 			}
 		}
 	}
 
 	private _update(state: SessionState | Error | undefined, force = false): void {
+		this._updateMcpErrors(state);
 		this._updateCertificate(state);
 		if (this._dismissedSessions.has(this._sessionResource) || this._repairPhase) {
 			return;
@@ -668,7 +715,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				actions.push({
 					kind: ChatInputNotificationActionKind.Command,
 					label: localize('agentHost.disableSandboxing', "Disable Sandboxing"),
-					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Terminal commands may run without sandbox restrictions. Organization policy still applies."),
+					tooltip: localize('agentHost.disableSandboxingDetail', "Disable sandboxing for this session and in settings. Commands and tools may run without sandbox restrictions. Organization policy still applies."),
 					commandId: this._disableCommandId,
 					primary: false,
 					filled: true,
@@ -707,33 +754,17 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	/**
 	 * Repair is offered, when enabled, for any agent host that serves the sandbox requirement
-	 * methods. The host's runtime decides what is missing on its own machine, so this does not
-	 * check the operating system.
+	 * methods, in a window that can show the terminal Repair runs in. The host's runtime decides
+	 * what is missing on its own machine, so this does not check the operating system.
+	 * The setting is hidden, so its registered default never applies: unset means enabled.
 	 */
 	private _isRepairAvailable(): boolean {
-		if (this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) !== true) {
+		if (!this._repairCommands || this._configurationService.getValue<boolean>(AgentSandboxSettingId.AgentSandboxRepairEnabled) === false) {
 			return false;
 		}
 		const connection = this._connectionsService.resolveSessionResource(this._sessionResource)?.connection;
 		return !!connection?.checkSandboxRequirements && !!connection.verifySandboxRequirements
 			&& connection.sandboxRequirementsSupported?.get() === true;
-	}
-
-	/**
-	 * Opens the install terminal on the agent host's machine. This window's own host
-	 * uses an ordinary integrated terminal, which already runs on that machine (locally,
-	 * or on the remote of a remote window). Any other host gets an agent host terminal.
-	 */
-	private async _createRepairTerminal(connection: IAgentConnection): Promise<ITerminalInstance> {
-		// The Agents window shows only the session's terminals: one started in its folder is the session's.
-		const cwd = this._sessionWorkingDirectory(connection);
-		if (connection === this._agentHostService && !isWeb) {
-			return this._terminalService.createTerminal({ cwd });
-		}
-		return this._agentHostTerminalService.createTerminal(connection, {
-			name: localize('agentHost.repairSandbox.terminalName', "Repair Sandbox"),
-			cwd,
-		});
 	}
 
 	/** The session's primary working directory, mapped from the host's space into this window's. */
@@ -799,7 +830,8 @@ export class AgentHostSandboxNotification extends Disposable {
 	 */
 	private async _runReviewedFixes(): Promise<void> {
 		const phase = this._repairPhase;
-		if (this._repairing || (phase?.kind !== 'review' && phase?.kind !== 'reviewSecurity') || !phase.host.checkSandboxRequirements) {
+		const repairCommands = this._repairCommands;
+		if (this._repairing || !repairCommands || (phase?.kind !== 'review' && phase?.kind !== 'reviewSecurity') || !phase.host.checkSandboxRequirements) {
 			return;
 		}
 		const { host, fixes } = phase;
@@ -816,17 +848,8 @@ export class AgentHostSandboxNotification extends Disposable {
 				const installWait = this._installWait = new CancellationTokenSource(this._repairLifetime.token);
 				let exitCode: number | undefined;
 				try {
-					// The notification explains the password prompt; a chat prompt would need an in-progress response.
-					({ exitCode } = await this._terminalSandboxService.runSandboxCommand(command.argv, undefined, installWait.token, {
-						// The command may stop at a `sudo` password prompt, so show the terminal it types into.
-						createTerminal: async () => {
-							const instance = await this._getRepairTerminal(host);
-							await this._focusRepairTerminal(instance);
-							return instance;
-						},
-						focusTerminal: terminal => this._focusRepairTerminal(terminal as ITerminalInstance),
-						onDidFinishCommand: terminal => this._agentHostTerminalService.onDidFinishCommand(terminal as ITerminalInstance),
-					}));
+					// The Agents window shows only the session's terminals: one started in its folder is the session's.
+					({ exitCode } = await repairCommands.run(host, command.argv, this._sessionWorkingDirectory(host), installWait.token));
 				} finally {
 					if (this._installWait === installWait) {
 						this._installWait = undefined;
@@ -854,7 +877,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				// next one must not be typed into it; checking again settles what is left,
 				// and a later attempt opens a fresh terminal.
 				if (exitCode === undefined) {
-					this._repairTerminal = undefined;
+					repairCommands.releaseTerminal();
 					break;
 				}
 			}
@@ -873,22 +896,6 @@ export class AgentHostSandboxNotification extends Disposable {
 		} finally {
 			this._repairing = false;
 		}
-	}
-
-	private async _getRepairTerminal(host: IAgentConnection): Promise<ITerminalInstance> {
-		const existing = this._repairTerminal;
-		if (existing && existing.host === host && !existing.instance.isDisposed) {
-			return existing.instance;
-		}
-		const instance = await this._createRepairTerminal(host);
-		this._repairTerminal = { host, instance };
-		return instance;
-	}
-
-	private async _focusRepairTerminal(instance: ITerminalInstance): Promise<void> {
-		this._terminalService.setActiveInstance(instance);
-		await this._terminalService.revealTerminal(instance, true);
-		instance.focus();
 	}
 
 	/** Verifies a host whose packages are installed and offers to restart it. */
@@ -1144,6 +1151,7 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	override dispose(): void {
+		this._updateMcpErrors(undefined);
 		this._notificationService.deleteNotification(this._certificateId);
 		this._notificationService.deleteNotification(this._id);
 		super.dispose();

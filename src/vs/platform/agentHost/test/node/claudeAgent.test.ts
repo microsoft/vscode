@@ -49,7 +49,7 @@ import { IFileService } from '../../../files/common/files.js';
 import { createInMemoryFileService } from '../../../files/test/common/inMemoryFileService.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { INativeEnvironmentService } from '../../../environment/common/environment.js';
-import { AgentPermissionKind, AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
+import { AgentPermissionKind, AgentChatMigrationDeferred, IActiveClient, IAgent, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentMaterializeChatEvent, IAgentPermissionResponseContext, IAgentSpawnChatEvent, AgentSession, AgentSignal, GITHUB_COPILOT_PROTECTED_RESOURCE, fixedChatOwnerRef } from '../../common/agent.js';
 import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostGitHubMcpServerEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
@@ -436,7 +436,6 @@ class FakeCopilotApiService implements ICopilotApiService {
 	messages(): never { throw new Error('not used in ClaudeAgent tests'); }
 	countTokens(): Promise<Anthropic.MessageTokensCount> { throw new Error('not used in ClaudeAgent tests'); }
 	responses(): Promise<Response> { throw new Error('not used in ClaudeAgent tests'); }
-	utilityChatCompletion(): Promise<never> { throw new Error('not used in ClaudeAgent tests'); }
 	resolveRestrictedTelemetryContext() { return Promise.resolve({ restrictedTelemetryEnabled: false, trackingId: undefined, telemetryEndpoint: undefined }); }
 	resolveApiEndpoint() { return Promise.resolve('https://api.githubcopilot.com'); }
 }
@@ -761,6 +760,9 @@ class FakeClaudeAgentSdkService implements IClaudeAgentSdkService {
 	 */
 	startupAdvance: ((callIndex: number) => Promise<void>) | undefined;
 
+	/** Optional async hook invoked after a query records a `setPermissionMode` call and before it is acknowledged. */
+	permissionModeAdvance: ((mode: PermissionMode) => Promise<void>) | undefined;
+
 	/**
 	 * Phase 10 — records each per-tool `tool()` call and each
 	 * `createSdkMcpServer()` call the agent makes via the
@@ -930,6 +932,7 @@ class FakeQuery implements AsyncGenerator<SDKMessage, void> {
 	// test trips one of these, surface it loudly so we know to model it.
 	async setPermissionMode(mode: PermissionMode): Promise<void> {
 		this.recordedPermissionModes.push(mode);
+		await this._sdk.permissionModeAdvance?.(mode);
 	}
 	async setModel(model?: string): Promise<void> { this.recordedModels.push(model); }
 	setMcpPermissionModeOverride(): never { throw new Error('FakeQuery: setMcpPermissionModeOverride not modeled'); }
@@ -4926,6 +4929,161 @@ suite('ClaudeAgent', () => {
 		assert.deepStrictEqual(recordedMidTurn, ['bypassPermissions', 'default']);
 	});
 
+	test('managed auto-approval restriction runs a saved bypassPermissions mode as default, including live policy changes', async () => {
+		const { agent, configService, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+
+		const created = await createSession(agent, {
+			workingDirectories: [URI.file('/work')],
+			config: { permissionMode: 'bypassPermissions' },
+		});
+		const chat = defaultChatUri(created.session);
+
+		// Park the turn mid-flight (materialized, query live) until released.
+		const reached = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		sdk.queryAdvance = async (idx: number) => {
+			if (idx === 1) {
+				reached.complete();
+				await release.p;
+			}
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		const turn = agent.chats.sendMessage(chat, 'run the automation', undefined, undefined, 't1', undefined, undefined, chatContext(chat));
+		await reached.p;
+
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+		await tick();
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await tick();
+		const live = [...(sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes ?? [])];
+
+		release.complete();
+		await turn;
+
+		assert.deepStrictEqual({
+			startup: sdk.capturedStartupOptions.map(options => options.permissionMode),
+			live,
+		}, {
+			startup: ['default'],
+			live: ['bypassPermissions', 'default'],
+		});
+	});
+
+	async function startParkedTurn(ctx: ITestContext, config: Record<string, unknown>) {
+		await ctx.agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(ctx.agent, { workingDirectories: [URI.file('/work')], config });
+		ctx.stateManager.createSession({
+			resource: created.session.toString(),
+			provider: ctx.agent.id,
+			title: '',
+			status: SessionStatus.Idle,
+			createdAt: new Date().toISOString(),
+			modifiedAt: new Date().toISOString(),
+			defaultChat: buildDefaultChatUri(created.session.toString()),
+		});
+		ctx.stateManager.setSessionConfig(created.session.toString(), { schema: { type: 'object', properties: {} }, values: config });
+		const reached = new DeferredPromise<void>();
+		const release = new DeferredPromise<void>();
+		ctx.sdk.queryAdvance = async (idx: number) => {
+			if (idx === 1) {
+				reached.complete();
+				await release.p;
+			}
+		};
+		ctx.sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+		const chat = defaultChatUri(created.session);
+		const turn = ctx.agent.chats.sendMessage(chat, 'edit a file', undefined, undefined, 't1', undefined, undefined, chatContext(chat));
+		await reached.p;
+		return { created, release, turn };
+	}
+
+	test('a policy downgrade requested while an elevated permission mode is in flight is still applied', async () => {
+		const ctx = createTestContext(disposables);
+		const { created, release, turn } = await startParkedTurn(ctx, { permissionMode: 'default' });
+
+		// Hold the elevated write unacknowledged while the restriction arrives.
+		const bypassSent = new DeferredPromise<void>();
+		const acknowledgeBypass = new DeferredPromise<void>();
+		ctx.sdk.permissionModeAdvance = async mode => {
+			if (mode === 'bypassPermissions') {
+				bypassSent.complete();
+				await acknowledgeBypass.p;
+			}
+		};
+		ctx.stateManager.dispatchClientAction(created.session.toString(), {
+			type: ActionType.SessionConfigChanged,
+			config: { permissionMode: 'bypassPermissions' },
+		}, { clientId: 'picker', clientSeq: 1 });
+		await bypassSent.p;
+		ctx.configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		acknowledgeBypass.complete();
+		await tick();
+		const recorded = [...(ctx.sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes ?? [])];
+
+		release.complete();
+		await turn;
+
+		assert.deepStrictEqual(recorded, ['bypassPermissions', 'default']);
+	});
+
+	test('a rejected policy downgrade interrupts the running Claude query', async () => {
+		const ctx = createTestContext(disposables);
+		const { release, turn } = await startParkedTurn(ctx, { permissionMode: 'bypassPermissions' });
+		ctx.sdk.permissionModeAdvance = async mode => {
+			if (mode === 'default') {
+				throw new Error('rejected');
+			}
+		};
+
+		ctx.configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await tick();
+		const query = ctx.sdk.warmQueries.at(-1)?.produced;
+		const observed = { recorded: [...(query?.recordedPermissionModes ?? [])], interrupts: query?.interruptCount };
+
+		release.complete();
+		await turn.catch(() => { });
+
+		assert.deepStrictEqual(observed, { recorded: ['default'], interrupts: 1 });
+	});
+
+	test('a policy restriction that arrives during Claude startup survives a rebuild before the first turn', async () => {
+		const { agent, configService, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, {
+			workingDirectories: [URI.file('/work')],
+			config: { permissionMode: 'bypassPermissions' },
+		});
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'first', inputSchema: { type: 'object' } }];
+		const startupReached = new DeferredPromise<void>();
+		const startupGate = new DeferredPromise<void>();
+		sdk.startupAdvance = async (i: number) => {
+			if (i === 1) {
+				startupReached.complete();
+				await startupGate.p;
+			}
+		};
+		sdk.nextQueryMessages = [makeSystemInitMessage(created.sdkSessionId), makeResultSuccess(created.sdkSessionId)];
+
+		const send = agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
+		await startupReached.p;
+		// The restriction arrives while the SDK starts. Changed client tools make the first turn rebuild the SDK.
+		configService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'second', inputSchema: { type: 'object' } }];
+		startupGate.complete();
+		await send;
+
+		assert.deepStrictEqual({
+			startup: sdk.capturedStartupOptions.map(options => options.permissionMode),
+			live: sdk.warmQueries.at(-1)?.produced?.recordedPermissionModes,
+		}, {
+			startup: ['bypassPermissions', 'default'],
+			live: ['default'],
+		});
+	});
+
 	test('shutdown drains a mix of provisional and materialized sessions', async () => {
 		// Phase 6 §5.1 Test 13. The shutdown spec is two-phase:
 		//  1) Provisional sessions: abort each AbortController + clear
@@ -7308,12 +7466,14 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 		}];
 		readonly toolNames = this.definitions.map(definition => definition.name);
 		confirmationRequiredForSession = false;
+		skippedResult: string | undefined;
 
 		advertise(): void { }
 		getDefinitionsForSession(): readonly ToolDefinition[] { return this.definitions; }
 		canRequireConfirmation(): boolean { return true; }
 		requiresConfirmation(): boolean { return this.confirmationRequiredForSession; }
 		getConfirmationDisplay(): undefined { return undefined; }
+		getSkippedResult(): string | undefined { return this.skippedResult; }
 		executeTool(): string { return 'ok'; }
 	}
 
@@ -7456,6 +7616,36 @@ suite('ClaudeAgent (Phase 7 §3.4 — _handleCanUseTool)', () => {
 			},
 		});
 	});
+
+	const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+		{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+		{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+		{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+	];
+	for (const { name, context, skipped } of skipCases) {
+		test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+			const host = new FakeServerToolHost();
+			host.confirmationRequiredForSession = true;
+			host.skippedResult = 'Nothing was moved. Continue the task in place.';
+			const { ctx, canUseTool } = await materialize(undefined, host);
+
+			const input = { workspaceFolder: '/workspace/app', isolation: true };
+			const resultPromise = canUseTool('mcp__host__set_workspace', input, makeOptions('tu_skip'));
+			await tick();
+			ctx.agent.respondToPermissionRequest('tu_skip', false, context);
+			const result = await resultPromise;
+			const handler = ctx.sdk.toolHandlers.get('set_workspace');
+			const toolResult = result?.behavior === 'allow' ? await handler?.(input, { _meta: { 'claudecode/toolUseId': 'tu_skip' } }) : undefined;
+
+			assert.deepStrictEqual({ result, toolResult }, skipped ? {
+				result: { behavior: 'allow', updatedInput: input },
+				toolResult: { content: [{ type: 'text', text: 'Nothing was moved. Continue the task in place.' }] },
+			} : {
+				result: { behavior: 'deny', message: 'User declined' },
+				toolResult: undefined,
+			});
+		});
+	}
 
 	test('move_session is kept out of the auto-approve allow-list and asks through canUseTool', async () => {
 		// The production confirmation policy over the real move_session definition, next to a tool that never confirms.

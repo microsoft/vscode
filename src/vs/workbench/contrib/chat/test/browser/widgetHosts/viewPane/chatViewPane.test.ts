@@ -728,6 +728,40 @@ suite('ChatViewPane session transitions', () => {
 		});
 	}
 
+	test('an agents change while a chat loads does not restore the chat the view showed last over it', async () => {
+		const rig = createPane();
+		rig.nextRef.dispose();
+		const loadedResource = nextResource.with({ path: '/loaded' });
+		const lastResource = nextResource.with({ path: '/last' });
+		const reference = (resource: URI) => Object.assign(toDisposable(() => { }), { object: upcastPartial<IChatModel>({ sessionResource: resource }) });
+		const acquiring = new DeferredPromise<void>();
+		const restoring = new DeferredPromise<void>();
+		const welcomeStateChanged = store.add(new Emitter<void>());
+		Object.assign(rig.widget, { setVisible: () => { } });
+		Object.assign(rig.pane, {
+			_loadingSessionCount: 0,
+			_onDidChangeViewWelcomeState: welcomeStateChanged,
+			chatAgentService: { getDefaultAgent: () => ({}) },
+			// The chat's provider, as of an agent host that is still starting, resolves only after the load waited for it
+			chatService: { acquireOrLoadSession: async (resource: URI) => { await acquiring.p; return reference(resource); } },
+			acquireTransferredOrPersistedSession: async () => { await restoring.p; return { modelRef: reference(lastResource) }; },
+		});
+		// The window starts: the view shows no chat yet, as the load clears it while it waits
+		rig.widget.setModel(undefined);
+		const loading = rig.pane.loadSession(loadedResource);
+		await timeout(0);
+		(Reflect.get(rig.pane, 'onDidChangeAgents') as () => void).call(rig.pane);
+		await acquiring.complete();
+		await loading;
+		await restoring.complete();
+		await rig.pane.restoringSession;
+
+		assert.deepStrictEqual({ shown: rig.widget.viewModel?.sessionResource, bindings: rig.bindings }, {
+			shown: loadedResource,
+			bindings: [undefined, loadedResource],
+		});
+	});
+
 	test('reports a restored chat as restored and a chat that the user loads as opened, also one that supersedes a restore under way', async () => {
 		const shown = (rig: ReturnType<typeof createPane>) => { const value = rig.pane.shownSession.get(); return value && `${value.resource.path} ${value.reason}`; };
 		const savedResource = nextResource.with({ path: '/saved' });

@@ -53,6 +53,10 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { AgentHostSandboxNotification } from '../../../browser/agentSessions/agentHost/agentHostSandboxNotification.js';
+import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
+import { TerminalAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
+import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
+import { CustomizationType, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstallTrustedCAAction, ManageTrustedCAAction, RemoveTrustedCAAction, RotateTrustedCAAction } from '../../../browser/actions/chatDeveloperActions.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -107,6 +111,7 @@ suite('AgentHostSandboxNotification', () => {
 		configurationService = new TestConfigurationService();
 		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IAgentHostCustomizationService, new NullAgentHostCustomizationService());
 		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
 		instantiationService.stub(IProductService, { applicationName: 'code' });
 		instantiationService.stub(IDialogService, {
@@ -217,11 +222,13 @@ suite('AgentHostSandboxNotification', () => {
 		notificationsDuringInstall = [];
 	});
 
-	function createNotification(resource: URI, subscription: TestSubscription, service: IChatInputNotificationService): AgentHostSandboxNotification {
+	function createNotification(resource: URI, subscription: TestSubscription, service: IChatInputNotificationService, repairService?: IAgentHostSandboxRepairService): AgentHostSandboxNotification {
 		if (service instanceof NotificationService) {
 			lastNotificationService = service;
 		}
 		instantiationService.stub(IChatInputNotificationService, service);
+		// Created here so it uses the terminal services each test stubs before creating the notification.
+		instantiationService.stub(IAgentHostSandboxRepairService, repairService ?? instantiationService.createInstance(TerminalAgentHostSandboxRepairService));
 		return store.add(instantiationService.createInstance(AgentHostSandboxNotification, resource, subscription));
 	}
 
@@ -252,6 +259,10 @@ suite('AgentHostSandboxNotification', () => {
 		setError(): void {
 			this.value = new Error('Disconnected');
 			this._onDidError.fire(this.value);
+		}
+		setCustomizations(customizations: SessionState['customizations']): void {
+			this.value = { ...this.verifiedValue, customizations };
+			this._onDidChange.fire(this.value);
 		}
 		setCertificate(certificate: IAgentSandboxCertificateStatus | undefined, chat = 'conversation://opaque/certificate?revision%3D3#entry'): void {
 			this.value = {
@@ -299,6 +310,42 @@ suite('AgentHostSandboxNotification', () => {
 			this.notifications.delete(id);
 		}
 	}
+
+	test('shows the reported MCP error in the affected chat and opens its server output', async () => {
+		const resource = URI.parse('agent-host-copilotcli:///session-a');
+		const shown: [URI, string][] = [];
+		instantiationService.stub(IAgentHostCustomizationService, new class extends NullAgentHostCustomizationService {
+			override async showMcpServerLog(session: URI, serverId: string): Promise<void> { shown.push([session, serverId]); }
+		}());
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		const service = new NotificationService();
+		createNotification(resource, subscription, service);
+		const server = { type: CustomizationType.McpServer, id: 'opaque/server', uri: 'custom://source', name: 'context7' } as const;
+		for (const message of ['sandbox network host rules deny host mcp.context7.com', 'Connection closed before initialization completed.']) {
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }]);
+			const [notice] = service.notifications.values();
+			assert.deepStrictEqual([notice.message, notice.description, notice.sessionResources], ['MCP server \'context7\' failed', message, [resource]]);
+			const action = notice.actions[0];
+			assert.ok(action.kind === ChatInputNotificationActionKind.Command);
+			const command = CommandsRegistry.getCommand(action.commandId);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, ...action.commandArgs ?? []);
+		}
+		subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Ready } }]);
+		assert.deepStrictEqual({ remaining: service.notifications.size, shown }, { remaining: 0, shown: [[resource, '/opaque/server'], [resource, '/opaque/server']] });
+	});
+
+	test('does not show the local Copilot MCP warning for cloud, remote or other harnesses', () => {
+		for (const scheme of ['cloud-sandbox-task', 'remote-ssh-copilotcli', 'agent-host-claude']) {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue();
+			const service = new NotificationService();
+			createNotification(URI.from({ scheme, path: '/session' }), subscription, service);
+			subscription.setCustomizations([{ type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'context7', state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'sandbox network host rules deny host mcp.context7.com' } } }]);
+			assert.strictEqual(service.notifications.size, 0, scheme);
+		}
+	});
 
 	suite('sandbox certificate', () => {
 		const certificate: IAgentSandboxCertificateStatus = {
@@ -1910,8 +1957,10 @@ suite('AgentHostSandboxNotification', () => {
 		assignHostSandboxProfile(host, profile);
 		const storage = store.add(new InMemoryStorageService());
 		instantiationService.stub(IStorageService, storage);
+		// This machine's copy has a change the host's copy doesn't have yet.
+		const local = { ...profile, settings: { ...profile.settings, [AgentSandboxSettingId.AgentSandboxAllowDevToolAccess]: true } };
 		if (saved) {
-			writeSandboxProfiles(storage, [profile]);
+			writeSandboxProfiles(storage, [local]);
 		}
 		const subscription = store.add(new TestSubscription());
 		subscription.setValue();
@@ -1928,9 +1977,12 @@ suite('AgentHostSandboxNotification', () => {
 		assert.strictEqual(readHostSandboxProfile(host)?.sandbox.allowLocalNetwork, undefined);
 		confirmation = Promise.resolve({ confirmed: true });
 		await run();
-		assert.deepStrictEqual({ host: readHostSandboxProfile(host)?.sandbox, library: readSandboxProfiles(storage), writes: write.args }, {
-			host: { allowNetwork: false, allowLocalNetwork: true },
-			library: saved ? [{ ...profile, settings: { ...profile.settings, [key]: true } }] : [],
+		const hostProfile = readHostSandboxProfile(host);
+		// A saved profile is sent whole, so the host also catches up with this machine's other change.
+		assert.deepStrictEqual({ host: hostProfile?.sandbox, hasUpdatedAt: typeof hostProfile?.updatedAt === 'number', library: readSandboxProfiles(storage), writes: write.args }, {
+			host: saved ? { allowNetwork: false, allowDevToolAccess: true, allowLocalNetwork: true } : { allowNetwork: false, allowLocalNetwork: true },
+			hasUpdatedAt: true,
+			library: saved ? [{ ...local, settings: { ...local.settings, [key]: true }, updatedAt: hostProfile?.updatedAt }] : [],
 			writes: [],
 		});
 		const pending = new DeferredPromise<{ confirmed: boolean }>();
@@ -2615,12 +2667,29 @@ suite('AgentHostSandboxNotification', () => {
 			]);
 		});
 
+		test('is offered while the repair setting is unset', async () => {
+			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, undefined);
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service);
+			assert.deepStrictEqual(snapshotWarning(service)[0].actions, ['Repair', 'Troubleshooting Guide', 'Disable Sandboxing']);
+		});
+
 		test('is not offered while the repair setting is off, even when the agent host supports it', async () => {
 			await configurationService.setUserConfiguration(AgentSandboxSettingId.AgentSandboxRepairEnabled, false);
 			const subscription = store.add(new TestSubscription());
 			subscription.setValue([unavailableReason]);
 			const service = new NotificationService();
 			createNotification(resource, subscription, service);
+			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
+		});
+
+		test('is not offered in a window that cannot show the terminal it runs in', () => {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue([unavailableReason]);
+			const service = new NotificationService();
+			createNotification(resource, subscription, service, { _serviceBrand: undefined, createCommandRunner: () => undefined });
 			assert.deepStrictEqual({ warning: snapshotWarning(service), checks }, { warning: [mayNotWork], checks: 0 });
 		});
 

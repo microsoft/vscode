@@ -5,6 +5,7 @@
 
 import { AGENTS_WINDOW_PR_COMMENTS_SETTING } from './agentFeedbackEditorUtils.js';
 import { AgentFeedbackEditorInputContribution } from './agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorCommentButtonContribution } from './agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackEditorWidgetContribution } from './agentFeedbackEditorWidgetContribution.js';
 import './agentFeedbackOverviewRulerContribution.js';
 import { Event } from '../../../../base/common/event.js';
@@ -88,6 +89,7 @@ class ActiveSessionFeedbackContextContribution extends Disposable implements IWo
 registerEditorContribution(AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorWidgetContribution, EditorContributionInstantiation.Eventually);
 // Registered here rather than next to the class, so that a test can load the class without adding it to every editor.
 registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Eventually);
+registerEditorContribution(AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackEditorCommentButtonContribution, EditorContributionInstantiation.Eventually);
 
 registerWorkbenchContribution2(ActiveSessionFeedbackContextContribution.ID, ActiveSessionFeedbackContextContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(AgentFeedbackEditorOverlay.ID, AgentFeedbackEditorOverlay, WorkbenchPhase.AfterRestored);

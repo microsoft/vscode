@@ -6,9 +6,9 @@
 import { stubChatViewHostServiceDependencies } from '../../common/chatViewSessionsListServiceTestUtils.js';
 import assert from 'assert';
 import { stub } from 'sinon';
-import { DeferredPromise } from '../../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { Event } from '../../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { constObservable } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
@@ -19,7 +19,7 @@ import { ILogService, NullLogService } from '../../../../../../platform/log/comm
 import { IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { ACTIVE_GROUP, IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../../services/views/common/viewsService.js';
-import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetViewContext, IQuickChatService } from '../../../browser/chat.js';
+import { ChatViewId, ChatViewPaneTarget, IChatWidget, IChatWidgetViewContext, IChatWidgetViewModelChangeEvent, IQuickChatService } from '../../../browser/chat.js';
 import { IChatViewHost, IChatViewHostService } from '../../../browser/chatViewHost.js';
 import { ChatViewHostService } from '../../../browser/widgetHosts/viewPane/chatViewHostService.js';
 import { IViewDescriptorService } from '../../../../../common/views.js';
@@ -108,6 +108,43 @@ suite('ChatWidgetService', () => {
 			afterClosingSession: service.getWidgetBySessionResource(resource, { preferInputRequests: true }) === inbox,
 			unrelatedSession: service.getWidgetBySessionResource(URI.parse('test:/other')),
 		}, { ordinaryRouting: { default: true, inputRequests: true }, inboxOnly: true, withFullSession: true, submittingWidget: true, dynamicVariables: references, selectedTools: true, afterClosingSession: true, unrelatedSession: undefined });
+	});
+
+	test('shows a request of a chat that was just opened once a widget is bound to the chat, after what bound it', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(IEditorGroupsService, {});
+		instantiationService.stub(IViewsService, {});
+		instantiationService.stub(IQuickChatService, {});
+		instantiationService.stub(ILayoutService, {});
+		instantiationService.stub(IEditorService, {});
+		instantiationService.stub(IChatService, {});
+		instantiationService.stub(ILogService, new NullLogService());
+		stubChatViewHostService(instantiationService);
+		const service = store.add(instantiationService.createInstance(ChatWidgetService));
+		const resource = URI.parse('test:/decisions');
+		const onDidChangeViewModel = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		const revealed: string[] = [];
+		const bound: { viewModel?: IChatViewModel } = {};
+		store.add(service.register(upcastPartial<IChatWidget>({
+			get viewModel() { return bound.viewModel; },
+			revealRequest: requestId => revealed.push(requestId),
+			onDidFocus: Event.None,
+			onDidShow: Event.None,
+			onDidHide: Event.None,
+			onDidChangeViewModel: onDidChangeViewModel.event,
+		})));
+
+		service.revealRequest(resource, 'turn-2');
+		await timeout(0);
+		const beforeBound = [...revealed];
+		bound.viewModel = upcastPartial<IChatViewModel>({ sessionResource: resource });
+		onDidChangeViewModel.fire({ previousSessionResource: undefined, currentSessionResource: resource });
+		const whileBinding = [...revealed];
+		await timeout(0);
+		onDidChangeViewModel.fire({ previousSessionResource: resource, currentSessionResource: resource });
+		await timeout(0);
+
+		assert.deepStrictEqual({ beforeBound, whileBinding, revealed }, { beforeBound: [], whileBinding: [], revealed: ['turn-2'] });
 	});
 
 	test('shows what the Chat view would in the host of the Chat view\'s chats', async () => {

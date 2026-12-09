@@ -10,19 +10,26 @@ import { extUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatInteractivity, IChat, ISession, ISessionWorkspace, SessionStatus } from '../../../../../services/sessions/common/session.js';
 import { ISessionGroup, SessionGroupTree } from '../../../browser/sessionGroupsService.js';
-import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, OTHER_WORKSPACES_SHOW_MORE_ID, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
+import { isSessionGroupItem, isSessionItem, isSessionPlaceholder, isSessionSection, isSessionShowMore, SessionListItem, SessionsGrouping, SessionsSorting } from '../../../browser/views/sessionsListCommon.js';
 import { GROUPS_SECTION_ID, QUICK_CHATS_SECTION_ID, RECENTLY_UPDATED_SESSION_THRESHOLD_MS, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
-import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
+import { SessionsListFilters } from '../../../browser/views/sessionsListFilters.js';
+import { buildSessionsListModel, computeRenderValidUntil, EMPTY_SESSIONS_LIST_RENDER_SNAPSHOT, FOUR_DAYS_MS, getSessionListItemId, ISessionsListModelGroups, ISessionsListModelInput, SCOPE_EMPTY_PLACEHOLDER_ID } from '../../../browser/views/sessionsListModel.js';
 import { IInboxSessionAttention, InboxNotificationPriority, InboxTab } from '../../../common/sessionAttentionService.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../common/sessionComparison.js';
 import { InboxPriorityOrder } from '../../../common/sessionConfig.js';
 import { SessionInboxSection } from '../../../common/sessionInbox.js';
+import { IRecentSessionWorkspace } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID } from '../../../common/sessionInboxDecisions.js';
 
 suite('Sessions - SessionsListModel', () => {
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const NOW = new Date(2026, 5, 15, 12, 0, 0).getTime();
 
@@ -109,7 +116,8 @@ suite('Sessions - SessionsListModel', () => {
 			sorting: SessionsSorting.Updated,
 			separateGroupsAndWorkspaces: false,
 			listWorkspaces: undefined,
-			listedWorkspaceLabels: [],
+			listedWorkspaces: [],
+			labelWorkspaces: undefined,
 			scoped: false,
 			hasSessionScope: false,
 			appliesScopeFilters: false,
@@ -201,6 +209,27 @@ suite('Sessions - SessionsListModel', () => {
 			return { other: true };
 		});
 	}
+
+	test('starts Inbox with the priorities hint, which runs its command and can be hidden', () => {
+		const ready = createSession('r1', { status: SessionStatus.NeedsInput, updatedAt: NOW - 500 });
+		const build = (inboxPrioritiesHint: boolean) => buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [ready], inboxPrioritiesHint })).children;
+		const hint = [...build(true)[0].children ?? []][0].element;
+		assert.deepStrictEqual({
+			withHint: describeNodes(build(true))[0],
+			withoutHint: describeNodes(build(false))[0],
+			commands: isSessionPlaceholder(hint) ? [hint.notification?.action.id, hint.notification?.dismiss.id] : undefined,
+		}, {
+			withHint: { section: SessionInboxSection.ReadyForYou, children: [{ placeholder: SessionInboxSection.ReadyForYou }, { session: 'r1' }] },
+			withoutHint: { section: SessionInboxSection.ReadyForYou, children: [{ session: 'r1' }] },
+			commands: [EDIT_INBOX_PRIORITIES_COMMAND_ID, HIDE_INBOX_PRIORITIES_HINT_COMMAND_ID],
+		});
+	});
+
+	test('the priorities hint in an empty Inbox has its own identity, apart from the empty state', () => {
+		const section = buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [], inboxPrioritiesHint: true })).children[0];
+		const ids = [...section.children ?? []].map(child => getSessionListItemId(child.element));
+		assert.deepStrictEqual({ rows: ids.length, unique: new Set(ids).size }, { rows: 2, unique: 2 });
+	});
 
 	test('caps older workspace sections into "+N more" and populates snapshot metadata without DOM', () => {
 		const recentA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - 10_000 });
@@ -300,6 +329,56 @@ suite('Sessions - SessionsListModel', () => {
 			populatedHadInbox: true,
 			workingCollapsed: ObjectTreeElementCollapseState.Collapsed,
 			readySection: SessionInboxSection.ReadyForYou,
+		});
+	});
+
+	test('Inbox tabs show only the selected category without its header and retain pinned sessions', () => {
+		const ready = createSession('ready');
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const pinned = createSession('pinned');
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			sessions: [ready, working, pinned],
+			isSessionPinned: session => session === pinned,
+			savedSectionCollapseState: new Map([[SessionInboxSection.Working, true]]),
+			activeSession: ready,
+		});
+		const build = (inboxSection: ISessionsListModelInput['inboxSection']) => describeNodes(buildSessionsListModel({ ...input, inboxSection }).children);
+		assert.deepStrictEqual({
+			inbox: build(SessionInboxSection.ReadyForYou),
+			working: build(SessionInboxSection.Working),
+			empty: build(SessionInboxSection.OnHold),
+		}, {
+			inbox: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'ready' }],
+			working: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { session: 'working' }],
+			empty: [{ section: 'pinned', children: [{ session: 'pinned' }] }, { placeholder: SessionInboxSection.OnHold }],
+		});
+	});
+
+	test('Inbox tabs retain comparison groups and apply search within the selected category', () => {
+		const working = createSession('working', { status: SessionStatus.InProgress });
+		const ready = createSession('ready');
+		const group: ISessionGroup = { id: 'comparison', name: 'Comparison', createdAt: NOW };
+		const comparison: ISessionComparison = {
+			id: 'comparison', groupId: group.id, title: 'Comparison', prompt: 'Compare', createdAt: NOW,
+			participants: [{
+				id: 'attempt', role: SessionComparisonParticipantRole.Attempt,
+				harness: { providerId: 'test', sessionTypeId: 'test', label: 'Test' }, sessionResource: working.resource,
+			}],
+		};
+		const input = createInput({
+			grouping: SessionsGrouping.Inbox,
+			inboxSection: SessionInboxSection.Working,
+			sessions: [working, ready],
+			groups: createGroups([group], new Map([[working.sessionId, group.id]])),
+			comparisons: [comparison],
+		});
+		assert.deepStrictEqual({
+			comparison: describeNodes(buildSessionsListModel(input).children),
+			search: describeNodes(buildSessionsListModel({ ...input, comparisons: [], groups: createGroups(), hasFindPattern: true, matchesSearch: () => false }).children),
+		}, {
+			comparison: [{ group: group.id, depth: 0, comparison: comparison.id, children: [{ session: working.sessionId }] }],
+			search: [{ placeholder: SessionInboxSection.Working }],
 		});
 	});
 
@@ -596,27 +675,107 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('lists empty listedWorkspaceLabels with placeholder without capping them behind "+N more"', () => {
+	test('marked sessions rise only within their Inbox section, preserving the order within each tier', () => {
+		const sections = ['pinned', 'inbox', 'working', 'held', 'acknowledged', 'archived'];
+		const sessions = sections.flatMap(section => ['new', 'old', 'oldest'].map((age, index) => createSession(`${section}-${age}`, {
+			updatedAt: NOW - index * 86_400_000,
+			status: section === 'working' ? SessionStatus.InProgress : section === 'inbox' && index === 0 ? SessionStatus.NeedsInput : SessionStatus.Completed,
+			archived: section === 'archived',
+		})));
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Inbox, sessions, excludeArchived: false,
+			highPrioritySessionIds: new Set(sessions.filter(s => !s.sessionId.endsWith('-new')).map(s => s.sessionId)),
+			isSessionPinned: s => s.sessionId.startsWith('pinned-'),
+			getInboxState: s => s.sessionId.startsWith('held-') ? { kind: 'hold' } : s.sessionId.startsWith('acknowledged-') ? { kind: 'done', activity: '' } : undefined,
+		}));
+		assert.deepStrictEqual(describeNodes(result.children), [
+			'pinned', SessionInboxSection.ReadyForYou, SessionInboxSection.Working, SessionInboxSection.OnHold, SessionInboxSection.Acknowledged, 'archived',
+		].map((section, index) => ({ section, children: ['old', 'oldest', 'new'].map(age => ({ session: `${sections[index]}-${age}` })) })));
+	});
+
+	test('lists empty listedWorkspaces with placeholder without capping them behind "+N more"', () => {
 		const oldA = createSession('a1', { workspaceLabel: 'Alpha', updatedAt: NOW - FOUR_DAYS_MS - 10_000 });
 		const oldB = createSession('b1', { workspaceLabel: 'Beta', updatedAt: NOW - FOUR_DAYS_MS - 20_000 });
 
 		const result = buildSessionsListModel(createInput({
 			grouping: SessionsGrouping.Workspace,
 			sessions: [oldA, oldB],
-			listedWorkspaceLabels: ['FreshEmpty'],
+			// Two workspaces of the same name list in one row, which keeps both to start a session in
+			listedWorkspaces: [
+				{ label: 'FreshEmpty', uri: URI.file('/FreshEmpty.code-workspace') },
+				{ label: 'Product', uri: URI.file('/a/Product.code-workspace') },
+				{ label: 'Product', uri: URI.file('/b/Product.code-workspace') },
+				// A workspace named like the row of sessions without a workspace, which lists last
+				{ label: 'Unknown', uri: URI.file('/Unknown.code-workspace') },
+			],
 		}));
 
 		assert.deepStrictEqual({
 			tree: describeNodes(result.children),
 			moreFolders: [...result.snapshot.moreFolderSectionIds],
+			listed: result.children.map(node => node.element).filter(isSessionSection).map(section => [section.id, section.listedWorkspaces?.map(uri => uri.path)]),
 		}, {
 			tree: [
 				{ section: 'workspace:Alpha', children: [{ session: 'a1' }] },
 				{ section: 'workspace:Beta', children: [{ session: 'b1' }] },
 				{ section: 'workspace:FreshEmpty', children: [{ placeholder: 'workspace:FreshEmpty' }] },
+				{ section: 'workspace:Product', children: [{ placeholder: 'workspace:Product' }] },
+				{ section: 'workspace:Unknown', children: [{ placeholder: 'workspace:Unknown' }] },
 			],
 			moreFolders: [],
+			listed: [
+				['workspace:Alpha', undefined],
+				['workspace:Beta', undefined],
+				['workspace:FreshEmpty', ['/FreshEmpty.code-workspace']],
+				['workspace:Product', ['/a/Product.code-workspace', '/b/Product.code-workspace']],
+				['workspace:Unknown', ['/Unknown.code-workspace']],
+			],
 		});
+	});
+
+	test('gives a workspace section that lists by label its label\'s one workspace, unless a comparison in it is of another', () => {
+		const workspace = (name: string, extra?: Partial<IRecentSessionWorkspace>): IRecentSessionWorkspace => ({ uri: URI.file(`/workspaces/${name}`), name, folders: [URI.file(`/workspaces/${name}`)], owned: true, ...extra });
+		const known = [
+			workspace('Personal', { icon: 'comment', color: 'charts.blue' }),
+			workspace('Fresh'),
+			workspace('Repo'),
+		];
+		// A comparison in a folder that has the managed Repo workspace's name, whose sessions are not available
+		const comparisonGroup: ISessionGroup = { id: 'cmp-group', name: 'Compare', createdAt: NOW - 3_000 };
+		const comparison: ISessionComparison = {
+			id: 'cmp-1',
+			groupId: 'cmp-group',
+			title: 'Compare models',
+			prompt: 'test',
+			createdAt: NOW - 3_000,
+			workspace: URI.file('/elsewhere/Repo'),
+			participants: [{ id: 'p1', role: SessionComparisonParticipantRole.Attempt, sessionResource: URI.parse('session://test/missing'), harness: { providerId: 'p1', sessionTypeId: 't1', label: 'Harness' } }],
+		};
+		const result = buildSessionsListModel(createInput({
+			grouping: SessionsGrouping.Workspace,
+			sessions: [
+				createSession('personal', { workspaceLabel: 'Personal' }),
+				createSession('folder', { workspaceLabel: 'vscode' }),
+			],
+			listedWorkspaces: [
+				{ label: 'Fresh', uri: URI.file('/workspaces/Fresh') },
+				{ label: 'Repo', uri: URI.file('/workspaces/Repo') },
+			],
+			groups: createGroups([comparisonGroup]),
+			comparisons: [comparison],
+			labelWorkspaces: {
+				getWorkspace: uri => known.find(candidate => extUri.isEqual(candidate.uri, uri)),
+				getKey: uri => extUri.getComparisonKey(uri),
+				getSectionWorkspace: sectionId => known.find(candidate => `workspace:${candidate.name}` === sectionId),
+			},
+		}));
+
+		assert.deepStrictEqual(result.children.map(node => node.element).filter(isSessionSection).map(section => ({ id: section.id, workspace: section.workspace && { ...section.workspace, uri: section.workspace.uri.path } })), [
+			{ id: 'workspace:Fresh', workspace: { uri: '/workspaces/Fresh', icon: undefined, color: undefined, known: true } },
+			{ id: 'workspace:Personal', workspace: { uri: '/workspaces/Personal', icon: 'comment', color: 'charts.blue', known: true } },
+			{ id: 'workspace:Repo', workspace: undefined },
+			{ id: 'workspace:vscode', workspace: undefined },
+		]);
 	});
 
 	test('applies appliesScopeBarPick consistently to Inbox filtering and empty placeholder', () => {
@@ -663,25 +822,51 @@ suite('Sessions - SessionsListModel', () => {
 		});
 	});
 
-	test('appends the otherWorkspaces toggle row outside Inbox when other workspaces exist or all are shown', () => {
-		const session = createSession('s1', { workspaceLabel: 'Repo', updatedAt: NOW - 1_000 });
-		const showMoreState = (result: ReturnType<typeof buildSessionsListModel>) => {
-			const tail = result.children.at(-1)?.element;
-			return tail && isSessionShowMore(tail)
-				? { stateId: tail.stateId, mode: tail.mode, label: tail.sectionLabel, count: tail.remainingCount }
-				: undefined;
-		};
+	test('lists only the window\'s own chats without a workspace, capped, and all chats without window chats', () => {
+		const own = ['o1', 'o2', 'o3', 'o4'].map((id, i) => createSession(id, { quickChat: true, updatedAt: NOW - 1_000 * (i + 1) }));
+		const others = ['x1', 'x2'].map(id => createSession(id, { quickChat: true, updatedAt: NOW - 500 }));
+		const repo = createSession('r1', { workspaceLabel: 'Repo', updatedAt: NOW - 100 });
+		const ownIds = new Set(own.map(session => session.sessionId));
+		const input = (windowChats: ISessionsListModelInput['windowChats'], sessions: readonly ISession[] = [...own, ...others, repo]) => createInput({ sessions, sessionGroupLimit: 3, windowChats, someProviderSupportsQuickChats: true });
 
 		assert.deepStrictEqual({
-			more: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
-			less: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: true, count: 0, label: 'Repo' } }))),
-			empty: showMoreState(buildSessionsListModel(createInput({ sessions: [session], otherWorkspaces: { showingAll: false, count: 0, label: 'Repo' } }))),
-			inbox: showMoreState(buildSessionsListModel(createInput({ grouping: SessionsGrouping.Inbox, sessions: [session], otherWorkspaces: { showingAll: false, count: 2, label: 'Repo' } }))),
+			ownOnly: describeNodes(buildSessionsListModel(input({ isOwn: session => ownIds.has(session.sessionId) })).children),
+			noOwn: describeNodes(buildSessionsListModel(input({ isOwn: () => false }, [...others])).children),
+			all: describeNodes(buildSessionsListModel(input(undefined)).children),
 		}, {
-			more: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'more', label: 'Repo', count: 2 },
-			less: { stateId: OTHER_WORKSPACES_SHOW_MORE_ID, mode: 'less', label: 'Repo', count: 0 },
-			empty: undefined,
-			inbox: undefined,
+			ownOnly: [
+				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }, { session: 'o2' }, { session: 'o3' }, { showMore: 'sessions', mode: 'more', remaining: 1 }] },
+				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
+			],
+			noOwn: [],
+			all: [
+				{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'x1' }, { session: 'x2' }, { session: 'o1' }, { showMore: 'sessions', mode: 'more', remaining: 3 }] },
+				{ section: 'workspace:Repo', children: [{ session: 'r1' }] },
+			],
 		});
 	});
+
+	test('a folder window in Agents mode under Show Only lists its own chat without a workspace in Chats', () => {
+		const filters = store.add(new SessionsListFilters(store.add(new InMemoryStorageService()), store.add(new NullLogService()), new TestConfigurationService(), upcastPartial<IUriIdentityService>({ extUri })));
+		filters.setInboxWorkspace(SessionsListFilters.toLocalInboxWorkspace(URI.parse('file:///workspaces/App')));
+		filters.setInboxScopeFixed(true);
+		const own = createSession('o1', { quickChat: true, updatedAt: NOW - 1_000 });
+		const other = createSession('x1', { quickChat: true, updatedAt: NOW - 500 });
+		const app = createSession('a1', { workspaceLabel: 'App', updatedAt: NOW - 2_000 });
+		const elsewhere = createSession('e1', { workspaceLabel: 'Elsewhere', updatedAt: NOW - 100 });
+
+		const result = buildSessionsListModel(createInput({
+			sessions: [own, other, app, elsewhere],
+			someProviderSupportsQuickChats: true,
+			appliesScopeBarPick: true,
+			matchesInboxScope: session => filters.matchesInboxScope(session),
+			windowChats: { isOwn: session => session.sessionId === 'o1' },
+		}));
+
+		assert.deepStrictEqual(describeNodes(result.children), [
+			{ section: QUICK_CHATS_SECTION_ID, children: [{ session: 'o1' }] },
+			{ section: 'workspace:App', children: [{ session: 'a1' }] },
+		]);
+	});
 });
+
