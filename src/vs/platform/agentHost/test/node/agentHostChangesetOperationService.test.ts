@@ -732,6 +732,39 @@ suite('AgentHostChangesetOperationService', () => {
 		assert.deepStrictEqual(stateManager.getChangesetState(changesetUri)?.operations, sampleOperations);
 	});
 
+	test('a session refresh updates operations for a nested repository in a non-Git container folder', () => {
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const sessionKey = 'agent:/session';
+		const defaultChat = buildDefaultChatUri(sessionKey);
+		const container = 'file:///project';
+		const nestedRepo = 'file:///project/repoA';
+		stateManager.createSession({
+			resource: sessionKey, provider: 'agent', title: 'Test', status: SessionStatus.Idle,
+			createdAt: new Date(0).toISOString(), modifiedAt: new Date(0).toISOString(),
+			workingDirectories: [container],
+			defaultChat,
+		});
+		stateManager.addChat(sessionKey, defaultChat, creationTimeChatStorageResource(sessionKey, defaultChat, defaultChat));
+		const nestedScope = getWorkingDirectoryScopeId([nestedRepo]);
+		let meta = withSessionRepositories(undefined, {
+			[getWorkingDirectoryKey(container)]: [{ root: nestedRepo, kind: 'nested' }],
+		});
+		meta = withFolderScopeGitState(meta, nestedScope, sampleGitState, [nestedRepo]);
+		stateManager.setSessionMeta(sessionKey, meta);
+		const folderOwner = buildFolderChangesetOwnerUri(sessionKey, nestedScope);
+		const changesetUri = buildUncommittedChangesetUri(folderOwner);
+		stateManager.registerChangeset(changesetUri);
+		const subscriptions = disposables.add(new AgentHostChangesetSubscriptionService());
+		subscriptions.addSubscription(folderOwner, changesetUri);
+		// The container folder itself has no Git state; only the nested repo's folder scope does.
+		const service = disposables.add(new AgentHostChangesetOperationService(stateManager, new TestGitStateService(), subscriptions, new TestConfigurationService([container]), createTestChatOwnershipService(stateManager), disposables.add(new AgentHostFileEditCoordinator()), new NullLogService()));
+		disposables.add(service.registerContribution(new OperationsContribution(sampleOperations)));
+
+		service.updateOperations(sessionKey);
+
+		assert.deepStrictEqual(stateManager.getChangesetState(changesetUri)?.operations, sampleOperations);
+	});
+
 	test('a contribution refresh for a session updates subscribed folder-owner operations', async () => {
 		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
 		const sessionKey = 'agent:/session';

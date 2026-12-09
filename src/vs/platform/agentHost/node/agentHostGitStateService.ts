@@ -16,7 +16,7 @@ import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig
 import { logSettingExperimentTrigger } from '../../telemetry/common/experimentTrigger.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { getSessionRelatedPullRequestUrls, isAhpChatChannel, ISessionGitHubState, ISessionWithDefaultChat, parseSubagentSessionUri, readFolderGitHubState, readFolderScopeGitState, readSessionGitData, readSessionGitHubData, readSessionGitState, readSessionSourceControlState, SessionLifecycle, SessionSourceControlOutcome, withInitialSessionPullRequest, withMostRecentRelatedSessionPullRequest, withMostRecentSessionPullRequest, withFolderGitHubState, withFolderScopeGitState, withSessionGitState, withSessionSourceControlState, type ISessionGitState, type ISessionSourceControlState, type SessionSummaryMeta } from '../common/state/sessionState.js';
-import { BaseBranch, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { BaseBranch, IAgentHostGitService, MAX_ADDITIONAL_FOLDER_GIT_READS } from '../common/agentHostGitService.js';
 import { ActionType } from '../common/state/sessionActions.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../common/agentHostSessionStateStore.js';
@@ -72,8 +72,6 @@ interface IGitStateRefreshLane {
 }
 
 const PULL_REQUEST_CREATION_CLOCK_SKEW_MS = 5 * 60_000;
-/** The most Git state reads a refresh makes, in parallel, for a session's folders other than its first and the repositories found in its folders. */
-const MAX_ADDITIONAL_FOLDER_GIT_READS = 16;
 /** The most folders of a session whose repositories a discovery finds. */
 const MAX_DISCOVERED_FOLDERS = 16;
 interface IPendingRecordedPullRequest {

@@ -4535,6 +4535,14 @@ suite('AgentService (node dispatcher)', () => {
 		const singleAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
 		const several = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } });
 		const severalAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [workingDirectory, otherDirectory], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
+
+		// Container folder with 2 depth-1 nested repositories offers worktreeFolders even with folderCount === 1
+		const container = URI.file('/workspace/container');
+		const nestedA = URI.file('/workspace/container/repoA');
+		const nestedB = URI.file('/workspace/container/repoB');
+		gitService.getRepositoryRoot = async dir => isEqual(dir, container) ? undefined : dir;
+		gitService.findRepositories = async (folder, limit) => isEqual(folder, container) ? [nestedA, nestedB].slice(0, limit) : [];
+		const containerAll = await localService.createSession({ legacyChatUris: false, provider: 'copilot', workingDirectories: [container], config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.WorktreeFolders]: 'all' } });
 		const state = getStateManager(localService);
 
 		assert.deepStrictEqual({
@@ -4543,12 +4551,14 @@ suite('AgentService (node dispatcher)', () => {
 			singleAll: worktreeFolders(state.getSessionState(singleAll.toString())?.config),
 			several: worktreeFolders(state.getSessionState(several.toString())?.config),
 			severalAll: worktreeFolders(state.getSessionState(severalAll.toString())?.config),
+			containerAll: worktreeFolders(state.getSessionState(containerAll.toString())?.config),
 		}, {
 			resolved: { offered: true, value: 'primary' },
 			single: { offered: false, value: undefined },
 			singleAll: { offered: false, value: undefined },
 			several: { offered: true, value: 'primary' },
 			severalAll: { offered: true, value: 'all' },
+			containerAll: { offered: true, value: 'all' },
 		});
 	});
 
@@ -5410,6 +5420,100 @@ suite('AgentService (node dispatcher)', () => {
 		await sent.p;
 
 		assert.deepStrictEqual(created, { [picked.path]: 'release', [remote.path]: 'origin/main', [local.path]: 'feature' });
+	});
+
+	test('a container folder with nested repositories launches in-place for Branch, isolates repoA for New Worktree, and isolates all nested repositories for New Worktree for All Folders', async () => {
+		const container = URI.file('/work/project');
+		const repoA = URI.file('/work/project/repoA');
+		const repoB = URI.file('/work/project/repoB');
+		const worktreeOf = (checkout: URI) => URI.file(`${checkout.fsPath}.worktrees/task`);
+
+		const runScenario = async (nested: readonly URI[], configValues: Record<string, unknown>) => {
+			const primaryWorktrees = new Map<string, URI>();
+			const additionalCreated: Record<string, unknown> = {};
+			const gitService: IAgentHostGitService = {
+				...createNoopGitService(),
+				getRepositoryRoot: async directory => nested.find(repo => isEqualOrParent(directory, repo)),
+				findRepositories: async (folder, limit) => isEqual(folder, container) ? nested.slice(0, limit) : [],
+				getCurrentBranch: async () => 'feature',
+				getDefaultBranch: async () => ({ name: 'main', startPoint: 'origin/main' }),
+			};
+			const service = disposables.add(createTestAgentService(new NullLogService(), fileService, createPerSessionDataService().service, { _serviceBrand: undefined } as IProductService, gitService));
+			const isWorktree = configValues[SessionConfigKey.Isolation] === 'worktree';
+			setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
+				isWorkingDirectoryPending: sessionId => isWorktree && !primaryWorktrees.has(sessionId),
+				resolveOnFirstSend: async request => {
+					const wt = worktreeOf(nested[0]);
+					primaryWorktrees.set(request.sessionId, wt);
+					return wt;
+				},
+				getResolvedWorktree: sessionId => primaryWorktrees.get(sessionId),
+				readWorktreeMetadata: async sessionUri => {
+					const wt = primaryWorktrees.get(AgentSession.id(sessionUri));
+					return wt && { branchName: 'agents/task', worktreePath: wt, repositoryRoot: nested[0], symlinkSourceRoot: nested[0] };
+				},
+				createDetachedWorktree: async request => {
+					additionalCreated[request.workingDirectory!.path] = request.config?.[SessionConfigKey.Branch];
+					return { handle: generateUuid(), worktree: worktreeOf(request.workingDirectory!) };
+				},
+				claimDetachedWorktree: async () => { },
+			}));
+			const sends: (string[] | undefined)[] = [];
+			const sent = new DeferredPromise<void>();
+			class ProvisionalAgent extends MockAgent {
+				override readonly chats: IAgentChats = withChatOverrides(getChatSurface(this), base => ({
+					createChat: (chat, context, options) => createProvisionalChat(base, chat, context, options),
+					sendMessage: async (chat, prompt, workingDirectories, attachments, turnId, ...rest) => {
+						sends.push(Array.isArray(workingDirectories) ? workingDirectories.map(uri => uri.toString()) : undefined);
+						await base.sendMessage(chat, prompt, workingDirectories, attachments, turnId, ...rest);
+						sent.complete();
+					},
+				}));
+			}
+			const agent = new ProvisionalAgent('copilot', { multipleWorkingDirectories: { immutablePrimary: true } });
+			disposables.add(toDisposable(() => agent.dispose()));
+			registerTestAgentProvider(service, agent);
+
+			const session = await service.createSession({ legacyChatUris: true, provider: agent.id, workingDirectories: [container] });
+			getStateManager(service).setSessionConfig(session.toString(), { schema: { type: 'object', properties: {} }, values: configValues });
+			const chat = buildDefaultChatUri(session.toString());
+			service.dispatchAction(chat, { type: ActionType.ChatTurnStarted, turnId: 'turn-1', startedAt: '2025-01-01T00:00:00.000Z', message: { text: 'first', origin: { kind: MessageKind.User } } }, 'client-1', 1);
+			await sent.p;
+
+			return {
+				sends,
+				additionalCreated,
+				sessionFolders: getStateManager(service).getSessionSummary(session.toString())?.workingDirectories,
+			};
+		};
+
+		const branch = await runScenario([repoA, repoB], { [SessionConfigKey.Isolation]: 'folder' });
+		const singleWorktree = await runScenario([repoA], { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' });
+		const primaryWorktree = await runScenario([repoA, repoB], { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', [SessionConfigKey.WorktreeFolders]: 'primary' });
+		const allWorktrees = await runScenario([repoA, repoB], { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main', [SessionConfigKey.WorktreeFolders]: 'all', [SessionConfigKey.WorktreeFolderBranches]: { [repoB.toString()]: 'release' } });
+
+		assert.deepStrictEqual({ branch, singleWorktree, primaryWorktree, allWorktrees }, {
+			branch: {
+				sends: [[container.toString()]],
+				additionalCreated: {},
+				sessionFolders: [container.toString()],
+			},
+			singleWorktree: {
+				sends: [[worktreeOf(repoA).toString()]],
+				additionalCreated: {},
+				sessionFolders: [container.toString()],
+			},
+			primaryWorktree: {
+				sends: [[worktreeOf(repoA).toString(), repoB.toString()]],
+				additionalCreated: {},
+				sessionFolders: [container.toString(), repoB.toString()],
+			},
+			allWorktrees: {
+				sends: [[worktreeOf(repoA).toString(), worktreeOf(repoB).toString()]],
+				additionalCreated: { [repoB.path]: 'release' },
+				sessionFolders: [container.toString(), worktreeOf(repoB).toString()],
+			},
+		});
 	});
 
 	/** A New Worktree for All Folders session of `folders` whose first send creates the primary worktree when `primaryCreated` opens. */

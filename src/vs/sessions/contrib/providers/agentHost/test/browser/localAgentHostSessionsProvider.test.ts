@@ -20491,6 +20491,52 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('a draft of a container folder with one nested repository exposes its repository Uncommitted changeset and updates nested Git state', async () => {
+			const container = URI.file('/work/project');
+			const repoA = URI.file('/work/project/repoA');
+			const provider = createProvider(disposables, agentHost);
+			const draft = provider.createNewSession(container, provider.sessionTypes[0].id);
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			const setDraftMeta = (meta: Record<string, unknown> | undefined) => agentHost.setSessionState(AgentSession.id(backend), provider.sessionTypes[0].id, {
+				provider: provider.sessionTypes[0].id,
+				title: '',
+				status: ProtocolSessionStatus.Idle,
+				lifecycle: SessionLifecycle.Ready,
+				activeClients: [],
+				chats: [],
+				_meta: meta,
+			});
+			let meta = withSessionRepositories(undefined, {
+				[getWorkingDirectoryKey(container.toString())]: [{ root: repoA.toString(), kind: 'nested' }],
+			});
+			setDraftMeta(meta);
+			await timeout(0);
+			const changeset = draft.getRepositoryChangeset?.(repoA, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			const branchBefore = draft.workspace.get()?.repositories?.[0]?.gitRepository?.branchName;
+
+			meta = withFolderScopeGitState(meta, getWorkingDirectoryScopeId([repoA.toString()]), {
+				branchName: 'feature',
+				defaultBranchName: 'main',
+				uncommittedChanges: 2,
+			}, [repoA.toString()]);
+			setDraftMeta(meta);
+			await timeout(0);
+			const repoAfter = draft.workspace.get()?.repositories?.[0]?.gitRepository;
+
+			assert.deepStrictEqual({
+				changeset: changeset?.resource?.toString(),
+				branchBefore,
+				branchAfter: repoAfter?.branchName,
+				uncommittedAfter: repoAfter?.uncommittedChanges,
+			}, {
+				changeset: URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(backend.toString(), getWorkingDirectoryScopeId([repoA.toString()])))).toString(),
+				branchBefore: undefined,
+				branchAfter: 'feature',
+				uncommittedAfter: 2,
+			});
+		});
+
 		test('a draft of several folders gives each repository its own Uncommitted changeset once its backend session exists, whose Checkout checks out that repository', async () => {
 			const provider = createProvider(disposables, agentHost);
 			const single = provider.createNewSession(api, provider.sessionTypes[0].id);

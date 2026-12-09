@@ -113,7 +113,7 @@ import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvid
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, DEFAULT_CHAT_CAPABILITIES, effectiveChatInteractivity, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getNestedChatDefaultChangesetId, getSessionOwnedGitHubPullRequestRefs, IChat, IChatCapabilities, IGitHubInfo, IGitHubIssueRef, IGitHubPullRequestRef, isActiveSessionStatus, ISession, ISessionAgentRef, ISessionApplication, ISessionEnvironment, ISessionArtifact, ISessionCanvas, ISessionCanvasDefinition, ISessionCapabilities, ISessionChangesSummary, ISessionChatCustomization, ISessionChangeset, ISessionCreationReference, ISessionFileChange, ISessionFolder, ISessionGitRepository, ISessionPreparationProgress, ISessionTurnFileChange, ISessionType, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISideChatSelection, SessionArtifactKind, sessionFileChangesEqual, sessionGitRepositoryEqual, sessionWorkspaceEqual, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionRepositoryKind, SessionStatus, SessionTypeAuthRequirement, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type SessionCanvasDefinitionSnapshot } from '../../../../../services/sessions/common/session.js';
 import { dedupeLinks, partitionSessionArtifacts, type IRecordedGitHubReference } from './agentHostSessionArtifacts.js';
 import { AgentHostArtifactIntegrations, mapArtifactModelChats } from './agentHostArtifactIntegrations.js';
 import { AgentHostOperationSignIn } from './agentHostOperationSignIn.js';
@@ -2037,12 +2037,15 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		}
 		const workspace = reader ? this.workspace.read(reader) : this.workspace.get();
 		// Without repository records, which a host has only for repositories found in folders, each folder is its own repository
-		const scopes = workspace?.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
-			?? workspace?.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }))
-			?? [];
-		// As the Changes list them: a session of several folders, also with one in no repository, or of several repositories
-		const isSeveral = scopes.length > 1 || (workspace?.folders.length ?? 0) > 1;
-		const scope = isSeveral ? scopes.find(candidate => this._uriIdentityService.extUri.isEqual(candidate.root, repositoryRoot))?.scope : undefined;
+		const scopes = workspace?.repositories?.map(repository => ({
+			root: repository.root,
+			scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder,
+			nested: repository.kind === SessionRepositoryKind.Nested,
+		})) ?? workspace?.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory, nested: false })) ?? [];
+		// As the Changes list them: a session of several folders, also with one in no repository, of several repositories,
+		// or a nested repository inside a non-Git container folder (whose own folder is not a repository)
+		const match = scopes.find(candidate => this._uriIdentityService.extUri.isEqual(candidate.root, repositoryRoot));
+		const scope = match && (match.nested || scopes.length > 1 || (workspace?.folders.length ?? 0) > 1) ? match.scope : undefined;
 		return scope ? (this._options.mapWorkingDirectoryToHost?.(scope) ?? scope).toString() : undefined;
 	}
 
@@ -3975,9 +3978,13 @@ class NewSession extends Disposable {
 		if (!buildEntry || !backendUri || !workspace) {
 			return undefined;
 		}
-		const scopes = workspace.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
-			?? workspace.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }));
-		const scope = scopes.length > 1 || workspace.folders.length > 1 ? scopes.find(candidate => isEqual(candidate.root, repositoryRoot))?.scope : undefined;
+		const scopes = workspace.repositories?.map(repository => ({
+			root: repository.root,
+			scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder,
+			nested: repository.kind === SessionRepositoryKind.Nested,
+		})) ?? workspace.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory, nested: false }));
+		const match = scopes.find(candidate => isEqual(candidate.root, repositoryRoot));
+		const scope = match && (match.nested || scopes.length > 1 || workspace.folders.length > 1) ? match.scope : undefined;
 		if (!scope) {
 			return undefined;
 		}
@@ -4140,11 +4147,15 @@ class NewSession extends Disposable {
 	applyFolderState(meta: SessionMeta | undefined, toHost: (uri: URI) => URI, toClient: (uri: URI) => URI, tx?: ITransaction): void {
 		const workspace = this._workspace.get();
 		const next = withSessionFolderState(workspace, meta, toHost, toClient, this._uriIdentityService.extUri);
-		// The workspace's equality leaves out its repositories, which can change alone
+		// The workspace's equality leaves out its repositories, which can change alone (including a nested repo's Git state)
 		const sameRepositories = (workspace?.repositories ?? []).length === (next?.repositories ?? []).length
 			&& (workspace?.repositories ?? []).every((repository, index) => {
 				const other = next?.repositories?.[index];
-				return !!other && other.kind === repository.kind && isEqual(other.root, repository.root) && isEqual(other.folder, repository.folder);
+				return !!other
+					&& other.kind === repository.kind
+					&& isEqual(other.root, repository.root)
+					&& isEqual(other.folder, repository.folder)
+					&& sessionGitRepositoryEqual(repository.gitRepository, other.gitRepository);
 			});
 		if (next && next !== workspace && (!sessionWorkspaceEqual(workspace, next) || !sameRepositories)) {
 			this._workspace.set(next, tx);
@@ -7403,7 +7414,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			newSession.beginResolveConfigSync();
 			if (property === workspace.isolation?.key) {
 				// Mirror the host default so the chip does not flash while the config resolves.
-				const repository = newSession.session.workspace.get()?.folders[0]?.gitRepository;
+				const repository = this._getPrimaryGitRepository(newSession.session.workspace.get());
 				const defaultBranchName = normalizedValue === 'worktree'
 					? repository?.defaultRemoteBranchName ?? repository?.defaultBranchName
 					: repository?.branchName;
@@ -11021,6 +11032,22 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	}
 
 	/**
+	 * The primary Git repository of `workspace`: the first depth-1 nested repository when the default folder is a
+	 * non-Git container folder, otherwise the default folder's own repository.
+	 */
+	private _getPrimaryGitRepository(workspace: ISessionWorkspace | undefined): ISessionGitRepository | undefined {
+		const defaultFolder = workspace?.folders[0];
+		if (!defaultFolder) {
+			return undefined;
+		}
+		const nested = workspace.repositories?.find(repository =>
+			repository.kind === SessionRepositoryKind.Nested
+			&& this._uriIdentityService.extUri.isEqual(repository.folder, defaultFolder.workingDirectory)
+		);
+		return nested?.gitRepository ?? defaultFolder.gitRepository;
+	}
+
+	/**
 	 * NewSession variant of {@link _applySessionStateUpdate}: writes the
 	 * customizations subset and applies git/GitHub metadata to the draft
 	 * workspace. Skips {@link _seedRunningConfigFromState} because NewSession
@@ -11031,13 +11058,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._lastSessionStates.set(sessionId, state);
 		this._backendSessionsChanged.trigger(undefined);
 		const newSession = this._newSessions.get(sessionId);
-		const previousRepository = newSession?.session.workspace.get()?.folders[0]?.gitRepository;
+		const previousRepository = this._getPrimaryGitRepository(newSession?.session.workspace.get());
 		// One update of the draft's workspace for its first folder and the others
 		transaction(tx => {
 			newSession?.applySessionMeta(state._meta, state.workingDirectories?.[0], tx);
 			newSession?.applyFolderState(state._meta, uri => this.mapWorkingDirectoryToHost(uri), uri => this.mapWorkingDirectoryUri(uri), tx);
 		});
-		const repository = newSession?.session.workspace.get()?.folders[0]?.gitRepository;
+		const repository = this._getPrimaryGitRepository(newSession?.session.workspace.get());
 		const previousDefaultBranchName = previousRepository?.defaultRemoteBranchName ?? previousRepository?.defaultBranchName;
 		const defaultBranchName = repository?.defaultRemoteBranchName ?? repository?.defaultBranchName;
 		if (newSession) {
@@ -11088,7 +11115,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				|| Object.hasOwn(newSession.getInitialSessionTemplate()?.config ?? {}, workspace.baseBranch.key))) {
 				return undefined;
 			}
-			const repository = newSession.session.workspace.get()?.folders[0]?.gitRepository;
+			const repository = this._getPrimaryGitRepository(newSession.session.workspace.get());
 			const repositoryBranchName = isolation === 'folder'
 				? repository?.branchName
 				: repository?.defaultRemoteBranchName ?? repository?.defaultBranchName;
