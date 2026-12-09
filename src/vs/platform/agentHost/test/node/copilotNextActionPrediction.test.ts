@@ -69,13 +69,15 @@ class FakeSession {
 	reportResult: Promise<void> = Promise.resolve();
 	updateResult = Promise.resolve({ success: true });
 	suggestResult: Promise<NextActionPredictionSuggestResult> = Promise.resolve({ outcome: 'produced', suggestionId: 'p' });
+	inputResult: Promise<unknown> = Promise.resolve();
+	suggests = 0;
 
 	readonly rpc: Pick<CopilotSession['rpc'], 'nextActionPrediction' | 'options'> = {
 		nextActionPrediction: {
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
-			updateInput: async r => { this.inputs.push(r); },
+			updateInput: async r => { this.inputs.push(r); await this.inputResult; },
 			reportSessions: async r => { this.sessions.push(r); },
-			suggest: () => this.suggestResult,
+			suggest: () => { this.suggests++; return this.suggestResult; },
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return this.updateResult; } },
 	};
@@ -222,6 +224,21 @@ suite('CopilotNextActionPrediction', () => {
 		bridge.setShareClientData(false);
 		// Revoking sharing has the runtime forget the sessions it was told of, once.
 		assert.deepStrictEqual({ reports: session.reports.length, sessions: session.sessions }, { reports: 1, sessions: [{ sessions: listed('allowed') }, { sessions: [] }] });
+	});
+
+	test('a request for a suggestion reaches the runtime once it has the input sent before it', async () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.start();
+		bridge.updatePresence('w', sharingPresence);
+		const applied = new DeferredPromise<void>();
+		session.inputResult = applied.p;
+		bridge.updateInput('w', { kind: 'composer', text: 'then update the' });
+		const outcome = bridge.suggest();
+		await timeout(0);
+		const before = session.suggests;
+		await applied.complete();
+		assert.deepStrictEqual({ before, outcome: await outcome, after: session.suggests }, { before: 0, outcome: { outcome: 'produced', suggestionId: 'p' }, after: 1 });
 	});
 
 	test('revoking sharing clears existing text without waiting for the SDK option write to succeed', async () => {
