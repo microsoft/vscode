@@ -32,8 +32,9 @@ suite('Initial chat sandbox preferences', () => {
 		assert.deepStrictEqual([first === second, first === other, isUUID(first), isUUID(other)], [true, false, true, true]);
 	});
 
-	test('captures explicit values and defaults that differ from the host baseline, preserves empty lists, and never forwards local paths to another machine', async () => {
-		const paths = { deniedPaths: ['/private'] };
+	test('captures explicit values and defaults that differ from the host baseline, preserves empty lists, and gives another machine only path denials', async () => {
+		const paths = { deniedPaths: ['/private'], readwritePaths: ['/work'] };
+		const linux = { allowWrite: ['/tmp/build'], denyRead: ['/etc/shadow'], denyWrite: [] };
 		const settings = new class extends TestConfigurationService {
 			override inspect<T>(key: string) {
 				const value = super.inspect<T>(key);
@@ -45,6 +46,7 @@ suite('Initial chat sandbox preferences', () => {
 		}({
 			[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: false,
 			[AgentSandboxSettingId.AgentSandboxUserConfiguredPaths]: paths,
+			[AgentSandboxSettingId.AgentSandboxLinuxFileSystem]: linux,
 			[AgentNetworkDomainSettingId.AllowedNetworkDomains]: [],
 		});
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
@@ -53,14 +55,15 @@ suite('Initial chat sandbox preferences', () => {
 			const preferences = await captureSandboxPreferences(config, source, kind)!();
 			return [config.sandboxEnabled, preferences.userSettings?.map(layer => layer.rules), preferences.policy];
 		};
+		const denials = { 'fileSystem.userConfiguredPaths': { deniedPaths: ['/private'] }, 'fileSystem.linux': { denyRead: ['/etc/shadow'] } };
 		assert.deepStrictEqual([
 			await capture(AgentHostClientConnectionKind.Local),
 			await capture(AgentHostClientConnectionKind.SSH),
 			await capture(AgentHostClientConnectionKind.SSH, { sandboxDefaults: { enabled: 'on', allowLocalNetwork: false } }),
 		], [
-			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [], 'fileSystem.userConfiguredPaths': paths }], { allowNetwork: true }],
-			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [] }], { allowNetwork: true }],
-			[undefined, [{ allowedNetworkDomains: [], allowLocalNetwork: false }], { allowNetwork: true }],
+			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [], 'fileSystem.userConfiguredPaths': paths, 'fileSystem.linux': linux }], { allowNetwork: true }],
+			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [], ...denials }], { allowNetwork: true }],
+			[undefined, [{ allowedNetworkDomains: [], allowLocalNetwork: false, ...denials }], { allowNetwork: true }],
 		]);
 	});
 

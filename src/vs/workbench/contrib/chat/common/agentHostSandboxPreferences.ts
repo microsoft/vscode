@@ -125,11 +125,14 @@ function readLayerValue(configuration: IConfigurationService, id: string, connec
 		return undefined;
 	}
 	const setting = configuration.inspect<unknown>(id);
+	const otherMachine = connectionKind !== AgentHostClientConnectionKind.Local;
 	let value: unknown;
 	let explicit = true;
+	let thisMachine = !otherMachine;
 	if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && setting.userRemoteValue !== undefined) {
 		value = setting.userRemoteValue;
-	} else if ((key.startsWith('fileSystem.') || key === AgentHostSandboxKey.AdvancedRuntime) && connectionKind !== AgentHostClientConnectionKind.Local) {
+		thisMachine = true;
+	} else if (key === AgentHostSandboxKey.AdvancedRuntime && otherMachine) {
 		return undefined;
 	} else if (setting.userLocalValue !== undefined) {
 		value = setting.userLocalValue;
@@ -142,9 +145,29 @@ function readLayerValue(configuration: IConfigurationService, id: string, connec
 	if (value === undefined) {
 		return undefined;
 	}
-	const normalized = normalizeLayerValue(key, value);
+	let normalized = normalizeLayerValue(key, value);
+	if (!thisMachine && key.startsWith('fileSystem.')) {
+		normalized = withOnlyDeniedPaths(key, normalized);
+		if (normalized === undefined) {
+			return undefined;
+		}
+	}
 	const base = baseline[key];
 	return explicit || (base !== undefined && !equals(normalized, base)) ? normalized : undefined;
+}
+
+/**
+ * The filesystem rules this client's settings give another machine: only its denials. Its grants name paths of this
+ * machine, so leaving them out fails closed; leaving a denial out would fail open. An empty denial list is left out too,
+ * as it would clear the host's own denials.
+ */
+function withOnlyDeniedPaths(key: keyof SandboxLayerRules, value: unknown): unknown {
+	if (!value || typeof value !== 'object') {
+		return undefined;
+	}
+	const denials: readonly string[] = key === AgentHostSandboxKey.UserConfiguredPaths ? ['deniedPaths'] : ['denyRead', 'denyWrite'];
+	const result = Object.fromEntries(Object.entries(value).filter(([list, paths]) => denials.includes(list) && Array.isArray(paths) && paths.length > 0));
+	return Object.keys(result).length ? result : undefined;
 }
 
 function readLayerRules(configuration: IConfigurationService, connectionKind: AgentHostClientConnectionKind | undefined, baseline: ISandboxConfigValue, settingId?: string): SandboxLayerRules {
