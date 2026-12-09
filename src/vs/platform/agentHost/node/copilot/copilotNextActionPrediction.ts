@@ -43,6 +43,11 @@ function setBounded<K, V>(map: Map<K, V>, key: K, value: V): void {
 /** The note for the model that ends the tool result of an answer Next Action Prediction gave, and no other. */
 const automaticAnswerNote = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
 
+/** `text` without the note of an answer Next Action Prediction gave. Any other answer is kept whole. */
+export function withoutAutomaticAnswerNote(text: string): string {
+	return text.endsWith(automaticAnswerNote) ? text.slice(0, -automaticAnswerNote.length) : text;
+}
+
 /**
  * Labels the answers Next Action Prediction gave as the assistant's, by their tool result's note, with the answer their
  * record holds. Its actor, host automation, is other host automation's too.

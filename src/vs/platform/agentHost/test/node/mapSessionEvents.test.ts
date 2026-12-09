@@ -2752,7 +2752,7 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	});
 
-	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not', async () => {
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
 		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
 		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
 			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
@@ -2762,7 +2762,7 @@ suite('mapSessionEvents — history replay', () => {
 		const events: ISessionEvent[] = [
 			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
 			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
-			...ask('ask-host', 'salutations.py', 'User selected: salutations.py'),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
 			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
 		];
 
@@ -2771,11 +2771,13 @@ suite('mapSessionEvents — history replay', () => {
 		assert.deepStrictEqual({
 			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
 			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
-			note: JSON.stringify(turns).includes('system_reminder'),
+			note: JSON.stringify(turns).includes('The user is away'),
+			kept: JSON.stringify(turns).includes('<system_reminder>an example</system_reminder>'),
 		}, {
 			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
 			shown: true,
 			note: false,
+			kept: true,
 		});
 	});
 
