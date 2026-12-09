@@ -834,6 +834,7 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 			[CopilotCliConfigKey.CopilotSdkLogLevel]: 'trace',
 			[CopilotCliConfigKey.Opus48Prompt]: true,
 			[CopilotCliConfigKey.AdaptivePromptCache]: false,
+			[CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled]: true,
 			[CopilotCliConfigKey.SecurityReviewSecretDetection]: false,
 			[CopilotCliConfigKey.ProgressUpdatesPrompt]: false,
 			[CopilotCliConfigKey.ProgressUpdatesPromptDefaultControlled]: true,
