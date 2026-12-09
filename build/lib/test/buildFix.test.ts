@@ -187,6 +187,9 @@ suite('Build fix workflow', () => {
 			protectDotFolders: true,
 		});
 		assert.deepEqual(handlers.add_comment, { discussions: false, max: 1, target: '${{ needs.check.outputs.issue_number }}' });
+		// Every pull request names its issue the same way, for a label event or a dispatch, so the check job finds it.
+		assert.equal(pullRequest.auto_close_issue, false);
+		assert.equal(pullRequest.body_footer, 'Fixes #${{ needs.check.outputs.issue_number }}');
 	});
 
 	test('publishes source, test and build code, but no file that defines dependencies or what installs run', () => {
@@ -234,6 +237,8 @@ suite('Build fix workflow', () => {
 			'pull request #7 already fixes it': [issue(), [{ number: 7, pull_request: {}, body: 'Some text\n\nResolves #123.' }]],
 			'pull request #8 already fixes it': [issue(), [{ number: 8, pull_request: {}, body: 'Fixes microsoft/vscode#123' }]],
 			'pull request #9 already fixes it': [issue(), [{ number: 9, pull_request: {}, body: 'closes: https://github.com/microsoft/vscode/issues/123' }]],
+			// A pull request that this workflow opened, with the footer it adds.
+			'pull request #10 already fixes it': [issue(), [{ number: 10, pull_request: {}, body: `## Failure\n\nThe build broke.\n\n${handlers.create_pull_request.body_footer.replace('${{ needs.check.outputs.issue_number }}', '123')}\n` }]],
 		};
 		for (const [reason, [skipped, candidates]] of Object.entries(cases)) {
 			assert.deepEqual(await check(skipped, candidates), { issue: undefined, notices: [`Not fixing #123: ${reason}.`] }, reason);

@@ -244,6 +244,10 @@ safe-outputs:
         draft: true
         labels: [build-fix]
         max: 1
+        # The check job finds an open fix by this reference, and merging the fix closes the issue. gh-aw would add one
+        # only for a label event, and only when the body has no closing keyword at all, so the footer adds it every time.
+        auto-close-issue: false
+        body-footer: "Fixes #${{ needs.check.outputs.issue_number }}"
         head-repo: microsoft/vscode-mirror
         allowed-repos: [microsoft/vscode-mirror]
         github-token: ${{ steps.pr-opener-token.outputs.token }}
@@ -373,6 +377,7 @@ Right before publishing, repeat the step 1 checks. When a fix appeared while you
 - Title: what the fix corrects, in a short sentence.
 - Body, with these headings in order: `## Failure`, `## Cause`, `## Fix`, `## Validation` (each command and its result, and what couldn't run here), `## Risk`.
 - State only what the public code, history and issue support.
+- Don't write a closing keyword such as `Fixes #123`. The workflow adds `Fixes #${{ needs.check.outputs.issue_number }}` to the body itself.
 
 **Without a fix**, call `add_comment` once on the issue, with the decision and its reason, the files you read, and what evidence or which owner it still needs. Never call `create_pull_request` without changes.
 
