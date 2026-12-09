@@ -427,7 +427,7 @@ export class AgentHostAuthenticationRecovery {
 				initialSessionMatch: resolution.kind === 'signedOut' ? 'none' : 'unavailable',
 				quarantinePresent,
 			});
-			// Microsoft issued the window's account no credential for this service. The host is told, so that it does not wait for one.
+			// Microsoft returned no credential for this service for the window's account. Tell the host with an empty token so that it stops waiting for one.
 			if (options.canDeclineCredential && resolution.kind === 'signedOut' && resolution.noCredentialIssued && resource.required === false && isCopilotEntraServiceResource(resource)) {
 				options.authTokenCache?.invalidate(resource.resource, scopes);
 				await forwardAuthenticationToken(options, resource.resource, scopes, undefined);

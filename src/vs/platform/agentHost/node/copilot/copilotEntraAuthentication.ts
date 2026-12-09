@@ -99,11 +99,12 @@ export class CopilotEntraAuthentication extends Disposable {
 		}
 		this.validateAuthentication(params, resource);
 		if (!params.token) {
-			// An empty token for a service whose credential the host is asking for means the client has none to give.
-			// Any other empty token, the identity's above all, ends the account.
+			// An empty token says the client has no credential for this resource. For a Copilot service that the host
+			// is still asking for, that is not a sign-out: the account stays signed in and goes on without that service.
 			if (params.resource !== copilotEntraDiscoveryResource && this._requirements.get().some(requirement => requirement.resource.resource === params.resource)) {
 				return true;
 			}
+			// Any other empty token signs the account out.
 			this.revoke(advertiseOnRevoke);
 			return true;
 		}
