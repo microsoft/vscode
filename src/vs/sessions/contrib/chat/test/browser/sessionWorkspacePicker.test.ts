@@ -6458,12 +6458,6 @@ suite('WorkspacePicker - Category Triggers', () => {
 			reflectsWorkspace: true,
 			clearable,
 		}]);
-		const additionalContainer = document.createElement('div');
-		disposables.add(picker.renderAdditionalTrigger(additionalContainer, {
-			label: 'Workspace',
-			ariaLabel: 'Choose a comparison workspace',
-			reflectsWorkspace: true,
-		}));
 		const button = container.querySelector<HTMLElement>('.sessions-workspace-clear-button')!;
 		const label = () => container.querySelector('.sessions-chat-dropdown-label')?.textContent;
 		const legacyEmptyLabel = label();
@@ -6479,57 +6473,12 @@ suite('WorkspacePicker - Category Triggers', () => {
 			experimentalSelected,
 			legacySelectedHidden: button.hidden,
 			selectedLabel: label(),
-			additionalClearButtons: additionalContainer.querySelectorAll('.sessions-workspace-clear-button').length,
 		}, {
 			legacyEmptyLabel: 'Workspace',
 			experimentalEmptyLabel: 'Choose Workspace',
 			experimentalSelected: true,
 			legacySelectedHidden: true,
 			selectedLabel: 'local/project',
-			additionalClearButtons: 0,
-		});
-	});
-
-	test('keeps an additional workspace trigger independent from the primary trigger lifecycle', () => {
-		const providersService = disposables.add(new MockSessionsProvidersService());
-		const provider = createMockProvider('local-1');
-		providersService.setProviders([provider]);
-		const folderUri = URI.file('/local/project');
-		const storage = disposables.add(new TestStorageService());
-		seedStorage(storage, [{ uri: folderUri, providerId: provider.id, checked: true }]);
-		const picker = createTestPicker(disposables, providersService, storage);
-		const primaryContainer = document.createElement('div');
-		const secondaryContainer = document.createElement('div');
-
-		picker.renderCategoryTriggers(primaryContainer, [{
-			label: 'Workspace',
-			ariaLabel: 'Choose a workspace',
-			icon: Codicon.project,
-			reflectsWorkspace: true,
-		}]);
-		const secondary = picker.renderAdditionalTrigger(secondaryContainer, {
-			label: 'Workspace',
-			ariaLabel: 'Choose a comparison workspace',
-			icon: Codicon.project,
-			reflectsWorkspace: true,
-			contextViewLayer: 1,
-			hideNoWorkspaceOption: true,
-		});
-
-		const labelsBeforeDispose = [
-			primaryContainer.querySelector('.sessions-chat-dropdown-label')?.textContent,
-			secondaryContainer.querySelector('.sessions-chat-dropdown-label')?.textContent,
-		];
-		secondary.dispose();
-
-		assert.deepStrictEqual({
-			labelsBeforeDispose,
-			primaryTriggerCount: primaryContainer.querySelectorAll('.action-label').length,
-			secondaryTriggerCount: secondaryContainer.querySelectorAll('.action-label').length,
-		}, {
-			labelsBeforeDispose: ['local/project', 'local/project'],
-			primaryTriggerCount: 1,
-			secondaryTriggerCount: 0,
 		});
 	});
 
@@ -6941,7 +6890,6 @@ suite('WorkspacePicker - Category Triggers', () => {
 			badgeAfterRestore,
 			badgeAfterSelectingAttachedFolder: container.querySelector<HTMLElement>('.monaco-count-badge')?.textContent,
 			folderContexts: folderContexts.map(uri => uri.toString()),
-			additionalFolderUris: picker.additionalFolderUris.map(uri => uri.toString()),
 			removedContextIds,
 		}, {
 			selectedFolder: additionalFolder.toString(),
@@ -6952,7 +6900,6 @@ suite('WorkspacePicker - Category Triggers', () => {
 			badgeAfterRestore: '2',
 			badgeAfterSelectingAttachedFolder: '1',
 			folderContexts: [additionalFolder.toString(), otherFolder.toString()],
-			additionalFolderUris: [otherFolder.toString()],
 			removedContextIds: [
 				getAdditionalFolderContextId(additionalFolder),
 			],
@@ -6965,7 +6912,10 @@ suite('WorkspacePicker - Category Triggers', () => {
 		const container = document.createElement('div');
 		picker.renderCategoryTriggers(container, [
 			{ label: 'Folder', ariaLabel: 'Choose a folder', icon: Codicon.add, group: SESSION_WORKSPACE_GROUP_LOCAL },
+			{ label: 'Workspace', ariaLabel: 'Choose a workspace', icon: Codicon.project, reflectsWorkspace: true },
 		]);
+		// The workspace trigger counts the folders attached as context
+		const attachedCount = () => container.querySelector<HTMLElement>('.sessions-workspace-picker-trigger .monaco-count-badge')?.textContent;
 		const folder = URI.file('/local/delayed');
 		picker.syncAttachedContext([{
 			kind: 'directory',
@@ -6973,7 +6923,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			name: 'delayed',
 			value: folder,
 		}]);
-		const beforeProvider = picker.additionalFolderUris.map(uri => uri.toString());
+		const beforeProvider = attachedCount();
 		const baseProvider = createMockProvider('local-1');
 
 		providersService.setProviders([{
@@ -6987,13 +6937,13 @@ suite('WorkspacePicker - Category Triggers', () => {
 
 		assert.deepStrictEqual({
 			beforeProvider,
-			afterProvider: picker.additionalFolderUris.map(uri => uri.toString()),
+			afterProvider: attachedCount(),
 			pills: Array.from(container.querySelectorAll<HTMLElement>('.sessions-chat-dropdown-label')).map(element => element.textContent),
-			badge: container.querySelector<HTMLElement>('.monaco-count-badge')?.textContent,
+			badge: container.querySelector<HTMLElement>('.sessions-workspace-category-picker-slot:not(.sessions-workspace-picker-trigger) .monaco-count-badge')?.textContent,
 		}, {
-			beforeProvider: [],
-			afterProvider: [folder.toString()],
-			pills: ['Folder'],
+			beforeProvider: undefined,
+			afterProvider: '1',
+			pills: ['Folder', 'Workspace'],
 			badge: undefined,
 		});
 	});
@@ -7560,12 +7510,15 @@ suite('WorkspacePicker - Category Triggers', () => {
 			DispatchingWorkspacePicker,
 		) as DispatchingWorkspacePicker;
 		picker.setDirectFilter(SESSION_WORKSPACE_GROUP_GITHUB, false);
+		// Each repository attached as context, rather than selected
+		const attachedContextWorkspaces: ISessionWorkspace[] = [];
+		disposables.add(picker.onDidSelectRepositoryContext(context => attachedContextWorkspaces.push(context.workspace)));
 
 		await picker.dispatchItem({ browseActionIndex: 0 });
 		const firstSelection = {
 			selectedFolder: picker.selectedFolderUri?.toString(),
 			selectedProvider: picker.selectedResolved?.providerId,
-			attachedContextWorkspaces: picker.attachedContextWorkspaces,
+			attachedContextWorkspaces: [...attachedContextWorkspaces],
 		};
 
 		picker.setSelectedWorkspace(URI.file('/copilot/current'), { fireEvent: false, persist: false });
@@ -7577,7 +7530,7 @@ suite('WorkspacePicker - Category Triggers', () => {
 			replacementSelection: {
 				selectedFolder: picker.selectedFolderUri?.toString(),
 				selectedProvider: picker.selectedResolved?.providerId,
-				attachedContextWorkspaces: picker.attachedContextWorkspaces,
+				attachedContextWorkspaces,
 			},
 		}, {
 			firstSelection: {
@@ -7726,7 +7679,6 @@ suite('WorkspacePicker - Category Triggers', () => {
 			badgeAfterRestore,
 			badgeAfterClear: container.querySelector<HTMLElement>('.sessions-workspace-picker-trigger .monaco-count-badge')?.textContent,
 			contexts: contexts.map(context => context.uri.toString()),
-			attachedContextWorkspaces: picker.attachedContextWorkspaces.map(context => context.uri.toString()),
 			removedContextIds,
 		}, {
 			selectedFolder: localUri.toString(),
@@ -7737,7 +7689,6 @@ suite('WorkspacePicker - Category Triggers', () => {
 			badgeAfterRestore: '1',
 			badgeAfterClear: undefined,
 			contexts: [],
-			attachedContextWorkspaces: [],
 			removedContextIds: [],
 		});
 	});

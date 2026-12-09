@@ -289,8 +289,6 @@ export interface IWorkspacePickerTrigger {
 	readonly tooltip?: string | (() => string);
 	readonly focusCommand?: { readonly id: string; readonly when: ContextKeyExpression; readonly enabled: IObservable<boolean> };
 	readonly icon?: ThemeIcon;
-	readonly contextViewLayer?: number;
-	readonly hideNoWorkspaceOption?: boolean;
 	readonly hideIconWhenAttached?: boolean;
 	readonly reflectsWorkspace?: boolean;
 	readonly clearable?: IObservable<boolean>;
@@ -738,14 +736,6 @@ export class WorkspacePicker extends Disposable {
 		}
 	}
 
-	get additionalFolderUris(): readonly URI[] {
-		return Array.from(this._additionalFolderSelections.values(), selection => selection.workspace.folders[0].root);
-	}
-
-	get attachedContextWorkspaces(): readonly ISessionWorkspace[] {
-		return Array.from(this._additionalRepositorySelections.values(), selection => selection.workspace);
-	}
-
 	clearAttachedContext(): void {
 		if (this._additionalFolderSelections.size === 0 && this._additionalRepositorySelections.size === 0) {
 			return;
@@ -1036,17 +1026,6 @@ export class WorkspacePicker extends Disposable {
 		this._renderDisposables.add(this._addTrigger(slot, undefined, hoverDelegate));
 
 		return slot;
-	}
-
-	/**
-	 * Renders another trigger without replacing the primary picker controls.
-	 */
-	renderAdditionalTrigger(container: HTMLElement, options: IWorkspacePickerTrigger): IDisposable {
-		const disposables = new DisposableStore();
-		const slot = dom.append(container, dom.$('.sessions-chat-picker-slot.sessions-chat-workspace-picker'));
-		disposables.add({ dispose: () => slot.remove() });
-		disposables.add(this._addTrigger(slot, options));
-		return disposables;
 	}
 
 	renderCategoryTriggers(container: HTMLElement, triggers: readonly IWorkspacePickerTrigger[], label?: string, hoverDelegate?: IHoverDelegate): HTMLElement {
@@ -1393,7 +1372,6 @@ export class WorkspacePicker extends Disposable {
 				isChecked: item => this._getAllowedFolders() && item.kind === ActionListItemKind.Action ? !!item.item?.checked : undefined,
 			},
 			this._buildListOptions(items, undefined),
-			this._triggerOptions.get(triggerElement)?.contextViewLayer,
 		);
 	}
 
@@ -3148,10 +3126,7 @@ export class WorkspacePicker extends Disposable {
 	/** Puts the No Workspace choice before `items`, when the composer offers one. */
 	private _withNoWorkspaceItem(items: IActionListItem<IWorkspacePickerItem>[]): IActionListItem<IWorkspacePickerItem>[] {
 		const noWorkspaceOption = this._getNoWorkspaceOption();
-		const hideNoWorkspaceOption = this._activeTriggerElement
-			? this._triggerOptions.get(this._activeTriggerElement)?.hideNoWorkspaceOption === true
-			: false;
-		if (!noWorkspaceOption || this._directPickerAttachesContext === true || hideNoWorkspaceOption) {
+		if (!noWorkspaceOption || this._directPickerAttachesContext === true) {
 			return items;
 		}
 
