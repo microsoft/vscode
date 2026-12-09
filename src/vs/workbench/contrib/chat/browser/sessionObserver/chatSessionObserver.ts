@@ -44,6 +44,7 @@ export class ChatSessionObserver extends Disposable {
 		this._register(this.chatWidgetService.onDidChangeFocusedWidget(() => this.update()));
 		this._register(this.chatWidgetService.onDidChangeFocusedSession(() => this.update()));
 		this._register(this.hostService.onDidChangeFocus(() => this.update()));
+		this._register(this.hostService.onDidChangeActiveWindow(() => this.update()));
 		this.update();
 	}
 
@@ -52,7 +53,6 @@ export class ChatSessionObserver extends Disposable {
 	}
 
 	private update(): void {
-		const focused = this.hostService.hasFocus;
 		const last = this.chatWidgetService.lastFocusedWidget;
 		const bySession = new ResourceMap<IActiveChatSession>();
 		for (const w of this._widgets.keys()) {
@@ -61,6 +61,8 @@ export class ChatSessionObserver extends Disposable {
 			if (!resource || !w.domNode.isConnected || !w.visible) {
 				continue;
 			}
+			// Its own window's focus: the app keeps focus when it moves between the main and an auxiliary window.
+			const focused = w.domNode.ownerDocument.hasFocus();
 			// Two widgets can show one session: it is focused if either is.
 			const other = bySession.get(resource);
 			bySession.set(resource, {

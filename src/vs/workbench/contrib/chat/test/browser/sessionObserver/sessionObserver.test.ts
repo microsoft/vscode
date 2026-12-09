@@ -32,24 +32,37 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function observerWidget(session: URI, focused = false) {
+	function observerWidget(session: URI, focused = false, documentFocused = () => true) {
 		const shown = store.add(new Emitter<void>());
 		const hidden = store.add(new Emitter<void>());
 		const widget = {
-			location: ChatAgentLocation.Chat, visible: true, domNode: { isConnected: true }, viewModel: { sessionResource: session },
+			location: ChatAgentLocation.Chat, visible: true, domNode: { isConnected: true, ownerDocument: { hasFocus: documentFocused } }, viewModel: { sessionResource: session },
 			onDidChangeViewModel: Event.None, onDidShow: shown.event, onDidHide: hidden.event,
 			inputEditor: { hasTextFocus: () => focused, onDidFocusEditorText: Event.None, onDidBlurEditorText: Event.None },
 		};
 		return { widget: widget as unknown as IChatWidget, hide: () => { widget.visible = false; hidden.fire(); } };
 	}
 
-	function observer(widgets: IChatWidget[], lastFocused: IChatWidget) {
+	function observer(widgets: IChatWidget[], lastFocused: IChatWidget, onDidChangeActiveWindow: Event<number> = Event.None) {
 		const widgetService = upcastPartial<IChatWidgetService>({
 			getAllWidgets: () => widgets, get lastFocusedWidget() { return lastFocused; },
 			onDidAddWidget: Event.None, onDidRemoveWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None,
 		});
-		return store.add(new ChatSessionObserver(widgetService, upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
+		return store.add(new ChatSessionObserver(widgetService, upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None, onDidChangeActiveWindow })));
 	}
+
+	test('presence: a chat in another window than the one with focus is not focused', () => {
+		const session = URI.parse('copilotcli:/s1');
+		let auxiliaryFocused = true;
+		const { widget } = observerWidget(session, true, () => auxiliaryFocused);
+		const activeWindow = store.add(new Emitter<number>());
+		const service = observer([widget], widget, activeWindow.event);
+		const before = service.activeSessions.map(a => [a.windowFocused, a.inputFocused]);
+		// Focus moves from the chat's auxiliary window to the main window: the app keeps focus.
+		auxiliaryFocused = false;
+		activeWindow.fire(1);
+		assert.deepStrictEqual({ before, after: service.activeSessions.map(a => [a.windowFocused, a.inputFocused]) }, { before: [[true, true]], after: [[false, false]] });
+	});
 
 	test('presence: a chat that is hidden is no longer visible or focused', () => {
 		const session = URI.parse('copilotcli:/s1');
@@ -73,7 +86,7 @@ suite('chatSessionObserver', () => {
 		const service = store.add(new ChatSessionObserver(upcastPartial<IChatWidgetService>({
 			getAllWidgets: () => widgets, get lastFocusedWidget() { return shown.widget; },
 			onDidAddWidget: added.event, onDidRemoveWidget: removed.event, onDidChangeFocusedWidget: focusedWidget.event, onDidChangeFocusedSession: Event.None,
-		}), upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
+		}), upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None, onDidChangeActiveWindow: Event.None })));
 		const changes: number[] = [];
 		store.add(service.onDidChangeActiveSessions(active => changes.push(active.length)));
 		widgets.push(shown.widget);
