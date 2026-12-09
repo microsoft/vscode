@@ -87,11 +87,11 @@ export class ImplicitContextPressGuard extends Disposable {
 
 			const press = this.press.value = new DisposableStore();
 			const targetWindow = dom.getWindow(container);
-			// The click follows the mouse up, so the update waits for both
-			press.add(dom.addDisposableListener(targetWindow, dom.EventType.MOUSE_UP, () => press.add(disposableTimeout(() => this.release(), 0)), true));
-			// A press that ends another way, such as in a context menu or a drag, may not be followed by a mouse up
-			for (const type of [dom.EventType.CONTEXT_MENU, dom.EventType.DRAG_START]) {
-				press.add(dom.addDisposableListener(targetWindow, type, () => this.release(), true));
+			// A press that ends in a context menu or a drag may not be followed by a mouse up.
+			// The update waits until the event that ends the press, and the click that follows
+			// a mouse up, have reached the chip.
+			for (const type of [dom.EventType.MOUSE_UP, dom.EventType.CONTEXT_MENU, dom.EventType.DRAG_START]) {
+				press.add(dom.addDisposableListener(targetWindow, type, () => press.add(disposableTimeout(() => this.release(), 0)), true));
 			}
 			press.add(dom.addDisposableListener(targetWindow, dom.EventType.BLUR, () => this.release()));
 		}));

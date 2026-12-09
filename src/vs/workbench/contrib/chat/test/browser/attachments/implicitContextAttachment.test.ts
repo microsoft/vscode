@@ -81,7 +81,7 @@ suite('ImplicitContextAttachment', () => {
 			enabled: implicitContext.values.map(value => value.enabled),
 		});
 
-		return { implicitContext, clickButton, state };
+		return { container, implicitContext, clickButton, state };
 	}
 
 	test('pins the selection of the pressed chip when the press changes the implicit context', async () => {
@@ -123,6 +123,26 @@ suite('ImplicitContextAttachment', () => {
 		assert.deepStrictEqual(state(), {
 			attached: [],
 			chips: ['Suggested context, file, auxiliary.ts file:///workspace'],
+			enabled: [false],
+		});
+	});
+
+	test('keeps the pressed chip until a context menu that ends the press has opened for it', async () => {
+		const { container, implicitContext, state } = renderImplicitContext();
+		implicitContext.setValues([{ value: URI.file('/workspace/auxiliary.ts'), isSelection: false }]);
+		const chip = container.querySelector<HTMLElement>('.implicit')!;
+		let chipWhenMenuOpens: boolean | undefined;
+		store.add(dom.addDisposableListener(chip, dom.EventType.CONTEXT_MENU, () => chipWhenMenuOpens = chip.isConnected));
+
+		chip.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+		implicitContext.setValues([{ value: URI.file('/workspace/main.ts'), isSelection: false }]);
+		chip.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+		await timeout(0);
+
+		assert.deepStrictEqual({ chipWhenMenuOpens, ...state() }, {
+			chipWhenMenuOpens: true,
+			attached: [],
+			chips: ['Suggested context, file, main.ts file:///workspace'],
 			enabled: [false],
 		});
 	});
