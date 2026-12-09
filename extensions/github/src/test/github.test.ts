@@ -7,9 +7,10 @@ import 'mocha';
 import * as assert from 'assert';
 import * as os from 'os';
 import * as path from 'path';
-import { workspace, extensions, Uri, commands, window } from 'vscode';
+import { workspace, extensions, Uri, commands, window, env } from 'vscode';
 import { findPullRequestTemplates, pickPullRequestTemplate } from '../pushErrorHandler.js';
 import { getLink } from '../links.js';
+import { copyVscodeDevLink } from '../commands.js';
 import type { API, Repository } from '../typings/git.d.ts';
 import { RefType } from '../typings/git.constants.js';
 
@@ -137,6 +138,25 @@ suite('github smoke test', function () {
 				const repositoryLink = await getLink(gitAPI, true, false, 'https://vscode.dev/github', 'headlink', undefined, undefined, true);
 
 				assert.deepStrictEqual({ link, repositoryLink }, { link: undefined, repositoryLink: 'https://vscode.dev/github/microsoft/vscode/blob/main' });
+			} finally {
+				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			}
+		});
+
+		test('copies the repository link from File > Share when the active editor is not a file in a repository', async () => {
+			const { gitAPI } = createGitAPI();
+			const document = await workspace.openTextDocument({ content: 'untitled' });
+			await window.showTextDocument(document);
+			try {
+				const copied = [];
+				for (const useSelection of [false, true]) {
+					await env.clipboard.writeText('unchanged');
+					await copyVscodeDevLink(gitAPI, useSelection, undefined);
+					copied.push(await env.clipboard.readText());
+				}
+
+				// File > Share copies the repository link; the editor's own Copy vscode.dev Link copies nothing
+				assert.deepStrictEqual(copied, ['https://vscode.dev/github/microsoft/vscode/blob/main', 'unchanged']);
 			} finally {
 				await commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 			}
