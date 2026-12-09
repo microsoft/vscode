@@ -8,7 +8,8 @@ import { fromAgentHostUri } from '../../../../platform/agentHost/common/agentHos
 import { combinedDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { AbstractAgentHostCustomizationService, type IAgentHostCustomizationTarget } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
-import { IAgentHostSessionsProvider, isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../common/agentHostSessionsProvider.js';
+import { isLocalCopilotAgentHostSession } from '../../chat/browser/agentSessions/agentHost/agentHostSessionUri.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
@@ -35,7 +36,7 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 	) {
 		super(instantiationService, logService, notificationService);
 		const listen = (provider: ISessionsProvider) => {
-			if (isAgentHostProvider(provider)) {
+			if (provider.id === LOCAL_AGENT_HOST_PROVIDER_ID && isAgentHostProvider(provider)) {
 				this._ensureProviderListener(provider);
 			}
 		};
@@ -70,12 +71,16 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 	private _getAHSProvider(session: ISession): IAgentHostSessionsProvider | undefined {
 		const provider = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId);
 		if (provider && isAgentHostProvider(provider)) {
+			this._ensureProviderListener(provider);
 			return provider;
 		}
 		return undefined;
 	}
 
 	protected override _getMcpLogSessionResource(resource: URI): URI {
+		if (!isLocalCopilotAgentHostSession(resource)) {
+			return resource;
+		}
 		return this._getSession(resource)?.resource ?? this._sessionsManagementService.getSessionForChatResource(resource)?.session.resource ?? resource;
 	}
 
@@ -186,7 +191,7 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 				this._fireCustomAgentsChanged();
 			}),
 			provider.onDidChangeCustomizations(session => {
-				if (session) {
+				if (session && isLocalCopilotAgentHostSession(session.resource)) {
 					this._trackMcpDiagnostics(session.resource, {
 						connection: provider.getAgentConnection?.(),
 						customizations: provider.getCustomizations(session.sessionId),

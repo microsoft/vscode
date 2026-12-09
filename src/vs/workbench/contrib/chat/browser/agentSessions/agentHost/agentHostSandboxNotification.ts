@@ -43,6 +43,7 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IChatWidgetService } from '../../chat.js';
 import { getMcpSandboxDenial, getPresentableMcpServerCustomizations, IAgentHostCustomizationService, scopedMcpServerId } from './agentHostCustomizationService.js';
+import { isLocalCopilotAgentHostSession } from './agentHostSessionUri.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
 import { IAgentHostSandboxRepairCommandRunner, IAgentHostSandboxRepairService } from './agentHostSandboxRepairService.js';
 
@@ -625,6 +626,9 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	private _updateMcpDenials(state: SessionState | Error | undefined): void {
+		if (!isLocalCopilotAgentHostSession(this._sessionResource)) {
+			return;
+		}
 		const active = new Set<string>();
 		if (state && !(state instanceof Error) && !this._chatEntitlementService.sentiment.hidden) {
 			for (const { server, plugin } of getPresentableMcpServerCustomizations(state.customizations ?? [])) {

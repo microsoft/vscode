@@ -19,7 +19,7 @@ import { AbstractMessageLogger, ILoggerService, LogLevel, NullLoggerService, Nul
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { IOutputService } from '../../../../services/output/common/output.js';
 import { IAgentHostActiveClientService } from '../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
-import { IAgentHostSessionsProvider } from '../../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../common/agentHostSessionsProvider.js';
 import { AgentHostCustomizationService } from '../../browser/agentHostCustomizationService.js';
 import { IChat, ISession } from '../../../../services/sessions/common/session.js';
 import { ISessionsManagementService } from '../../common/sessionsManagement.js';
@@ -367,7 +367,7 @@ suite('AgentHostCustomizationService', () => {
 		const server: McpServerCustomization = { type: CustomizationType.McpServer, id: 'opaque/server', uri: 'custom://source', name: 'context7', state: { kind: McpServerStatus.Ready } };
 		let snapshot = server;
 		const provider = new class extends mock<IAgentHostSessionsProvider>() {
-			override readonly id = 'agenthost-test';
+			override readonly id = LOCAL_AGENT_HOST_PROVIDER_ID;
 			override readonly onDidChangeCustomAgents = Event.None;
 			override readonly onDidChangeCustomizations = changed.event;
 			override getBackendSessionResource() { return URI.parse('other-agent://tenant/session'); }

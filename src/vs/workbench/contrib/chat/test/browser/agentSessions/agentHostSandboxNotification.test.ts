@@ -312,6 +312,7 @@ suite('AgentHostSandboxNotification', () => {
 	}
 
 	test('reports MCP sandbox denials in the affected chat and opens its server output', async () => {
+		const resource = URI.parse('agent-host-copilotcli:///session-a');
 		const shown: [URI, string][] = [];
 		instantiationService.stub(IAgentHostCustomizationService, new class extends NullAgentHostCustomizationService {
 			override async showMcpServerLog(session: URI, serverId: string): Promise<void> { shown.push([session, serverId]); }
@@ -332,7 +333,18 @@ suite('AgentHostSandboxNotification', () => {
 			await instantiationService.invokeFunction(command.handler, ...action.commandArgs ?? []);
 		}
 		subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Ready } }]);
-		assert.deepStrictEqual({ remaining: service.notifications.size, shown }, { remaining: 0, shown: [[resource, 'remote-provider/opaque/server'], [resource, 'remote-provider/opaque/server']] });
+		assert.deepStrictEqual({ remaining: service.notifications.size, shown }, { remaining: 0, shown: [[resource, '/opaque/server'], [resource, '/opaque/server']] });
+	});
+
+	test('does not show the local Copilot MCP warning for cloud, remote or other harnesses', () => {
+		for (const scheme of ['cloud-sandbox-task', 'remote-ssh-copilotcli', 'agent-host-claude']) {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue();
+			const service = new NotificationService();
+			createNotification(URI.from({ scheme, path: '/session' }), subscription, service);
+			subscription.setCustomizations([{ type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'context7', state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message: 'sandbox network host rules deny host mcp.context7.com' } } }]);
+			assert.strictEqual(service.notifications.size, 0, scheme);
+		}
 	});
 
 	suite('sandbox certificate', () => {
