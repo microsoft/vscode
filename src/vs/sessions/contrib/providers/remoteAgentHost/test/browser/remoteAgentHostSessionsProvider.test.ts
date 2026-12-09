@@ -66,7 +66,7 @@ import { ISessionChangeEvent, ISessionsProvider, ISessionsProviderCreateSessionO
 import { IAgentHostSessionsProvider } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { DevContainerIdleTimeoutSettingId, DevContainerWorktreeEnabledSettingId, IDevContainerAgentHostService } from '../../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, getChatCapabilities, getGitHubPullRequestRefs, getSessionOwnedGitHubPullRequestRefs, SessionRemoteConnectionFailureReason, SessionStatus, type IChat, type IChatCheckpoints, type ISession, type ISessionFileChange } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, getChatCapabilities, getGitHubPullRequestRefs, getSessionOwnedGitHubPullRequestRefs, SessionRemoteConnectionFailureReason, SessionStatus, UNCOMMITTED_CHANGES_CHANGESET_ID, type IChat, type IChatCheckpoints, type ISession, type ISessionFileChange } from '../../../../../../workbench/services/sessions/common/session.js';
 import { VisibleSessions } from '../../../../../../workbench/services/sessions/browser/visibleSessions.js';
 import { SessionPullRequestPresentationModel } from '../../../../../../workbench/contrib/sessions/browser/github/pullRequestIconStatus.js';
 import { buildSessionPullRequestSections } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionChatInputToolbar.js';
@@ -651,10 +651,10 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		}
 		// An opted-out GitHub environment is left out of aggregates; direct hosts keep their unavailable state.
 		assert.deepStrictEqual(states, [
-			{ environment: true, environmentEnabled: true, direct: true, directEnabled: undefined },
-			{ environment: false, environmentEnabled: false, direct: true, directEnabled: undefined },
-			{ environment: true, environmentEnabled: true, direct: true, directEnabled: undefined },
-			{ environment: false, environmentEnabled: false, direct: false, directEnabled: undefined },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: true, directEnabled: true },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: false, directEnabled: true },
 		]);
 	});
 
@@ -716,8 +716,8 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		const folders = session.workspace.get()?.folders.map(folder => folder.workingDirectory) ?? [];
 		assert.deepStrictEqual({
 			folders: folders.length,
-			changesets: folders.map(folder => session.getRepositoryChangeset?.(folder, BRANCH_CHANGES_CHANGESET_ID)),
-		}, { folders: 2, changesets: [undefined, undefined] });
+			changesets: folders.flatMap(folder => [BRANCH_CHANGES_CHANGESET_ID, UNCOMMITTED_CHANGES_CHANGESET_ID].map(changesetId => session.getRepositoryChangeset?.(folder, changesetId))),
+		}, { folders: 2, changesets: [undefined, undefined, undefined, undefined] });
 	});
 
 	test('matches a folder to the Git state the host recorded for a case-differing folder only when the host folds case', () => {
@@ -2140,6 +2140,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			fallbackWorkspace: 'owner/repo [localhost:4321]',
 			labels: ['Renamed Host', 'localhost:4321'],
 			sameSession: true,
+		});
+	});
+
+	test('setLabel updates the workspaces of every session together', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true, isWebPlatform: false });
+		provider.seedSessions(['api', 'web', 'docs'].map(name => createSession(name, {
+			project: { uri: URI.parse(`https://github.com/owner/${name}`), displayName: `owner/${name}` },
+		})));
+		const sessions = provider.getSessions();
+		let runs = 0;
+		disposables.add(autorun(reader => {
+			sessions.forEach(session => session.workspace.read(reader));
+			runs++;
+		}));
+
+		provider.setLabel('Renamed Host');
+
+		// Observers of all sessions, such as the sessions list, run once for the rename, not once per session
+		assert.deepStrictEqual({ runs, labels: sessions.map(session => session.workspace.get()?.label).sort() }, {
+			runs: 2,
+			labels: ['owner/api [Renamed Host]', 'owner/docs [Renamed Host]', 'owner/web [Renamed Host]'],
 		});
 	});
 

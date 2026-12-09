@@ -43,9 +43,11 @@ import { IWorkbenchLayoutService } from '../../../../../workbench/services/layou
 import { ISessionsHostLayoutService } from '../../../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { ARCHIVE_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { SESSIONS_LIST_INBOX_TABS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
 import { ISessionsListPresentation, SessionNameKind } from '../../../../../workbench/contrib/sessions/browser/sessionsListPresentation.js';
+import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -487,6 +489,38 @@ suite('Sessions rename', () => {
 			});
 		});
 
+		test('preserves inline rename focus across Inbox tab rerenders', () => {
+			const { session } = createTestSession('Session');
+			const harness = createListHarness(disposables, [session], instantiationService => {
+				const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+				void configuration.setUserConfiguration(SESSIONS_LIST_INBOX_TABS_SETTING, true);
+				const contextKeys = disposables.add(new ContextKeyService(configuration));
+				instantiationService.stub(IContextKeyService, contextKeys);
+				ChatContextKeys.enabled.bindTo(contextKeys).set(true);
+			});
+			harness.instantiationService.stub(ISessionsListModelService, 'getInboxState', () => undefined);
+			const container = harness.createContainer();
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+			}));
+			list.layout(300, 400);
+			assert.strictEqual(list.beginRenameSession(session), true);
+			const input = container.querySelector<HTMLInputElement>('.session-title-input input');
+			assert.ok(input);
+			input.value = 'Draft';
+			input.setSelectionRange(1, 3);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			list.refresh();
+			const rerenderedInput = container.querySelector<HTMLInputElement>('.session-title-input input');
+			assert.deepStrictEqual({
+				draft: rerenderedInput?.value,
+				focused: mainWindow.document.activeElement === rerenderedInput,
+				selection: [rerenderedInput?.selectionStart, rerenderedInput?.selectionEnd],
+			}, { draft: 'Draft', focused: true, selection: [1, 3] });
+		});
+
 		test('chat title double-click renames inline with aligned input text', () => {
 			const baseSession = createTestSession('Session').session;
 			const mainChat = baseSession.mainChat.get();
@@ -811,12 +845,13 @@ suite('Sessions rename', () => {
 				createdInline: harness.createdGroups,
 				pinChanges: harness.pinChanges,
 			}, {
+				// The list says it created the groups, for telemetry
 				commands: [
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [session.sessionId], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 					{ commandId: NEW_SESSION_WORKSPACE_COMMAND_ID, args: [] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined }] },
-					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: undefined, source: 'sessionsList' }] },
+					{ commandId: NEW_SESSION_GROUP_COMMAND_ID, args: [{ sessionIds: [], parentId: group.id, source: 'sessionsList' }] },
 				],
 				emptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...', '---', 'New Group...'],
 				inboxEmptySpace: ['New Session', 'New Session in Folder...', '---', 'New Workspace...'],

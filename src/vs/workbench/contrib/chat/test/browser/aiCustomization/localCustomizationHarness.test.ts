@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -24,20 +24,46 @@ import { IMcpService, IMcpWorkbenchService } from '../../../../mcp/common/mcpTyp
 import { LocalCustomizationHarness } from '../../../browser/aiCustomization/localCustomizationHarness.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { CollisionEnablementModel, ContributionEnablementState, EnablementModel, IEnablementModel } from '../../../common/enablement.js';
-import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agentPluginService.js';
-import { parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
+import { IAgentPlugin, IAgentPluginMcpServerDefinition, IAgentPluginService, IAgentPluginSkill } from '../../../common/plugins/agentPluginService.js';
+import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
+import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
+import { IMarketplaceReference, parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IFetchMarketplacePluginsOptions, IMarketplacePlugin, IPluginMarketplaceService } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
+import { HookType } from '../../../common/promptSyntax/hookTypes.js';
+import { VSBuffer } from '../../../../../../base/common/buffer.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
+import { createInMemoryFileService } from '../../../../../../platform/files/test/common/inMemoryFileService.js';
+import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { IPathService } from '../../../../../services/path/common/pathService.js';
+
+/** A plugin that contains nothing unless a test says otherwise. */
+class TestAgentPlugin extends mock<IAgentPlugin>() {
+	override readonly hooks: IAgentPlugin['hooks'] = constObservable([]);
+	override readonly commands: IAgentPlugin['commands'] = constObservable([]);
+	override readonly skills: IAgentPlugin['skills'] = constObservable([]);
+	override readonly agents: IAgentPlugin['agents'] = constObservable([]);
+	override readonly instructions: IAgentPlugin['instructions'] = constObservable([]);
+	override readonly mcpServerDefinitions: IAgentPlugin['mcpServerDefinitions'] = constObservable([]);
+	override readonly automations: IAgentPlugin['automations'] = constObservable([]);
+}
 
 suite('LocalCustomizationHarness', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	interface IHarnessOptions {
 		readonly mcpEnablement?: IEnablementModel;
+		readonly pluginEnablement?: IEnablementModel;
 		readonly plugins?: readonly IAgentPlugin[];
 		readonly installService?: IPluginInstallService;
 		readonly marketplaceService?: IPluginMarketplaceService;
 		readonly configurationService?: TestConfigurationService;
+		readonly repositoryService?: IAgentPluginRepositoryService;
+		readonly fileService?: IFileService;
+		readonly installations?: readonly IRecordedCustomizationMarketplaceResource[];
 	}
 
 	function createHarness(options: IHarnessOptions): LocalCustomizationHarness {
@@ -63,10 +89,23 @@ suite('LocalCustomizationHarness', () => {
 		}());
 		instantiationService.stub(IAgentPluginService, new class extends mock<IAgentPluginService>() {
 			override readonly plugins = constObservable(options.plugins ?? []);
-			override readonly enablementModel = disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
+			override readonly enablementModel = options.pluginEnablement ?? disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
 		}());
 		instantiationService.stub(IPluginInstallService, options.installService ?? new class extends mock<IPluginInstallService>() { }());
 		instantiationService.stub(IPluginMarketplaceService, options.marketplaceService ?? new class extends mock<IPluginMarketplaceService>() { }());
+		instantiationService.stub(IAgentPluginRepositoryService, options.repositoryService ?? new class extends mock<IAgentPluginRepositoryService>() {
+			override getRepositoryUri(marketplace: IMarketplaceReference) { return URI.file(`/cache/${marketplace.cacheSegments.join('/')}`); }
+		}());
+		instantiationService.stub(ICustomizationMarketplaceInstallService, new class extends mock<ICustomizationMarketplaceInstallService>() {
+			override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot(options.installations ?? []));
+		}());
+		instantiationService.stub(IFileService, options.fileService ?? new class extends mock<IFileService>() { }());
+		instantiationService.stub(IPathService, new class extends mock<IPathService>() {
+			override userHome(): URI;
+			override userHome(): Promise<URI>;
+			override userHome(): URI | Promise<URI> { return URI.file('/home/test'); }
+		}());
+		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() {
 			override readonly onDidChangeWorkbenchState = Event.None;
 			override readonly onDidChangeWorkspaceFolders = Event.None;
@@ -104,9 +143,35 @@ suite('LocalCustomizationHarness', () => {
 		});
 	});
 
+	test('enabling a plugin globally that a colliding plugin blocks selects it', async () => {
+		const base = disposables.add(new EnablementModel('test.pluginEnablement', disposables.add(new InMemoryStorageService())));
+		const [first, second] = [URI.file('/plugins/first'), URI.file('/plugins/second')];
+		const group = [first.toString(), second.toString()];
+		const enablementModel = new CollisionEnablementModel(base, constObservable(new Map(group.map(key => [key, group]))));
+		const createPlugin = (uri: URI) => new class extends TestAgentPlugin {
+			override readonly uri = uri;
+			override readonly label = 'tools';
+			override readonly enablement = derived(reader => enablementModel.readEnabled(uri.toString(), reader));
+		}();
+		const reference = createHarness({ plugins: [createPlugin(first), createPlugin(second)], pluginEnablement: enablementModel }).acquire(URI.parse('vscode-chat-session://local/session'));
+		const plugins = reference.object.plugins.get()!;
+		const describe = () => plugins.plugins.get().items.map(item => ({ global: item.enablement.global, effective: item.enablement.effective }));
+
+		// Both are enabled globally, so the first plugin of the group blocks the second.
+		const before = describe();
+		await plugins.setEnabled(second.toString(), 'global', true);
+		const after = describe();
+		reference.dispose();
+
+		assert.deepStrictEqual({ before, after }, {
+			before: [{ global: true, effective: true }, { global: true, effective: false }],
+			after: [{ global: true, effective: false }, { global: true, effective: true }],
+		});
+	});
+
 	test('does not uninstall a plugin the organization requires', async () => {
 		let removed = false;
-		const plugin = new class extends mock<IAgentPlugin>() {
+		const plugin = new class extends TestAgentPlugin {
 			override readonly uri = URI.file('/plugins/required');
 			override readonly label = 'Required';
 			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
@@ -126,6 +191,50 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ removable, removed }, { removable: [false], removed: false });
 	});
 
+	test('reports what a plugin contains and follows changes to its contents', () => {
+		const pluginUri = URI.file('/plugins/tools');
+		const agentUri = URI.joinPath(pluginUri, 'agents/reviewer.agent.md');
+		const skillUri = URI.joinPath(pluginUri, 'skills/deploy/SKILL.md');
+		const hooksUri = URI.joinPath(pluginUri, 'hooks.json');
+		const mcpUri = URI.joinPath(pluginUri, '.mcp.json');
+		const automationUri = URI.joinPath(pluginUri, 'automations/triage.automation.md');
+		const skills = observableValue<IAgentPluginSkill[]>('skills', []);
+		const plugin = new class extends TestAgentPlugin {
+			override readonly uri = pluginUri;
+			override readonly label = 'Tools';
+			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
+			override readonly agents = constObservable([{ uri: agentUri, name: 'reviewer', description: 'Reviews changes' }]);
+			override readonly skills = skills;
+			override readonly hooks = constObservable([{ type: HookType.SessionStart, hooks: [{ command: 'one' }, { command: 'two' }], uri: hooksUri, originalId: 'sessionStart' }]);
+			override readonly mcpServerDefinitions = constObservable([new class extends mock<IAgentPluginMcpServerDefinition>() {
+				override readonly name = 'tracker';
+				override readonly uri = mcpUri;
+			}()]);
+			override readonly automations: IAgentPlugin['automations'] = constObservable([{ uri: automationUri, blueprint: parseAutomationBlueprint('---\nversion: 2\nid: triage\nname: Nightly triage\ndescription: Triages new issues\nschedule:\n  kind: manual\n---\nTriage.') }]);
+		}();
+		const reference = createHarness({ plugins: [plugin] }).acquire(URI.parse('vscode-chat-session://local/session'));
+		const plugins = reference.object.plugins.get()!;
+		const readContents = () => plugins.plugins.get().items[0].contents;
+
+		const initial = readContents();
+		skills.set([{ uri: skillUri, name: 'deploy' }], undefined);
+		const afterSkillAdded = readContents()?.skills;
+		reference.dispose();
+
+		assert.deepStrictEqual({ initial, afterSkillAdded }, {
+			initial: {
+				agents: [{ name: 'reviewer', description: 'Reviews changes', uri: agentUri }],
+				skills: [],
+				commands: [],
+				instructions: [],
+				hooks: [{ name: 'sessionStart', uri: hooksUri, commandCount: 2 }],
+				mcpServers: [{ name: 'tracker', uri: mcpUri }],
+				automations: [{ name: 'Nightly triage', description: 'Triages new issues', uri: automationUri }],
+			},
+			afterSkillAdded: [{ name: 'deploy', uri: skillUri }],
+		});
+	});
+
 	test('updates one plugin to the current marketplace descriptor and rejects cancelled installs', async () => {
 		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
 		const marketplacePlugin = (version: string) => new class extends mock<IMarketplacePlugin>() {
@@ -133,7 +242,7 @@ suite('LocalCustomizationHarness', () => {
 			override readonly version = version;
 			override readonly marketplaceReference = marketplaceReference;
 		}();
-		const plugin = new class extends mock<IAgentPlugin>() {
+		const plugin = new class extends TestAgentPlugin {
 			override readonly uri = URI.file('/plugins/tools');
 			override readonly label = 'Tools';
 			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
@@ -199,6 +308,141 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ configured: configurationService.getValue(ChatConfiguration.PluginMarketplaces), listed }, {
 			configured: ['owner/one', 'owner/two'],
 			listed: ['owner/one', 'owner/two', 'workspace/marketplace (workspace)'],
+		});
+	});
+
+	test('reports where an installed plugin comes from: its marketplace, its name there, and its repository', () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		const fromMarketplace = new class extends mock<IMarketplacePlugin>() {
+			override readonly name = 'tools';
+			override readonly marketplaceReference = marketplaceReference;
+			override readonly sourceDescriptor = { kind: PluginSourceKind.GitHub, repo: 'octo/tools' } as const;
+		}();
+		const createPlugin = (path: string, marketplacePlugin?: IMarketplacePlugin) => new class extends TestAgentPlugin {
+			override readonly uri = URI.file(path);
+			override readonly label = path;
+			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
+			override readonly fromMarketplace = marketplacePlugin;
+		}();
+		const catalogInstalled = URI.file('/plugins/catalog');
+		const reference = createHarness({
+			plugins: [createPlugin('/plugins/tools', fromMarketplace), createPlugin(catalogInstalled.path), createPlugin('/plugins/local')],
+			installations: [{
+				resource: new class extends mock<ICustomizationMarketplaceResource>() { override readonly repository = URI.parse('https://github.com/octo/catalog'); }(),
+				state: { kind: 'installed', target: { kind: 'plugin', uri: catalogInstalled } },
+			}],
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+
+		const provenance = reference.object.plugins.get()!.plugins.get().items.map(({ marketplaceId, marketplacePlugin, repositoryUri }) => ({ marketplaceId, marketplacePlugin, repository: repositoryUri?.toString() }));
+		reference.dispose();
+
+		assert.deepStrictEqual(provenance, [
+			{ marketplaceId: marketplaceReference.canonicalId, marketplacePlugin: 'tools', repository: 'https://github.com/octo/tools' },
+			{ marketplaceId: undefined, marketplacePlugin: undefined, repository: 'https://github.com/octo/catalog' },
+			{ marketplaceId: undefined, marketplacePlugin: undefined, repository: undefined },
+		]);
+	});
+
+	test('installs from a source or a marketplace, resolves with the installed plugin\'s ID, and validates sources', async () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		const createMarketplacePlugin = (name: string) => new class extends mock<IMarketplacePlugin>() {
+			override readonly name = name;
+			override readonly marketplaceReference = marketplaceReference;
+		}();
+		const installedPlugins = observableValue<readonly IMarketplaceInstalledPlugin[]>('installedPlugins', []);
+		const calls: string[] = [];
+		const reference = createHarness({
+			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
+				override readonly installedPlugins = installedPlugins;
+				override async fetchMarketplacePlugins() { return [createMarketplacePlugin('tools'), createMarketplacePlugin('broken')]; }
+			}(),
+			installService: new class extends mock<IPluginInstallService>() {
+				override async installPluginFromSource(source: string): Promise<IInstallPluginFromSourceResult> {
+					calls.push(`installPluginFromSource ${source}`);
+					return { success: true, installedUri: URI.file('/plugins/from-source') };
+				}
+				override async installPlugin(plugin: IMarketplacePlugin) {
+					calls.push(`installPlugin ${plugin.name}`);
+					// Like the real service, it resolves without recording a plugin that failed to install.
+					if (plugin.name !== 'broken') {
+						installedPlugins.set([...installedPlugins.get(), { pluginUri: this.getPluginInstallUri(plugin), plugin }], undefined);
+					}
+				}
+				override getPluginInstallUri(plugin: IMarketplacePlugin) {
+					return URI.file(`/plugins/${plugin.name}`);
+				}
+				override validatePluginSource(source: string) {
+					return source === 'invalid' ? 'Invalid source' : undefined;
+				}
+			}(),
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const plugins = reference.object.plugins.get()!;
+
+		const ids = [
+			await plugins.install({ kind: 'source', source: 'owner/plugin' }, CancellationToken.None),
+			await plugins.install({ kind: 'marketplace', marketplaceId: marketplaceReference.canonicalId, plugin: 'tools' }, CancellationToken.None),
+		];
+		await assert.rejects(plugins.install({ kind: 'marketplace', marketplaceId: marketplaceReference.canonicalId, plugin: 'broken' }, CancellationToken.None), /could not be installed/);
+		const validation = [plugins.validateSource?.('invalid'), plugins.validateSource?.('owner/plugin')];
+		reference.dispose();
+
+		assert.deepStrictEqual({ ids, validation, calls }, {
+			ids: [URI.file('/plugins/from-source').toString(), URI.file('/plugins/tools').toString()],
+			validation: ['Invalid source', undefined],
+			calls: ['installPluginFromSource owner/plugin', 'installPlugin tools', 'installPlugin broken'],
+		});
+	});
+
+	test('reports where marketplaces are downloaded and reads what a marketplace plugin contains before it is installed', async () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/example' });
+		const fileService = createInMemoryFileService(disposables, Schemas.inMemory);
+		const writeFile = (path: string, content: string) => fileService.writeFile(URI.joinPath(pluginUri, path), VSBuffer.fromString(content));
+		await writeFile('.plugin/plugin.json', JSON.stringify({ name: 'example' }));
+		await writeFile('skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Deploy safely\n---');
+		await writeFile('agents/reviewer.agent.md', '---\nname: reviewer\ndescription: Reviews changes\n---');
+		await writeFile('commands/release.md', '# Release');
+		await writeFile('.mcp.json', JSON.stringify({ mcpServers: { example: { command: 'node' } } }));
+		const marketplacePlugin = new class extends mock<IMarketplacePlugin>() {
+			override readonly name = 'example';
+			override readonly marketplaceReference = marketplaceReference;
+		}();
+		const ensured: string[] = [];
+		const reference = createHarness({
+			configurationService: new TestConfigurationService({ [ChatConfiguration.PluginMarketplaces]: ['owner/marketplace'] }),
+			fileService,
+			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
+				override readonly onDidChangeMarketplaces = Event.None;
+				override isStrictMarketplacePolicyActive() { return false; }
+				override getMarketplaceReferences() { return [marketplaceReference]; }
+				override async fetchMarketplacePlugins() { return [marketplacePlugin]; }
+			}(),
+			repositoryService: new class extends mock<IAgentPluginRepositoryService>() {
+				override getRepositoryUri() { return URI.file('/cache/owner/marketplace'); }
+				override async ensurePluginSource(plugin: IMarketplacePlugin) {
+					ensured.push(plugin.name);
+					return pluginUri;
+				}
+				override getPluginInstallUri() { return pluginUri; }
+			}(),
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+
+		const contentUris = marketplaces.marketplaces.get().items.map(marketplace => marketplace.contentUri?.toString());
+		const contents = await marketplaces.resolvePluginContents!(marketplaceReference.canonicalId, 'example', CancellationToken.None);
+		const missing = await marketplaces.resolvePluginContents!(marketplaceReference.canonicalId, 'missing', CancellationToken.None);
+		reference.dispose();
+
+		assert.deepStrictEqual({
+			contentUris,
+			contents: contents && Object.entries(contents).map(([kind, items]) => [kind, items.map((item: { readonly name: string }) => item.name)]),
+			missing,
+			ensured,
+		}, {
+			contentUris: [URI.file('/cache/owner/marketplace').toString()],
+			contents: [['agents', ['reviewer']], ['skills', ['deploy']], ['commands', ['release']], ['instructions', []], ['hooks', []], ['mcpServers', ['example']], ['automations', []]],
+			missing: undefined,
+			ensured: ['example'],
 		});
 	});
 });

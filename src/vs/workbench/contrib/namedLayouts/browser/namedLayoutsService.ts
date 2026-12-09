@@ -10,7 +10,7 @@ import { equals } from '../../../../base/common/objects.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../common/views.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
@@ -190,8 +190,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 		}));
 
-		this._register(this.storageService.onWillSaveState(e => {
-			if (e.reason === WillSaveStateReason.SHUTDOWN && this.isEnabled()) {
+		// Storage also asks to save state periodically while the window is idle, so that changes are kept when the window does not close normally
+		this._register(this.storageService.onWillSaveState(() => {
+			if (this.isEnabled()) {
 				this.saveActiveLayout();
 			}
 		}));

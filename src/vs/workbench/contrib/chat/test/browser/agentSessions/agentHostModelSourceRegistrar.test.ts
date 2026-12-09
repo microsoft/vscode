@@ -17,7 +17,7 @@ import { mock } from '../../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import type { AuthenticateParams, AuthenticateResult } from '../../../../../../platform/agentHost/common/agent.js';
-import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { AgentHostByokDirectEndpointsSettingId, AgentHostByokModelsEnabledSettingId, type IAgentConnection, type IAgentHostModelSourceRegistration } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService, type IAgentHostConnectionInfo } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostClientConnectionKind } from '../../../../../../platform/agentHost/common/agentHostTelemetry.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, getByokEndpointsCredentialResource, getByokModelSourceId, MAX_BYOK_ENDPOINTS_MODELS, readByokEndpointsDefinition } from '../../../../../../platform/agentHost/common/byokModelSource.js';
@@ -48,6 +48,7 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
+import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceRegistrar, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
@@ -56,6 +57,18 @@ import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup 
 const PUBLIC_URL = 'https://models.example.test/v1/chat/completions';
 const PRIVATE_URL = 'http://10.0.0.5:8000/v1/chat/completions';
 const SOURCE_ID = getByokModelSourceId('copilotcli', { vendor: 'customendpoint', group: 'Example' });
+
+/** Records the `agentHost.byokModelRoute` events, besides the experiment triggers. */
+class TestTelemetryService extends TestExperimentTriggerTelemetryService {
+	readonly routes: object[] = [];
+
+	override publicLog2(eventName?: string, data?: object): void {
+		super.publicLog2(eventName, data);
+		if (eventName === 'agentHost.byokModelRoute' && data) {
+			this.routes.push(data);
+		}
+	}
+}
 
 class FakeRootSubscription implements IAgentSubscription<RootState> {
 	private readonly _onDidChange = new Emitter<RootState>();
@@ -109,9 +122,15 @@ class FakeConnection extends mock<IAgentConnection>() {
 	private readonly _pending: RootModelSourceRegisterRequestedAction[] = [];
 	private readonly _connectionAvailable = observableValue(this, true);
 	override readonly connectionAvailable = this._connectionAvailable;
+	/** Whether the connection can deliver model source keys, as a relayed one only can when it seals them to the host. */
+	sealsModelSourceKeys = false;
 
 	constructor(override readonly rootState: FakeRootSubscription, override readonly clientConnectionKind: AgentHostClientConnectionKind, private readonly _publishAfterConfirming = false) {
 		super();
+	}
+
+	override canSendModelSourceCredentials(): boolean {
+		return this.sealsModelSourceKeys;
 	}
 
 	override dispatch(_channel: string, action: ClientModelSourceAction): void {
@@ -156,10 +175,14 @@ class FakeConnection extends mock<IAgentConnection>() {
 		});
 	}
 
-	override async authenticate(params: AuthenticateParams): Promise<AuthenticateResult> {
+	override async authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult> {
 		this.keys.push({ token: params.token, ...(params.expiresIn !== undefined ? { expiresIn: params.expiresIn } : {}), accountId: params.accountId });
+		this.keyRegistrations.push(modelSource);
 		return { authenticated: true };
 	}
+
+	/** The registration each key was delivered for, as the window passed it. */
+	readonly keyRegistrations: (IAgentHostModelSourceRegistration | undefined)[] = [];
 
 	/** The retention of each registration this window requested. */
 	get retentions(): (ModelSourceRetentionPolicy | undefined)[] {
@@ -269,7 +292,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean } = {}) {
+	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean; readonly sealsModelSourceKeys?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -277,6 +300,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			modelSources: [...options.existing ?? []],
 		}));
 		const connection = new FakeConnection(root, options.kind ?? AgentHostClientConnectionKind.Local, options.publishAfterConfirming);
+		connection.sealsModelSourceKeys = options.sealsModelSourceKeys === true;
 		const onDidChangeGroups = disposables.add(new Emitter<readonly ILanguageModelsProviderGroup[]>());
 		const configuredModels = options.models ?? [{ id: 'gpt-x', url: PUBLIC_URL }];
 		const models: IFakeLanguageModels = options.languageModels ?? {
@@ -288,7 +312,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
-		const telemetryService = new TestExperimentTriggerTelemetryService();
+		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
 
@@ -484,6 +508,33 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
+	test('leaves the sources other clients register on the local host while turned off, and withdraws them only when turned off again', async () => {
+		// Other devices, such as ones connected over Mission Control, register their groups on this machine's host.
+		const other = (group: string): ModelSource => ({ id: getByokModelSourceId('copilotcli', { vendor: 'openrouter', group }), provider: 'copilotcli', displayName: group, state: { kind: ModelSourceStatus.Ready } });
+		const { connection, root, modelSources, setEnabled } = createRegistrar({ enabled: false, existing: [other('Laptop')] });
+		const ids = () => modelSources().map(modelSource => modelSource.displayName);
+		await timeout(0);
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Phone') });
+		await timeout(0);
+		const whileOff = ids();
+		await setEnabled(true);
+		await timeout(0);
+		const whileOn = ids();
+		await setEnabled(false);
+		await timeout(0);
+		const turnedOff = ids();
+		root.apply({ type: ActionType.RootModelSourceSet, modelSource: other('Tablet') });
+		await timeout(0);
+
+		assert.deepStrictEqual({ whileOff, whileOn, turnedOff, afterwards: ids(), removed: connection.actions.flatMap(action => action.type === ActionType.RootModelSourceRemoved ? [action.modelSourceId] : []) }, {
+			whileOff: ['Laptop', 'Phone'],
+			whileOn: ['Laptop', 'Phone', 'Example'],
+			turnedOff: [],
+			afterwards: ['Tablet'],
+			removed: [other('Laptop').id, other('Phone').id, SOURCE_ID],
+		});
+	});
+
 	test('a window turned off by its own settings leaves the source to others, and a group whose models failed to list keeps it', async () => {
 		const { connection, models, modelSources, changeGroups, setEnabled } = createRegistrar();
 		await timeout(0);
@@ -617,6 +668,66 @@ suite('AgentHostModelSourceRegistrar', () => {
 		});
 	});
 
+	test('reports how many models of each vendor connected hosts call directly, and why the others don\'t, once that settles after a change', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const exampleGroup = (streaming: boolean): ILanguageModelsProviderGroup => ({
+			name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [
+				{ id: 'gpt-x', url: PUBLIC_URL, toolCalling: true },
+				{ id: 'responses-x', url: 'https://models.example.test/v1/responses' },
+				{ id: 'streamless', url: PUBLIC_URL, ...(streaming ? {} : { streaming: false }) },
+			]
+		});
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [exampleGroup(false), { name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' }],
+			metadata: new Map([
+				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x')],
+				['customendpoint/Example/responses-x', metadataOf('customendpoint', 'responses-x')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
+		// A remote host gets only the endpoints it can reach.
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
+		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
+		await timeout(0);
+		const beforeSettling = telemetryService.routes.length;
+		await timeout(30_000);
+		const settled = telemetryService.routes.splice(0);
+		const remoteSettled = remote.telemetryService.routes.splice(0);
+		// A refresh with the same result reports nothing.
+		changeGroups(() => { });
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+		await timeout(30_000);
+		const unchanged = telemetryService.routes.splice(0);
+		changeGroups(() => { models.groups[0] = exampleGroup(true); });
+		await timeout(30_000);
+
+		assert.deepStrictEqual({ beforeSettling, settled, unchanged, changed: telemetryService.routes, turnedOff: turnedOff.telemetryService.routes, remote: [remoteSettled, remote.telemetryService.routes] }, {
+			beforeSettling: 0,
+			// Never a model id, group name, URL or anything else the user typed.
+			settled: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
+				{ vendor: 'customendpoint', route: 'streaming', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			unchanged: [],
+			changed: [
+				{ vendor: 'customendpoint', route: 'direct', modelCount: 2 },
+				{ vendor: 'customendpoint', route: 'responsesReasoning', modelCount: 1 },
+				{ vendor: 'xai', route: 'apiKeyNotInSecretStorage', modelCount: 1 },
+			],
+			turnedOff: [],
+			remote: [
+				[{ vendor: 'customendpoint', route: 'direct', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+			],
+		});
+	}));
+
 	test('registers with a remote host only the endpoints it can reach, and never over a relay', async () => {
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
@@ -668,6 +779,32 @@ suite('AgentHostModelSourceRegistrar', () => {
 			relayed: false,
 			turnedOff: false,
 			olderHost: [false, true],
+		});
+	});
+
+	test('uses a Mission Control connection, and lets the user add models for it, only while it can seal keys to its host', async () => {
+		const { connection, root, statusService } = createRegistrar({ kind: AgentHostClientConnectionKind.MissionControl });
+		await timeout(0);
+		const withoutHostKey = { actions: connection.actions.length, canServe: statusService.canServe('host') };
+		// The host's key arrives, or the window verifies it, with a later root state.
+		connection.sealsModelSourceKeys = true;
+		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 1 });
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		const withHostKey = { retentions: connection.retentions, keys: connection.keys.map(key => key.token), canServe: statusService.canServe('host'), serving: statusService.isServing('host') };
+		// The host stops advertising its key, as after it restarts without one.
+		connection.sealsModelSourceKeys = false;
+		root.apply({ type: ActionType.RootActiveSessionsChanged, activeSessions: 2 });
+		await timeout(0);
+
+		assert.deepStrictEqual({ withoutHostKey, withHostKey, keyRegistrations: connection.keyRegistrations, afterHostKey: { canServe: statusService.canServe('host'), serving: statusService.isServing('host') } }, {
+			withoutHostKey: { actions: 0, canServe: false },
+			// Without asking: the key reaches only the host, which the user owns.
+			withHostKey: { retentions: [ModelSourceRetentionPolicy.ContributingClient], keys: ['key-1'], canServe: true, serving: true },
+			// Each key is bound to the registration this window sent, not to the copy the host, or a relay, reports.
+			keyRegistrations: [{ provider: 'copilotcli', registration: { format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, definition: connection.definitions[0] } }],
+			afterHostKey: { canServe: false, serving: false },
 		});
 	});
 });
@@ -789,6 +926,7 @@ suite('AgentHostModelRouterRegistrar', () => {
 		await write('daily.model-router.yaml', routerText('Plan first.'));
 		const copilotHome: ICopilotHomeService = { _serviceBrand: undefined, home: options.copilotHome ?? joinPath(home, '.copilot'), source: 'userHome' };
 		const onDidChangeConnections = disposables.add(new Emitter<void>());
+		const status = disposables.add(new AgentHostModelRouterStatusService());
 		let connected = true;
 		const start = async () => {
 			disposables.add(new AgentHostModelRouterRegistrar(
@@ -817,11 +955,17 @@ suite('AgentHostModelRouterRegistrar', () => {
 				},
 				options.storage ?? disposables.add(new InMemoryStorageService()),
 				new NullLogService(),
+				status,
 			));
 			await settle();
 		};
 		return {
 			root, connection, provider, fileService, write, start,
+			/** Whether this window says it registers the user's routers with the host, and the file it names for `daily`, when it knows that file as a router's. */
+			status: () => {
+				const file = status.getFile(DAILY_ID);
+				return { registers: status.registersWith('host'), file: file && status.hasFile(file) ? file.path : undefined };
+			},
 			/** The host is reconnecting, and has no connection meanwhile, or is back with the connection it had. */
 			setConnected: (value: boolean) => {
 				connected = value;
@@ -880,6 +1024,33 @@ suite('AgentHostModelRouterRegistrar', () => {
 			retentions: [ModelSourceRetentionPolicy.ContributingClient, ModelSourceRetentionPolicy.ContributingClient],
 			// The local host reads the same folders itself, and a host takes no model source over a relay.
 			others: { local: 0, relay: 0, missionControl: 0, unknown: 0, noRouterFormat: 0, routersOff: 0 },
+		});
+	}));
+
+	test('says which hosts take the user\'s routers from this window, and where the file of each router is', () => runWithFakedTimers({ startTime: 0 }, async () => {
+		const remote = await createRouterRegistrar();
+		const beforeStart = remote.status();
+		await remote.start();
+		const registered = remote.status();
+		remote.setTakesRouters(false);
+		const noLongerTaken = remote.status();
+		const statusOf = async (options: Parameters<typeof createRouterRegistrar>[0]) => {
+			const other = await createRouterRegistrar(options);
+			await other.start();
+			return other.status();
+		};
+		const file = joinPath(folder, 'daily.model-router.yaml').path;
+
+		assert.deepStrictEqual({
+			beforeStart, registered, noLongerTaken,
+			relay: await statusOf({ kind: AgentHostClientConnectionKind.MissionControl }),
+			routersOff: await statusOf({ enabled: false }),
+		}, {
+			beforeStart: { registers: false, file: undefined },
+			registered: { registers: true, file },
+			noLongerTaken: { registers: false, file },
+			relay: { registers: false, file },
+			routersOff: { registers: false, file: undefined },
 		});
 	}));
 
@@ -1267,6 +1438,19 @@ suite('getByokModelSources', () => {
 			signedIn: [{ group: 'azure/Foundry', requiresCredential: true, models: [{ id: 'gpt-4o', endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview', auth: 'bearer' } }] }],
 			whileXaiReloads: ['azure/Keyed', 'openai/OpenAI', 'anthropic/Claude', 'gemini/Gemini', 'xai/Grok', 'openrouter/Router', 'ollama/Local'],
 		});
+	});
+
+	test('a Messages model that thinks adaptively is registered as one', () => {
+		const models: IFakeLanguageModels = {
+			groups: [{ name: 'Claude', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.claude}', models: [{ id: 'adaptive', url: 'https://anthropic.example.test/v1/messages', adaptiveThinking: true }] }],
+			metadata: new Map([['customendpoint/Claude/adaptive', metadataOf('customendpoint', 'adaptive')]]),
+			resolvedVendors: new Set(['customendpoint']),
+			keys: new Map(),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const [source] = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
+
+		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [{ id: 'adaptive', adaptiveThinking: true }]);
 	});
 
 	test('registers at most the models a definition holds, leaving the rest on the bridge', () => {

@@ -139,16 +139,16 @@ export async function removePluginWithMarketplaceOwnership(
 
 export class OpenPluginFolderAction extends Action {
 	constructor(
-		plugin: IAgentPlugin,
+		pluginUri: URI,
 		@ICommandService commandService: ICommandService,
 		@IOpenerService openerService: IOpenerService,
 	) {
 		super('agentPlugin.openFolder', localize('openPluginFolder', "Open Plugin Folder"), undefined, true,
 			async () => {
 				try {
-					await commandService.executeCommand('revealFileInOS', plugin.uri);
+					await commandService.executeCommand('revealFileInOS', pluginUri);
 				} catch {
-					await openerService.open(dirname(plugin.uri));
+					await openerService.open(dirname(pluginUri));
 				}
 			});
 	}
@@ -224,7 +224,7 @@ export function createPolicyManagedEnablementAction(plugin: IAgentPlugin, notifi
 /**
  * Builds the standard context menu action groups for an installed plugin.
  */
-export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[]): IAction[][] {
+export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[], managementActions: IAction[] = []): IAction[][] {
 	return instantiationService.invokeFunction(accessor => {
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const workspaceService = accessor.get(IWorkspaceContextService);
@@ -248,12 +248,14 @@ export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, insta
 		}
 
 		groups.push([
-			instantiationService.createInstance(OpenPluginFolderAction, plugin),
+			instantiationService.createInstance(OpenPluginFolderAction, plugin.uri),
 			instantiationService.createInstance(OpenPluginReadmeAction, joinPath(plugin.uri, 'README.md')),
 		]);
 		const uninstallAction = createUninstallPluginAction(plugin, removePlugin);
 		if (uninstallAction) {
-			groups.push([uninstallAction]);
+			groups.push([...managementActions, uninstallAction]);
+		} else if (managementActions.length) {
+			groups.push(managementActions);
 		}
 		return groups;
 	});

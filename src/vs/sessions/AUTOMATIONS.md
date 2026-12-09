@@ -152,12 +152,12 @@ Blueprint schedules are manual, hourly, or five-field cron schedules interpreted
 A store's catalogue is `loading`, `ready`, `unavailable`, or in `error`. Only `ready` makes an empty catalogue authoritative.
 
 - `loading` means initial provider discovery, capability negotiation, or an authoritative snapshot is still in flight.
-- `unavailable` means a known host is disconnected, disabled, or does not advertise Automations.
+- `unavailable` means a known host is disconnected, disabled, or needs an update before it can run Automations.
 - `error` means an authoritative catalogue could not be read.
 
 The aggregate waits for AfterRestored provider registration. A window without an Automation-capable provider then settles to unavailable, not loading or empty-ready. Across providers, errors take precedence, followed by loading, unavailability, and finally ready. Available hosts remain usable even while another host is unavailable.
 
-Providers may expose observable enablement. Disabled providers are excluded from every aggregate and command route, not represented as unavailable hosts. Cloud enablement requires the cloud experiment setting, parent Automations enablement, and visible AI features; account changes or disabling the feature dispose pending requests and clear projected definitions and history. Disabling client access does not stop schedules already owned by GitHub.
+Providers may expose observable enablement. Disabled providers are excluded from every aggregate and command route, not represented as unavailable hosts. A connected Agent Host whose capabilities omit Automations, such as an extension-contributed host, is disabled in the same way, so Automation surfaces omit it instead of warning about it. Cloud enablement requires the cloud experiment setting, parent Automations enablement, and visible AI features; account changes or disabling the feature dispose pending requests and clear projected definitions and history. Disabling client access does not stop schedules already owned by GitHub.
 
 Cloud dialog configuration is supplied by the enabled provider through the shared Automation contract. Repository selection reuses the New Chat repository search, excludes public repositories, validates general Automation management, and defaults to Cloud while retaining a matching local checkout. Session types follow workspace capabilities; selecting another supported provider changes execution without changing the displayed workspace. Provider-owned model/tool drafts, UTC scheduling, and immutable-target guidance follow the selected provider. The cloud provider loads its selectable tools from the Mission Control tool catalog once per account session; new definitions select every catalog tool, and saved tool IDs outside the catalog are preserved unchanged. Target eligibility is advisory UI state; mutations still revalidate the capability at the provider boundary.
 

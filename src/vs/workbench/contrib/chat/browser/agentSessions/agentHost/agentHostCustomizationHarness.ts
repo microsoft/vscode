@@ -4,18 +4,26 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { CancellationError, getErrorMessage } from '../../../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
+import { structuralEquals } from '../../../../../../base/common/equals.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { derived, IObservable, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
+import { ResourceMap } from '../../../../../../base/common/map.js';
+import { Schemas } from '../../../../../../base/common/network.js';
+import { derived, IObservable, observableFromEventOpts, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
 import { IAgentPluginInstallation, IAgentPluginMarketplace, IAgentPluginMarketplaceRefreshResult, IAgentPluginMarketplaceRemoveResult, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
 import { getCustomizationScopeEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { CustomizationEnablementKind, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { CustomizationType, type ChildCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { IPathService } from '../../../../../services/path/common/pathService.js';
+import { readPluginHooksAndAutomations } from '../../../common/plugins/pluginContentsReader.js';
 import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
 import { CustomizationHarnessBase } from '../../../common/customizationHarness/customizationHarnessBase.js';
@@ -24,7 +32,7 @@ import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationI
 import { CustomizationInventoryLoader } from '../../../common/customizationHarness/customizationInventoryLoader.js';
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../../common/customizationHarness/customizationMcpServerOperations.js';
-import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations, toCustomizationPluginContent } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { getMcpCustomizationSource } from './mcpCustomizationSource.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from './agentHostCustomizationService.js';
@@ -48,6 +56,8 @@ export interface IAgentHostCustomizationManagement {
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refresh(sessionResource: URI, name?: string): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
 	queryMarketplace(sessionResource: URI, marketplace: IAgentPluginMarketplace, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
+	/** Turns automatic plugin updates from one marketplace on or off. */
+	setAutoUpdate?(name: string, enabled: boolean): Promise<void>;
 
 	listPluginInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IAgentPluginInstallation[]>;
 	installFromSource(sessionResource: URI, source: string): Promise<void>;
@@ -133,6 +143,7 @@ class AgentHostCustomizationOperations extends Disposable implements ICustomizat
 		readonly sessionResource: URI,
 		options: IAgentHostCustomizationHarnessOptions,
 		@IAgentHostCustomizationService agentHostCustomizationService: IAgentHostCustomizationService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
 		const { management, capabilities } = options;
@@ -141,7 +152,7 @@ class AgentHostCustomizationOperations extends Disposable implements ICustomizat
 			? this._marketplaces ??= this._register(new AgentHostMarketplaceOperations(sessionResource, management))
 			: undefined);
 		this.plugins = derived(this, reader => management && capabilities.read(reader).pluginManagement
-			? this._plugins ??= this._register(new AgentHostPluginOperations(sessionResource, management))
+			? this._plugins ??= this._register(instantiationService.createInstance(AgentHostPluginOperations, sessionResource, management))
 			: undefined);
 		this.mcpServers = derived(this, () => this._mcpServers ??= this._register(new AgentHostMcpServerOperations(
 			sessionResource,
@@ -201,12 +212,16 @@ class AgentHostMarketplaceOperations extends Disposable implements ICustomizatio
 	}
 
 	async refresh(marketplaceId?: string): Promise<readonly ICustomizationMarketplaceRefreshResult[]> {
-		const results = await this._management.refresh(this._sessionResource, marketplaceId);
-		await this._loader.refresh();
-		return results.map(result => ({
-			marketplaceId: result.name,
-			...(result.success ? {} : { error: result.error ?? localize('agentHost.marketplaceRefresh.failed', "The marketplace could not be refreshed.") }),
-		}));
+		try {
+			const results = await this._management.refresh(this._sessionResource, marketplaceId);
+			return results.map(result => ({
+				marketplaceId: result.name,
+				...(result.success ? {} : { error: result.error ?? localize('agentHost.marketplaceRefresh.failed', "The marketplace could not be refreshed.") }),
+			}));
+		} finally {
+			// Also lists the marketplaces again after listing them failed, when refreshing fails too.
+			await this._loader.refresh();
+		}
 	}
 
 	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
@@ -216,6 +231,14 @@ class AgentHostMarketplaceOperations extends Disposable implements ICustomizatio
 			throw new Error(localize('agentHost.marketplaceQuery.unknown', "The marketplace '{0}' is not configured.", marketplaceId));
 		}
 		return this._management.queryMarketplace(this._sessionResource, toAgentPluginMarketplace(marketplace), query, token);
+	}
+
+	async setAutoUpdate(marketplaceId: string, enabled: boolean): Promise<void> {
+		if (!this._management.setAutoUpdate) {
+			throw new Error(localize('agentHost.marketplaceAutoUpdate.unsupported', "The selected agent does not support marketplace auto-update."));
+		}
+		await this._management.setAutoUpdate(marketplaceId, enabled);
+		await this._loader.refresh();
 	}
 }
 
@@ -228,6 +251,8 @@ function toMarketplace(marketplace: IAgentPluginMarketplace): ICustomizationMark
 		managed: marketplace.managed,
 		available: marketplace.available,
 		...(marketplace.team !== undefined ? { teamProvided: marketplace.team } : {}),
+		...(marketplace.autoUpdate !== undefined ? { autoUpdate: marketplace.autoUpdate } : {}),
+		...(marketplace.autoUpdateManaged !== undefined ? { autoUpdateManaged: marketplace.autoUpdateManaged } : {}),
 	};
 }
 
@@ -239,6 +264,8 @@ function toAgentPluginMarketplace(marketplace: ICustomizationMarketplace): IAgen
 		managed: marketplace.managed,
 		available: marketplace.available,
 		...(marketplace.teamProvided !== undefined ? { team: marketplace.teamProvided } : {}),
+		...(marketplace.autoUpdate !== undefined ? { autoUpdate: marketplace.autoUpdate } : {}),
+		...(marketplace.autoUpdateManaged !== undefined ? { autoUpdateManaged: marketplace.autoUpdateManaged } : {}),
 	};
 }
 
@@ -251,21 +278,32 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 	constructor(
 		private readonly _sessionResource: URI,
 		private readonly _management: IAgentHostCustomizationManagement,
+		@IAgentHostCustomizationService agentHostCustomizationService: IAgentHostCustomizationService,
+		@IFileService private readonly _fileService: IFileService,
+		@IPathService private readonly _pathService: IPathService,
+		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
 		this._loader = this._register(new CustomizationInventoryLoader(
 			token => _management.listPluginInstallations(_sessionResource, token),
 			_management.onDidChange,
 		));
-		this.plugins = this._loader.inventory.map(inventory => toPluginInventory(inventory));
+		const contents = observeHostPluginContents(this, _sessionResource, agentHostCustomizationService);
+		this.plugins = derived(this, reader => {
+			const pluginContents = contents.read(reader);
+			return toPluginInventory(this._loader.inventory.read(reader), installation => installation.resource && pluginContents.get(installation.resource));
+		});
 	}
 
-	async install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<void> {
+	async install(source: CustomizationPluginInstallSource, token: CancellationToken): Promise<string | undefined> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		await this._management.installFromSource(this._sessionResource, source.kind === 'marketplace' ? `${source.plugin}@${source.marketplaceId}` : source.source);
+		const spec = source.kind === 'marketplace' ? getPluginId({ name: source.plugin, marketplace: source.marketplaceId }) : source.source;
+		await this._management.installFromSource(this._sessionResource, spec);
 		await this._loader.refresh();
+		// The host derives the ID of a plugin installed from a direct source itself.
+		return source.kind === 'marketplace' ? spec : undefined;
 	}
 
 	async uninstall(pluginId: string): Promise<void> {
@@ -289,6 +327,22 @@ class AgentHostPluginOperations extends Disposable implements ICustomizationPlug
 		await this._loader.refresh();
 	}
 
+	// TODO@aeschli Remove once the host publishes hook events and automations (microsoft/agent-host-protocol#753).
+	async resolveContentDetails(pluginId: string, token: CancellationToken): Promise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined> {
+		const resource = this._loader.inventory.get().items.find(installation => getPluginId(installation) === pluginId)?.resource;
+		if (!resource) {
+			return undefined;
+		}
+		try {
+			return await readPluginHooksAndAutomations(resource, this._fileService, await this._pathService.userHome(), this._logService, token);
+		} catch (error) {
+			if (!isCancellationError(error)) {
+				this._logService.trace(`[AgentHostCustomizationHarness] Could not read the hooks and automations of the plugin at '${resource.toString()}': ${getErrorMessage(error)}`);
+			}
+			return undefined;
+		}
+	}
+
 	private findInstallation(pluginId: string): IAgentPluginInstallation {
 		const matches = this._loader.inventory.get().items.filter(installation => getPluginId(installation) === pluginId);
 		if (matches.length !== 1 || !matches[0].marketplace && !matches[0].directSourceId) {
@@ -303,7 +357,12 @@ function getPluginId(installation: IAgentPluginUninstallRequest): string {
 	return installation.directSourceId ?? (installation.marketplace ? `${installation.name}@${installation.marketplace}` : installation.name);
 }
 
-export function toPluginInventory(inventory: ICustomizationInventory<IAgentPluginInstallation>): ICustomizationInventory<ICustomizationPlugin> {
+/** The GitHub repository the runtime verified an installed plugin's source comes from. */
+export function getVerifiedRepositoryUri({ verifiedSource }: Pick<IAgentPluginInstallation, 'verifiedSource'>): URI | undefined {
+	return verifiedSource ? URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${verifiedSource.repository}` }) : undefined;
+}
+
+export function toPluginInventory(inventory: ICustomizationInventory<IAgentPluginInstallation>, getContents?: (installation: IAgentPluginInstallation) => ICustomizationPluginContents | undefined): ICustomizationInventory<ICustomizationPlugin> {
 	const counts = new Map<string, number>();
 	for (const installation of inventory.items) {
 		const id = getPluginId(installation);
@@ -314,11 +373,20 @@ export function toPluginInventory(inventory: ICustomizationInventory<IAgentPlugi
 		items: inventory.items.map(installation => {
 			const id = getPluginId(installation);
 			const managed = installation.managedDesiredEnabled !== undefined;
+			const contents = getContents?.(installation);
+			const repositoryUri = getVerifiedRepositoryUri(installation);
+			// The runtime decides a plugin's activation for the chat once its session is ready.
+			const lockedReason = managed
+				? localize('agentHost.plugin.managed', "This plugin is managed by your organization.")
+				: installation.effectiveEnabled === undefined
+					? localize('agentHost.plugin.sessionNotReady', "Plugin enablement is unavailable until this chat's session is ready.")
+					: undefined;
 			const enablement: ICustomizationEnablement = {
 				effective: installation.effectiveEnabled ?? installation.managedDesiredEnabled ?? installation.repositoryEnabled ?? installation.enabled ?? false,
 				global: installation.enabled ?? false,
 				...(installation.repositoryEnabled !== undefined ? { workspace: installation.repositoryEnabled } : {}),
-				...(managed ? { lockedReason: localize('agentHost.plugin.managed', "This plugin is managed by your organization.") } : {}),
+				...(lockedReason ? { lockedReason } : {}),
+				...(managed ? { organizationRequiredEnabled: installation.managedDesiredEnabled } : {}),
 			};
 			return {
 				id,
@@ -326,13 +394,58 @@ export function toPluginInventory(inventory: ICustomizationInventory<IAgentPlugi
 				...(installation.description ? { description: installation.description } : {}),
 				...(installation.version ? { version: installation.version } : {}),
 				scope: AICustomizationScopes.user,
-				...(installation.marketplace ? { marketplaceId: installation.marketplace } : {}),
+				...(installation.marketplace ? { marketplaceId: installation.marketplace, marketplacePlugin: installation.name } : {}),
+				...(repositoryUri ? { repositoryUri } : {}),
 				...(installation.resource ? { contentUri: installation.resource } : {}),
 				enablement,
 				removable: !managed && counts.get(id) === 1 && (!!installation.marketplace || !!installation.directSourceId),
 				...(installation.team !== undefined ? { teamProvided: installation.team } : {}),
+				...(contents ? { contents } : {}),
 			};
 		}),
+	};
+}
+
+/**
+ * What the plugins that the host published for the session contain, by content folder in the client's URI space.
+ * The host parses its installed plugins and publishes their customizations as the plugins' children.
+ */
+function observeHostPluginContents(owner: object, sessionResource: URI, agentHostCustomizationService: IAgentHostCustomizationService): IObservable<ResourceMap<ICustomizationPluginContents>> {
+	// The host republishes all of the session's customizations, also when a plugin's children don't change.
+	const hostPlugins = observableFromEventOpts({ owner, equalsFn: structuralEquals }, agentHostCustomizationService.onDidChangeCustomizations, () =>
+		agentHostCustomizationService.getCustomizations(sessionResource).flatMap(customization =>
+			customization.type === CustomizationType.Plugin && customization.clientId === undefined && customization.children
+				? [{ uri: customization.uri, children: customization.children }]
+				: []));
+	return derived(owner, reader => {
+		const contents = new ResourceMap<ICustomizationPluginContents>();
+		for (const plugin of hostPlugins.read(reader)) {
+			const uri = agentHostCustomizationService.getHostCustomizationUri(sessionResource, plugin.uri);
+			if (uri) {
+				contents.set(uri, toPluginContents(plugin.children, child => agentHostCustomizationService.getHostCustomizationUri(sessionResource, child)));
+			}
+		}
+		return contents;
+	});
+}
+
+function toPluginContents(children: readonly ChildCustomization[], toClientUri: (uri: string) => URI | undefined): ICustomizationPluginContents {
+	const select = (type: ChildCustomization['type']) => children
+		.filter(child => child.type === type)
+		.map(child => toCustomizationPluginContent({
+			name: child.name,
+			description: child.type === CustomizationType.Hook || child.type === CustomizationType.McpServer ? undefined : child.description,
+			uri: toClientUri(child.uri),
+		}));
+	return {
+		agents: select(CustomizationType.Agent),
+		skills: select(CustomizationType.Skill),
+		commands: select(CustomizationType.Prompt),
+		instructions: select(CustomizationType.Rule),
+		// The host publishes hook files, without their events.
+		hooks: select(CustomizationType.Hook),
+		mcpServers: select(CustomizationType.McpServer),
+		automations: [],
 	};
 }
 

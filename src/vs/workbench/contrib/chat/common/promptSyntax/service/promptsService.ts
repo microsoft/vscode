@@ -361,6 +361,12 @@ export interface ICustomAgent {
 	readonly enabled: boolean;
 }
 
+export function isAgentAllowedAsSubagent(agent: ICustomAgent, allowedSubagents: readonly string[] | undefined): boolean {
+	return !allowedSubagents || allowedSubagents.includes('*')
+		? agent.visibility.agentInvocable
+		: allowedSubagents.includes(agent.name);
+}
+
 export interface IAgentInstructions {
 	readonly content: string;
 	readonly toolReferences: readonly IVariableReference[];

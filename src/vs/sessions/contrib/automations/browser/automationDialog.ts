@@ -59,6 +59,7 @@ import { BranchPicker, IBranchPickerBranch, NEW_WORKTREE_LABEL } from '../../../
 import { MobileSessionTypePicker } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
 import { isMobilePickerSheetTarget } from '../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_LOCAL } from '../../../../workbench/services/sessions/common/session.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../workbench/services/sessions/common/sessionWorkspaceAppearance.js';
 import { IGitRepository, IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
 import { AutomationInterval, AutomationTarget, IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -1732,7 +1733,7 @@ export function renderForm(
 		const message = localize('automation.form.runInCloudUnavailable', "Unable to load cloud automations. Please try again in a few moments.");
 		setDialogMessage('operationError', { severity: 'error', text: message });
 	};
-	disposables.add(cloudSwitch.onChange(async checked => {
+	const switchCloud = async (checked: boolean) => {
 		setDialogMessage('operationError', undefined);
 		if (checked && !await connectCloud()) {
 			if (!disposables.isDisposed) {
@@ -1746,7 +1747,13 @@ export function renderForm(
 			return;
 		}
 		setRunInCloud(checked);
-	}));
+	};
+	disposables.add(cloudSwitch.onChange(checked => switchCloud(checked)));
+	// A new automation starts in the cloud when no other provider can run it.
+	if (!isEdit && showCloudSwitch && !runInCloud.get() && allowedProviders.get().every(id => getProviderConfiguration(id) !== undefined)) {
+		cloudSwitch.checked = true;
+		void switchCloud(true);
+	}
 	disposables.add(autorun(reader => {
 		if (isolationModel.isQuickChatObs.read(reader)) {
 			applyWorkspaceTarget(undefined);
@@ -2949,7 +2956,8 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			});
 			return items;
 		}
-		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME);
+		// An automation runs in a folder, not in a workspace file
+		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME && !item.item?.opensWorkspaceFile && !item.item?.createsWorkspace);
 		const noWorkspace: IActionListItem<IWorkspacePickerItem> = {
 			kind: ActionListItemKind.Action,
 			label: this._getNoWorkspaceLabel(),
@@ -3072,7 +3080,7 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			: workspace?.label ?? (this.cloudMode?.get()
 				? localize('automation.form.selectRepository', "Select a repository")
 				: localize('automation.form.selectWorkspace', "Select workspace"));
-		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? Codicon.project;
+		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? DEFAULT_SESSION_WORKSPACE_ICON;
 
 		trigger.setAttribute('aria-label', workspace || noWorkspace
 			? localize('automation.form.workspacePicker.selectedAriaLabel', "Automation target, {0}", label)

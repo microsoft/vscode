@@ -1203,6 +1203,7 @@ suite('AgentHostAutomationStore', () => {
 			assert.throws(() => store.runAutomation('automation'), AutomationUnavailableError);
 			assert.deepStrictEqual({
 				state: store.catalogueState.get(),
+				enabled: store.enabled.get(),
 				reason: store.unavailableReason.get(),
 				reasonCode: store.unavailableReasonCode.get(),
 				canCreate: store.canCreateAutomation.get(),
@@ -1215,6 +1216,8 @@ suite('AgentHostAutomationStore', () => {
 				providerLegacy: storage.get('chat.automations.provider.host.ledger', StorageScope.APPLICATION),
 			}, {
 				state: state === 'initializing' ? 'loading' : 'unavailable',
+				// Only hosts without Automations leave the aggregate; the others still explain their unavailability.
+				enabled: state !== 'unsupported',
 				reason: reasons[state],
 				reasonCode: state,
 				canCreate: false, canRun: false, automations: [], runs: [], actions: [], requests: [], legacy, providerLegacy: legacy,

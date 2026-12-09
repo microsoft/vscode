@@ -26,6 +26,7 @@ import type { IRemoteWatchHandle } from './agentHostFileSystemProvider.js';
 import type { IAgentHostResourceUriMapper } from './agentHostUri.js';
 import type { AgentHostClientType } from './agentHostClientInfo.js';
 import type { IAgentHostAuthenticationScope, IAgentHostCredentialSource } from './agentHostCredentials.js';
+import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { AgentHostClientConnectionKind, IAgentHostClientTelemetryContext, IAgentHostSessionSubscribeTelemetryContext } from './agentHostTelemetry.js';
 import type { IAgentHostTcpConnection } from './agentHostTcpConnection.js';
 import type { IAgentHostFirstResponseDiagnostic } from './otel/agentHostTiming.js';
@@ -44,8 +45,9 @@ import type { AutomationEntry } from './state/protocol/channels-automation/state
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
 import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
+import type { ModelSourceRegistration } from './state/protocol/state.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
-import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
+import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
 
 // ---- Provider-model re-exports (compatibility) ------------------------------
 // New provider code imports these from agent.ts.
@@ -888,6 +890,9 @@ export interface IConnectionTrackerService {
 	/** Fires when a protocol client registers or unregisters this host as a GitHub environment. */
 	readonly onDidChangeGitHubEnvironmentRegistered: Event<boolean>;
 
+	/** Fires with the reason when enterprise policy withdraws this host's GitHub environment registration. */
+	readonly onDidWithdrawGitHubEnvironmentForPolicy: Event<string>;
+
 	/** Fires with {@link getRemoteDeviceCount} when it changes. */
 	readonly onDidChangeRemoteDeviceCount: Event<number>;
 
@@ -934,8 +939,6 @@ export interface IMissionControlOptions {
 	readonly requireConnectionBinding?: boolean;
 	/** Selects host execution credentials; omission and registration withdrawal preserve the current choice. */
 	readonly useLocalCredentials?: boolean;
-	/** Explicit host-owner testing override; omit device remote-control policy from Mission Control registration. */
-	readonly ignoreRemoteControlPolicy?: boolean;
 	/** Host-owner development override; omit project metadata from mirrored session events. */
 	readonly disableRepositoryMetadata?: boolean;
 }
@@ -944,8 +947,16 @@ export interface IMissionControlOptions {
 export interface IMissionControlCredentialSealingRequest {
 	readonly token: string;
 	readonly resource: string;
-	readonly key: { readonly key_id: string; readonly use: 'auth-token' | 'mcp-auth-token'; readonly algorithm: string; readonly public_key: string };
+	readonly key: { readonly key_id: string; readonly use: 'auth-token' | 'mcp-auth-token' | 'model-source-token'; readonly algorithm: string; readonly public_key: string };
 	readonly challenge?: string;
+	/** For a `model-source-token` credential: `getModelSourceRegistrationDigest` of the source it is for, bound as `ctx.registration`. */
+	readonly registration?: string;
+}
+
+/** A model source's registration as the client that registered it means it, rather than as a relay may report it. */
+export interface IAgentHostModelSourceRegistration {
+	readonly provider: string;
+	readonly registration: ModelSourceRegistration;
 }
 
 /**
@@ -1028,6 +1039,9 @@ export interface IAgentHostManagementService {
 	closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	/** Local-only bridge for retrying the plugins a live chat's managed settings require. */
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;
+	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	/**
 	 * Local-only bridge for the owning client process to report whether the
 	 * machine is fully awake, rather than asleep or in a background maintenance wake.
@@ -1139,6 +1153,12 @@ export interface IAgentService {
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Answers a chat's pending shell authentication prompt; `undefined` cancels it. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the Copilot agent's decision model for a client, with `credentials` or else the host's account. Rejects with
+	 * an `AgentDecisionsUnavailableError` of kind `notEnabled` while client decisions are off or no enabled agent
+	 * supports decisions.
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	manageHostSandboxCertificate?(provider: AgentProvider, operation: AgentSandboxCertificateOperation): Promise<void>;
 	checkSandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsReport>;
 	verifySandboxRequirements?(provider: AgentProvider): Promise<IAgentSandboxRequirementsVerification>;
@@ -1170,6 +1190,9 @@ export interface IAgentService {
 	browsePluginMarketplace?(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
 	removePluginMarketplace?(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refreshPluginMarketplaces?(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations?(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
 	prepareCustomizationInstallation?(provider: AgentProvider, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation>;
@@ -1221,7 +1244,9 @@ export interface IAgentService {
 	 * Return completion items for a partially-typed input (e.g. an `@`-mention
 	 * inside a user message the user is composing). Delegates to a pluggable
 	 * set of {@link IAgentHostCompletionItemProvider}s registered with the
-	 * agent host.
+	 * agent host. `params.channel` is the chat URI (`ahp-chat:`) the user is
+	 * composing in; a session URI is also accepted from older clients to mean
+	 * that session's default chat.
 	 *
 	 * Note: this method does not accept a {@link CancellationToken} because
 	 * `CancellationToken`s do not round-trip through the IPC boundary today
@@ -1574,7 +1599,19 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	registerMcpAuthenticationHandler?(handler: (request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>): IDisposable;
 	/** Registers a source of the folders this client recently used on this connection's host, in client space. */
 	registerRecentFoldersProvider?(provider: () => readonly URI[]): IDisposable;
-	authenticate(params: AuthenticateParams): Promise<AuthenticateResult>;
+	/**
+	 * Sends `params` to the host. For a model source target, also pass `modelSource`: this client's own registration of
+	 * that source. It isn't sent; through a relay, the credential is sealed to it, so a relay that changes the
+	 * registration on its way to the host can't redirect the credential.
+	 */
+	authenticate(params: AuthenticateParams, modelSource?: IAgentHostModelSourceRegistration): Promise<AuthenticateResult>;
+	/**
+	 * Whether {@link authenticate} can send model source credentials, such as BYOK API keys, over this connection. Check
+	 * it before registering model sources with the host, and again when {@link rootState} changes: it's always true over
+	 * a direct connection, but over a relay only once the host advertises a key to seal them to that this client has
+	 * verified with Mission Control. Absent means only over a direct connection.
+	 */
+	canSendModelSourceCredentials?(): boolean;
 	listSessions(): Promise<IAgentSessionMetadata[]>;
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI>;
 	/** Requires the Automation history capability; returns exact backend session URIs deleted by this request. */
@@ -1611,6 +1648,12 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	detachSessionsFromWorkspace?(workspaceFiles: readonly URI[]): Promise<readonly URI[]>;
 	/** Only for shell authentication prompts. `undefined` cancels the prompt. Resolves false when it had already ended. */
 	answerShellAuthentication?(chat: URI, requestId: string, answer: string | undefined): Promise<boolean>;
+	/**
+	 * Asks the host's decision model one-off questions. Rejects without a request with an
+	 * `AgentDecisionsUnavailableError` of kind `notEnabled` when the host doesn't advertise decisions to this connection,
+	 * and otherwise with the host's typed failure (see `agentDecisionErrorData`).
+	 */
+	askDecisions?(request: IAgentDecisionsRequest, token: CancellationToken): Promise<IAgentDecisionsResult>;
 	/** Whether this connection can install through trusted local management or an advertised remote capability. */
 	readonly sandboxCertificateInstallationSupported?: IObservable<boolean>;
 	/** Requires installation support and explicit user consent. The advertised chat identity must not be URI-normalized. */
@@ -1650,7 +1693,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	closeSessionCanvas?(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	resolveSessionConfig(params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult>;
 	sessionConfigCompletions(params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult>;
-	completions(params: CompletionsParams): Promise<CompletionsResult>;
+	/** Return input completion items for `chat`, the chat (`ahp-chat:`) the user is composing in. */
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult>;
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
 	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
@@ -1834,6 +1878,12 @@ export interface IAgentHostService extends IAgentConnection {
 	browsePluginMarketplace?(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
 	removePluginMarketplace?(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refreshPluginMarketplaces?(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+	/** Compare installed plugins with cached catalogs in a live chat. An entry with `error` has unknown availability. */
+	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	/** Update the given plugin specs, or all installed plugins when omitted, then reload live chats. */
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	/** Persist the runtime's per-marketplace `autoUpdate` user setting. */
+	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations?(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
 	/** Returns a review or a configuration request, bound to the exact backend session by an ownership token. */

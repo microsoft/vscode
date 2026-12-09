@@ -86,18 +86,6 @@ export interface ISdkResolvedCustomizations {
 
 export class ClaudeSdkPipeline extends Disposable {
 	/**
-	 * Phase 11 — hot-swap the SDK's plugin set in place via
-	 * `Query.reloadPlugins()`. Commands / agents / mcpServers added or
-	 * removed by the new plugin set become visible to the SDK
-	 * immediately, without a session restart. Throws if the query is
-	 * not yet bound (session not materialized).
-	 */
-	async reloadPlugins(): Promise<void> {
-		const query = await this._ensureQueryBound();
-		await query.reloadPlugins();
-	}
-
-	/**
 	 * Phase 11 — snapshot the SDK's currently-resolved customization
 	 * surface (slash commands / skills, subagents, MCP servers). This
 	 * is the SDK's view of "what does this session actually have
@@ -332,9 +320,9 @@ export class ClaudeSdkPipeline extends Disposable {
 
 	/**
 	 * Phase 10 \u2014 narrow public wrapper around the internal
-	 * {@link _rebindQuery} so {@link ClaudeAgentSession.rebindForClientTools}
-	 * can drive a yield-restart without exposing the private rebind
-	 * machinery to every collaborator.
+	 * {@link _rebindQuery} so the owning `ClaudeAgentSession` can drive a
+	 * yield-restart without exposing the private rebind machinery to
+	 * every collaborator.
 	 */
 	rebindForRestart(): Promise<void> {
 		return this._rebindQuery('restart');

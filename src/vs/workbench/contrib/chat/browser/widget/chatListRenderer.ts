@@ -319,18 +319,22 @@ export function getFinalResponseStartIndex(content: ReadonlyArray<IChatRendererC
 	}
 
 	// A final tool call, and the reasoning around it, can separate a detailed answer from its closing summary.
+	// So can the routing notice of the model call that wrote the summary, such as an autopilot continuation.
 	let gapStartIndex = index;
 	let toolCount = 0;
+	let hasRoutingNotice = false;
 	while (gapStartIndex > 0) {
 		const previous = content[gapStartIndex - 1];
 		if (previous.kind === 'toolInvocation' || previous.kind === 'toolInvocationSerialized') {
 			toolCount++;
+		} else if (previous.kind === 'autoModeResolution') {
+			hasRoutingNotice = true;
 		} else if (previous.kind !== 'thinking') {
 			break;
 		}
 		gapStartIndex--;
 	}
-	if (toolCount !== 1) {
+	if (toolCount > 1 || (toolCount === 0 && !hasRoutingNotice)) {
 		return index;
 	}
 	const answerStartIndex = getMarkdownRunStartIndex(content, gapStartIndex);
@@ -2095,7 +2099,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	private updatePersistentFooter(templateData: IChatListItemTemplate): void {
 		const element = templateData.currentElement;
 		const persistent = isResponseVM(element) && element.id === this.delegate.getLastCompleteResponseId?.()
-			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryAction(commandId));
+			&& hasPersistentChatResponseFooterAction(commandId => templateData.footerToolbar.hasPrimaryOrSubmenuAction(commandId));
 		templateData.rowContainer.classList.toggle(persistentFooterClassName, persistent);
 	}
 
@@ -6135,7 +6139,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 	}
 
 	private renderPullRequestContent(pullRequestContent: IChatPullRequestContent, context: IChatContentPartRenderContext, templateData: IChatListItemTemplate): IChatContentPart | undefined {
-		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent);
+		const part = this.instantiationService.createInstance(ChatPullRequestContentPart, pullRequestContent, context);
 		return part;
 	}
 

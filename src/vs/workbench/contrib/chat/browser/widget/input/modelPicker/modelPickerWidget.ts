@@ -33,7 +33,8 @@ import { ITelemetryService } from '../../../../../../../platform/telemetry/commo
 import { COPILOT_HYDRA_FUSION_MAX_MODEL_ID, COPILOT_HYDRA_FUSION_MODEL_ID, isCopilotHydraFusionModelId } from '../../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { COPILOT_VENDOR_ID, getLanguageModelProviderDisplayName, IModelControlEntry, ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, isUserProvidedModel } from '../../../../common/languageModels.js';
-import { getAddModelsUnavailableReason, SessionType } from '../../../../common/chatSessionsService.js';
+import { getAddModelsUnavailableReason, getRemoteCopilotAgentHostAuthority, SessionType } from '../../../../common/chatSessionsService.js';
+import { IAgentHostModelRouterStatusService } from '../../../agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { IAgentHostModelSourceStatusService } from '../../../agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ChatConfiguration, MANAGE_CHAT_COMMAND_ID, MODEL_ROUTERS_EDITOR_ID } from '../../../../common/constants.js';
 import { getLanguageModelDisplayNameWithSubscriptionSource } from '../../../../common/languageModelSourcePresentation.js';
@@ -157,6 +158,7 @@ export class ModelPickerWidget extends Disposable {
 	private _shownSupportUrl: string | undefined;
 	/** While the open picker shows Add Models: closes it when whether models can be added changes. */
 	private readonly _addModelsAvailabilityListener = this._register(new MutableDisposable());
+	private readonly _modelRoutersAvailabilityListener = this._register(new MutableDisposable());
 	/** The on-device rows of this picker, bound to the chat's Agent Host connection, with their refresh listener. */
 	private readonly _localModels = this._register(new MutableDisposable<DisposableStore>());
 	private _localModelsController: ModelPickerLocalModels | undefined;
@@ -216,6 +218,7 @@ export class ModelPickerWidget extends Disposable {
 		@IWorkbenchEnvironmentService private readonly _environmentService: IWorkbenchEnvironmentService,
 		@IManagedSettingsService private readonly _managedSettingsService: IManagedSettingsService,
 		@IAgentHostModelSourceStatusService private readonly _modelSourceStatusService: IAgentHostModelSourceStatusService,
+		@IAgentHostModelRouterStatusService private readonly _modelRouterStatusService: IAgentHostModelRouterStatusService,
 	) {
 		super();
 		if (this._delegate.comparison) {
@@ -245,6 +248,8 @@ export class ModelPickerWidget extends Disposable {
 			if (this._tabbedPicker.value?.isVisible && getManagedSupportUrl(this._managedSettingsService) !== this._shownSupportUrl) {
 				this._tabbedPicker.value.hide();
 			}
+			// The organization's default model and how it ranks can change without a configuration change.
+			this._renderLabel();
 		}));
 
 		// Reflect Restricted Mode immediately when trust changes. When trust is
@@ -694,13 +699,30 @@ export class ModelPickerWidget extends Disposable {
 
 	/**
 	 * Opens the model routers in the Language Models editor, where a router is made, with the router that `file` defines
-	 * open to be changed when given. Offered where that editor lists them: a local Copilot chat with model routers turned on.
+	 * open to be changed when given. That editor lists the routers this machine's Copilot agent reads from the user's
+	 * folders. Offered, with model routers turned on, in a chat of that agent, and in a Copilot chat on a remote agent
+	 * host that this window registers those routers with, which lists the same ones.
 	 */
 	private _getOpenModelRouters(): ((file?: URI) => void) | undefined {
+		if (this._configurationService.getValue<boolean>(ModelRouterEnabledSettingId) !== true) {
+			return undefined;
+		}
 		const sessionType = this._delegate.getSessionType?.();
-		const applies = this._configurationService.getValue<boolean>(ModelRouterEnabledSettingId) === true
-			&& sessionType === SessionType.AgentHostCopilot;
-		return applies ? file => { this._commandService.executeCommand(MANAGE_CHAT_COMMAND_ID, undefined, sessionType, MODEL_ROUTERS_EDITOR_ID, file); } : undefined;
+		if (sessionType !== SessionType.AgentHostCopilot && !this._listsRegisteredModelRouters(sessionType)) {
+			return undefined;
+		}
+		return file => { this._commandService.executeCommand(MANAGE_CHAT_COMMAND_ID, undefined, SessionType.AgentHostCopilot, MODEL_ROUTERS_EDITOR_ID, file); };
+	}
+
+	/**
+	 * Whether a chat of the session type is on a remote agent host that this window registers the user's routers with,
+	 * while this machine's Copilot agent offers models to route to. In a remote editor window the window's own Copilot
+	 * agent, whose routers that editor lists, runs on the remote machine: not where the registered routers are.
+	 */
+	private _listsRegisteredModelRouters(sessionType: string | undefined): boolean {
+		const authority = getRemoteCopilotAgentHostAuthority(sessionType, undefined);
+		return authority !== undefined && !this._environmentService.remoteAuthority && this._modelRouterStatusService.registersWith(authority)
+			&& this._languageModelsService.getLanguageModelIds().some(id => this._languageModelsService.lookupLanguageModel(id)?.targetChatSessionType === SessionType.AgentHostCopilot);
 	}
 
 	/** Updates an open picker's on-device rows in place, keeping keyboard focus on the row, and an on-device model's readout. */
@@ -731,6 +753,7 @@ export class ModelPickerWidget extends Disposable {
 		this._tabbedPickerHideListener.value = picker.onDidHide(({ finishedComparison }) => {
 			this._tabbedPickerHideListener.clear();
 			this._addModelsAvailabilityListener.clear();
+			this._modelRoutersAvailabilityListener.clear();
 			telemetrySession.close(whenModelConfigValuesSaved(context.configurationAccess));
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
@@ -753,11 +776,22 @@ export class ModelPickerWidget extends Disposable {
 				picker.hide();
 			}
 		}) : undefined;
+		// Likewise whether a chat on a remote agent host offers to write and change routers: the host starts or stops
+		// taking them, and this machine's Copilot agent starts or stops offering models to route to.
+		const offersModelRouters = !!this._getOpenModelRouters();
+		this._modelRoutersAvailabilityListener.value = getRemoteCopilotAgentHostAuthority(this._delegate.getSessionType?.(), undefined) !== undefined
+			? Event.any<unknown>(this._modelRouterStatusService.onDidChange, this._languageModelsService.onDidChangeLanguageModels)(() => {
+				if (picker.isVisible && !!this._getOpenModelRouters() !== offersModelRouters) {
+					picker.hide();
+				}
+			})
+			: undefined;
 		picker.show(anchor, context, detailsModelId, focusConfiguration, this._contextViewLayer, options);
 		if (!picker.isVisible) {
 			// Nothing to show, e.g. every model was filtered out, so the open ends here.
 			this._tabbedPickerHideListener.clear();
 			this._addModelsAvailabilityListener.clear();
+			this._modelRoutersAvailabilityListener.clear();
 			telemetrySession.close();
 			this._nameButton?.setAttribute('aria-expanded', 'false');
 			this._configButton?.setAttribute('aria-expanded', 'false');
@@ -891,6 +925,8 @@ export class ModelPickerWidget extends Disposable {
 			onCreateModelRouter: openModelRouters && (() => openModelRouters()),
 			// Without that editor in this window, a router's details link to its file.
 			onEditModelRouter: openModelRouters && hasModelRoutersEditor() ? openModelRouters : undefined,
+			// A chat on a remote agent host also lists the routers that host reads from its own folders, which that editor does not.
+			canEditModelRouter: this._delegate.getSessionType?.() === SessionType.AgentHostCopilot ? undefined : file => this._modelRouterStatusService.hasFile(file),
 			onDidToggleOtherModels,
 			onDidSearch: () => telemetrySession.logSearch(),
 			onConfigurationChanged: (model, group, key, fromValue, toValue, requestedAt) => {
@@ -954,8 +990,11 @@ export class ModelPickerWidget extends Disposable {
 		const restrictedMode = reason === ModelPickerUnavailableReason.Restricted;
 		const setupRequired = reason === ModelPickerUnavailableReason.SetupRequired;
 		const unavailable = reason !== undefined;
-		const organizationDefaultModel = !unavailable && !comparisonSummary ? getOrganizationDefaultModel(this._configurationService, models) : undefined;
-		this._organizationDefaultDescription = organizationDefaultModel ? getOrganizationDefaultDescription(organizationDefaultModel.metadata.name) : undefined;
+		const organizationDefault = !unavailable && !comparisonSummary ? getOrganizationDefaultModel(this._configurationService, this._managedSettingsService.getManagedSettings(), models) : undefined;
+		// Unless enforced, the organization's model is explained only while in use; on another model it would read as a correction.
+		this._organizationDefaultDescription = organizationDefault && (organizationDefault.mode === 'enforced' || organizationDefault.model.identifier === this._selectedModel?.identifier)
+			? getOrganizationDefaultDescription(organizationDefault)
+			: undefined;
 
 		// --- Name section ---
 		const nameChildren: (HTMLElement | string)[] = [];

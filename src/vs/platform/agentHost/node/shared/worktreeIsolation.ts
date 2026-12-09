@@ -589,6 +589,8 @@ export interface IIsolationConfigContribution {
 	readonly pullRequestUrlProperty: ISchemaProperty<string>;
 	/** Which folders a worktree session isolates; declared only for a Git folder. */
 	readonly worktreeFoldersProperty?: ISchemaProperty<'primary' | 'all'>;
+	/** The base branches of the other folders' worktrees, by working directory; declared with {@link worktreeFoldersProperty}. */
+	readonly worktreeFolderBranchesProperty?: ISchemaProperty<Readonly<Record<string, string>>>;
 	readonly isolationValue: 'folder' | 'worktree';
 	readonly branchDefault: string | undefined;
 	readonly branchValue: string | undefined;
@@ -1131,6 +1133,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		let worktreeIncludeFilesProperty: ISchemaProperty<readonly string[]> | undefined;
 		let worktreeSymlinkFoldersProperty: ISchemaProperty<readonly string[]> | undefined;
 		let worktreeFoldersProperty: ISchemaProperty<'primary' | 'all'> | undefined;
+		let worktreeFolderBranchesProperty: ISchemaProperty<Readonly<Record<string, string>>> | undefined;
 
 		if (gitInfo) {
 			if (isolationValue === 'worktree') {
@@ -1222,9 +1225,19 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 				default: 'primary',
 				sessionMutable: false,
 			});
+			worktreeFolderBranchesProperty = schemaProperty<Readonly<Record<string, string>>>({
+				type: 'object',
+				title: localize('agentHost.sessionConfig.worktreeFolderBranches', "Worktree Folder Branches"),
+				description: localize('agentHost.sessionConfig.worktreeFolderBranchesDescription', "The branch the worktree of each other folder starts from, by folder; a folder not listed starts from its repository's default branch"),
+				additionalProperties: {
+					type: 'string',
+					title: localize('agentHost.sessionConfig.worktreeFolderBranchesItem', "Branch"),
+				},
+				sessionMutable: false,
+			});
 		}
 
-		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, worktreeFoldersProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
+		return { isolationProperty, branchProperty, worktreeBranchPrefixProperty, worktreeIncludeFilesProperty, worktreeSymlinkFoldersProperty, worktreeFoldersProperty, worktreeFolderBranchesProperty, pullRequestUrlProperty, isolationValue, branchDefault, branchValue };
 	}
 
 	/**

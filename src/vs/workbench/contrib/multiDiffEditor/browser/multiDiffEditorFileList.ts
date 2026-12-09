@@ -376,7 +376,7 @@ export class MultiDiffEditorFileList extends Disposable {
 		}
 	}
 
-	/** Reveals a structural change in the diff of its file, and selects it, which also shows it in a hidden unchanged region. */
+	/** Reveals the first text change of a structural change in the diff of its file, and places the cursor there. */
 	private _openStructuralChange(change: StructuralChange, preserveFocus: boolean): void {
 		const item = change.resource;
 		const viewModel = this._multiDiffEditorWidget.viewModel.get();
