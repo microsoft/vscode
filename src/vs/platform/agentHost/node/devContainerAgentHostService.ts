@@ -1542,7 +1542,12 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			const filters = ['--filter', 'label=devcontainer.local_folder', '--filter', 'label=devcontainer.config_file'];
 			if (engine === 'wslc') {
 				// WSLc's `ps` prints JSON with all labels joined by commas, which label values may contain, so `inspect` reads them.
-				const ids = checked(await this._runDocker(['ps', '--all', '--quiet', ...filters], tokenSource.token, engine), 'wslc ps').split(/\s+/).filter(id => id);
+				const listed = await this._runDocker(['ps', '--all', '--quiet', ...filters], tokenSource.token, engine);
+				if (listed.code !== 0) {
+					// WSLc doesn't work, e.g., its session doesn't start, which failed connections find with `_checkWslc` and also report as `daemon`.
+					throw tagConnectFailure(new Error(`Cannot list WSLc containers (exit ${listed.code}): ${listed.stderr || listed.stdout}`), 'daemon');
+				}
+				const ids = listed.stdout.split(/\s+/).filter(id => id);
 				if (!ids.length) {
 					return [];
 				}
