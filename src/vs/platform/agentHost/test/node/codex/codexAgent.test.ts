@@ -455,7 +455,7 @@ suite('CodexAgent', () => {
 			type: ActionType.ChatToolCallReady,
 			turnId: 'turn',
 			toolCallId,
-			invocationMessage: 'Reason from Codex: Run the tests',
+			invocationMessage: 'Reason: Run the tests',
 			toolInput: './test.sh',
 			confirmationTitle: 'Run in terminal?',
 			_meta,
@@ -508,13 +508,13 @@ suite('CodexAgent', () => {
 		assert.deepStrictEqual(actions.map(action => action.type === ActionType.ChatToolCallReady
 			? { id: action.toolCallId, title: action.confirmationTitle, message: action.invocationMessage, input: action.toolInput }
 			: undefined), [
-			{ id: 'shell-long', title: 'Run in terminal?', message: `Reason from Codex: ${reason}`, input: './test.sh' },
+			{ id: 'shell-long', title: 'Run in terminal?', message: `Reason: ${reason}`, input: './test.sh' },
 			{ id: 'shell-none', title: 'Run in terminal?', message: './test.sh', input: './test.sh' },
 			{ id: 'shell-blank', title: 'Run in terminal?', message: './test.sh', input: './test.sh' },
 			// Item approvals leave the tool input alone, so the reason is not shown a second time as input.
-			{ id: 'file-long', title: 'Apply file changes?', message: `Reason from Codex: ${reason}`, input: undefined },
+			{ id: 'file-long', title: 'Apply file changes?', message: `Reason: ${reason}`, input: undefined },
 			{ id: 'file-none', title: 'Apply file changes?', message: 'Codex wants to apply file changes.', input: undefined },
-			{ id: 'permissions-long', title: 'Grant elevated permissions?', message: `Reason from Codex: ${reason}`, input: undefined },
+			{ id: 'permissions-long', title: 'Grant elevated permissions?', message: `Reason: ${reason}`, input: undefined },
 			{ id: 'permissions-none', title: 'Grant elevated permissions?', message: 'Codex is requesting elevated permissions.', input: undefined },
 			{ id: 'mcp-long', title: { markdown: 'Allow MCP tool github.list\\_issues?' }, message: reason, input: undefined },
 			{ id: 'mcp-header', title: { markdown: 'Allow MCP tool github.list\\_issues?' }, message: 'Approve app tool call?', input: undefined },

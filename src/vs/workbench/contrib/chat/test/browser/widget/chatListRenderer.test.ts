@@ -17184,7 +17184,7 @@ suite('ChatListRenderer', () => {
 					context.confirmationContainer.style.width = '320px';
 					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
 					// A plain string is the model's own text: its Markdown stays literal and its spaces do not break.
-					const message = `Reason from Codex: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+					const message = `Reason: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
 					const title = terminal ? 'Run in terminal?' : 'Apply file changes?';
 					const tool = toolCallStateToInvocation({
 						status: ToolCallStatus.PendingConfirmation,

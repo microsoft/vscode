@@ -288,12 +288,11 @@ const MCP_TOOL_APPROVAL_ANSWER_DECLINE = '__codex_mcp_decline__';
  * Message for an approval prompt. Codex's reason is model-authored text of any
  * length, so it is sent as the message, which clients show in full, rather than
  * as the prompt's short title. It stays a plain string so that clients render
- * it literally, and is attributed to Codex so that it is not read as VS Code's
- * own assessment of the request.
+ * it literally, under a label that marks it as the reason given for the request.
  */
 function codexApprovalMessage(reason: string | null | undefined, fallback: string): string {
 	const text = reason?.trim();
-	return text ? localize('codex.approval.reason', "Reason from Codex: {0}", text) : fallback;
+	return text ? localize('codex.approval.reason', "Reason: {0}", text) : fallback;
 }
 
 /**
