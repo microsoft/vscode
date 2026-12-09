@@ -61,6 +61,8 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 
 	share(checkAuthorization: () => void): Promise<IAgentHostDevTunnel> {
 		return this._queue.queue(async () => {
+			// Authorization can be lost while waiting behind another operation.
+			checkAuthorization();
 			const existing = this._status.tunnel;
 			if (existing) {
 				return existing;
@@ -83,6 +85,7 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 
 	stop(checkAuthorization: () => void): Promise<void> {
 		return this._queue.queue(async () => {
+			checkAuthorization();
 			if (!this._status.tunnel) {
 				return;
 			}

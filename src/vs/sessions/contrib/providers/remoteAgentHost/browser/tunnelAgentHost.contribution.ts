@@ -113,6 +113,8 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		// Reconcile providers when the tunnel cache changes
 		this._register(this._tunnelService.onDidChangeTunnels(() => {
 			this._syncHostedTunnelSuppression();
+			// Caching a discovered tunnel clears its suppression.
+			this._syncPairedTunnelSuppression(this._devTunnelSharing.pairedTunnelIds.get(), this._devTunnelSharing.tunnelIds.get());
 			this._reconcileProviders();
 		}));
 

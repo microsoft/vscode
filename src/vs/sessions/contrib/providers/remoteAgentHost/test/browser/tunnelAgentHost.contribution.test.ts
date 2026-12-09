@@ -274,8 +274,11 @@ class StubFilterService {
 
 class TestTunnelContribution extends TunnelAgentHostContribution {
 	protected override get isWebPlatform(): boolean { return true; }
-	readonly stubProviders = new Map<string, StubProvider>();
-	readonly providerConfigs = new Map<string, IRemoteAgentHostSessionsProviderConfig>();
+	// Created lazily: the base constructor creates providers for already cached tunnels before field initializers run.
+	private _stubProviders: Map<string, StubProvider> | undefined;
+	private _providerConfigs: Map<string, IRemoteAgentHostSessionsProviderConfig> | undefined;
+	get stubProviders(): Map<string, StubProvider> { return this._stubProviders ??= new Map(); }
+	get providerConfigs(): Map<string, IRemoteAgentHostSessionsProviderConfig> { return this._providerConfigs ??= new Map(); }
 
 	protected override _instantiateProvider(config: IRemoteAgentHostSessionsProviderConfig): RemoteAgentHostSessionsProvider {
 		const stub = new StubProvider(config.address, config.name);
@@ -746,8 +749,14 @@ suite('TunnelAgentHostContribution', () => {
 		});
 	});
 
-	test('clears a GitHub environment\'s Dev Tunnel suppression after a reload once they are no longer paired', () => {
-		const tunnelService = store.add(new StubTunnelService());
+	test('keeps a GitHub environment\'s Dev Tunnel from connecting automatically, also once discovery caches it, and clears that after a reload once they are no longer paired', () => {
+		// Like the real storage, caching a tunnel clears its auto-connect suppression.
+		const tunnelService = store.add(new class extends StubTunnelService {
+			override cacheTunnel(tunnel: ITunnelInfo, authProvider?: 'github' | 'microsoft'): void {
+				this.clearAutoConnectSuppression(tunnel.tunnelId);
+				super.cacheTunnel(tunnel, authProvider);
+			}
+		}());
 		const storageService = store.add(new InMemoryStorageService());
 		const tunnelId = 'tunnel-paired';
 		const createContribution = (paired: boolean) => {
@@ -772,11 +781,14 @@ suite('TunnelAgentHostContribution', () => {
 
 		const beforeReload = createContribution(true);
 		const whilePaired = tunnelService.isAutoConnectSuppressed(tunnelId);
+		tunnelService.cacheTunnel({ tunnelId, clusterId: 'use', name: 'Paired Tunnel', tags: [], protocolVersion: 5, hostConnectionCount: 1 }, 'github');
+		const afterDiscoveryCachesIt = tunnelService.isAutoConnectSuppressed(tunnelId);
 		beforeReload.dispose();
 		store.add(createContribution(false));
 
-		assert.deepStrictEqual({ whilePaired, afterUnpairing: tunnelService.isAutoConnectSuppressed(tunnelId) }, {
+		assert.deepStrictEqual({ whilePaired, afterDiscoveryCachesIt, afterUnpairing: tunnelService.isAutoConnectSuppressed(tunnelId) }, {
 			whilePaired: true,
+			afterDiscoveryCachesIt: true,
 			afterUnpairing: false,
 		});
 	});

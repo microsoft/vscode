@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { AgentHostDevTunnelSharing } from '../../node/agentHostDevTunnelSharing.js';
 
@@ -57,6 +58,38 @@ suite('AgentHostDevTunnelSharing', () => {
 			unclaimed: 'Open VS Code on this computer to share it through a Dev Tunnel.',
 			failed: 'No Dev Tunnels sign-in',
 			unauthorized: 'Unauthorized',
+		});
+	});
+
+	test('does not share or stop for a client that lost its authorization while its request waited', async () => {
+		const sharing = disposables.add(new AgentHostDevTunnelSharing(() => 'account', { claim: 1000, completion: 1000 }));
+		const requests: string[] = [];
+		const requested = new DeferredPromise<string>();
+		disposables.add(sharing.onDidRequest(request => {
+			requests.push(request.action);
+			sharing.claim(request.id);
+			requested.complete(request.id);
+		}));
+		let authorized = true;
+		const checkAuthorization = () => {
+			if (!authorized) {
+				throw new Error('Unauthorized');
+			}
+		};
+
+		const first = errorOf(sharing.share(() => { }));
+		const queuedShare = errorOf(sharing.share(checkAuthorization));
+		const queuedStop = errorOf(sharing.stop(checkAuthorization));
+		const firstId = await requested.p;
+		sharing.setStatus({ tunnel: { name: 'laptop', tunnelId: 'tunnel' } });
+		authorized = false;
+		sharing.complete(firstId, { error: 'Busy' });
+
+		assert.deepStrictEqual({ first: await first, queuedShare: await queuedShare, queuedStop: await queuedStop, requests }, {
+			first: 'Busy',
+			queuedShare: 'Unauthorized',
+			queuedStop: 'Unauthorized',
+			requests: ['share'],
 		});
 	});
 });
