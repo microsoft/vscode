@@ -33,6 +33,7 @@ import { AgentHostFileMonitorService, IAgentHostFileMonitorService } from '../..
 import { AgentHostProxyResolver, IAgentHostProxyResolver } from '../../node/agentHostProxyResolver.js';
 import { AgentService } from '../../node/agentService.js';
 import type { IAgentHostNextWakePublisher } from '../../node/agentHostNextWake.js';
+import type { AgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
 import { IAgentSdkDownloader } from '../../node/agentSdkDownloader.js';
 import { IClaudeAgentSdkService } from '../../node/claude/claudeAgentSdkService.js';
 import type { IAgentHostCatalogReconciliationOptions } from '../../node/agentHostCatalogReconciliationService.js';
@@ -381,3 +382,6 @@ export function createTestAgentService(
 		throw error;
 	}
 }
+
+/** The Next Action Prediction coordinator of a test that exercises none: the built-in chat contributions need one. */
+export const nullNextActionPrediction = upcastPartial<AgentServiceNextActionPrediction>({ onDidChange: Event.None, report: () => { }, updateInput: () => { }, attribute: () => { }, restoreKept: async () => { } });

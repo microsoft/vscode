@@ -6,17 +6,16 @@
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ILogService } from '../../../../log/common/log.js';
-import type { IAgent, IAgentNextActionPredictionChange } from '../../../common/agent.js';
-import { agentHostNextActionPredictionStateValidator, type AgentHostNextActionPredictionInput } from '../../../common/agentHostNextActionPrediction.js';
-import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAppliedClientAction, type IDispatchedAction, type IHydrationContext, type IRestoredChat } from '../../../common/agentHostChatContributionsService.js';
+import { agentHostNextActionPredictionStateValidator, type AgentHostNextActionPredictionInput, type IAgentHostNextActionPredictionSnapshot } from '../../../common/agentHostNextActionPrediction.js';
+import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAppliedClientAction, type IDispatchedAction, type IHydrationContext, type IOutgoingTurn, type IRestoredChat } from '../../../common/agentHostChatContributionsService.js';
 import { IAgentHostSessionStateStore, SessionStateMirrorFlush } from '../../../common/agentHostSessionStateStore.js';
 import { ISessionDataService } from '../../../common/sessionDataService.js';
 import { readNextActionSuggestion } from '../../../common/meta/agentNextActionPredictionMeta.js';
 import { ActionType, isChatAction } from '../../../common/state/sessionActions.js';
 import { ChatInputAnswerState, ChatInputAnswerValueKind, isAhpChatChannel, PendingMessageKind, type ChatInputAnswer } from '../../../common/state/sessionState.js';
 import { IAgentHostChatOwnershipService } from '../../agentHostChatOwnershipService.js';
-import { IAgentHostProviderService } from '../../agentHostProviderService.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
+import { AgentServiceNextActionPrediction, IAgentServiceNextActionPrediction } from '../../agentServiceNextActionPrediction.js';
 
 const QueuedTake = createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false);
 /** The chat's kept reply, in its database's metadata, so that it survives a host restart as its draft does. */
@@ -54,7 +53,7 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 
 	constructor(
 		protected readonly _context: IAgentHostChatContributionContext,
-		@IAgentHostProviderService private readonly _providerService: IAgentHostProviderService,
+		@IAgentServiceNextActionPrediction private readonly _nextActionPrediction: AgentServiceNextActionPrediction,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
 		@IAgentHostSessionStateStore private readonly _sessionStateStore: IAgentHostSessionStateStore,
 		@ISessionDataService private readonly _sessionDataService: ISessionDataService,
@@ -62,49 +61,53 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 		@ILogService private readonly _logService: ILogService,
 	) {
 		super();
-		const listen = (provider: IAgent) => provider.nextActionPrediction && this._register(provider.nextActionPrediction.onDidChange(change => this._persistKeptReply(change)));
-		this._providerService.getProviders().forEach(listen);
-		this._register(this._providerService.onDidRegisterProvider(listen));
+		this._register(this._nextActionPrediction.onDidChange(change => this._persistKeptReply(change)));
 	}
 
 	/** Writes a chat's kept reply when it is set, and removes it once, when it is sent, dismissed, resumed or no longer served. */
-	private _persistKeptReply(change: IAgentNextActionPredictionChange): void {
+	private _persistKeptReply(change: IAgentHostNextActionPredictionSnapshot & { readonly kept?: true }): void {
 		const kept = !!change.kept && change.served && change.suggestions.length > 0;
 		if (kept) {
 			this._keptReplies.add(change.chat);
 		} else if (!this._keptReplies.delete(change.chat)) {
 			return;
 		}
-		const session = this._chatOwnership.getChatOwner(change.chat) ?? this._chatOwnership.findRetainedChatOwner(change.chat);
+		const { session, epoch, revision, suggestions, served } = change;
 		// A session before its first message has no database and is never restored.
-		if (session === undefined || this._stateManager.isIdleProvisionalSession(session)) {
+		if (this._stateManager.isIdleProvisionalSession(session)) {
 			return;
 		}
-		const { epoch, revision, suggestions, served } = change;
 		const storage = URI.parse(this._chatOwnership.resolveChatStorageResource(session, change.chat));
 		this._sessionStateStore.writeMetadata(URI.parse(session), storage, { [KeptReplyMetadataKey]: kept ? JSON.stringify({ epoch, revision, suggestions, served }) : null }, SessionStateMirrorFlush.Coalesced)
 			.catch(err => this._logService.warn(`[NextActionPredictionContribution] Failed to persist the kept reply of ${change.chat}`, err));
 	}
 
 	async onHydrateChat(context: IHydrationContext, restored: IRestoredChat): Promise<IRestoredChat> {
-		const nextActionPrediction = this._providerService.getProviderForSession(context.session)?.nextActionPrediction;
-		const ref = nextActionPrediction?.restoreKept && await this._sessionDataService.tryOpenDatabase(URI.parse(context.storageResource));
-		if (!ref) {
-			return restored;
-		}
-		try {
-			const raw = await ref.object.getMetadata(KeptReplyMetadataKey);
-			const kept = raw ? agentHostNextActionPredictionStateValidator.validate(JSON.parse(raw)).content : undefined;
-			if (kept) {
-				this._keptReplies.add(context.chat);
-				nextActionPrediction.restoreKept?.({ chat: context.chat, epoch: kept.epoch, revision: kept.revision, suggestions: kept.suggestions, served: kept.served, kept: true });
+		await this._nextActionPrediction.restoreKept(context.session, async () => {
+			const ref = await this._sessionDataService.tryOpenDatabase(URI.parse(context.storageResource));
+			try {
+				const raw = await ref?.object.getMetadata(KeptReplyMetadataKey);
+				const kept = raw ? agentHostNextActionPredictionStateValidator.validate(JSON.parse(raw)).content : undefined;
+				if (kept) {
+					this._keptReplies.add(context.chat);
+					return { chat: context.chat, epoch: kept.epoch, revision: kept.revision, suggestions: kept.suggestions, served: kept.served, kept: true };
+				}
+			} catch (err) {
+				this._logService.warn(`[NextActionPredictionContribution] Failed to restore the kept reply of ${context.chat}`, err);
+			} finally {
+				ref?.dispose();
 			}
-		} catch (err) {
-			this._logService.warn(`[NextActionPredictionContribution] Failed to restore the kept reply of ${context.chat}`, err);
-		} finally {
-			ref.dispose();
-		}
+			return undefined;
+		});
 		return restored;
+	}
+
+	async onOutgoingTurn(turn: IOutgoingTurn): Promise<undefined> {
+		const take = readNextActionSuggestion(turn.message._meta);
+		if (take) {
+			this._nextActionPrediction.attribute(URI.parse(turn.chat), turn.turnId, take);
+		}
+		return undefined;
 	}
 
 	onDidApplyClientAction(observed: IAppliedClientAction): void {
@@ -128,7 +131,7 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 					const reported = this._context.memento(QueuedTake, observed.channel, action.id);
 					if (!reported.get()) {
 						reported.set(true, undefined);
-						this._nextActionPrediction(observed)?.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'accepted' });
+						this._nextActionPrediction.report(URI.parse(observed.channel), { suggestionId: take.id, action: 'accepted' });
 					}
 				}
 				return;
@@ -137,7 +140,7 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 				return;
 		}
 		if (observed.clientId !== undefined) {
-			this._nextActionPrediction(observed)?.updateInput(URI.parse(observed.channel), observed.clientId, input);
+			this._nextActionPrediction.updateInput(URI.parse(observed.channel), observed.clientId, input);
 		}
 	}
 
@@ -151,9 +154,5 @@ export class NextActionPredictionContribution extends Disposable implements IAge
 		if (left !== undefined) {
 			this._context.deleteMemento(QueuedTake, dispatched.channel, left);
 		}
-	}
-
-	private _nextActionPrediction(observed: IAppliedClientAction) {
-		return this._providerService.getProviderForChat(observed.session, observed.channel)?.nextActionPrediction;
 	}
 }

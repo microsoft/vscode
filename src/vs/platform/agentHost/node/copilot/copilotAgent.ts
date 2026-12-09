@@ -10081,7 +10081,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				// The guidance of the route this turn was routed to rides its message, when the chat has not been told it. An ephemeral session does none of the chat's work.
 				const guidanceNote = entry.isEphemeral ? undefined : this._modelRouterGuidance.noteFor(current.chatKey, turnId);
 				const hostInstructions = resolveAgentHostInstructions(operationContext);
-				await entry.send(prompt, attachments, turnId, sdkMode, senderClientId, clientType, guidanceNote ? [...hostInstructions ?? [], guidanceNote] : hostInstructions, clientTelemetryContext, sendContext?.agentMergeTurn === true, stageRecorder, sendContext?.originalMessageText, toCopilotMessageSource(sendContext?.messageProvenance), sendContext?.turnStartCheckpoint, sendContext?.nextActionSuggestion);
+				await entry.send(prompt, attachments, turnId, sdkMode, senderClientId, clientType, guidanceNote ? [...hostInstructions ?? [], guidanceNote] : hostInstructions, clientTelemetryContext, sendContext?.agentMergeTurn === true, stageRecorder, sendContext?.originalMessageText, toCopilotMessageSource(sendContext?.messageProvenance), sendContext?.turnStartCheckpoint);
 				if (!token.isCancellationRequested) {
 					this._deliverPendingSteering(chat, entry);
 				}

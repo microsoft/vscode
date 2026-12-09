@@ -1201,7 +1201,6 @@ export interface IAgentChatContext {
 	 * Providers pass it to their runtime instead of presenting every message as the user's.
 	 */
 	readonly messageProvenance?: AgentMessageProvenance;
-	readonly nextActionSuggestion?: INextActionSuggestionTake;
 	/**
 	 * The VS Code chat surface the owning session was created for, from its surface
 	 * metadata. Supplied at each operation, so a runtime that replaces the chat's
@@ -2346,6 +2345,8 @@ export interface IAgentNextActionPrediction {
 	restoreKept?(kept: IAgentNextActionPredictionChange): void;
 	/** Drops what it keeps of a chat no runtime session runs, once the host evicted the chat. */
 	forgetReleased?(chat: URI): void;
+	/** The suggestion the user took for the message of a turn the host is about to send. */
+	attribute?(turnId: string, take: INextActionSuggestionTake): void;
 }
 
 export interface IAgent {

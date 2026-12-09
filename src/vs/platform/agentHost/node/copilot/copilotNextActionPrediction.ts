@@ -506,6 +506,8 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	/** What the user took of a released chat's suggestions, and did with them until the chat resumes. */
 	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
+	/** The take of each turn the host is about to send, until the turn's session sends it. */
+	private readonly _takes = new Map<string, INextActionSuggestionTake>();
 	private _readSessions: (() => Promise<readonly IAgentHostNextActionReportedSession[]>) | undefined;
 
 	private readonly _onDidChange = this._register(new Emitter<IAgentNextActionPredictionChange>());
@@ -585,6 +587,16 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 			this._inputs.delete(chat);
 			this._onDidChange.fire({ ...released, suggestions: [], served: false });
 		}
+	}
+
+	attribute(turnId: string, take: INextActionSuggestionTake): void {
+		setBounded(this._takes, turnId, take);
+	}
+
+	takeFor(turnId: string): INextActionSuggestionTake | undefined {
+		const take = this._takes.get(turnId);
+		this._takes.delete(turnId);
+		return take;
 	}
 
 	forgetReleased(chat: URI): void {

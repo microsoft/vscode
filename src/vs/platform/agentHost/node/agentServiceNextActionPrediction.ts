@@ -7,12 +7,14 @@ import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Emitter, type Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { URI } from '../../../base/common/uri.js';
-import type { IAgent, IAgentNextActionPrediction, IAgentSessionMetadata } from '../common/agent.js';
+import { createDecorator } from '../../instantiation/common/instantiation.js';
+import type { IAgent, IAgentNextActionPrediction, IAgentNextActionPredictionChange, IAgentSessionMetadata } from '../common/agent.js';
 import type { IAgentHostCustomChannel, IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { NextActionPredictionActionType, nextActionPredictionInteractionReportedValidator, nextActionPredictionPresenceChangedValidator, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionChatPresence, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionReportedSession, type IAgentHostNextActionReportedTurn } from '../common/agentHostNextActionPrediction.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript } from '../common/meta/agentMessageMeta.js';
 import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, type Turn } from '../common/state/sessionState.js';
+import type { INextActionSuggestionTake } from '../common/meta/agentNextActionPredictionMeta.js';
 import type { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import type { IAgentHostProviderService } from './agentHostProviderService.js';
 
@@ -45,8 +47,13 @@ function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn
 	return result.length > LATEST_TURNS + 1 ? [result[0], ...result.slice(-LATEST_TURNS)] : result;
 }
 
+/** The host's one Next Action Prediction coordinator: it routes each chat to its agent, an evicted chat's too. */
+export const IAgentServiceNextActionPrediction = createDecorator<AgentServiceNextActionPrediction>('agentServiceNextActionPrediction');
+
 export class AgentServiceNextActionPrediction extends Disposable {
-	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot>());
+	declare readonly _serviceBrand: undefined;
+
+	private readonly _onDidChange = this._register(new Emitter<IAgentHostNextActionPredictionSnapshot & Pick<IAgentNextActionPredictionChange, 'kept'>>());
 	readonly onDidChange = this._onDidChange.event;
 
 	private readonly _sessionsScheduler = this._register(new RunOnceScheduler(() => this._all.forEach(nap => nap.reportSessions(this._readSessions)), REPORT_SESSIONS_DEBOUNCE_MS));
@@ -156,6 +163,19 @@ export class AgentServiceNextActionPrediction extends Disposable {
 
 	report(chat: URI, report: IAgentHostNextActionPredictionReport): void {
 		this._forChat(chat)?.nap.report(chat, report);
+	}
+
+	attribute(chat: URI, turnId: string, take: INextActionSuggestionTake): void {
+		this._forChat(chat)?.nap.attribute?.(turnId, take);
+	}
+
+	/** Offers a chat's kept reply again after the host restarted, read only for an agent that keeps replies. */
+	async restoreKept(session: string, read: () => Promise<IAgentNextActionPredictionChange | undefined>): Promise<void> {
+		const nap = this._providerService.getProviderForSession(session)?.nextActionPrediction;
+		const kept = nap?.restoreKept && await read();
+		if (kept) {
+			nap.restoreKept?.(kept);
+		}
 	}
 
 	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void {

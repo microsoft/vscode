@@ -75,6 +75,7 @@ import { AgentHostArtifactRuntime, IAgentHostArtifactEventService } from './arti
 import { acquireComposedArtifact, IAgentHostArtifactIntegrationDirectory } from './artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { getEnabledArtifactAutomation } from './shared/artifactIntegrationServerTools.js';
 import { getArtifactTurnSource } from './shared/artifactTurnProvenance.js';
+import { IAgentServiceNextActionPrediction } from './agentServiceNextActionPrediction.js';
 
 export interface IAgentServiceComposition {
 	readonly artifactRuntime: AgentHostArtifactRuntime;
@@ -466,6 +467,7 @@ export function createAgentServiceComposition(
 			serverToolHost,
 		};
 		agentService = instantiationService.createInstance(AgentService, core, collaborators, options);
+		services.set(IAgentServiceNextActionPrediction, agentService.nextActionPrediction);
 		owned.add(new AgentHostSessionLifecycle(
 			createSessionLifecycleAccessor(() => agentService!, sessionStateStore),
 			configurationService,

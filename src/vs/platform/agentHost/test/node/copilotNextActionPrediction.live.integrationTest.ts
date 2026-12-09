@@ -403,8 +403,11 @@ class LiveHost {
 		});
 		try {
 			const nextActionSuggestion = readNextActionSuggestion(meta);
+			if (nextActionSuggestion) {
+				this.agent.nextActionPrediction.attribute(turnId, nextActionSuggestion);
+			}
 			await this.agent.chats.prepareTurn?.(chat, turnId, [this.workspace], context);
-			await this.agent.chats.sendMessage(chat, text, [this.workspace], undefined, turnId, undefined, { ...context, ...(nextActionSuggestion ? { nextActionSuggestion } : {}) });
+			await this.agent.chats.sendMessage(chat, text, [this.workspace], undefined, turnId, undefined, context);
 			const result = await raceTimeout(Promise.race([completed.p.then(() => 'ok'), failure.p]), ms);
 			assert.strictEqual(result, 'ok', `The turn did not complete: ${result ?? 'timed out'}`);
 			return turnId;
