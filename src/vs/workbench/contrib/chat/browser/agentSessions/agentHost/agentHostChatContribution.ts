@@ -619,6 +619,8 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 		this._instantiationService.invokeFunction(accessor => this._authRecovery.recover(accessor, protectedResource, {
 			authTokenCache: this._authTokenCache,
 			logPrefix: '[AgentHost]',
+			// The local agent host is of this window's build.
+			canDeclineCredential: true,
 			isCurrent: () => this._isAuthenticationCurrent(generation),
 			authenticate: request => this._authenticateIfCurrent(request, generation),
 		}, reason))

@@ -626,6 +626,48 @@ suite('Agent Host Microsoft credential acquisition', () => {
 		}, { interactiveAccounts: [], tokens: [] });
 	});
 
+	test('recovery tells a host that takes it so that the Microsoft account has no credential for a service', async () => {
+		const audience = [...copilotEntraResources.keys()][0];
+		const service: ProtectedResourceMetadata = {
+			resource: copilotEntraResources.get(audience)!, authorization_servers: [copilotEntraAuthorizationServer], scopes_supported: [`${audience}/.default`], required: false,
+		};
+		const recover = async (arrange: (f: ReturnType<typeof fixture>) => void, options: { requirement?: ProtectedResourceMetadata; canDeclineCredential?: boolean; times?: number } = {}) => {
+			const f = fixture();
+			arrange(f);
+			const sent: string[] = [];
+			const recovery = f.instantiation.createInstance(AgentHostAuthenticationRecovery);
+			const recoveryOptions = {
+				logPrefix: '[test]', authTokenCache: new AgentHostAuthTokenCache(), canDeclineCredential: options.canDeclineCredential ?? true,
+				authenticate: async (request: IAgentHostAuthenticateRequest) => { sent.push(`${request.resource === service.resource ? 'service' : 'identity'}: ${request.token ? 'credential' : 'none'}`); },
+			};
+			for (let i = 0; i < (options.times ?? 1); i++) {
+				await f.instantiation.invokeFunction(accessor => recovery.recover(accessor, options.requirement ?? service, recoveryOptions));
+			}
+			return { sent, prompts: f.authentication.created.length };
+		};
+		const gitHubAccount: IDefaultAccount = { authenticationProvider: { id: 'github', name: 'GitHub', enterprise: false }, sessionId: 'github', accountName: 'GitHub', enterprise: false };
+
+		assert.deepStrictEqual({
+			askedTwice: await recover(() => { }, { times: 2 }),
+			hostDoesNotTakeIt: await recover(() => { }, { canDeclineCredential: false }),
+			credentialAvailable: await recover(f => { f.authentication.sessions = [{ ...selected, scopes: service.scopes_supported! }]; }),
+			identityMissing: await recover(f => { f.authentication.sessions = [{ ...selected, scopes: [] }]; }, { requirement: { ...resource, required: false } }),
+			windowOnGitHubAccount: await recover(f => { f.defaults.currentDefaultAccount = gitHubAccount; }),
+			anotherAccountHasIt: await recover(f => {
+				f.authentication.getSessions = async (_provider, scopes) => scopes === undefined ? [{ ...selected, scopes: [] }, { ...other, scopes: service.scopes_supported! }] : [];
+			}),
+			providerLoading: await recover(f => { f.authentication.getOrActivateProviderIdForServer = async () => { throw new Error('provider is loading'); }; }),
+		}, {
+			askedTwice: { sent: ['service: none', 'service: none'], prompts: 0 },
+			hostDoesNotTakeIt: { sent: [], prompts: 0 },
+			credentialAvailable: { sent: ['service: credential'], prompts: 0 },
+			identityMissing: { sent: [], prompts: 0 },
+			windowOnGitHubAccount: { sent: [], prompts: 0 },
+			anotherAccountHasIt: { sent: [], prompts: 0 },
+			providerLoading: { sent: [], prompts: 0 },
+		});
+	});
+
 	test('a second window without the Microsoft account cannot revoke another window through discovery or recovery', async () => {
 		const f = fixture();
 		f.defaults.currentDefaultAccount = null;

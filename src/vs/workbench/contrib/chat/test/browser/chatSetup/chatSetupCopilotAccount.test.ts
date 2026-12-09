@@ -116,7 +116,10 @@ suite('Microsoft Copilot resource setup UI', () => {
 				deliveries.push(request);
 				if (!request.token) {
 					events.push(`empty token for ${request.resource === discovery.resource ? 'discovery' : request.resource}`);
-					publish([unrelated, discovery]);
+					// Like the real host, an empty token for a credential it is asking for ends nothing; any other ends the account.
+					if (request.resource !== state.challenge?.resource) {
+						publish([unrelated, discovery]);
+					}
 					return { authenticated: true };
 				}
 				if (state.rejectResource === request.resource) {
@@ -144,7 +147,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 					const outstanding = [
 						...(state.leftover ? [state.leftover] : []),
 						...(challenged && !state.challengeSatisfiedElsewhere && !state.offered.some(offered => offered.resource === challenged.resource)
-							&& !deliveries.some(delivery => delivery.resource === challenged.resource) ? [challenged] : []),
+							&& !deliveries.some(delivery => delivery.token && delivery.resource === challenged.resource) ? [challenged] : []),
 					];
 					if (state.publication) {
 						publish([discovery, ...outstanding]);
@@ -348,7 +351,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 			await prompt.complete();
 			const result = await raceTimeout(pending, 500);
 			assert.deepStrictEqual({ returnedBehindOpenPrompt, success: result?.success, calls: f.calls, delivered: f.deliveries.map(request => request.resource) }, {
-				returnedBehindOpenPrompt: false, success: true, calls: ['signIn', 'install'], delivered: [discovery.resource, services[1].resource],
+				returnedBehindOpenPrompt: false, success: true, calls: ['signIn', 'install'], delivered: [discovery.resource, services[0].resource, services[1].resource],
 			});
 		} finally {
 			cancellation.cancel();
@@ -359,7 +362,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 	});
 
 	for (const [kind, consentError] of [['refused', new Error('access_denied')], ['declined', new CancellationError()]] as const) {
-		test(`a ${kind} permission for one service does not fail setup when the host offers another`, async () => {
+		test(`a ${kind} permission for one service tells the host that no credential will come and does not fail setup when the host offers another`, async () => {
 			const f = fixture();
 			const pendingDiscovery = new DeferredPromise<void>();
 			f.state.discovery = pendingDiscovery;
@@ -376,8 +379,13 @@ suite('Microsoft Copilot resource setup UI', () => {
 				const beforeHostResult = { returned: await raceTimeout(pending, 50) !== undefined, failureShown: f.retryShown.isSettled };
 				await pendingDiscovery.complete();
 				const result = await raceTimeout(pending, 500);
-				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => request.resource) }, {
-					beforeHostResult: { returned: false, failureShown: false }, success: true, choices: 0, calls: ['signIn', 'install'], delivered: [discovery.resource, services[1].resource],
+				assert.deepStrictEqual({ beforeHostResult, success: result?.success, choices: f.state.prompts.length, calls: f.calls, delivered: f.deliveries.map(request => ({ resource: request.resource, scopes: request.scopes, credential: !!request.token })) }, {
+					beforeHostResult: { returned: false, failureShown: false }, success: true, choices: 0, calls: ['signIn', 'install'],
+					delivered: [
+						{ resource: discovery.resource, scopes: discovery.scopes_supported, credential: true },
+						{ resource: services[0].resource, scopes: services[0].scopes_supported, credential: false },
+						{ resource: services[1].resource, scopes: services[1].scopes_supported, credential: true },
+					],
 				});
 			} finally {
 				cancellation.cancel();
@@ -386,6 +394,47 @@ suite('Microsoft Copilot resource setup UI', () => {
 			}
 		});
 	}
+
+	test('a permission declined after another client supplied that credential tells the host nothing, as an empty token would then end the account', async () => {
+		const f = fixture();
+		const publication = new DeferredPromise<void>();
+		const prompt = new DeferredPromise<void>();
+		f.state.publication = publication.p;
+		f.state.sessions = [f.credential(['User.Read'])];
+		f.state.offered = [services[1]];
+		f.state.challenge = requirement;
+		f.state.refused = services[0];
+		f.state.consentError = new CancellationError();
+		f.state.signIn = prompt.p;
+		const pending = f.run();
+		await raceTimeout(f.signInStarted.p, 500);
+		// Another client supplied the credential, so the host no longer asks for it.
+		f.publish([discovery]);
+		await prompt.complete();
+		await raceTimeout(f.consentFailed.p, 500);
+		await timeout(0);
+		await publication.complete();
+		const result = await raceTimeout(pending, 500);
+		assert.deepStrictEqual({ success: result?.success, emptyTokens: f.deliveries.filter(request => !request.token).map(request => request.resource) }, { success: true, emptyTokens: [] });
+	});
+
+	test('a setup cancelled while a service permission is being asked for tells the host nothing about that service', async () => {
+		const f = fixture();
+		const pendingDiscovery = new DeferredPromise<void>();
+		f.state.discovery = pendingDiscovery;
+		f.state.sessions = [f.credential(['User.Read'])];
+		f.state.challenge = requirement;
+		f.state.refused = services[0];
+		f.state.signIn = new DeferredPromise<void>().p;
+		const cancellation = store.add(new CancellationTokenSource());
+		const pending = f.run(cancellation.token);
+		await raceTimeout(f.signInStarted.p, 500);
+		cancellation.cancel();
+		await pendingDiscovery.complete();
+		await pending;
+		await timeout(0);
+		assert.deepStrictEqual(f.deliveries.filter(request => !request.token).map(request => request.resource), [discovery.resource]);
+	});
 
 	test('a requirement left advertised by an earlier attempt is not offered as a service', async () => {
 		const f = fixture();
@@ -414,7 +463,7 @@ suite('Microsoft Copilot resource setup UI', () => {
 		await publication.complete();
 		const result = await raceTimeout(pending, 500);
 		assert.deepStrictEqual({ beforePublication, success: result?.success, choices: f.state.prompts.length, delivered: f.deliveries.map(request => request.resource) }, {
-			beforePublication: { returned: false, failureShown: false, choices: 0 }, success: true, choices: 0, delivered: [discovery.resource, services[1].resource],
+			beforePublication: { returned: false, failureShown: false, choices: 0 }, success: true, choices: 0, delivered: [discovery.resource, services[0].resource, services[1].resource],
 		});
 	});
 
@@ -435,11 +484,11 @@ suite('Microsoft Copilot resource setup UI', () => {
 			const result = await raceTimeout(pending, 500);
 			assert.deepStrictEqual({
 				failureShownBeforeHostResult, success: result?.success, handled: result?.errorAlreadyHandled,
-				calls: f.calls, revoked: f.deliveries.filter(request => !request.token).map(request => request.resource),
+				calls: f.calls, emptyTokens: f.deliveries.filter(request => !request.token).map(request => request.resource),
 				signedIn: f.state.sessions.length,
 			}, {
 				failureShownBeforeHostResult: false, success: false, handled: true, calls: ['signIn', 'retry'],
-				revoked: [discovery.resource], signedIn: 1,
+				emptyTokens: [services[0].resource, discovery.resource], signedIn: 1,
 			});
 		} finally {
 			cancellation.cancel();

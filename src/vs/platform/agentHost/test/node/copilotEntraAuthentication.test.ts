@@ -407,6 +407,56 @@ suite('Copilot Entra authentication', () => {
 		}, { reason: AuthRequiredReason.Expired, identity: { kind: 'identity', accountId: 'replacement', tenantId: 'tenant' }, storedAccount: 'replacement' });
 	});
 
+	test('an empty token for a service credential being asked for keeps the account, and any other empty token ends it', async () => {
+		const emu = tokenRequest();
+		const m365 = tokenRequest(copilotEntraM365Audience);
+		const emuResource = copilotEntraResources.get(copilotEntraEmuAudience)!;
+		const m365Resource = copilotEntraResources.get(copilotEntraM365Audience)!;
+		const signedIn = async () => {
+			const f = fixture();
+			await f.signIn();
+			let revoked = 0;
+			store.add(f.bridge.onDidRevoke(() => revoked++));
+			const state = async () => ({
+				revoked, identity: (await f.acquire({ ...identity, accountId: 'selected', reason: 'renewal' })).kind,
+				askedFor: f.bridge.getProtectedResources().map(resource => resource.resource),
+			});
+			return { ...f, state };
+		};
+
+		const askedFor = await signedIn();
+		askedFor.acquire(emu);
+		const declined = await askedFor.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
+
+		// The identity is itself being asked for here, and its empty token still ends the account.
+		const identityEnded = await signedIn();
+		identityEnded.acquire(emu);
+		identityEnded.acquire({ ...identity, reason: 'forceInteractive' });
+		await identityEnded.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: '' });
+
+		const held = await signedIn();
+		held.acquire(m365);
+		await held.authenticate(held.credential(m365Resource, m365.scopes));
+		await held.authenticate({ resource: m365Resource, scopes: m365.scopes, token: '' });
+
+		const signedOut = await signedIn();
+		signedOut.acquire(emu);
+		await signedOut.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: '' });
+		await signedOut.authenticate({ resource: emuResource, scopes: emu.scopes, token: '' });
+
+		assert.deepStrictEqual({
+			declined, askedFor: await askedFor.state(), stillAnswered: askedFor.acquire(emu),
+			identityEnded: await identityEnded.state(), held: await held.state(), signedOut: await signedOut.state(),
+		}, {
+			declined: { authenticated: true },
+			askedFor: { revoked: 0, identity: 'identity', askedFor: [copilotEntraDiscoveryResource, emuResource] },
+			stillAnswered: { kind: 'unavailable' },
+			identityEnded: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
+			held: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
+			signedOut: { revoked: 1, identity: 'unavailable', askedFor: [copilotEntraDiscoveryResource] },
+		});
+	});
+
 	test('an expired credential stays quarantined until the same account supplies a replacement', async () => {
 		await runWithFakedTimers({}, async () => {
 			const f = fixture();

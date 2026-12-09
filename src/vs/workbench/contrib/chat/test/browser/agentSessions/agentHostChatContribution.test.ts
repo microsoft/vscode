@@ -28226,6 +28226,27 @@ suite('AgentHostChatContribution', () => {
 			]);
 		}));
 
+		test('the local host is told when the window\'s Microsoft account has no credential for a service it asks for', async () => {
+			const [audience, resource] = [...copilotEntraResources][0];
+			const service: ProtectedResourceMetadata = { resource, authorization_servers: [copilotEntraAuthorizationServer], scopes_supported: [`${audience}/.default`], required: false };
+			const { agentHostService } = createContribution(disposables, {
+				authServiceOverride: {
+					onDidChangeSessions: Event.None,
+					getOrActivateProviderIdForServer: async () => 'microsoft',
+					// The account is signed in and Microsoft issues it no token for the service.
+					getSessions: (async (_providerId: string, scopes?: ReadonlyArray<string>) => scopes ? [] : [{ id: 'selected', account: { id: 'selected', label: 'Selected' }, scopes: [], accessToken: 'account-list-placeholder' }]) as unknown as IAuthenticationService['getSessions'],
+				},
+				defaultAccountOverride: {
+					currentDefaultAccount: { authenticationProvider: { id: 'microsoft', name: 'Microsoft', enterprise: false }, sessionId: 'selected', accountName: 'Selected', enterprise: false },
+				},
+			});
+
+			agentHostService.fireNotification(authRequiredNotification(service, AuthRequiredReason.Required));
+			await timeout(0);
+
+			assert.deepStrictEqual(agentHostService.authenticateCalls, [{ resource: service.resource, scopes: service.scopes_supported, token: '' }]);
+		});
+
 		test('an equal list republished during a round sends every credential once', async () => {
 			const { agentHostService } = createContribution(disposables, { authServiceOverride: tokenAuthService({ current: 'tok-1' }) });
 			const [a, b] = ['a', 'b'].map(roundResource);

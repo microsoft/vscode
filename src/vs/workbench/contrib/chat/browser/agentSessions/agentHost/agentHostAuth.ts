@@ -424,6 +424,11 @@ export class AgentHostAuthenticationRecovery {
 				initialSessionMatch: resolution.kind === 'signedOut' ? 'none' : 'unavailable',
 				quarantinePresent,
 			});
+			// The window's Microsoft account has no credential for this service. The host is told, so that it does not wait for one.
+			if (options.canDeclineCredential && resolution.kind === 'signedOut' && !resolution.accountMismatch && resource.required === false && isCopilotEntraServiceResource(resource)) {
+				options.authTokenCache?.invalidate(resource.resource, scopes);
+				await forwardAuthenticationToken(options, resource.resource, scopes, undefined);
+			}
 			return;
 		}
 		const currentSession = resolution.session;
@@ -741,6 +746,11 @@ export interface IAgentHostAuthenticationOptions {
 	readonly isCurrent?: () => boolean;
 	/** Returns true after renewing a connection-owned credential, or false to use normal provider recovery. */
 	readonly renewAuthentication?: (resource: ProtectedResourceMetadata) => Promise<boolean>;
+	/**
+	 * Whether the host takes an empty token for a Microsoft service credential it asks for to mean that the window has none to give.
+	 * A host of another version takes it as a sign-out, so only a host of the window's own build is told.
+	 */
+	readonly canDeclineCredential?: boolean;
 	readonly authenticate: (request: IAgentHostAuthenticateRequest) => Promise<unknown>;
 }
 

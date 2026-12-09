@@ -358,6 +358,63 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
+	test('an empty token for a service credential being asked for ends only the wait for it', async () => {
+		await runWithFakedTimers({}, async () => {
+			const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => Promise.resolve(f.context.authenticationOptions!.tokenProvider!({
+				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+				audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
+			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]));
+			const decline = (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => f.authenticate({ ...f.credential(service), token: '' });
+			const askedFor = (f: ReturnType<typeof fixture>) => f.context.authentication!.getProtectedResources().map(resource => resource.resource);
+			/** Asks for a credential, leaves the request unanswered for three seconds, then has a client decline it. */
+			const declineHeldRequest = async (f: ReturnType<typeof fixture>, service: 'github' | 'm365') => {
+				const asked = Date.now();
+				const requested = requestToken(f, service);
+				const answeredBeforeDecline = await raceTimeout(requested, 3_000);
+				await decline(f, service);
+				return { answeredBeforeDecline, answer: await requested, waitedSeconds: (Date.now() - asked) / 1000 };
+			};
+
+			// While services are discovered, the service that cannot be had is declined and the other one is then set up.
+			const discovering = fixture();
+			discovering.state.discovery = new DeferredPromise<LoginStep>();
+			const discovered = discovering.authenticate();
+			await discovering.state.started.p;
+			const whileDiscovering = { ...await declineHeldRequest(discovering, 'github'), state: discovering.context.state.get().kind };
+			discovering.state.discovery.complete(both);
+			await discovered;
+			await discovering.authenticate(discovering.credential('m365'));
+			const afterDiscovery = discovering.context.requireReady().choice.service;
+
+			// Ready on GitHub Copilot, the other service's credential is asked for at every sign-in and answered at once.
+			const otherService = fixture();
+			await otherService.authenticate();
+			await otherService.authenticate(otherService.credential('github'));
+			const readyOnGitHub = otherService.context.requireReady();
+			await requestToken(otherService, 'm365');
+			await decline(otherService, 'm365');
+
+			// Ready on Microsoft 365 Copilot, its own credential has expired and the client cannot replace it.
+			const expired = fixture();
+			await expired.authenticate();
+			await expired.authenticate({ ...expired.credential('m365'), expiresIn: 1 });
+			const readyOnM365 = expired.context.requireReady();
+			await timeout(1_001);
+			const whileExpired = await declineHeldRequest(expired, 'm365');
+
+			const held = { answeredBeforeDecline: undefined, answer: { kind: 'unavailable' }, waitedSeconds: 3 };
+			assert.deepStrictEqual({
+				whileDiscovering, afterDiscovery,
+				otherService: { stillReady: otherService.context.state.get() === readyOnGitHub, askedFor: askedFor(otherService) },
+				expired: { ...whileExpired, stillReady: expired.context.state.get() === readyOnM365, askedFor: askedFor(expired) },
+			}, {
+				whileDiscovering: { ...held, state: 'discovering' }, afterDiscovery: 'm365',
+				otherService: { stillReady: true, askedFor: [copilotEntraDiscoveryResource, copilotEntraResources.get(copilotEntraM365Audience)] },
+				expired: { ...held, stillReady: true, askedFor: [copilotEntraDiscoveryResource, copilotEntraResources.get(copilotEntraM365Audience)] },
+			});
+		});
+	});
+
 	test('credential waiting honors SDK cancellation without a second client operation', async () => {
 		const f = fixture();
 		f.state.discovery = new DeferredPromise<LoginStep>();
