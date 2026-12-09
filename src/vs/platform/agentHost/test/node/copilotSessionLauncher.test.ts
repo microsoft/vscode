@@ -3419,7 +3419,7 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		const forwarded = { Id: 'default', Parameters: { copilot_cli_flag: true, copilot_cli_limit: 5, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'control' } };
 		const withAdaptivePromptCache = { Id: 'default', Parameters: { ...forwarded.Parameters, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' } };
 		assert.deepStrictEqual({
-			values: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			values: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled]: true, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
 			adaptivePromptCache: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliConfigKey.AdaptivePromptCache]: true }),
 			empty: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: {}, [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
 			none: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: {} }),
@@ -3437,6 +3437,18 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 				{ Features: [], Flights: {}, Configs: [], AssignmentContext: 'vscode-flight-a:1;' },
 			],
 			none: [undefined, undefined],
+		});
+	});
+
+	test('drops the runtime\'s adaptive prompt cache assignment when the setting is explicitly off', async () => {
+		const runtimeExpParameters = { copilot_cli_flag: true, copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive' };
+		const assignment = (parameters: Record<string, unknown>) => ({ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: parameters }], AssignmentContext: '' });
+		assert.deepStrictEqual({
+			explicitlyOff: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliConfigKey.AdaptivePromptCache]: false, [CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled]: false }),
+			defaultControlled: await launchAssignments({ [CopilotCliRuntimeExpParametersKey]: runtimeExpParameters, [CopilotCliConfigKey.AdaptivePromptCache]: false, [CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled]: true }),
+		}, {
+			explicitlyOff: [assignment({ copilot_cli_flag: true }), assignment({ copilot_cli_flag: true })],
+			defaultControlled: [assignment(runtimeExpParameters), assignment(runtimeExpParameters)],
 		});
 	});
 });

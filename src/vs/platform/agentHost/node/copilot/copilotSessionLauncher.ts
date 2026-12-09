@@ -179,7 +179,7 @@ const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
  * prompt cache, must be carried here.
  * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
  */
-function toSdkExpAssignments(rootConfig: Readonly<Record<string, unknown>>, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(rootConfig: Readonly<Record<string, unknown>>): { assignments?: CopilotExpAssignmentResponse } {
 	const assignmentContext = rootConfig[CopilotCliVSCodeAssignmentContextKey];
 	const runtimeExpParameters = rootConfig[CopilotCliRuntimeExpParametersKey];
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
@@ -191,8 +191,11 @@ function toSdkExpAssignments(rootConfig: Readonly<Record<string, unknown>>, adap
 			}
 		}
 	}
-	if (adaptivePromptCache) {
+	// An explicit adaptive prompt cache setting decides its experiment; otherwise the runtime's assignment applies.
+	if (rootConfig[CopilotCliConfigKey.AdaptivePromptCache] === true) {
 		parameters[ADAPTIVE_PROMPT_CACHE_EXP_FLAG] = ADAPTIVE_PROMPT_CACHE_ENABLED_ARM;
+	} else if (rootConfig[CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled] !== true) {
+		delete parameters[ADAPTIVE_PROMPT_CACHE_EXP_FLAG];
 	}
 	const hasParameters = Object.keys(parameters).length > 0;
 	if (!context && !hasParameters) {
@@ -2001,10 +2004,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				// HydraFusion, which Auto's service-provided tiers can route to, needs experimental mode.
 				enableExperimentalMode: true,
 				flags: featureFlags,
-				...toSdkExpAssignments(
-					this._configurationService.getRootConfigValues?.() ?? {},
-					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
-				),
+				...toSdkExpAssignments(this._configurationService.getRootConfigValues?.() ?? {}),
 			},
 			github: {
 				...(enableSessionTelemetry ? {} : { telemetryEnabled: false }),
