@@ -369,7 +369,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			}
 			this._syncChannels(connection);
 		}));
-		// The host closes the channels when the connection drops, then the window subscribes again.
+		// The host closes the channels when the connection drops, and the protocol client subscribes again.
 		store.add(autorun(reader => {
 			if (connection.connectionAvailable?.read(reader) === false) {
 				for (const entry of this._entries.values()) {
@@ -380,18 +380,19 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 				}
 			}
 		}));
-		// A new handshake, or a host that restarted, gets new channels.
+		// The protocol client keeps each channel across reconnects and host restarts: a handshake only tells whether the
+		// host has channels at all, and what runs there now.
 		store.add(autorun(reader => {
-			const initialized = connection.initializeResult.read(reader);
-			// Without its runs, syncing closes every channel of the connection.
-			this._runs.delete(connection);
-			this._syncChannels(connection);
-			runs.clear();
-			if (supportsAgentHostNextActionPrediction(initialized)) {
+			const supported = supportsAgentHostNextActionPrediction(connection.initializeResult.read(reader));
+			if (!supported) {
+				// Without its runs, syncing closes every channel of the connection.
+				this._runs.delete(connection);
+				runs.clear();
+			} else {
 				this._runs.set(connection, runs);
 				this._listRuns(connection, runs);
-				this._syncChannels(connection);
 			}
+			this._syncChannels(connection);
 		}));
 		store.add(toDisposable(() => {
 			this._runs.delete(connection);
@@ -409,13 +410,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (this._runs.get(connection) !== runs) {
 				return;
 			}
+			// What runs there now, also on a host that restarted: a run that ended there is gone.
+			runs.clear();
 			for (const session of sessions) {
-				const key = session.session.toString();
-				if (!runs.has(key)) {
-					const chats = session.chats?.map(chat => ({ resource: chat.chat.toString(), status: chat.status }));
-					const defaultChat = session.chats?.find(chat => chat.kind === 'default')?.chat.toString();
-					runs.set(key, { ...(session.status !== undefined ? { status: session.status } : {}), ...(defaultChat ? { defaultChat } : {}), ...(chats ? { chats } : {}) });
-				}
+				const chats = session.chats?.map(chat => ({ resource: chat.chat.toString(), status: chat.status }));
+				const defaultChat = session.chats?.find(chat => chat.kind === 'default')?.chat.toString();
+				runs.set(session.session.toString(), { ...(session.status !== undefined ? { status: session.status } : {}), ...(defaultChat ? { defaultChat } : {}), ...(chats ? { chats } : {}) });
 			}
 			this._syncChannels(connection);
 		}, error => this._logService.trace('[NAP] listing sessions failed', error));

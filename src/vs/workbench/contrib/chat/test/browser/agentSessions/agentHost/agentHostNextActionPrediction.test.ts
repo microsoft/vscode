@@ -133,6 +133,7 @@ suite('AgentHostNextActionPrediction', () => {
 			// What the host holds: the last snapshot it published for each chat, which a subscription starts from.
 			const last = new Map<string, IAgentHostNextActionPredictionSnapshot>();
 			const channels = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+			const snapshots = new Map<string, () => void>();
 			const subscribed: string[] = [];
 			const initialized = () => ({ protocolVersion: '1', serverSeq: 0, snapshots: [], _meta: { [AgentHostCustomChannelsMetaKey]: [NextActionPredictionChannelScheme] } }) as never;
 			const initializeResult = observableValue('init', initialized());
@@ -156,8 +157,12 @@ suite('AgentHostNextActionPrediction', () => {
 					const subscription: IAgentHostCustomChannelSubscription = {
 						onDidSnapshot: (listener, thisArgs, disposables) => {
 							const listening = snapshot.event(listener, thisArgs, disposables);
-							const current = options.list ? options.list(subscribedChat).find(s => s.chat === subscribedChat) : last.get(subscribedChat);
-							snapshot.fire(current ? state(current) : { epoch: -1, revision: -1, suggestions: [], served: false });
+							const fire = () => {
+								const current = options.list ? options.list(subscribedChat).find(s => s.chat === subscribedChat) : last.get(subscribedChat);
+								snapshot.fire(current ? state(current) : { epoch: -1, revision: -1, suggestions: [], served: false });
+							};
+							snapshots.set(channel, fire);
+							fire();
 							return listening;
 						},
 						onDidAction: action.event,
@@ -172,6 +177,7 @@ suite('AgentHostNextActionPrediction', () => {
 						dispose: () => {
 							if (channels.get(channel) === action) {
 								channels.delete(channel);
+								snapshots.delete(channel);
 							}
 							snapshot.dispose();
 							action.dispose();
@@ -189,8 +195,10 @@ suite('AgentHostNextActionPrediction', () => {
 				session: 'ahp-session:/s', chat, epoch: 1, revision: ++revision, suggestions, served: true,
 			});
 			const reinitialize = () => initializeResult.set(initialized(), undefined);
+			// The protocol client subscribes each channel again after a reconnect: the host sends its state afresh.
+			const resubscribe = () => [...snapshots.values()].forEach(fire => fire());
 			const isSubscribed = (subscribedChat = chat) => channels.has(nextActionPredictionChannel(subscribedChat));
-			return { connection, reports, presence, push, pushSnapshot, reinitialize, notificationsEmitter, isSubscribed, subscribed };
+			return { connection, reports, presence, push, pushSnapshot, reinitialize, resubscribe, notificationsEmitter, isSubscribed, subscribed };
 		}
 
 		function setup(options: ISetupOptions = {}) {
@@ -568,20 +576,22 @@ suite('AgentHostNextActionPrediction', () => {
 			assert.deepStrictEqual(suggestions.set.map(x => x?.answer?.questionId), ['rt-1', 'ahp-1']);
 		});
 
-		test('after a reconnect to a restarted host, a new channel takes what it lists, and a chat it no longer serves is forgotten (B)', async () => {
+		test('after a reconnect to a restarted host, the chat\'s one channel takes what the host sends afresh, and a chat it no longer serves loses the served flag (B)', async () => {
 			let served = true;
-			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
+			const { resource, connection, chat, suggestions, presence, pushSnapshot, reinitialize, resubscribe, subscribed } = setup({ list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [], served: true }] : [] });
 			pushSnapshot({ session: 'ahp-session:/s', chat, epoch: 2, revision: 5, suggestions: [suggestion('r')], served: true });
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r']);
 			// The restarted host has nothing on offer.
 			reinitialize();
+			resubscribe();
 			await timeout(0);
 			assert.deepStrictEqual(suggestions.set.map(x => x?.text), ['text r', undefined]);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), true);
 			served = false;
 			reinitialize();
+			resubscribe();
 			await timeout(80);
-			assert.deepStrictEqual([agentHostNextActionPredictionRegistry.isServed(resource, connection), presence.at(-1)], [false, []]);
+			assert.deepStrictEqual([agentHostNextActionPredictionRegistry.isServed(resource, connection), presence.at(-1)?.[0]?.shareClientData, subscribed], [false, undefined, [chat]]);
 		});
 
 		test('opening a chat shows its already published suggestions, and decides once on its steer\'s notification', async () => {
@@ -604,9 +614,9 @@ suite('AgentHostNextActionPrediction', () => {
 			}, { replies: ['text reply'], drafts: ['text steer'], notifications: [{ body: 'text steer' }] });
 		});
 
-		test('a chat that a new channel no longer lists loses what the window holds and the served flag (B)', async () => {
+		test('a chat that the host no longer lists after a reconnect loses the served flag (B)', async () => {
 			let served = true;
-			const { resource, connection, reinitialize } = setup({
+			const { resource, connection, reinitialize, resubscribe } = setup({
 				ambient: true, unbound: true, running: true,
 				list: chat => served ? [{ session: 'ahp-session:/s', chat, epoch: 0, revision: 0, suggestions: [], served: true }] : [],
 			});
@@ -615,6 +625,7 @@ suite('AgentHostNextActionPrediction', () => {
 			// The session ended in the host while the window was away.
 			served = false;
 			reinitialize();
+			resubscribe();
 			await timeout(0);
 			assert.strictEqual(agentHostNextActionPredictionRegistry.isServed(resource, connection), false);
 		});
@@ -644,6 +655,17 @@ suite('AgentHostNextActionPrediction', () => {
 				shown: { subscribed: true, mark: 'text steer', reply: undefined, notifications: ['text steer'], presence: [] },
 				ended: { subscribed: false, mark: undefined, drafts: [] },
 			});
+		});
+
+		test('after a host restart, the window watches what runs on the new host, not what ran on the old one', async () => {
+			const running = ['ahp-chat:/old-run'];
+			const host = setup({ ambient: true, unbound: true, running });
+			await timeout(0);
+			const before = [host.isSubscribed('ahp-chat:/old-run'), host.isSubscribed('ahp-chat:/new-run')];
+			running.splice(0, 1, 'ahp-chat:/new-run');
+			host.reinitialize();
+			await timeout(0);
+			assert.deepStrictEqual({ before, after: [host.isSubscribed('ahp-chat:/old-run'), host.isSubscribed('ahp-chat:/new-run')] }, { before: [true, false], after: [false, true] });
 		});
 
 		test('with Next Action Prediction off, the window subscribes only to the chats it shows', async () => {
