@@ -24,7 +24,7 @@ import { ChatNotificationKind, getChatNotificationDedupeKey } from '../../../com
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
-import { ChatSessionObserverService } from '../../../browser/sessionObserver/chatSessionObserverService.js';
+import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessionObserver.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 
 suite('chatSessionObserver', () => {
@@ -44,9 +44,9 @@ suite('chatSessionObserver', () => {
 	function observer(widgets: IChatWidget[], lastFocused: IChatWidget) {
 		const widgetService = upcastPartial<IChatWidgetService>({
 			getAllWidgets: () => widgets, get lastFocusedWidget() { return lastFocused; },
-			onDidAddWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None,
+			onDidAddWidget: Event.None, onDidRemoveWidget: Event.None, onDidChangeFocusedWidget: Event.None, onDidChangeFocusedSession: Event.None,
 		});
-		return store.add(new ChatSessionObserverService(widgetService, upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
+		return store.add(new ChatSessionObserver(widgetService, upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
 	}
 
 	test('presence: a chat that is hidden is no longer visible or focused', () => {
@@ -56,6 +56,30 @@ suite('chatSessionObserver', () => {
 		const before = service.activeSessions.map(a => [a.windowFocused, a.inputFocused]);
 		hide();
 		assert.deepStrictEqual({ before, after: service.activeSessions }, { before: [[true, true]], after: [] });
+	});
+
+	test('presence: each chat is watched once, from when it is added until it is removed, and an unchanged presence fires nothing', () => {
+		const session = URI.parse('copilotcli:/s1');
+		const shown = observerWidget(session, true);
+		const listeners: string[] = [];
+		const watched = (name: string) => (listener: () => void) => { listeners.push(`+${name}`); const off = shown.widget.onDidHide(listener); return { dispose: () => { listeners.push(`-${name}`); off.dispose(); } }; };
+		Object.assign(shown.widget, { onDidChangeViewModel: watched('viewModel') });
+		const added = store.add(new Emitter<IChatWidget>());
+		const removed = store.add(new Emitter<IChatWidget>());
+		const focusedWidget = store.add(new Emitter<IChatWidget | undefined>());
+		const widgets: IChatWidget[] = [];
+		const service = store.add(new ChatSessionObserver(upcastPartial<IChatWidgetService>({
+			getAllWidgets: () => widgets, get lastFocusedWidget() { return shown.widget; },
+			onDidAddWidget: added.event, onDidRemoveWidget: removed.event, onDidChangeFocusedWidget: focusedWidget.event, onDidChangeFocusedSession: Event.None,
+		}), upcastPartial<IHostService>({ hasFocus: true, onDidChangeFocus: Event.None })));
+		const changes: number[] = [];
+		store.add(service.onDidChangeActiveSessions(active => changes.push(active.length)));
+		widgets.push(shown.widget);
+		added.fire(shown.widget);
+		focusedWidget.fire(shown.widget);
+		focusedWidget.fire(shown.widget);
+		removed.fire(shown.widget);
+		assert.deepStrictEqual({ listeners, changes }, { listeners: ['+viewModel', '-viewModel'], changes: [1, 0] });
 	});
 
 	test('presence: a session shown in two chats is focused when the second one is', () => {

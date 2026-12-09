@@ -29,10 +29,11 @@ import type { IInstantiationService } from '../../../../../../../platform/instan
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
+import { ChatSessionObserver } from '../../../../browser/sessionObserver/chatSessionObserver.js';
 import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
-import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, type IChatSessionObserverService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function suggestion(id: string, overrides: Partial<IAgentHostNextActionSuggestion> = {}): IAgentHostNextActionSuggestion {
 	return { id, kind: 'reply', text: `text ${id}`, ...overrides };
@@ -234,9 +235,10 @@ suite('AgentHostNextActionPrediction', () => {
 			});
 			const activeSessions: IActiveChatSession[] = [];
 			const activeChanged = store.add(new Emitter<readonly IActiveChatSession[]>());
-			const observer = upcastPartial<IChatSessionObserverService>({
+			const observer = upcastPartial<ChatSessionObserver>({
 				get activeSessions() { return activeSessions; },
 				onDidChangeActiveSessions: activeChanged.event,
+				dispose: () => { },
 			});
 			let hasFocus = true;
 			const focusChanged = store.add(new Emitter<boolean>());
@@ -244,10 +246,10 @@ suite('AgentHostNextActionPrediction', () => {
 				suggestions as unknown as IChatInputSuggestionService,
 				drafts,
 				attention,
-				observer,
 				upcastPartial<IHostService>({ get hasFocus() { return hasFocus; }, onDidChangeFocus: focusChanged.event }),
 				configuration,
 				upcastPartial<IInstantiationService>({
+					createInstance: (() => observer) as never,
 					invokeFunction: ((fn: (accessor: { get(): unknown }) => unknown) => {
 						if (!options.ambient) {
 							throw new Error('no agent hosts');

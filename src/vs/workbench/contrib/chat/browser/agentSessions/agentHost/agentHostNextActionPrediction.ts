@@ -25,8 +25,9 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
+import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.js';
 
 const PRESENCE_DEBOUNCE_MS = 50;
 /** The steer this client last notified of, by chat session, kept across reloads and resumes so it never notifies of one twice. */
@@ -181,12 +182,12 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 	private readonly _runs = new Map<IAgentConnection, Map<string, SessionRun>>();
 	private readonly _presenceScheduler = this._register(new RunOnceScheduler(() => this._sendPresence(), PRESENCE_DEBOUNCE_MS));
 	private readonly _connectionsService: IAgentHostConnectionsService | undefined;
+	private readonly _observer: ChatSessionObserver;
 
 	constructor(
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
 		@IChatDraftRequestService private readonly _drafts: IChatDraftRequestService,
 		@IChatSessionAttentionService private readonly _attention: IChatSessionAttentionService,
-		@IChatSessionObserverService private readonly _observer: IChatSessionObserverService,
 		@IHostService private readonly _hostService: IHostService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -195,6 +196,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IAgentHostNextActionPredictionRegistry private readonly _registry: IAgentHostNextActionPredictionRegistry,
 	) {
 		super();
+		this._observer = this._register(this._instantiationService.createInstance(ChatSessionObserver));
 		const registry = this._registry;
 		this._register(registry.registerAttribution((resource, text) => this.attributionFor(resource, text)));
 		this._register(registry.onDidUnbind(({ connection, chat, resource }) => {

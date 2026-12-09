@@ -25,15 +25,6 @@ export function optionalService<T>(instantiationService: IInstantiationService, 
 	}
 }
 
-export const IChatSessionObserverService = createDecorator<IChatSessionObserverService>('chatSessionObserverService');
-
-export interface IChatSessionObserverService {
-	readonly _serviceBrand: undefined;
-
-	readonly activeSessions: readonly IActiveChatSession[];
-	readonly onDidChangeActiveSessions: Event<readonly IActiveChatSession[]>;
-}
-
 export interface IChatInputSuggestionQuestionAnswer {
 	readonly selectedOptions?: readonly string[];
 	readonly freeform?: string;
