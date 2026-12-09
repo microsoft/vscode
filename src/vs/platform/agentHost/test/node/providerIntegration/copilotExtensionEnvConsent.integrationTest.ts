@@ -116,7 +116,8 @@ await joinSession({
 	}
 
 	for (const target of ['default', 'peer'] as const) {
-		test(`asks before a canvas opened from the UI reads a sensitive variable, reports a decline the runtime keeps across a retry, and keeps the approval across the refresh (${target} chat)`, async function () {
+		// Skipped: Copilot runtime 1.0.124 doesn't restore a session's workspace trust on resume (runtime #53214), so a project extension asks to launch again after the retry. Re-enable when the runtime restores it.
+		test.skip(`asks before a canvas opened from the UI reads a sensitive variable, reports a decline the runtime keeps across a retry, and keeps the approval across the refresh (${target} chat)`, async function () {
 			this.timeout(180_000);
 			const workspace = join(directory, 'workspace');
 			await writeExtension(workspace, 'allowed-canvas');
