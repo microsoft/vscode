@@ -28,7 +28,7 @@ import { ICustomizationMarketplaceInfo, ICustomizationPluginUpdateCheck, ICustom
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
-import { IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
+import { getVerifiedRepositoryUri, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
 import { getGitHubMcpRegistryIcon } from '../../../common/githubMcpRegistryIcons.js';
 import { getCopilotCliPluginSourceId } from '../../../common/plugins/copilotCliPluginInstallation.js';
 
@@ -963,7 +963,6 @@ function getAppliedPluginSourceId(identity: AppliedPluginIdentity): Promise<stri
 }
 
 function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService): ICustomizationMarketplaceResource {
-	const source = installation.verifiedSource;
 	const configured = installation.marketplace
 		? { kind: 'configuredPlugin' as const, name: installation.name, marketplace: installation.marketplace }
 		: undefined;
@@ -978,9 +977,7 @@ function toPluginMarketplaceResource(installation: IAgentPluginInstallation, log
 		representativeQueries: [],
 		version: installation.version,
 		icon: getPluginIcon(installation.iconUrl, logService),
-		repository: source
-			? URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${source.repository}` })
-			: undefined,
+		repository: getVerifiedRepositoryUri(installation),
 		installation: configured,
 	};
 }

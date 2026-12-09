@@ -95,7 +95,7 @@ import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, ty
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
 import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
-import { isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
+import { getModelSourceDefaultReasoningEffort, isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
@@ -9129,7 +9129,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, {
-				reasoningEffort,
+				reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
 				contextTier,
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(reasoningSummary ? { reasoningSummary } : {}),

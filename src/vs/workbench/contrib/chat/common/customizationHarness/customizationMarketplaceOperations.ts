@@ -5,8 +5,10 @@
 
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IObservable } from '../../../../../base/common/observable.js';
-import { ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { ICustomizationMarketplaceEntry, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationInventory } from './customizationHarnessTypes.js';
+import { ICustomizationPluginContents } from './customizationPluginOperations.js';
 
 /**
  * A plugin marketplace configured in a harness.
@@ -27,6 +29,12 @@ export interface ICustomizationMarketplace {
 	readonly teamProvided?: boolean;
 	/** Provided by the workspace rather than the user's settings, so it can't be removed here. */
 	readonly workspaceProvided?: boolean;
+	/** Folder with the marketplace's downloaded content, in the client's URI space. */
+	readonly contentUri?: URI;
+	/** Whether installed plugins update automatically. Absent when the harness can't report it. */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines {@link autoUpdate} through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
@@ -51,6 +59,26 @@ export interface ICustomizationMarketplaceOperations {
 	remove(marketplaceId: string, options?: { readonly force?: boolean }): Promise<ICustomizationMarketplaceRemoveResult>;
 	/** Refreshes one marketplace, or all of them when no ID is given. */
 	refresh(marketplaceId?: string): Promise<readonly ICustomizationMarketplaceRefreshResult[]>;
-	/** Lists the plugins of one marketplace, filtered by the query text. Install a result with the plugin operations. */
+	/**
+	 * Lists the plugins of one marketplace, filtered by the query text. Install a result with the plugin operations'
+	 * `install({ kind: 'marketplace', marketplaceId, plugin })`, where `plugin` is {@link getMarketplacePluginName} of
+	 * the result.
+	 */
 	query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
+	/**
+	 * Reads what a plugin of a marketplace contains before it is installed. Resolves with `undefined` when the
+	 * plugin's content can't be read. Absent when the harness can't read uninstalled plugins.
+	 */
+	resolvePluginContents?(marketplaceId: string, plugin: string, token: CancellationToken): Promise<ICustomizationPluginContents | undefined>;
+	/** Turns automatic plugin updates from one marketplace on or off. Absent when the harness can't change it. */
+	setAutoUpdate?(marketplaceId: string, enabled: boolean): Promise<void>;
+}
+
+/**
+ * The name of a plugin that {@link ICustomizationMarketplaceOperations.query} listed, which installing it from its
+ * marketplace takes.
+ */
+export function getMarketplacePluginName(entry: Pick<ICustomizationMarketplaceEntry, 'displayName' | 'installation'>): string {
+	const installation = entry.installation;
+	return (installation?.kind === 'configuredPlugin' || installation?.kind === 'providerPlugin') && installation.name ? installation.name : entry.displayName;
 }

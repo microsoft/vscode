@@ -11,7 +11,6 @@ import { IEnvironmentService } from '../../../../../platform/environment/common/
 import { allSettings, IConfigurationDefaults, IConfigurationNode, IConfigurationRegistry, Extensions as ConfigurationExtensions, ConfigurationScope, keyFromOverrideIdentifiers } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
 import { getGlobalConfigurationValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
-import { automationBackgroundConfigurationProperties, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../../../../platform/agentHost/common/automationConfig.js';
 import { ConfigurationDefaultOverridesContribution, WorkspaceService } from '../../browser/configurationService.js';
 import { ConfigurationEditingErrorCode } from '../../common/configurationEditing.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
@@ -221,23 +220,6 @@ suite('ConfigurationDefaultOverridesContribution', () => {
 			default: [], source: undefined, assigned: true, overrides: 0,
 			errors: [['ConfigurationService#processExperimentalSettings', arraySetting, 'Expected an array or a JSON-encoded array treatment.']],
 		})));
-	});
-
-	test('experiment treatments cannot opt into background Automations', async () => {
-		const configuration: IConfigurationNode = { properties: { ...automationBackgroundConfigurationProperties } };
-		const contribution = createTestContribution({ [`config.${CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING}`]: true });
-		configurationRegistry.registerConfiguration(configuration);
-		store.add(toDisposable(() => {
-			configurationRegistry.deregisterDefaultConfigurations([...contribution.registeredExperimentalDefaults.values()]);
-			configurationRegistry.deregisterConfigurations([configuration]);
-		}));
-		const configurationService = upcastPartial<IConfigurationService>({ inspect: () => ({}) });
-		const values = [];
-		for (const refetch of [false, true]) {
-			await contribution.processExperimentalSettings([CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING], refetch);
-			values.push(getGlobalConfigurationValue(configurationService, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING));
-		}
-		assert.deepStrictEqual(values, [false, false]);
 	});
 
 	test('preserves scalar treatments including JSON-looking strings for non-array settings', async () => {

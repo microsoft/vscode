@@ -64,6 +64,11 @@ import {
 	toDebugSessionAttachmentMeta,
 	toDebugVariableAttachmentMeta,
 } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	toTestResultAttachmentMeta,
+} from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { readToolCallMeta, readAgentToolOutputDelta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readMcpRoutingServers, readMcpServerConnectorName } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { filterSessionConfigValues } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
@@ -120,6 +125,7 @@ import {
 	ChatTranscriptContextAttachmentDisplayKind,
 	formatDebugSessionSnapshot,
 	formatDebugVariableSnapshot,
+	formatTestResultSnapshot,
 	getAgentHostCompletionReferenceKind,
 	isAgentFeedbackVariableEntry,
 	isBrowserViewVariableEntry,
@@ -128,13 +134,16 @@ import {
 	isDebugSessionVariableEntry,
 	isDebugVariableEntry,
 	isImageVariableEntry,
+	isTestResultVariableEntry,
+	MAX_INLINE_TEST_RESULT_OUTPUT_CHARS,
 	toChatTranscriptContextAttachmentMeta,
 	type IAgentFeedbackVariableEntry,
 	type IChatRequestChatReferenceVariableEntry,
 	type IChatRequestVariableEntry,
 	type IDebugSessionVariableEntry,
 	type IElementVariableEntry,
-	type IImageVariableEntry
+	type IImageVariableEntry,
+	type ITestResultVariableEntry
 } from '../../../common/attachments/chatVariableEntries.js';
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
@@ -8857,6 +8866,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (isDebugSessionVariableEntry(v)) {
 			return this._toDebugSessionAttachments(v, sessionResource, referenceRange);
 		}
+		if (isTestResultVariableEntry(v)) {
+			return this._toTestResultAttachments(v, sessionResource, referenceRange);
+		}
 		if (v.kind === 'element') {
 			const correlationId = getElementAttachmentCorrelationId(v) ?? v.id;
 			const metadata = { ...v._meta, ...toElementAttachmentMeta(correlationId) };
@@ -8992,6 +9004,68 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		return sessionAttachment;
+	}
+
+	private _toTestResultAttachments(v: ITestResultVariableEntry, sessionResource: URI, range: MessageAttachment['range'] | undefined): MessageAttachment | MessageAttachment[] {
+		const formatUri = (uri: URI) => {
+			const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+			return hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		};
+		const shouldMaterializeOutput = !!v.rawOutput && v.rawOutput.length > MAX_INLINE_TEST_RESULT_OUTPUT_CHARS;
+		const outputAttachmentLabel = shouldMaterializeOutput
+			? `${v.testLabel || v.name} test-output.log`
+			: undefined;
+		const hasStructuredSnapshot = !!(
+			v.uri
+			|| v.failures?.length
+			|| v.coverageSummary
+			|| v.rawOutput
+		);
+		const modelRepresentation = v.isRestoredAgentHostSnapshot
+			? v.value
+			: hasStructuredSnapshot
+				? formatTestResultSnapshot(v, {
+					formatUri,
+					outputAttachmentLabel,
+				})
+				: (v.modelDescription || v.value || formatTestResultSnapshot(v, { formatUri }));
+
+		const metadata = {
+			...v._meta,
+			...toTestResultAttachmentMeta({
+				id: v.id,
+				resultId: v.resultId,
+				...(v.testExtId !== undefined ? { testExtId: v.testExtId } : {}),
+				testLabel: v.testLabel,
+				...(v.passedCount !== undefined ? { passedCount: v.passedCount } : {}),
+				...(v.failedCount !== undefined ? { failedCount: v.failedCount } : {}),
+				...(v.skippedCount !== undefined ? { skippedCount: v.skippedCount } : {}),
+				...(v.state !== undefined ? { state: v.state } : {}),
+				...(shouldMaterializeOutput ? { hasOutput: true } : {}),
+			}),
+		};
+
+		const resultAttachment = this._toSimpleAttachment(
+			v.name,
+			modelRepresentation,
+			metadata,
+			TestResultAttachmentDisplayKind,
+			range,
+		);
+
+		if (shouldMaterializeOutput && v.rawOutput && outputAttachmentLabel) {
+			const outputAttachment: MessageEmbeddedResourceAttachment = {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: outputAttachmentLabel,
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString(v.rawOutput)),
+				contentType: 'text/plain',
+				_meta: metadata,
+			};
+			return [resultAttachment, outputAttachment];
+		}
+
+		return resultAttachment;
 	}
 
 	private _toChatReferenceAttachment(v: IChatRequestChatReferenceVariableEntry, range?: MessageAttachment['range']): MessageAttachment {

@@ -6,7 +6,7 @@
 import { Schemas } from '../../../../../base/common/network.js';
 import { basename, IExtUri } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { isSameSessionWorkspaceFolders, ISessionWorkspaceUpdate } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionWorkspaceChanges } from '../../common/sessionsTelemetry.js';
 
 /** A workspace as the Workspace editor edits it. */
@@ -31,7 +31,10 @@ export class SessionWorkspaceDraftModel {
 	private _icon: string | undefined;
 	private _color: string | undefined;
 
-	constructor(initial: ISessionWorkspaceDraft, nameEdited: boolean, private readonly isEqual: (a: URI, b: URI) => boolean) {
+	private readonly folderComparer: Pick<IExtUri, 'isEqual'>;
+
+	constructor(initial: ISessionWorkspaceDraft, nameEdited: boolean, isEqual: (a: URI, b: URI) => boolean) {
+		this.folderComparer = { isEqual };
 		this._name = initial.name;
 		this._nameEdited = nameEdited;
 		this._folders = [...initial.folders];
@@ -71,7 +74,7 @@ export class SessionWorkspaceDraftModel {
 	addFolders(folders: readonly URI[]): URI[] {
 		const added: URI[] = [];
 		for (const folder of folders) {
-			if (![...this._folders, ...added].some(existing => this.isEqual(existing, folder))) {
+			if (![...this._folders, ...added].some(existing => this.folderComparer.isEqual(existing, folder))) {
 				added.push(folder);
 			}
 		}
@@ -81,12 +84,12 @@ export class SessionWorkspaceDraftModel {
 
 	/** Removes the folder. Removing the default folder makes the next one the default. */
 	removeFolder(folder: URI): void {
-		this._folders = this._folders.filter(candidate => !this.isEqual(candidate, folder));
+		this._folders = this._folders.filter(candidate => !this.folderComparer.isEqual(candidate, folder));
 	}
 
 	/** Makes the folder the default folder: the first. */
 	setDefaultFolder(folder: URI): void {
-		const index = this._folders.findIndex(candidate => this.isEqual(candidate, folder));
+		const index = this._folders.findIndex(candidate => this.folderComparer.isEqual(candidate, folder));
 		if (index > 0) {
 			this._folders.unshift(...this._folders.splice(index, 1));
 		}
@@ -96,7 +99,7 @@ export class SessionWorkspaceDraftModel {
 	getUpdate(applied: ISessionWorkspaceDraft): ISessionWorkspaceUpdate | undefined {
 		const draft = this.draft;
 		const { name: nameChanged, icon: iconChanged, color: colorChanged } = this.getChanges(applied);
-		const foldersChanged = !this.isSameFolders(draft.folders, applied.folders);
+		const foldersChanged = !isSameSessionWorkspaceFolders(draft.folders, applied.folders, this.folderComparer);
 		if (!nameChanged && !foldersChanged && !iconChanged && !colorChanged) {
 			return undefined;
 		}
@@ -114,7 +117,7 @@ export class SessionWorkspaceDraftModel {
 	 */
 	getChanges(applied: ISessionWorkspaceDraft): ISessionWorkspaceChanges {
 		const draft = this.draft;
-		const hasAll = (folders: readonly URI[], others: readonly URI[]) => folders.every(folder => others.some(other => this.isEqual(folder, other)));
+		const hasAll = (folders: readonly URI[], others: readonly URI[]) => folders.every(folder => others.some(other => this.folderComparer.isEqual(folder, other)));
 		const firstFolder = draft.folders.at(0);
 		const appliedFirstFolder = applied.folders.at(0);
 		return {
@@ -122,7 +125,7 @@ export class SessionWorkspaceDraftModel {
 			icon: draft.icon !== applied.icon,
 			color: draft.color !== applied.color,
 			folders: !hasAll(draft.folders, applied.folders) || !hasAll(applied.folders, draft.folders),
-			defaultFolder: firstFolder && appliedFirstFolder ? !this.isEqual(firstFolder, appliedFirstFolder) : firstFolder !== appliedFirstFolder,
+			defaultFolder: firstFolder && appliedFirstFolder ? !this.folderComparer.isEqual(firstFolder, appliedFirstFolder) : firstFolder !== appliedFirstFolder,
 		};
 	}
 
@@ -141,7 +144,7 @@ export class SessionWorkspaceDraftModel {
 	 */
 	hasChanges(baseline: ISessionWorkspaceDraft): boolean {
 		const draft = this.draft;
-		return draft.name !== baseline.name || draft.icon !== baseline.icon || draft.color !== baseline.color || !this.isSameFolders(draft.folders, baseline.folders);
+		return draft.name !== baseline.name || draft.icon !== baseline.icon || draft.color !== baseline.color || !isSameSessionWorkspaceFolders(draft.folders, baseline.folders, this.folderComparer);
 	}
 
 	/**
@@ -159,7 +162,7 @@ export class SessionWorkspaceDraftModel {
 			this._nameEdited = true;
 			changed = true;
 		}
-		if (changedElsewhere(workspace => workspace.folders, (a, b) => this.isSameFolders(a, b))) {
+		if (changedElsewhere(workspace => workspace.folders, (a, b) => isSameSessionWorkspaceFolders(a, b, this.folderComparer))) {
 			this._folders = [...current.folders];
 			changed = true;
 		}
@@ -172,10 +175,6 @@ export class SessionWorkspaceDraftModel {
 			changed = true;
 		}
 		return changed;
-	}
-
-	private isSameFolders(a: readonly URI[], b: readonly URI[]): boolean {
-		return a.length === b.length && a.every((folder, index) => this.isEqual(folder, b[index]));
 	}
 }
 
