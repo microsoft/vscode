@@ -88,7 +88,7 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../../../
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { AgentHostDownloadProgress } from '../../../../chat/browser/agentSessions/agentHost/agentHostDownloadProgress.js';
-import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
+import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService, retainPublishedSessionScopes } from '../../../../chat/browser/agentSessions/agentHost/agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from '../../../../chat/browser/agentSessions/agentHost/agentHostMcpAppToolsService.js';
 import type { IAgentHostSessionCreation } from '../../../../chat/browser/agentSessions/agentHost/agentHostSessionWorkingDirectoryResolver.js';
 import { getAgentHostEffectiveChatConfig, hostAppliesSessionConfigToDefaultChat, hostPublishesCompleteChatConfig } from '../../../../chat/browser/agentSessions/agentHost/applyAgentHostSessionConfig.js';
@@ -10765,6 +10765,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// Releasing this subscription removes the client on the host, so the next activation must republish.
 		store.add(toDisposable(() => this._lastPublishedActiveClients.delete(sessionUri.toString())));
 		store.add(ref);
+		// The host remains a consumer of the published bundles while this summary
+		// reference outlives the local chat model, and after it while other holders
+		// keep the session or its chats subscribed.
+		store.add(retainPublishedSessionScopes(this._activeClientService, connection, sessionUri, ref.object));
 		store.add(ref.object.onDidChange(state => {
 			this._sessionStateErrorRetries.delete(sessionId);
 			this._applySessionStateUpdate(sessionId, state);

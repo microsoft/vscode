@@ -8,15 +8,18 @@ import { DeferredPromise, Delayer } from '../../../../../../base/common/async.js
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { hash } from '../../../../../../base/common/hash.js';
-import { Disposable, IDisposable, IReference } from '../../../../../../base/common/lifecycle.js';
+import { Event } from '../../../../../../base/common/event.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { equals } from '../../../../../../base/common/objects.js';
-import { derived, IObservable, ISettableObservable, observableValue, transaction } from '../../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, ISettableObservable, observableSignal, observableValue, transaction } from '../../../../../../base/common/observable.js';
 import { type IExtUri } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { isCopilotAgentHostSessionType, isRemoteAgentHostSessionType } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import type { AgentCustomization, SessionActiveClient, ToolDefinition } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import type { ClientPluginCustomization } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import type { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { StateComponents, type ClientPluginCustomization, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CLIENT_SEMANTIC_SEARCH_REFERENCE_NAME, CLIENT_SEMANTIC_SEARCH_TOOL_ID, SEMANTIC_SEARCH_TOOL_NAME } from '../../../../../../platform/agentHost/common/semanticSearchConstants.js';
 import { IFileService } from '../../../../../../platform/files/common/files.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
@@ -78,6 +81,8 @@ export interface IAgentHostActiveClientService {
 	readonly _serviceBrand: undefined;
 	/** Acquires (or shares) the refcounted customization scope for `sessionType` + `roots`. Never fails. */
 	acquireScope(sessionType: string, roots: readonly URI[]): IAgentCustomizationScope;
+	/** Retains existing scopes referenced by a published client, without resolving new scopes. */
+	retainPublishedScopes(customizations: readonly ClientPluginCustomization[]): IDisposable;
 	/**
 	 * Acquires a shared MCP support scope for a Copilot CLI harness; `undefined` roots mean unknown applicability while an empty array means no workspace.
 	 * Returns `undefined` for harnesses whose MCP delivery is not assessed by the client.
@@ -211,6 +216,11 @@ class AgentCustomizationScope extends Disposable {
 		};
 	}
 
+	/** Matches bundle identities even while a replacement resolution is pending. */
+	ownsBundle(uri: string): boolean {
+		return uri === this._bundler.rootUri.toString() || uri === this._standaloneBundler.rootUri.toString();
+	}
+
 	getOrigin(syncedUri: URI): ISyncedCustomizationOrigin | undefined {
 		return this._bundler.getOrigin(syncedUri) ?? this._standaloneBundler.getOrigin(syncedUri);
 	}
@@ -257,6 +267,132 @@ class AgentCustomizationScope extends Disposable {
 	}
 }
 
+type PublishedScopeConnection = Pick<IAgentConnection, 'clientId' | 'getSubscriptionUnmanaged'>;
+
+/** Retentions by connection object, so connections that share a client id never share one, and then by session. */
+const publishedSessionScopeRetentions = new Map<PublishedScopeConnection, ResourceMap<PublishedSessionScopeRetention>>();
+
+/** Retains the published scopes for every lease on one session of one connection, following whichever subscription is live. */
+class PublishedSessionScopeRetention extends Disposable {
+	private _leases = 0;
+	private _session: IAgentSubscription<SessionState> | undefined;
+	private _chats: readonly string[] = [];
+	private readonly _sessionListeners = this._register(new MutableDisposable<DisposableStore>());
+	private readonly _publishedScopes = this._register(new MutableDisposable<IDisposable>());
+	private readonly _chatTeardownListeners = this._register(new DisposableMap<IAgentSubscription<unknown>>());
+
+	constructor(
+		readonly activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>,
+		private readonly _connection: PublishedScopeConnection,
+		private readonly _sessionUri: URI,
+		private readonly _onDidEnd: () => void,
+	) {
+		super();
+	}
+
+	lease(session: IAgentSubscription<SessionState>): IDisposable {
+		this._leases++;
+		this._bind(session);
+		let isReleased = false;
+		return toDisposable(() => {
+			if (!isReleased) {
+				isReleased = true;
+				this._leases--;
+				this._releaseIfUnsubscribed();
+			}
+		});
+	}
+
+	private _bind(session: IAgentSubscription<SessionState> | undefined): void {
+		if (session === this._session) {
+			return;
+		}
+		this._session = session;
+		const listeners = new DisposableStore();
+		if (session) {
+			listeners.add(session.onDidChange(state => this._retain(state)));
+			if (session.onDidUnsubscribe) {
+				listeners.add(Event.once(session.onDidUnsubscribe)(() => {
+					this._bind(undefined);
+					this._releaseIfUnsubscribed();
+				}));
+			}
+			this._retain(session.value);
+		}
+		this._sessionListeners.value = listeners;
+	}
+
+	private _retain(state: SessionState | Error | undefined): void {
+		if (!state || state instanceof Error) {
+			return;
+		}
+		// Keep the confirmed client's bundles during an optimistic replacement,
+		// and the proposed bundles until the host accepts or rejects it.
+		const clients = [...state.activeClients, ...(this._session?.verifiedValue?.activeClients ?? [])];
+		this._publishedScopes.value = this.activeClientService.retainPublishedScopes(
+			clients.filter(client => client.clientId === this._connection.clientId).flatMap(client => client.customizations ?? []),
+		);
+		this._chats = [...(state.defaultChat ? [state.defaultChat.toString()] : []), ...state.chats.map(chat => chat.resource.toString())];
+	}
+
+	private _isSessionSubscribed(): boolean {
+		return !!this._session?.onDidUnsubscribe;
+	}
+
+	private _releaseIfUnsubscribed(): void {
+		if (this._store.isDisposed || this._leases > 0 || this._isSessionSubscribed()) {
+			return;
+		}
+		this._bind(this._connection.getSubscriptionUnmanaged(StateComponents.Session, this._sessionUri));
+		if (this._isSessionSubscribed()) {
+			return;
+		}
+		for (const chat of this._chats) {
+			this._awaitChatTeardown(this._connection.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(chat)));
+		}
+		if (this._chatTeardownListeners.size === 0) {
+			this._onDidEnd();
+			this.dispose();
+		}
+	}
+
+	private _awaitChatTeardown(chat: IAgentSubscription<unknown> | undefined): void {
+		if (chat?.onDidUnsubscribe && !this._chatTeardownListeners.has(chat)) {
+			this._chatTeardownListeners.set(chat, Event.once(chat.onDidUnsubscribe)(() => {
+				this._chatTeardownListeners.deleteAndDispose(chat);
+				this._releaseIfUnsubscribed();
+			}));
+		}
+	}
+}
+
+/**
+ * Retains the scopes the connection's client publishes to `sessionUri` while the lease is held, and after that until
+ * the connection subscribes neither the session nor any of its chats, since the host lists the client until then.
+ */
+export function retainPublishedSessionScopes(activeClientService: Pick<IAgentHostActiveClientService, 'retainPublishedScopes'>, connection: PublishedScopeConnection, sessionUri: URI, session: IAgentSubscription<SessionState>): IDisposable {
+	let retentions = publishedSessionScopeRetentions.get(connection);
+	if (!retentions) {
+		retentions = new ResourceMap<PublishedSessionScopeRetention>();
+		publishedSessionScopeRetentions.set(connection, retentions);
+	}
+	let retention = retentions.get(sessionUri);
+	if (retention?.activeClientService !== activeClientService) {
+		const connectionRetentions = retentions;
+		const created = new PublishedSessionScopeRetention(activeClientService, connection, sessionUri, () => {
+			if (connectionRetentions.get(sessionUri) === created) {
+				connectionRetentions.delete(sessionUri);
+			}
+			if (connectionRetentions.size === 0 && publishedSessionScopeRetentions.get(connection) === connectionRetentions) {
+				publishedSessionScopeRetentions.delete(connection);
+			}
+		});
+		retentions.set(sessionUri, created);
+		retention = created;
+	}
+	return retention.lease(session);
+}
+
 export class AgentHostActiveClientService extends Disposable implements IAgentHostActiveClientService {
 	declare readonly _serviceBrand: undefined;
 
@@ -267,6 +403,7 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 	private readonly _sessionToolObservers = new ResourceMap<number>();
 	private readonly _sessionToolAliases = new ResourceMap<readonly URI[]>();
 	private readonly _scopes = new Map<string, AgentCustomizationScope>();
+	private readonly _scopesChanged = observableSignal(this);
 	private readonly _mcpServerSupportScopes = new Map<string, AgentHostMcpServerSupportScope>();
 	private readonly _syncProviders = new Map<string, AgentCustomizationSyncProvider>();
 	private _isDisposed = false;
@@ -303,8 +440,29 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 			);
 			scope = createdScope;
 			this._scopes.set(serviceScopeKey, scope);
+			this._scopesChanged.trigger(undefined);
 		}
 		return scope.acquire();
+	}
+
+	retainPublishedScopes(customizations: readonly ClientPluginCustomization[]): IDisposable {
+		if (customizations.length === 0) {
+			return Disposable.None;
+		}
+		const store = new DisposableStore();
+		const leases = new DisposableMap<AgentCustomizationScope, IAgentCustomizationScope>();
+		const publishedUris = new Set(customizations.map(customization => customization.uri));
+		store.add(autorun(reader => {
+			this._scopesChanged.read(reader);
+			for (const scope of this._scopes.values()) {
+				if (!leases.has(scope) && [...publishedUris].some(uri => scope.ownsBundle(uri))) {
+					leases.set(scope, scope.acquire());
+				}
+			}
+		}));
+		// Stop observing before releasing leases, which can remove scopes.
+		store.add(leases);
+		return store;
 	}
 
 	acquireMcpServerSupportScope(sessionType: string, roots: readonly URI[] | undefined): IAgentHostMcpServerSupportScope | undefined {
@@ -500,6 +658,7 @@ export class AgentHostActiveClientService extends Disposable implements IAgentHo
 	private _removeScope(scopeKey: string, scope: AgentCustomizationScope): void {
 		if (this._scopes.get(scopeKey) === scope) {
 			this._scopes.delete(scopeKey);
+			this._scopesChanged.trigger(undefined);
 		}
 	}
 

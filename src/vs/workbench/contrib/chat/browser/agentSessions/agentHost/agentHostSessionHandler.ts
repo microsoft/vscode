@@ -169,7 +169,7 @@ import { AgentHostLocalModelSupport } from './agentHostLocalModelSupport.js';
 import { resolveAgentHostToolResultImage } from './agentHostToolResultImages.js';
 import { getComputerUseActivationCardText, getComputerUseSetupCardText, IComputerUseSetupService } from './computerUseSetup.js';
 import { getAgentSessionProviderIcon } from '../agentSessions.js';
-import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService } from './agentHostActiveClientService.js';
+import { composeSessionActiveClient, IAgentCustomizationScope, IAgentHostActiveClientService, retainPublishedSessionScopes } from './agentHostActiveClientService.js';
 import { IAgentHostMcpAppToolsService } from './agentHostMcpAppToolsService.js';
 import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { IAgentHostSessionCreation, IAgentHostSessionWorkingDirectoryResolver, RequestedWorkingDirectory } from './agentHostSessionWorkingDirectoryResolver.js';
@@ -1533,6 +1533,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	 */
 	private readonly _workingDirectoryRegistrations = this._register(new DisposableMap<string>());
 	private readonly _shellInitRegistrations = this._register(new DisposableMap<string>());
+	/** Published-scope leases, keyed by session URI and handed to the connection with that session's {@link _sessionSubscriptions} entry. */
+	private readonly _publishedScopeLeases = this._register(new DisposableMap<string>());
 
 	/**
 	 * Active default-chat subscriptions, keyed by backend session URI string.
@@ -9300,6 +9302,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (!ref) {
 			ref = this._config.connection.getSubscription(StateComponents.Session, URI.parse(sessionUri), 'AgentHostSessionHandler');
 			this._sessionSubscriptions.set(sessionUri, ref);
+			this._publishedScopeLeases.set(sessionUri, retainPublishedSessionScopes(this._activeClientService, this._config.connection, URI.parse(sessionUri), ref.object));
 			this._workingDirectoryRegistrations.set(sessionUri, this._workingDirectorySynchronizer.register({
 				session: URI.parse(sessionUri),
 				provider: this._config.provider,
@@ -9377,6 +9380,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			ref.dispose();
 			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
+			this._publishedScopeLeases.deleteAndDispose(sessionUri);
 		}
 		const chatRef = this._defaultChatSubscriptions.get(sessionUri);
 		if (chatRef) {

@@ -71,6 +71,12 @@ export interface IAgentSubscription<T> {
 
 	/** Fires after a cancelled snapshot refresh replays its buffered actions. */
 	readonly onDidCancelSnapshotRefresh?: Event<readonly ActionEnvelope[]>;
+
+	/**
+	 * Fires once when the connection tears this subscription down: after its last
+	 * reference is released, when an errored entry is evicted, or when the connection closes.
+	 */
+	readonly onDidUnsubscribe?: Event<void>;
 }
 
 /**
@@ -139,6 +145,9 @@ abstract class BaseAgentSubscription<T> extends Disposable implements IAgentSubs
 	protected readonly _onDidCancelSnapshotRefresh = this._register(new Emitter<readonly ActionEnvelope[]>());
 	readonly onDidCancelSnapshotRefresh: Event<readonly ActionEnvelope[]> = this._onDidCancelSnapshotRefresh.event;
 
+	private readonly _onDidUnsubscribe = this._register(new Emitter<void>());
+	readonly onDidUnsubscribe: Event<void> = this._onDidUnsubscribe.event;
+
 	protected readonly _clientId: string;
 	protected readonly _log: (msg: string) => void;
 
@@ -146,6 +155,14 @@ abstract class BaseAgentSubscription<T> extends Disposable implements IAgentSubs
 		super();
 		this._clientId = clientId;
 		this._log = log;
+	}
+
+	/** Called by the {@link AgentSubscriptionManager} once the subscription is torn down. */
+	override dispose(): void {
+		if (!this._store.isDisposed) {
+			this._onDidUnsubscribe.fire();
+		}
+		super.dispose();
 	}
 
 	get value(): T | Error | undefined {
@@ -1468,11 +1485,13 @@ export class AgentSubscriptionManager extends Disposable {
 	}
 
 	override dispose(): void {
-		for (const [resource, entry] of this._subscriptions) {
+		// Forget every entry first, so teardown listeners no longer find them.
+		const entries = [...this._subscriptions];
+		this._subscriptions.clear();
+		for (const [resource, entry] of entries) {
 			this._tryUnsubscribe(resource);
 			entry.sub.dispose();
 		}
-		this._subscriptions.clear();
 		super.dispose();
 	}
 }
