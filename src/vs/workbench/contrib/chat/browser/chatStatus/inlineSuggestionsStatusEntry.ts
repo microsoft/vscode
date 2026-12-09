@@ -4,9 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/inlineSuggestionsStatus.css';
-import { $ as h, disposableWindowInterval } from '../../../../../base/browser/dom.js';
+import { $ as h, disposableWindowInterval, getWindow } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { Codicon } from '../../../../../base/common/codicons.js';
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../nls.js';
 import { getCodeEditor, isCompositeEditor } from '../../../../../editor/browser/editorBrowser.js';
@@ -25,25 +26,27 @@ import { ChatConfiguration } from '../../common/constants.js';
 import { CopilotHomeMode, getCopilotHomeMode, INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID, INLINE_SUGGESTIONS_STATUS_ENTRY_IDS, isNewUser } from './chatStatus.js';
 import { ChatStatusDashboard, IChatStatusDashboardOptions } from './chatStatusDashboard.js';
 
-// Prototype-only: inline suggestions have no codicons yet, so media/inlineSuggestionsStatus.css draws these two
-const INLINE_SUGGESTIONS_ICON = 'chat-inline-suggestions';
-const INLINE_SUGGESTIONS_OFF_ICON = 'chat-inline-suggestions-off';
+// Prototype-only: there is no slashed keyboard-tab-above codicon yet, so media/inlineSuggestionsStatus.css draws it
+const INLINE_SUGGESTIONS_OFF_ICON = 'keyboard-tab-above-slash';
 
-/** The status bar renders this inside the inline suggestions item, so its parent is the item. */
+/**
+ * The status bar renders this inside the inline suggestions item, so its parent is the item, like the anchor
+ * of the Copilot status bar entry.
+ */
 const itemAnchor = h('span');
 
-/** The inline suggestions item while it is on screen, to anchor UI such as Copilot's home to it. */
-export function getInlineSuggestionsStatusBarItem(): HTMLElement | undefined {
+/** The inline suggestions item while it is on screen in `targetWindow`, to anchor UI to it. */
+export function getInlineSuggestionsStatusBarItem(targetWindow: Window): HTMLElement | undefined {
 	const item = itemAnchor.parentElement;
-	return item?.isConnected && item.getClientRects().length > 0 ? item : undefined;
+	return item?.isConnected && item.getClientRects().length > 0 && getWindow(item) === targetWindow ? item : undefined;
 }
 
 /**
- * Opens the panel of inline suggestions on their status bar item, the same way as clicking the item
- * does. Returns whether the item was on screen to open it from.
+ * Opens the panel of inline suggestions on their status bar item in `targetWindow`, the same way as clicking
+ * the item does. Returns whether the item was on screen there to open it from.
  */
-export function openInlineSuggestionsPanel(hoverService: IHoverService): boolean {
-	const item = getInlineSuggestionsStatusBarItem();
+export function openInlineSuggestionsPanel(hoverService: IHoverService, targetWindow: Window): boolean {
+	const item = getInlineSuggestionsStatusBarItem(targetWindow);
 	if (!item) {
 		return false;
 	}
@@ -59,6 +62,14 @@ export function getInlineSuggestionsState(configurationService: IConfigurationSe
 		return 'off';
 	}
 	return snoozed ? 'snoozed' : 'on';
+}
+
+/**
+ * The icon of inline suggestions, by its codicon id: the Tab key with text continuing into it, as in the
+ * gutter of next edit suggestions, and slashed while they are off for the active file.
+ */
+export function getInlineSuggestionsIcon(state: InlineSuggestionsState): string {
+	return state === 'off' ? INLINE_SUGGESTIONS_OFF_ICON : Codicon.keyboardTabAbove.id;
 }
 
 /** The inline suggestions item shows once Copilot is set up, while its plan and usage live elsewhere. */
@@ -207,7 +218,7 @@ export class InlineSuggestionsStatusBarEntry extends Disposable implements IWork
 
 		return {
 			name: localize('inlineSuggestionsStatus', "Inline Suggestions"),
-			text: `$(${state === 'off' ? INLINE_SUGGESTIONS_OFF_ICON : INLINE_SUGGESTIONS_ICON})`,
+			text: `$(${getInlineSuggestionsIcon(state)})`,
 			ariaLabel,
 			command: ToggleTooltipCommand,
 			showInAllWindows: true,

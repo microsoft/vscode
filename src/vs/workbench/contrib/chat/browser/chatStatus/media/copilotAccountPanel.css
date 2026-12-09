@@ -103,7 +103,32 @@
 	white-space: nowrap;
 }
 
-/* Icon actions of an account, in a pill */
+/* Upgrade or Manage Budget next to the account's name, in the style of a link */
+
+.monaco-workbench .copilot-account-panel-plan-action {
+	flex: 0 0 auto;
+}
+
+.monaco-workbench .copilot-account-panel-plan-action:empty {
+	display: none;
+}
+
+.monaco-workbench .copilot-account-panel-plan-action .action-label {
+	min-height: 24px;
+	padding: 2px 4px;
+	box-sizing: border-box;
+	border-radius: var(--vscode-cornerRadius-small);
+	font-size: var(--vscode-fontSize-label1);
+	line-height: 20px;
+	color: var(--vscode-textLink-foreground);
+}
+
+.monaco-workbench .copilot-account-panel-plan-action .action-item:not(.disabled) .action-label:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}
+
+/* Icon actions of an account, in a pill, in groups that thin dividers split */
 
 .monaco-workbench .copilot-account-panel-actions > .monaco-action-bar .actions-container {
 	width: max-content;
@@ -125,6 +150,22 @@
 	border-radius: var(--vscode-cornerRadius-circle);
 }
 
+.monaco-workbench .copilot-account-panel-actions .action-item .action-label.drawn-icon {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	color: var(--vscode-icon-foreground, var(--vscode-foreground));
+}
+
+.monaco-workbench .copilot-account-panel-actions .action-item .action-label.separator {
+	width: var(--vscode-strokeThickness);
+	min-width: var(--vscode-strokeThickness);
+	height: 14px;
+	margin: 3px 2px !important;
+	background-color: var(--vscode-widget-border, var(--vscode-menu-separatorBackground));
+}
+
 .monaco-workbench .copilot-account-panel-actions .action-label.codicon-sign-out::before {
 	display: inline-block;
 	transform: translateX(1px);
@@ -133,6 +174,10 @@
 .monaco-workbench .copilot-account-panel-actions .action-item:not(.disabled) .action-label:hover,
 .monaco-workbench .copilot-account-panel-actions .action-item:not(.disabled) .action-label:focus-visible {
 	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-workbench .copilot-account-panel-actions .action-item:not(.disabled) .action-label:active {
+	background: var(--vscode-toolbar-activeBackground);
 }
 
 /* Signed out: one text action next to the account icon */
@@ -218,59 +263,19 @@
 	text-align: right;
 }
 
-/* A limit with its own control, such as inline suggestions on Copilot Free: a button at the end of its row */
+/* A second limit, such as inline suggestions on Copilot Free, the same way as the plan's */
 
-.monaco-workbench .copilot-account-panel-metric-row.with-button {
+.monaco-workbench .copilot-account-panel-metric-row.primary.inline-suggestions {
 	margin-top: 4px;
 }
 
-.monaco-workbench .copilot-account-panel-row-end {
-	display: flex;
-	flex: 0 0 auto;
-	align-items: center;
-	gap: 6px;
-}
-
-.monaco-workbench .copilot-account-panel-metric-row.secondary.under-button {
-	padding-right: 26px;
-}
-
-.monaco-workbench .copilot-account-panel-row-actions .action-item {
-	margin: 0;
-}
-
-.monaco-workbench .copilot-account-panel-row-actions .action-item .action-label.codicon {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	box-sizing: border-box;
-	width: 20px;
-	height: 20px;
-	padding: 0;
-	border-radius: var(--vscode-cornerRadius-circle);
-	color: var(--vscode-icon-foreground, var(--vscode-foreground));
-}
-
-.monaco-workbench .copilot-account-panel-row-actions .action-item:not(.disabled) .action-label:hover,
-.monaco-workbench .copilot-account-panel-row-actions .action-item:not(.disabled) .action-label:focus-visible {
-	background: var(--vscode-toolbar-hoverBackground);
-}
-
-.monaco-workbench .copilot-account-panel-row-actions .action-item:not(.disabled) .action-label:active {
-	background: var(--vscode-toolbar-activeBackground);
-}
-
-/* One quiet line about the plan, such as who manages it, with its action as a link */
+/* One quiet line about the plan where its state needs explaining, such as who manages it */
 
 .monaco-workbench .copilot-account-panel-note {
 	min-width: 0;
 	font-size: var(--vscode-fontSize-label1);
 	line-height: 20px;
 	color: var(--vscode-descriptionForeground);
-}
-
-.monaco-workbench .copilot-account-panel-note .monaco-link {
-	color: var(--vscode-textLink-foreground);
 }
 
 /* The terms of setting up without signing in, under its action */
@@ -281,11 +286,6 @@
 
 .monaco-workbench .copilot-account-panel-note.terms a {
 	color: var(--vscode-textLink-foreground);
-}
-
-.monaco-workbench .copilot-account-panel-note .monaco-link:hover {
-	color: var(--vscode-textLink-activeForeground);
-	text-decoration: underline;
 }
 
 .monaco-workbench .copilot-account-panel-usage + .copilot-account-panel-note {

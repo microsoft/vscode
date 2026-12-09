@@ -7,7 +7,9 @@ import assert from 'assert';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IDefaultAccount } from '../../../../base/common/defaultAccount.js';
-import { AccountsActivityActionViewItem, GlobalCompositeBar, IGlobalActivityBarItem } from '../../../browser/parts/globalCompositeBar.js';
+import { AccountsActivityActionViewItem, GlobalActivityBarItems, GlobalCompositeBar, IGlobalActivityBarItem, SimpleGlobalActivityBarItemViewItem } from '../../../browser/parts/globalCompositeBar.js';
+import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
+import { workbenchInstantiationService } from '../workbenchTestServices.js';
 import { AuthenticationSession, AuthenticationSessionAccount } from '../../../services/authentication/common/authentication.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { ActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
@@ -123,6 +125,22 @@ suite('GlobalCompositeBar', () => {
 			shown: [ACCOUNTS_ACTIVITY_ID, 'test.copilot', GLOBAL_ACTIVITY_ID],
 			hiddenAgain: ['test.copilot', GLOBAL_ACTIVITY_ID],
 		});
+	});
+
+	test('an added item tells whether Enter or Space ran it, so a click never opens its dialog as if from the keyboard', () => {
+		const runs: boolean[] = [];
+		const item: IGlobalActivityBarItem = { id: 'test.copilot.run', name: 'Copilot', icon: Codicon.copilot, run: (_element, fromKeyboard) => runs.push(fromKeyboard) };
+		store.add(GlobalActivityBarItems.add(item));
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const viewItem = store.add(instantiationService.createInstance(SimpleGlobalActivityBarItemViewItem, item, { position: () => HoverPosition.BELOW }, {}));
+		const container = document.createElement('div');
+		viewItem.render(container);
+
+		container.dispatchEvent(new MouseEvent('mousedown', { button: 0, bubbles: true }));
+		container.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+		container.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', code: 'Space', keyCode: 32, bubbles: true }));
+
+		assert.deepStrictEqual(runs, [false, true, true]);
 	});
 
 	test('keeps a hidden Accounts action hidden when its preference is unchanged', () => {

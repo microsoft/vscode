@@ -32,7 +32,7 @@ import { ChatConfiguration } from '../../common/constants.js';
 import { CopilotHomeMode, OPEN_COPILOT_HOME_COMMAND_ID } from '../../browser/chatStatus/chatStatus.js';
 import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemService.js';
 import { COPILOT_HOME_ITEM_ID, CopilotHomeContribution, getCopilotHomeItemState, getCopilotHomePosition, getCopilotState, openCopilotHome } from '../../browser/chatStatus/copilotHome.js';
-import { getCopilotPlanNote } from '../../browser/chatStatus/copilotAccountPanel.js';
+import { getCopilotPlanAction, getCopilotPlanNote } from '../../browser/chatStatus/copilotAccountPanel.js';
 import { InlineSuggestionsStatusBarEntry } from '../../browser/chatStatus/inlineSuggestionsStatusEntry.js';
 
 type Quotas = IChatEntitlementService['quotas'];
@@ -288,8 +288,8 @@ suite('CopilotHome', () => {
 		}());
 		store.add(instantiationService.createInstance(InlineSuggestionsStatusBarEntry));
 		return {
-			entitlementService, quotaChanged, hovers, managedHovers, inlineSuggestionsItem, inlineSuggestionsLabel,
-			open: (anchor?: HTMLElement) => instantiationService.invokeFunction(accessor => openCopilotHome(accessor, anchor)),
+			entitlementService, quotaChanged, hovers, managedHovers, statusBar, inlineSuggestionsItem, inlineSuggestionsLabel,
+			open: (anchor?: HTMLElement, fromKeyboard?: boolean) => instantiationService.invokeFunction(accessor => openCopilotHome(accessor, anchor, fromKeyboard)),
 			close: () => open?.dispose(),
 			isOpen: () => !!open,
 		};
@@ -320,21 +320,31 @@ suite('CopilotHome', () => {
 		const home = createHome();
 		const item = attach($('a', { tabindex: '0', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }));
 
-		const clicked = home.open(item);
+		// A click on the item, also while it still has focus from the keyboard
+		item.focus();
+		const clicked = home.open(item, false);
 		const fromClick = { trapFocus: home.hovers[0]?.trapFocus };
 		home.close();
 		await clicked;
 
-		const fromCommandPalette = home.open();
+		const pressed = home.open(item, true);
 		attach(home.hovers[1]?.content as HTMLElement);
 		home.hovers[1]?.onDidShow?.();
-		const fromKeyboard = { trapFocus: home.hovers[1]?.trapFocus, focused: mainWindow.document.activeElement?.getAttribute('aria-label') };
+		const fromItem = { trapFocus: home.hovers[1]?.trapFocus, focused: mainWindow.document.activeElement?.getAttribute('aria-label') };
+		home.close();
+		await pressed;
+
+		const fromCommandPalette = home.open();
+		attach(home.hovers[2]?.content as HTMLElement);
+		home.hovers[2]?.onDidShow?.();
+		const fromKeyboard = { trapFocus: home.hovers[2]?.trapFocus, focused: mainWindow.document.activeElement?.getAttribute('aria-label') };
 		home.close();
 		await fromCommandPalette;
 
-		assert.deepStrictEqual({ fromClick, fromKeyboard }, {
+		assert.deepStrictEqual({ fromClick, fromItem, fromKeyboard }, {
 			fromClick: { trapFocus: false },
-			fromKeyboard: { trapFocus: true, focused: 'Open Chat' },
+			fromItem: { trapFocus: true, focused: 'Inline Suggestions' },
+			fromKeyboard: { trapFocus: true, focused: 'Inline Suggestions' },
 		});
 	});
 
@@ -347,6 +357,7 @@ suite('CopilotHome', () => {
 		};
 		withStatusBar.close();
 		await opened;
+		withStatusBar.statusBar.remove();
 
 		const withoutStatusBar = createHome({ statusBarVisible: false });
 		const openedAgain = withoutStatusBar.open();
@@ -362,7 +373,7 @@ suite('CopilotHome', () => {
 		});
 	});
 
-	test('fills in the usage of the plan when it arrives after the panel opened', async () => {
+	test('fills in the usage of the plan when it arrives after the panel opened, with Manage Budget once the limit is near', async () => {
 		const home = createHome();
 		const opened = home.open();
 		const content = home.hovers[0]?.content as HTMLElement;
@@ -370,33 +381,89 @@ suite('CopilotHome', () => {
 			plan: content.querySelector('.copilot-account-panel-plan')?.textContent,
 			used: content.querySelector('.copilot-account-panel-usage-value')?.textContent,
 			label: content.querySelector('.copilot-account-panel-usage-label')?.textContent,
+			action: content.querySelector('.copilot-account-panel-plan-action .action-label')?.textContent,
 		});
 
 		const before = describe();
-		home.entitlementService.quotas = { premiumChat: { percentRemaining: 50, unlimited: false } };
+		home.entitlementService.quotas = { premiumChat: { percentRemaining: 20, unlimited: false } };
 		home.quotaChanged.fire();
 		const after = describe();
 		home.close();
 		await opened;
 
 		assert.deepStrictEqual({ before, after }, {
-			before: { plan: 'Copilot Pro+', used: undefined, label: undefined },
-			after: { plan: 'Copilot Pro+', used: '50%', label: 'Premium requests used' },
+			before: { plan: 'Copilot Pro+', used: undefined, label: undefined, action: undefined },
+			after: { plan: 'Copilot Pro+', used: '80%', label: 'Premium requests used', action: 'Manage Budget' },
 		});
 	});
 
-	test('Copilot Free shows its inline suggestions limit, with a button that opens their panel from their item, also from the keyboard', async () => {
-		stub(product, 'defaultChatAgent').value({ ...product.defaultChatAgent, completionsEnablementSetting: 'github.copilot.enable' });
+	test('keeps focus in the panel when the usage redraws: on Manage Budget while it stays, then on the first action once it goes', async () => {
+		const home = createHome({ quotas: { premiumChat: { percentRemaining: 20, unlimited: false } } });
+		const opened = home.open(undefined, true);
+		attach(home.hovers[0]?.content as HTMLElement);
+		home.hovers[0]?.onDidShow?.();
+		const focused = () => {
+			const active = mainWindow.document.activeElement;
+			return active?.getAttribute('aria-label') || active?.textContent;
+		};
+
+		const first = focused();
+		home.entitlementService.quotas = { premiumChat: { percentRemaining: 10, unlimited: false } };
+		home.quotaChanged.fire();
+		const afterRedraw = focused();
+		home.entitlementService.quotas = { premiumChat: { percentRemaining: 90, unlimited: false } };
+		home.quotaChanged.fire();
+		const afterActionGone = focused();
+		home.close();
+		await opened;
+
+		assert.deepStrictEqual({ first, afterRedraw, afterActionGone }, {
+			first: 'Manage Budget',
+			afterRedraw: 'Manage Budget',
+			afterActionGone: 'Inline Suggestions',
+		});
+	});
+
+	test('Copilot Free shows its inline suggestions limit the same way as its plan\'s, with the reset date on both', async () => {
 		const home = createHome({
 			entitlement: ChatEntitlement.Free,
-			quotas: { chat: { percentRemaining: 75, unlimited: false }, completions: { percentRemaining: 75, unlimited: false } },
+			quotas: { chat: { percentRemaining: 75, unlimited: false }, completions: { percentRemaining: 75, unlimited: false }, resetDate: '2027-01-01T00:00:00.000Z', resetDateHasTime: true, canUpgradePlan: true },
 		});
 		const opened = home.open();
-		const content = attach(home.hovers[0]?.content as HTMLElement);
-		const rows = Array.from(content.querySelectorAll('.copilot-account-panel-metric-row'), row => row.textContent);
-		const button = content.querySelector<HTMLElement>('.copilot-account-panel-row-actions .action-label');
-		const describeButton = { label: button?.getAttribute('aria-label'), icon: !!button?.querySelector('.codicon-chat-inline-suggestions') };
+		const content = home.hovers[0]?.content as HTMLElement;
+		const rows = Array.from(content.querySelectorAll('.copilot-account-panel-metric-row'), row => Array.from(row.children, child => child.textContent?.startsWith('Resets ') ? 'Resets <date>' : child.textContent));
+		home.close();
+		await opened;
 
+		assert.deepStrictEqual(rows, [
+			['Copilot Free', '25%'],
+			['Resets <date>', 'Chat messages used'],
+			['Inline suggestions', '25%'],
+			['Resets <date>', 'Suggestions used'],
+		]);
+	});
+
+	test('the header has the plan\'s action, then icon actions in groups, starting with Inline Suggestions, which opens their panel from their item, also from the keyboard', async () => {
+		stub(product, 'defaultChatAgent').value({ ...product.defaultChatAgent, completionsEnablementSetting: 'github.copilot.enable' });
+		const describeHeader = (content: HTMLElement) => ({
+			planAction: content.querySelector('.copilot-account-panel-plan-action .action-label')?.textContent,
+			// The Agents window is not part of every test run
+			pill: Array.from(content.querySelectorAll('.copilot-account-panel-actions .action-label'), label => label.classList.contains('separator') ? '|' : label.getAttribute('aria-label')).filter(label => label !== 'Open Agents Window'),
+			icon: !!content.querySelector('.copilot-account-panel-actions .drawn-icon > .codicon-keyboard-tab-above'),
+		});
+
+		const withoutStatusBar = createHome({ statusBarVisible: false, entitlement: ChatEntitlement.Free, quotas: { chat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true } });
+		const openedWithoutStatusBar = withoutStatusBar.open();
+		const headerWithoutStatusBar = describeHeader(withoutStatusBar.hovers[0]?.content as HTMLElement);
+		withoutStatusBar.close();
+		await openedWithoutStatusBar;
+		withoutStatusBar.statusBar.remove();
+
+		const home = createHome({ entitlement: ChatEntitlement.Free, quotas: { chat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true } });
+		const opened = home.open();
+		const content = attach(home.hovers[0]?.content as HTMLElement);
+		const header = describeHeader(content);
+		const button = content.querySelector<HTMLElement>('.copilot-account-panel-actions .action-label.drawn-icon');
 		button?.focus();
 		button?.dispatchEvent(new FocusEvent('focus')); // a test window may have no OS focus to fire it
 		for (const type of ['keydown', 'keyup']) {
@@ -404,9 +471,9 @@ suite('CopilotHome', () => {
 		}
 		await opened;
 
-		assert.deepStrictEqual({ rows, button: describeButton, closed: !home.isOpen(), openedOn: home.managedHovers }, {
-			rows: ['Copilot Free25%', 'Chat messages used', 'Inline suggestions25%', 'Suggestions used'],
-			button: { label: 'Inline Suggestions', icon: true },
+		assert.deepStrictEqual({ header, headerWithoutStatusBar, closed: !home.isOpen(), openedOn: home.managedHovers }, {
+			header: { planAction: 'Upgrade', pill: ['Inline Suggestions', '|', 'Open Chat', '|', 'Manage Subscription'], icon: true },
+			headerWithoutStatusBar: { planAction: 'Upgrade', pill: ['Open Chat', '|', 'Manage Subscription'], icon: false },
 			closed: true,
 			openedOn: [home.inlineSuggestionsItem],
 		});
@@ -440,29 +507,30 @@ suite('CopilotHome', () => {
 		assert.deepStrictEqual(shown, { action: 'Use AI Features', terms: true });
 	});
 
-	test('adds one line about the plan where it needs it: upgrade, who manages it, or why Copilot is paused', () => {
+	test('offers Upgrade on Copilot Free and Manage Budget near a plan\'s limit, and adds a line only where a state has no action: who manages it, or why Copilot is paused', () => {
 		const exceeded = { premiumChat: { percentRemaining: 0, unlimited: false } };
-		const describe = (entitlement: ChatEntitlement, quotas: Quotas) => {
-			const note = getCopilotPlanNote(entitlement, quotas);
-			return note && [note.text, note.action?.run].filter(part => !!part).join(' / ');
-		};
+		const describe = (entitlement: ChatEntitlement, quotas: Quotas) => ({ action: getCopilotPlanAction(entitlement, quotas)?.label, note: getCopilotPlanNote(entitlement, quotas) });
 
 		assert.deepStrictEqual({
 			proPlus: describe(ChatEntitlement.ProPlus, { premiumChat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true }),
-			free: describe(ChatEntitlement.Free, { chat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true }),
-			business: describe(ChatEntitlement.Business, { premiumChat: { percentRemaining: 75, unlimited: false } }),
+			proPlusNearLimit: describe(ChatEntitlement.ProPlus, { premiumChat: { percentRemaining: 20, unlimited: false } }),
 			proPlusOutOfCredits: describe(ChatEntitlement.ProPlus, exceeded),
+			free: describe(ChatEntitlement.Free, { chat: { percentRemaining: 75, unlimited: false }, canUpgradePlan: true }),
 			freeOutOfMessages: describe(ChatEntitlement.Free, { chat: { percentRemaining: 0, unlimited: false }, canUpgradePlan: true }),
+			freeOutOfMessagesWithoutUpgrade: describe(ChatEntitlement.Free, { chat: { percentRemaining: 0, unlimited: false } }),
+			business: describe(ChatEntitlement.Business, { premiumChat: { percentRemaining: 75, unlimited: false } }),
 			businessOutOfCredits: describe(ChatEntitlement.Business, exceeded),
 			unknownPlan: describe(ChatEntitlement.Unresolved, { premiumChat: { percentRemaining: 75, unlimited: false } }),
 		}, {
-			proPlus: undefined,
-			free: 'upgrade',
-			business: 'Managed by your organization',
-			proPlusOutOfCredits: 'Copilot is paused until the limit resets. / manageBudget',
-			freeOutOfMessages: 'Copilot is paused until the limit resets. / upgrade',
-			businessOutOfCredits: 'Copilot is paused until the limit resets. Contact your administrator for more information.',
-			unknownPlan: 'Usage details are not available right now.',
+			proPlus: { action: undefined, note: undefined },
+			proPlusNearLimit: { action: 'Manage Budget', note: undefined },
+			proPlusOutOfCredits: { action: 'Manage Budget', note: undefined },
+			free: { action: 'Upgrade', note: undefined },
+			freeOutOfMessages: { action: 'Upgrade', note: undefined },
+			freeOutOfMessagesWithoutUpgrade: { action: undefined, note: 'Copilot is paused until the limit resets.' },
+			business: { action: undefined, note: 'Managed by your organization' },
+			businessOutOfCredits: { action: undefined, note: 'Copilot is paused until the limit resets. Contact your administrator for more information.' },
+			unknownPlan: { action: undefined, note: 'Usage details are not available right now.' },
 		});
 	});
 });

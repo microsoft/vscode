@@ -61,8 +61,11 @@ export interface IGlobalActivityBarItem {
 	/** The hover and the accessible name. */
 	readonly name: string;
 	readonly icon: ThemeIcon;
-	/** Runs on click, tap, Enter or Space, with the rendered item to anchor a dialog, such as a sticky hover, to. */
-	run(element: HTMLElement): void;
+	/**
+	 * Runs on click, tap, Enter or Space, with the rendered item to anchor a dialog, such as a sticky hover, to.
+	 * `fromKeyboard` tells whether Enter or Space ran it, for a dialog that then starts on its first action.
+	 */
+	run(element: HTMLElement, fromKeyboard: boolean): void;
 }
 
 /** Changes an item of the global activity bar, and removes it when disposed. */
@@ -343,7 +346,7 @@ abstract class AbstractGlobalActivityItemViewItem extends CompositeBarActionView
 			const isLeftClick = e?.button !== 2;
 			// Left-click run
 			if (isLeftClick) {
-				this.run();
+				this.run(false);
 			}
 		}));
 
@@ -370,13 +373,13 @@ abstract class AbstractGlobalActivityItemViewItem extends CompositeBarActionView
 			const event = new StandardKeyboardEvent(e);
 			if (event.equals(KeyCode.Enter) || event.equals(KeyCode.Space)) {
 				EventHelper.stop(e, true);
-				this.run();
+				this.run(true);
 			}
 		}));
 
 		this._register(addDisposableListener(this.container, TouchEventType.Tap, (e: GestureEvent) => {
 			EventHelper.stop(e, true);
-			this.run();
+			this.run(false);
 		}));
 	}
 
@@ -384,7 +387,8 @@ abstract class AbstractGlobalActivityItemViewItem extends CompositeBarActionView
 		return this.contextMenuActionsProvider();
 	}
 
-	protected abstract run(): void;
+	/** Runs the item. `fromKeyboard` tells whether Enter or Space ran it, rather than a click or a tap. */
+	protected abstract run(fromKeyboard: boolean): void;
 }
 
 /** A global activity item that opens a menu. */
@@ -972,8 +976,8 @@ class GlobalActivityBarItemViewItem extends AbstractGlobalActivityItemViewItem {
 		this.container.setAttribute('aria-expanded', 'false');
 	}
 
-	protected override run(): void {
-		GlobalActivityBarItems.getItem(this.itemId)?.run(this.container);
+	protected override run(fromKeyboard: boolean): void {
+		GlobalActivityBarItems.getItem(this.itemId)?.run(this.container, fromKeyboard);
 	}
 }
 

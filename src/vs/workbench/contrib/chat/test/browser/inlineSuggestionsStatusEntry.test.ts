@@ -89,12 +89,12 @@ suite('InlineSuggestionsStatusBarEntry', () => {
 			offEverywhereWithoutEditor: describe(createEntry({ completionsEnablement: { '*': false } })),
 			snoozed: describe(createEntry({ languageId: 'typescript', snoozed: true })),
 		}, {
-			on: { text: '$(chat-inline-suggestions)', ariaLabel: 'Inline suggestions' },
-			offEverywhere: { text: '$(chat-inline-suggestions-off)', ariaLabel: 'Inline suggestions disabled' },
-			offForThisLanguage: { text: '$(chat-inline-suggestions-off)', ariaLabel: 'Inline suggestions disabled for typescript' },
-			offForAnotherLanguage: { text: '$(chat-inline-suggestions)', ariaLabel: 'Inline suggestions' },
-			offEverywhereWithoutEditor: { text: '$(chat-inline-suggestions-off)', ariaLabel: 'Inline suggestions disabled' },
-			snoozed: { text: '$(chat-inline-suggestions)', ariaLabel: 'Inline suggestions snoozed' },
+			on: { text: '$(keyboard-tab-above)', ariaLabel: 'Inline suggestions' },
+			offEverywhere: { text: '$(keyboard-tab-above-slash)', ariaLabel: 'Inline suggestions disabled' },
+			offForThisLanguage: { text: '$(keyboard-tab-above-slash)', ariaLabel: 'Inline suggestions disabled for typescript' },
+			offForAnotherLanguage: { text: '$(keyboard-tab-above)', ariaLabel: 'Inline suggestions' },
+			offEverywhereWithoutEditor: { text: '$(keyboard-tab-above-slash)', ariaLabel: 'Inline suggestions disabled' },
+			snoozed: { text: '$(keyboard-tab-above)', ariaLabel: 'Inline suggestions snoozed' },
 		});
 	});
 
@@ -151,8 +151,8 @@ suite('InlineSuggestionsStatusBarEntry', () => {
 
 		assert.deepStrictEqual({ off, pythonCell, markdownCell: describe(statusbar)?.text }, {
 			off: { entry: undefined, listening: false },
-			pythonCell: '$(chat-inline-suggestions)',
-			markdownCell: '$(chat-inline-suggestions-off)',
+			pythonCell: '$(keyboard-tab-above)',
+			markdownCell: '$(keyboard-tab-above-slash)',
 		});
 	});
 });

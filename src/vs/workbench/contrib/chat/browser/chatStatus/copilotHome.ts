@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, getWindow, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { $, append, getActiveWindow, getWindow, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { DeferredPromise } from '../../../../../base/common/async.js';
@@ -46,17 +46,19 @@ const MANAGE_COPILOT_SETTINGS_COMMAND_ID = 'workbench.action.chat.manageSettings
 
 //#region Dashboard
 
-/** The actions in the header of Copilot's home: Open Chat, Open Agents Window and Manage Subscription. */
-export function getCopilotHomeHeaderActions(): IChatStatusDashboardHeaderAction[] {
-	const actions: IChatStatusDashboardHeaderAction[] = [
+/**
+ * The actions in the header of Copilot's home, in groups that dividers split: Open Chat and Open Agents Window,
+ * then Manage Subscription. The home puts Inline Suggestions before them while their status bar item shows.
+ */
+export function getCopilotHomeHeaderActions(): IChatStatusDashboardHeaderAction[][] {
+	const surfaces: IChatStatusDashboardHeaderAction[] = [
 		{ commandId: CHAT_OPEN_ACTION_ID, label: localize('copilotHome.openChat', "Open Chat"), icon: Codicon.chatSparkle },
 	];
 	// Only desktop has the Agents window
 	if (CommandsRegistry.getCommand(OPEN_AGENTS_WINDOW_COMMAND_ID)) {
-		actions.push({ commandId: OPEN_AGENTS_WINDOW_COMMAND_ID, label: localize('copilotHome.openAgentsWindow', "Open Agents Window"), icon: Codicon.agent, precondition: OPEN_AGENTS_WINDOW_PRECONDITION });
+		surfaces.push({ commandId: OPEN_AGENTS_WINDOW_COMMAND_ID, label: localize('copilotHome.openAgentsWindow', "Open Agents Window"), icon: Codicon.agent, precondition: OPEN_AGENTS_WINDOW_PRECONDITION });
 	}
-	actions.push({ commandId: MANAGE_COPILOT_SUBSCRIPTION_COMMAND_ID, label: localize('copilotHome.manageSubscription', "Manage Subscription"), icon: Codicon.linkExternal });
-	return actions;
+	return [surfaces, [{ commandId: MANAGE_COPILOT_SUBSCRIPTION_COMMAND_ID, label: localize('copilotHome.manageSubscription', "Manage Subscription"), icon: Codicon.linkExternal }]];
 }
 
 /** Copilot's home shows the plan and its usage, while the inline suggestions item shows the rest. */
@@ -66,7 +68,7 @@ export function getCopilotHomeDashboardOptions(): IChatStatusDashboardOptions {
 		disableModelSelection: true,
 		disableProviderOptions: true,
 		disableCompletionsSnooze: true,
-		headerActions: getCopilotHomeHeaderActions(),
+		headerActions: getCopilotHomeHeaderActions().flat(),
 		contributedEntryFilter: entry => !INLINE_SUGGESTIONS_STATUS_ENTRY_IDS.has(entry.id),
 	};
 }
@@ -101,8 +103,9 @@ function createWindowAnchor(layoutService: IWorkbenchLayoutService, store: Dispo
 /**
  * Opens Copilot's home next to `anchor` when it is an element, otherwise next to Copilot's item, the
  * inline suggestions item, or where the Command Palette opens. Resolves once it closes, to whether it opened.
+ * `fromKeyboard` tells whether Enter or Space on `anchor` opened it; without it, keyboard focus on `anchor` tells.
  */
-export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unknown): Promise<boolean> {
+export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unknown, fromKeyboard?: unknown): Promise<boolean> {
 	const hoverService = accessor.get(IHoverService);
 	const instantiationService = accessor.get(IInstantiationService);
 	const layoutService = accessor.get(IWorkbenchLayoutService);
@@ -110,10 +113,10 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 
 	const element = isHTMLElement(anchor) && anchor.isConnected
 		? anchor
-		: GlobalActivityBarItems.getElement(COPILOT_HOME_ITEM_ID) ?? getInlineSuggestionsStatusBarItem();
+		: GlobalActivityBarItems.getElement(COPILOT_HOME_ITEM_ID) ?? getInlineSuggestionsStatusBarItem(getActiveWindow());
 
 	// A panel opened from the keyboard (the focused item, the Command Palette or a keybinding) starts on its first action
-	const fromKeyboard = !isHTMLElement(anchor) || hasKeyboardFocus(anchor);
+	const opensFromKeyboard = typeof fromKeyboard === 'boolean' ? fromKeyboard : !isHTMLElement(anchor) || hasKeyboardFocus(anchor);
 	if (element) {
 		// Clicking what the home opened from closes it, while opening it again from the Command Palette keeps it
 		const openHome = hoverService.getStickyHover(element);
@@ -145,8 +148,10 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 	if (element) {
 		store.add(restoreFocusOnClose(element, content));
 	}
+	const target = element ?? createWindowAnchor(layoutService, store);
 	const section = store.add(instantiationService.createInstance(CopilotAccountSection, {
 		identityActions: getCopilotHomeHeaderActions(),
+		targetWindow: getWindow(target),
 		close: () => hover?.dispose(),
 	}));
 	append(content, $('.copilot-account-panel-identities')).appendChild(section.element);
@@ -155,17 +160,17 @@ export async function openCopilotHome(accessor: ServicesAccessor, anchor?: unkno
 		content.appendChild(footer);
 	}
 
-	const target = element ?? createWindowAnchor(layoutService, store);
 	hover = hoverService.showInstantHover({
 		content,
 		target,
 		additionalClasses: [COPILOT_ACCOUNT_PANEL_HOVER_CLASS],
 		position: { hoverPosition: getCopilotHomePosition(target, layoutService) },
 		persistence: { sticky: true, hideOnHover: false },
-		appearance: { showPointer: false, maxHeightRatio: 0.9, skipFadeInAnimation: true },
-		trapFocus: fromKeyboard,
+		// Like the Agents window's panel, it scrolls once it would take most of the window
+		appearance: { showPointer: false, maxHeightRatio: 0.8, skipFadeInAnimation: true },
+		trapFocus: opensFromKeyboard,
 		onDidShow: () => {
-			if (fromKeyboard) {
+			if (opensFromKeyboard) {
 				section.focus();
 			}
 		},
@@ -225,7 +230,7 @@ export function getCopilotHomeItemState(mode: CopilotHomeMode, chatEntitlementSe
 	return getCopilotState(chatEntitlementService);
 }
 
-function getCopilotItem(state: CopilotState, run: (element: HTMLElement) => void): IGlobalActivityBarItem {
+function getCopilotItem(state: CopilotState, run: (element: HTMLElement, fromKeyboard: boolean) => void): IGlobalActivityBarItem {
 	switch (state) {
 		case 'unavailable':
 			return { id: COPILOT_HOME_ITEM_ID, name: localize('copilotHome.item.unavailable', "Copilot (Disabled)"), icon: Codicon.copilotUnavailable, run };
@@ -292,7 +297,7 @@ export class CopilotHomeContribution extends Disposable implements IWorkbenchCon
 			return;
 		}
 
-		const item = getCopilotItem(state, element => this.commandService.executeCommand(OPEN_COPILOT_HOME_COMMAND_ID, element));
+		const item = getCopilotItem(state, (element, fromKeyboard) => this.commandService.executeCommand(OPEN_COPILOT_HOME_COMMAND_ID, element, fromKeyboard));
 		if (this.item.value) {
 			this.item.value.update(item);
 		} else {
@@ -319,8 +324,8 @@ export class OpenCopilotHomeAction extends Action2 {
 		});
 	}
 
-	run(accessor: ServicesAccessor, anchor?: unknown): Promise<boolean> {
-		return openCopilotHome(accessor, anchor);
+	run(accessor: ServicesAccessor, anchor?: unknown, fromKeyboard?: unknown): Promise<boolean> {
+		return openCopilotHome(accessor, anchor, fromKeyboard);
 	}
 }
 

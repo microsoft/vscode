@@ -4,11 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/copilotAccountPanel.css';
-import { $, addDisposableListener, append, clearNode, EventType, findParentWithClass, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventType, findParentWithClass, getActiveElement, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { HoverStyle, IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
-import { IAction, toAction } from '../../../../../base/common/actions.js';
+import { IAction, Separator, toAction } from '../../../../../base/common/actions.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { safeIntl } from '../../../../../base/common/date.js';
@@ -29,10 +29,8 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
-import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import product from '../../../../../platform/product/common/product.js';
 import { ACCOUNTS_AVATAR_SETTING, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
@@ -40,7 +38,7 @@ import { ChatEntitlement, getChatPlanName, getQuotaReset, getQuotaUsage, IChatEn
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { isNewUser } from './chatStatus.js';
 import { hasChatPlan, IChatStatusDashboardHeaderAction } from './chatStatusDashboard.js';
-import { getInlineSuggestionsState, getInlineSuggestionsStatusBarItem, openInlineSuggestionsPanel } from './inlineSuggestionsStatusEntry.js';
+import { getInlineSuggestionsIcon, getInlineSuggestionsState, getInlineSuggestionsStatusBarItem, openInlineSuggestionsPanel } from './inlineSuggestionsStatusEntry.js';
 
 /** The class of the hover that shows a panel in this design, for its focus outline. */
 export const COPILOT_ACCOUNT_PANEL_HOVER_CLASS = 'copilot-account-panel-hover';
@@ -75,44 +73,57 @@ const numberFormatter = safeIntl.NumberFormat(language, { maximumFractionDigits:
 /** The last profile image of each account, to show it right away the next time a panel opens. */
 const avatarUrls = new Map<string, string>();
 
-/** What a plan says besides its usage: who manages it, that Copilot is paused, and what to do about it. */
-export interface ICopilotPlanNote {
-	readonly text?: string;
-	readonly action?: { readonly label: string; readonly run: 'upgrade' | 'manageBudget' };
+/** The action next to the account's name: upgrade the plan, or manage its budget once the limit is near. */
+export interface ICopilotPlanAction {
+	readonly label: string;
+	readonly run: 'upgrade' | 'manageBudget';
 }
 
 /**
- * The line under the plan's usage, or `undefined` when there is nothing to add: Copilot Free can
- * upgrade, an organization manages Copilot Business and Enterprise, and Copilot pauses once the
- * limit of the plan is used up, until it resets or the budget grows. Without a known plan, for
- * example offline, it says the usage is not available.
+ * Whether the plan has used most of its chat limit, or all of a pooled one, when Copilot's status
+ * dashboard warns that Copilot will pause or has paused, and offers to manage the budget.
  */
-export function getCopilotPlanNote(entitlement: ChatEntitlement, quotas: IChatEntitlementService['quotas']): ICopilotPlanNote | undefined {
-	if (!hasChatPlan(entitlement)) {
-		return { text: localize('copilotAccountPanel.usageUnavailable', "Usage details are not available right now.") };
-	}
+function isNearChatLimit(quotas: IChatEntitlementService['quotas']): boolean {
+	const limits = [quotas.chat, quotas.premiumChat].filter((quota): quota is IQuotaSnapshot => !!quota && !quota.unlimited);
+	const used = Math.max(0, ...limits.map(quota => 100 - quota.percentRemaining));
+	const pooledLimitReached = !!quotas.premiumChat?.unlimited && quotas.premiumChat.hasQuota === false;
+	return used >= 75 || (pooledLimitReached && !quotas.additionalUsageEnabled);
+}
 
-	const managedByOrganization = entitlement === ChatEntitlement.Business || entitlement === ChatEntitlement.Enterprise;
+/**
+ * The action next to the account's name, or `undefined` when there is none: Copilot Free can upgrade, and
+ * a plan with a budget for more usage can manage it once its limit is near, as in Copilot's status dashboard.
+ */
+export function getCopilotPlanAction(entitlement: ChatEntitlement, quotas: IChatEntitlementService['quotas']): ICopilotPlanAction | undefined {
 	const canManageBudget = entitlement === ChatEntitlement.EDU || entitlement === ChatEntitlement.Pro || entitlement === ChatEntitlement.ProPlus || entitlement === ChatEntitlement.Max;
-	const upgrade = { label: localize('copilotAccountPanel.upgrade', "Upgrade to GitHub Copilot Pro"), run: 'upgrade' as const };
-
-	if (isChatQuotaExceeded(entitlement, quotas)) {
-		if (managedByOrganization) {
-			return { text: localize('copilotAccountPanel.pausedOrganization', "Copilot is paused until the limit resets. Contact your administrator for more information.") };
-		}
-		const text = localize('copilotAccountPanel.paused', "Copilot is paused until the limit resets.");
-		if (canManageBudget) {
-			return { text, action: { label: localize('copilotAccountPanel.manageBudget', "Manage Budget"), run: 'manageBudget' } };
-		}
-		return { text, action: entitlement === ChatEntitlement.Free && quotas.canUpgradePlan ? upgrade : undefined };
+	if (canManageBudget && isNearChatLimit(quotas)) {
+		return { label: localize('copilotAccountPanel.manageBudget', "Manage Budget"), run: 'manageBudget' };
 	}
-
-	if (managedByOrganization) {
-		return { text: localize('copilotAccountPanel.managedByOrganization', "Managed by your organization") };
-	}
-
 	if (entitlement === ChatEntitlement.Free && quotas.canUpgradePlan) {
-		return { action: upgrade };
+		return { label: localize('copilotAccountPanel.upgrade', "Upgrade"), run: 'upgrade' };
+	}
+	return undefined;
+}
+
+/**
+ * A short line under the plan's usage where its state needs explaining and has no action next to the
+ * account's name, or `undefined`: an organization manages Copilot Business and Enterprise, and Copilot
+ * pauses once the limit of the plan is used up, until it resets. Without a known plan, for example
+ * offline, it says the usage is not available.
+ */
+export function getCopilotPlanNote(entitlement: ChatEntitlement, quotas: IChatEntitlementService['quotas']): string | undefined {
+	if (!hasChatPlan(entitlement)) {
+		return localize('copilotAccountPanel.usageUnavailable', "Usage details are not available right now.");
+	}
+
+	if (entitlement === ChatEntitlement.Business || entitlement === ChatEntitlement.Enterprise) {
+		return isChatQuotaExceeded(entitlement, quotas)
+			? localize('copilotAccountPanel.pausedOrganization', "Copilot is paused until the limit resets. Contact your administrator for more information.")
+			: localize('copilotAccountPanel.managedByOrganization', "Managed by your organization");
+	}
+
+	if (isChatQuotaExceeded(entitlement, quotas) && !getCopilotPlanAction(entitlement, quotas)) {
+		return localize('copilotAccountPanel.paused', "Copilot is paused until the limit resets.");
 	}
 
 	return undefined;
@@ -136,19 +147,23 @@ export function hasInlineSuggestionsLimit(entitlement: ChatEntitlement, quotas: 
 }
 
 export interface ICopilotAccountSectionOptions {
-	/** The icon actions next to the account, such as Open Chat. */
-	readonly identityActions: readonly IChatStatusDashboardHeaderAction[];
+	/** The icon actions next to the account, in groups that dividers split, such as Open Chat and Open Agents Window, then Manage Subscription. */
+	readonly identityActions: readonly (readonly IChatStatusDashboardHeaderAction[])[];
+	/** The window the panel shows in, whose inline suggestions item the Inline Suggestions action opens. */
+	readonly targetWindow: Window;
 	/** Closes the panel the section is in, before one of its actions runs. */
 	readonly close: () => void;
 }
 
 const SETUP_ANONYMOUS_COMMAND_ID = 'workbench.action.chat.triggerSetupAnonymousWithoutDialog';
 
+const OPEN_INLINE_SUGGESTIONS_ACTION_ID = 'copilotAccountPanel.openInlineSuggestions';
+
 type ShownAccount = NonNullable<ReturnType<typeof asShownAccount>>;
 
 /**
- * An icon action whose icon is drawn by a child element. The inline suggestions icons are drawn with a mask,
- * which would also mask the action's own background when pointed at or focused.
+ * An icon action whose icon is drawn by a child element. The slashed inline suggestions icon is drawn with a
+ * mask, which would also mask the action's own background when pointed at or focused.
  */
 class DrawnIconActionViewItem extends ActionViewItem {
 
@@ -159,16 +174,17 @@ class DrawnIconActionViewItem extends ActionViewItem {
 	override render(container: HTMLElement): void {
 		super.render(container);
 		if (this.label) {
+			this.label.classList.add('drawn-icon');
 			append(this.label, $(`span.codicon.${this.iconClass}`, { 'aria-hidden': 'true' }));
 		}
 	}
 }
 
 /**
- * Copilot's account in the design of the Agents window's account panel: who is signed in, with icon
- * actions next to them, then the plan and the amount used on one line and when it resets under it.
- * A plan with a limit on inline suggestions adds a row for it, with a button that opens their panel.
- * Signed out, or before Copilot is set up, it offers to sign in or set up instead.
+ * Copilot's account in the design of the Agents window's account panel: who is signed in, with Upgrade or
+ * Manage Budget next to them where the plan has one, and icon actions in a pill. Under them, the plan and
+ * the amount used on one line, and when it resets under it. A plan with a limit on inline suggestions shows
+ * that limit the same way. Signed out, or before Copilot is set up, it offers to sign in or set up instead.
  */
 export class CopilotAccountSection extends Disposable {
 
@@ -176,11 +192,15 @@ export class CopilotAccountSection extends Disposable {
 
 	private readonly rendering = this._register(new MutableDisposable<DisposableStore>());
 	private readonly usage = this._register(new MutableDisposable<DisposableStore>());
+	private readonly planAction = this._register(new MutableDisposable<DisposableStore>());
 	private readonly keyboardHover = this._register(new MutableDisposable<IHoverWidget>());
 	private readonly hoverGroupId = generateUuid();
 	private actionBars: ActionBar[] = [];
+	private planActionElement: HTMLElement | undefined;
+	private planActionBar: ActionBar | undefined;
 	private usageElement: HTMLElement | undefined;
 	private renderedUsage: string | undefined;
+	private renderedPlanAction: string | undefined;
 
 	constructor(
 		private readonly options: ICopilotAccountSectionOptions,
@@ -193,7 +213,6 @@ export class CopilotAccountSection extends Disposable {
 		@IHoverService private readonly hoverService: IHoverService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IInlineCompletionsService private readonly completionsService: IInlineCompletionsService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
@@ -226,8 +245,8 @@ export class CopilotAccountSection extends Disposable {
 
 	/** Focuses the first action of the section, for when the panel opens from the keyboard. Returns whether it had one. */
 	focus(): boolean {
-		for (const actionBar of this.actionBars) {
-			if (actionBar.length()) {
+		for (const actionBar of [this.planActionBar, ...this.actionBars]) {
+			if (actionBar?.length()) {
 				actionBar.focus(true);
 				return true;
 			}
@@ -239,10 +258,14 @@ export class CopilotAccountSection extends Disposable {
 	private render(): void {
 		const store = this.rendering.value = new DisposableStore();
 		this.usage.clear();
+		this.planAction.clear();
 		this.keyboardHover.clear();
 		this.actionBars = [];
+		this.planActionElement = undefined;
+		this.planActionBar = undefined;
 		this.usageElement = undefined;
 		this.renderedUsage = undefined;
+		this.renderedPlanAction = undefined;
 		clearNode(this.element);
 		this.element.classList.remove('signed-out');
 
@@ -312,21 +335,61 @@ export class CopilotAccountSection extends Disposable {
 		}
 		append(identity, $('.copilot-account-panel-name', undefined, account?.accountName ?? localize('copilotAccountPanel.copilot', "Copilot")));
 
-		const actions = this.options.identityActions
-			.filter(action => !action.precondition || this.contextKeyService.contextMatchesRules(action.precondition))
-			.map(action => toAction({
-				id: action.commandId,
-				label: action.label,
-				class: ThemeIcon.asClassName(action.icon),
-				run: () => this.runCommand(action.commandId),
-			}));
-		if (actions.length) {
+		// Upgrade or Manage Budget, which follow the plan's usage
+		this.planActionElement = append(identity, $('.copilot-account-panel-plan-action'));
+
+		// Icon actions in one pill, in groups that dividers split: inline suggestions, Copilot's surfaces, then the subscription
+		const groups: IAction[][] = [];
+		const inlineSuggestions = this.getInlineSuggestionsAction();
+		if (inlineSuggestions) {
+			groups.push([inlineSuggestions.action]);
+		}
+		for (const group of this.options.identityActions) {
+			const actions = group
+				.filter(action => !action.precondition || this.contextKeyService.contextMatchesRules(action.precondition))
+				.map(action => toAction({
+					id: action.commandId,
+					label: action.label,
+					class: ThemeIcon.asClassName(action.icon),
+					run: () => this.runCommand(action.commandId),
+				}));
+			if (actions.length) {
+				groups.push(actions);
+			}
+		}
+		if (groups.length) {
 			const container = append(identity, $('.copilot-account-panel-actions'));
-			const actionBar = store.add(new ActionBar(container));
+			const actionBar = store.add(new ActionBar(container, {
+				actionViewItemProvider: action => action.id === OPEN_INLINE_SUGGESTIONS_ACTION_ID && inlineSuggestions ? new DrawnIconActionViewItem(action, inlineSuggestions.iconClass) : undefined,
+			}));
 			this.actionBars.push(actionBar);
-			actionBar.push(actions, { icon: true, label: false });
+			actionBar.push(groups.flatMap((group, index) => index ? [new Separator(), ...group] : group), { icon: true, label: false });
 			this.showActionHoversOnFocus(container, actionBar, store);
 		}
+	}
+
+	/**
+	 * Opens the panel of inline suggestions on their status bar item, as clicking the item does. Only while the
+	 * item is on screen in this window, for example not while the status bar is hidden. Its icon is slashed
+	 * while inline suggestions are off for the active file, like the item's.
+	 */
+	private getInlineSuggestionsAction(): { readonly action: IAction; readonly iconClass: string } | undefined {
+		if (!getInlineSuggestionsStatusBarItem(this.options.targetWindow)) {
+			return undefined;
+		}
+
+		const state = getInlineSuggestionsState(this.configurationService, this.editorService.activeTextEditorLanguageId, this.completionsService.isSnoozing());
+		return {
+			iconClass: `codicon-${getInlineSuggestionsIcon(state)}`,
+			action: toAction({
+				id: OPEN_INLINE_SUGGESTIONS_ACTION_ID,
+				label: localize('copilotAccountPanel.inlineSuggestionsButton', "Inline Suggestions"),
+				run: () => {
+					this.options.close();
+					openInlineSuggestionsPanel(this.hoverService, this.options.targetWindow);
+				},
+			}),
+		};
 	}
 
 	/** Shows the profile image of the account in place of `icon` once it loads, or right away when it loaded before. */
@@ -421,11 +484,14 @@ export class CopilotAccountSection extends Disposable {
 		}
 		this.renderedUsage = rendered;
 
+		// Focus on what redraws, such as an amount used, would leave the panel: it goes to the first action instead
+		const hadFocus = isAncestorOfActiveElement(this.usageElement);
 		const store = this.usage.value = new DisposableStore();
 		clearNode(this.usageElement);
 		for (let next = this.usageElement.nextElementSibling; next; next = this.usageElement.nextElementSibling) {
 			next.remove();
 		}
+		this.renderPlanAction();
 
 		// Without a known plan, for example offline, it names no plan and shows no usage, and the note says why
 		const planRow = append(this.usageElement, $('.copilot-account-panel-metric-row.primary'));
@@ -434,20 +500,59 @@ export class CopilotAccountSection extends Disposable {
 		} else {
 			const quotaKind = quotas.premiumChat ? 'premiumChat' : 'chat';
 			const quota = quotas[quotaKind];
-			const planReset = this.getResetLabel(quota);
 			append(planRow, $('span.copilot-account-panel-plan', undefined, getChatPlanName(entitlement)));
 			if (this.renderAmountUsed(planRow, quota, store)) {
-				this.renderUsedLine(this.usageElement, planReset, getUsedLabel(quotaKind, entitlement, quotas), false);
+				this.renderUsedLine(this.usageElement, this.getResetLabel(quota), getUsedLabel(quotaKind, entitlement, quotas));
 			}
 
 			if (hasInlineSuggestionsLimit(entitlement, quotas)) {
-				this.renderInlineSuggestions(this.usageElement, quotas.completions!, planReset, store);
+				this.renderInlineSuggestions(this.usageElement, quotas.completions!, store);
 			}
 		}
 
 		const note = getCopilotPlanNote(entitlement, quotas);
 		if (note) {
-			this.renderNote(note, store);
+			append(this.element, $('.copilot-account-panel-note', undefined, note));
+		}
+
+		if (hadFocus) {
+			this.focus();
+		}
+	}
+
+	/**
+	 * Upgrade or Manage Budget next to the account's name, redrawn only when it changes. When it goes away
+	 * with focus on it, focus moves to the section's first action, so it stays in the panel.
+	 */
+	private renderPlanAction(): void {
+		if (!this.planActionElement) {
+			return;
+		}
+
+		const { entitlement, quotas } = this.chatEntitlementService;
+		const planAction = getCopilotPlanAction(entitlement, quotas);
+		const rendered = planAction ? `${planAction.run}/${planAction.label}` : '';
+		if (rendered === this.renderedPlanAction) {
+			return;
+		}
+		this.renderedPlanAction = rendered;
+
+		// Disposing the action removes it, and focus with it, so this checks for focus first
+		const hadFocus = isAncestorOfActiveElement(this.planActionElement);
+		const store = this.planAction.value = new DisposableStore();
+		clearNode(this.planActionElement);
+		this.planActionBar = undefined;
+
+		if (planAction) {
+			const actionBar = this.planActionBar = store.add(new ActionBar(this.planActionElement));
+			actionBar.push(toAction({
+				id: `copilotAccountPanel.${planAction.run}`,
+				label: planAction.label,
+				run: () => planAction.run === 'upgrade' ? this.runCommand('workbench.action.chat.upgradePlan') : this.openGitHubUrl(GitHubPaths.billingBudgets),
+			}), { icon: false, label: true });
+		}
+		if (hadFocus) {
+			this.focus();
 		}
 	}
 
@@ -483,9 +588,8 @@ export class CopilotAccountSection extends Disposable {
 	}
 
 	/** When the quota resets, then what its amount counts. */
-	private renderUsedLine(container: HTMLElement, reset: string | undefined, label: string, underButton: boolean): void {
+	private renderUsedLine(container: HTMLElement, reset: string | undefined, label: string): void {
 		const row = append(container, $('.copilot-account-panel-metric-row.secondary'));
-		row.classList.toggle('under-button', underButton);
 		if (reset) {
 			append(row, $('span.copilot-account-panel-reset', undefined, reset));
 		} else {
@@ -494,55 +598,12 @@ export class CopilotAccountSection extends Disposable {
 		append(row, $('span.copilot-account-panel-usage-label', undefined, label));
 	}
 
-	/** Inline suggestions and their amount used, with a button that opens their panel as their status bar item does. */
-	private renderInlineSuggestions(container: HTMLElement, quota: IQuotaSnapshot, planReset: string | undefined, store: DisposableStore): void {
-		const row = append(container, $('.copilot-account-panel-metric-row.primary.with-button'));
+	/** Inline suggestions and their amount used, the same way as the plan's, with their own reset even when it is the plan's. */
+	private renderInlineSuggestions(container: HTMLElement, quota: IQuotaSnapshot, store: DisposableStore): void {
+		const row = append(container, $('.copilot-account-panel-metric-row.primary.inline-suggestions'));
 		append(row, $('span.copilot-account-panel-quota-name', undefined, localize('copilotAccountPanel.inlineSuggestions', "Inline suggestions")));
-		const end = append(row, $('span.copilot-account-panel-row-end'));
-		if (!this.renderAmountUsed(end, quota, store)) {
-			return;
-		}
-
-		// Only while the item it opens from is on screen in this window, for example not while the status bar is hidden
-		const item = getInlineSuggestionsStatusBarItem();
-		const hasButton = !!item && getWindow(item) === getWindow(this.element);
-		if (hasButton) {
-			const off = getInlineSuggestionsState(this.configurationService, this.editorService.activeTextEditorLanguageId, this.completionsService.isSnoozing()) === 'off';
-			const iconClass = off ? 'codicon-chat-inline-suggestions-off' : 'codicon-chat-inline-suggestions';
-			const actions = append(end, $('.copilot-account-panel-row-actions'));
-			const actionBar = store.add(new ActionBar(actions, { actionViewItemProvider: action => new DrawnIconActionViewItem(action, iconClass) }));
-			actionBar.push(toAction({
-				id: 'copilotAccountPanel.openInlineSuggestions',
-				label: localize('copilotAccountPanel.inlineSuggestionsButton', "Inline Suggestions"),
-				run: () => {
-					this.options.close();
-					openInlineSuggestionsPanel(this.hoverService);
-				},
-			}));
-			this.showActionHoversOnFocus(actions, actionBar, store);
-		}
-
-		// The reset goes without saying when it is the plan's
-		const reset = this.getResetLabel(quota);
-		this.renderUsedLine(container, reset === planReset ? undefined : reset, localize('copilotAccountPanel.suggestionsUsed', "Suggestions used"), hasButton);
-	}
-
-	private renderNote(note: ICopilotPlanNote, store: DisposableStore): void {
-		const element = append(this.element, $('.copilot-account-panel-note'));
-		if (note.text) {
-			append(element, $('span', undefined, note.action ? `${note.text} ` : note.text));
-		}
-		if (note.action) {
-			const run = note.action.run;
-			store.add(this.instantiationService.createInstance(Link, element, { label: note.action.label, href: run === 'upgrade' ? 'command:workbench.action.chat.upgradePlan' : GitHubPaths.billingBudgets }, {
-				opener: () => {
-					if (run === 'upgrade') {
-						this.runCommand('workbench.action.chat.upgradePlan');
-					} else {
-						this.openGitHubUrl(GitHubPaths.billingBudgets);
-					}
-				}
-			}));
+		if (this.renderAmountUsed(row, quota, store)) {
+			this.renderUsedLine(container, this.getResetLabel(quota), localize('copilotAccountPanel.suggestionsUsed', "Suggestions used"));
 		}
 	}
 
