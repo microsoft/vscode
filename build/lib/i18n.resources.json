@@ -797,6 +797,10 @@
 			"project": "vscode-sessions"
 		},
 		{
+			"name": "vs/sessions/contrib/wrapped",
+			"project": "vscode-sessions"
+		},
+		{
 			"name": "vs/sessions/contrib/search",
 			"project": "vscode-sessions"
 		},
