@@ -22,6 +22,15 @@ suite('Chat Accessibility Help', () => {
 		assert.ok(help.includes('not sent until you send it'));
 	});
 
+	test('names the Suggest Next Message key and what it suggests', () => {
+		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
+		assert.deepStrictEqual({
+			key: help.includes('Suggest Next Message<keybinding:chat.nextActionPrediction.suggest>'),
+			setting: help.includes('chat.nextActionPrediction.enabled'),
+			abstain: help.includes('you hear No suggestion right now'),
+		}, { key: true, setting: true, abstain: true });
+	});
+
 	test('keeps confirmation and reading guidance without implementation guarantees', () => {
 		const help = getAccessibilityHelpText('agentView', new MockKeybindingService(), true);
 		assert.deepStrictEqual({

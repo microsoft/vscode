@@ -34,6 +34,7 @@ import { getModePickerAccessibilityHelp } from '../agentSessions/agentHost/agent
 import { getBackgroundShellsPillAccessibilityHelp } from '../sessionBackgroundShellsControl.js';
 import { ChatResourcesEnabledSettingId } from '../chatResources/chatResources.js';
 import { AGENT_SESSION_MARK_READ_ACTION_ID, AGENT_SESSION_MARK_UNREAD_ACTION_ID } from '../../../../common/chatSessionCommands.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../common/sessionObserver/chatSessionObserver.js';
 
 export class PanelChatAccessibilityHelp implements IAccessibleViewImplementation {
 	readonly priority = 107;
@@ -122,6 +123,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 	if (type !== 'inlineChat') {
 		content.push(getChatInputSessionLinkAccessibilityHelp());
 		content.push(localize('chat.suggestedRequestHelp', "When a suggested draft is available and the input is empty, Edit Suggested Draft{0} moves it into the input, and Discard Suggested Draft{1} dismisses it. A draft is not sent until you send it.", '<keybinding:workbench.action.chat.takeSuggestedRequestIntoInput>', '<keybinding:workbench.action.chat.dismissSuggestedRequest>'));
+		content.push(localize('chat.suggestNextMessageHelp', "In a Copilot chat with {0} enabled, Suggest Next Message{1} asks for a suggestion: a reply when the chat is idle, a steer while it runs, or a redraft of what you typed. It also works in a question's answer box and in a plan review's feedback box. When there is nothing to suggest, you hear No suggestion right now.", NextActionPredictionEnabledSettingId, `<keybinding:${NextActionPredictionSuggestCommandId}>`));
 		if (!isSessionsWindow) {
 			content.push(localize('chat.pasteOptions', "When the paste options button is available, Change Paste Type{0} opens paste choices instead of the agent picker. Use Up or Down Arrow to choose, Enter to apply, and Escape to close the choices and return to the input.", '<keybinding:editor.changePasteType>'));
 		}
