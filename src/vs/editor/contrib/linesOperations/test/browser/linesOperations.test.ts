@@ -1191,6 +1191,7 @@ suite('Editor Contrib - Line Operations', () => {
 				'parseHTML4String',
 				'_accessor: ServicesAccessor',
 				'Kebab-Case',
+				'is_a_b_test',
 			], {}, (editor) => {
 				const model = editor.getModel()!;
 				const kebabCaseAction = new KebabCaseAction();
@@ -1249,6 +1250,11 @@ suite('Editor Contrib - Line Operations', () => {
 				executeAction(kebabCaseAction, editor);
 				assert.strictEqual(model.getLineContent(11), 'kebab-case');
 				assertSelection(editor, new Selection(11, 1, 11, 11));
+
+				editor.setSelection(new Selection(12, 1, 12, 12));
+				executeAction(kebabCaseAction, editor);
+				assert.strictEqual(model.getLineContent(12), 'is-a-b-test');
+				assertSelection(editor, new Selection(12, 1, 12, 12));
 			}
 		);
 
