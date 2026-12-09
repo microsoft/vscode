@@ -808,8 +808,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._getManagementService().checkPluginUpdates(provider, session, chat);
 	}
 
-	updatePlugins(provider: string, plugins?: readonly string[]) {
-		return this._getManagementService().updatePlugins(provider, plugins);
+	updatePlugins(provider: string, plugins?: readonly string[], session?: URI, chat?: URI) {
+		return this._getManagementService().updatePlugins(provider, plugins, session, chat);
 	}
 
 	setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {

@@ -7582,12 +7582,12 @@ export class AgentService extends Disposable implements IAgentService {
 		return provider.checkPluginUpdates(session, chat);
 	}
 
-	updatePlugins(providerId: AgentProvider, plugins?: readonly string[]) {
+	updatePlugins(providerId: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
 		const provider = this._providerService.getProvider(providerId);
 		if (!provider?.updatePlugins) {
 			throw new Error(`Plugin updates are unavailable for provider '${providerId}'.`);
 		}
-		return provider.updatePlugins(plugins);
+		return provider.updatePlugins(plugins, session, chat);
 	}
 
 	setPluginMarketplaceAutoUpdate(providerId: AgentProvider, name: string, enabled: boolean) {

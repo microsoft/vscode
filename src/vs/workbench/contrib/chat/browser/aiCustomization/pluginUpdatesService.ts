@@ -118,12 +118,12 @@ export class PluginUpdatesService extends Disposable implements IPluginUpdatesSe
 	}
 
 	async update(plugins?: readonly ICustomizationPluginUpdateCheck[]): Promise<readonly ICustomizationPluginUpdateResult[]> {
-		const { provider } = this._state.get();
+		const { provider, sessionResource } = this._state.get();
 		if (!provider) {
 			throw new Error(localize('pluginUpdates.unsupported', "Plugin updates aren't available for the selected agent."));
 		}
 		try {
-			return await provider.update(plugins?.map(getPluginUpdateSpec));
+			return await provider.update(plugins?.map(getPluginUpdateSpec), plugins ? sessionResource : undefined);
 		} finally {
 			if (this._state.get().provider === provider) {
 				await this.check();

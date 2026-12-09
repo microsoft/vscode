@@ -2507,7 +2507,7 @@ export interface IAgent {
 	checkPluginUpdates?(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
 
 	/** Update the given plugin specs, or every installed plugin when `plugins` is omitted, then reload live chats. */
-	updatePlugins?(plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]>;
+	updatePlugins?(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
 
 	/** Persist the user's auto-update preference for a marketplace registered in their settings. */
 	setPluginMarketplaceAutoUpdate?(name: string, enabled: boolean): Promise<void>;

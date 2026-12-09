@@ -407,8 +407,8 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 					calls.push(['check', provider, session.toString(), chat?.toString()]);
 					return [{ name: 'plugin', marketplace: 'marketplace', updateAvailable: true, installedVersion: '1.0.0', latestVersion: '2.0.0' }];
 				}
-				override async updatePlugins(provider: string, plugins?: readonly string[]) {
-					calls.push(['update', provider, plugins]);
+				override async updatePlugins(provider: string, plugins?: readonly string[], session?: URI, chat?: URI) {
+					calls.push(['update', provider, plugins, session?.toString(), chat?.toString()]);
 					return [{ name: 'plugin', marketplace: 'marketplace', success: true, previousVersion: '1.0.0', newVersion: '2.0.0' }];
 				}
 				override async setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {
@@ -434,7 +434,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 
 		const checks = await provider.refreshAndCheckForUpdates(frontendSession);
 		const scopedChecks = await provider.refreshAndCheckForUpdates(frontendSession, 'marketplace');
-		const results = await provider.update(['plugin@marketplace']);
+		const results = await provider.update(['plugin@marketplace'], frontendSession);
 		await provider.update();
 		await provider.setAutoUpdate('marketplace', true);
 
@@ -447,8 +447,8 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
 				['refresh', 'copilotcli', backendSession.toString(), 'marketplace', backendChat.toString()],
 				['check', 'copilotcli', backendSession.toString(), backendChat.toString()],
-				['update', 'copilotcli', ['plugin@marketplace']],
-				['update', 'copilotcli', undefined],
+				['update', 'copilotcli', ['plugin@marketplace'], backendSession.toString(), backendChat.toString()],
+				['update', 'copilotcli', undefined, undefined, undefined],
 				['autoUpdate', 'copilotcli', 'marketplace', true],
 			],
 			notified: [true, true],

@@ -273,11 +273,16 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		});
 	}
 
-	async update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]> {
+	async update(plugins?: readonly string[], sessionResource?: URI): Promise<readonly ICustomizationPluginUpdateResult[]> {
 		if (!this.agentHostService.updatePlugins) {
 			throw new Error(localize('agentHost.pluginUpdates.updateUnavailable', "The selected agent does not support updating plugins."));
 		}
-		const results = await this.agentHostService.updatePlugins(this.providerId, plugins);
+		const results = await this.agentHostService.updatePlugins(
+			this.providerId,
+			plugins,
+			sessionResource ? this.getBackendSession(sessionResource) : undefined,
+			sessionResource ? this.agentHostCustomizationService.getBackendChatResource?.(sessionResource) : undefined,
+		);
 		this._onDidChange.fire();
 		return results;
 	}

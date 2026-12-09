@@ -1039,7 +1039,7 @@ export interface IAgentHostManagementService {
 	/** Local-only bridge for retrying the plugins a live chat's managed settings require. */
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;
 	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
-	updatePlugins(provider: AgentProvider, plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]>;
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
 	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	/**
 	 * Local-only bridge for the owning client process to report whether the
@@ -1190,7 +1190,7 @@ export interface IAgentService {
 	removePluginMarketplace?(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refreshPluginMarketplaces?(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
 	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
-	updatePlugins?(provider: AgentProvider, plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]>;
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
 	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations?(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
@@ -1873,7 +1873,7 @@ export interface IAgentHostService extends IAgentConnection {
 	/** Compare installed plugins with cached catalogs in a live chat. An entry with `error` has unknown availability. */
 	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
 	/** Update the given plugin specs, or all installed plugins when omitted, then reload live chats. */
-	updatePlugins?(provider: AgentProvider, plugins?: readonly string[]): Promise<readonly IAgentPluginUpdateResult[]>;
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
 	/** Persist the runtime's per-marketplace `autoUpdate` user setting. */
 	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;

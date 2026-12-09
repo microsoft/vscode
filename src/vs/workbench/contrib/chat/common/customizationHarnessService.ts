@@ -201,7 +201,7 @@ export interface ICustomizationPluginUpdateProvider {
 	/** Refreshes marketplace catalogs, then compares installed plugins with them. */
 	refreshAndCheckForUpdates(sessionResource: URI, marketplace?: string): Promise<readonly ICustomizationPluginUpdateCheck[]>;
 	/** Updates the given `name@marketplace` specs, or every installed plugin when omitted. */
-	update(plugins?: readonly string[]): Promise<readonly ICustomizationPluginUpdateResult[]>;
+	update(plugins?: readonly string[], sessionResource?: URI): Promise<readonly ICustomizationPluginUpdateResult[]>;
 }
 
 export interface ICustomizationMcpConfigurationProvider {

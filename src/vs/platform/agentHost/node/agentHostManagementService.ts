@@ -240,11 +240,11 @@ export class AgentHostManagementService implements IAgentHostManagementService {
 		return this._runMutation(() => this._agentService.checkPluginUpdates!(provider, session, chat));
 	}
 
-	updatePlugins(provider: AgentProvider, plugins?: readonly string[]) {
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
 		if (!this._agentService.updatePlugins) {
 			throw new Error('Agent Host plugin updates are unavailable');
 		}
-		return this._runMutation(() => this._agentService.updatePlugins!(provider, plugins));
+		return this._runMutation(() => this._agentService.updatePlugins!(provider, plugins, session, chat));
 	}
 
 	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean) {
