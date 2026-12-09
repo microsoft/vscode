@@ -156,8 +156,8 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 /** Searches the whole document with pdf.js, which only renders the text of the pages near the viewport. */
 function find(type: '' | 'again', findPrevious = false): void {
 	backStepLoad = type && findPrevious ? latestLoad : 0;
-	// pdf.js extracts the text of every page first, so step only with a query; an empty search clears the highlights
-	if (!type || findInput.value) {
+	// pdf.js extracts the text of every page first, so step only with a query, and search without one only to clear the search it holds
+	if (findInput.value || (!type && !!viewer.findController?.state)) {
 		eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
 	}
 }
@@ -190,16 +190,24 @@ document.getElementById('findNext')!.addEventListener('click', () => find('again
 document.getElementById('findClose')!.addEventListener('click', hideFind);
 
 let statusTimer = 0;
+/** Announces the count once pdf.js searched every page, which it does page by page, sending no count for a page without matches. */
+function announceCount(): void {
+	if (findCount.textContent && viewer.findController!.pageMatches!.length < linkService.pagesCount) {
+		statusTimer = setTimeout(announceCount, 500);
+	} else {
+		findStatus.textContent = findCount.textContent;
+	}
+}
 for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
 	eventBus.on(event, ({ state, matchesCount: { current, total } }: { state?: number; matchesCount: { current: number; total: number } }) => {
-		// pdf.js counts the matches page by page, so announce the count once it settles, and a new request cancels that
+		// A new request cancels the announcement of the last count
 		clearTimeout(statusTimer);
 		// A pending search still has the count of the previous one, and closed Find shows none
 		if (state !== FindState.PENDING && !findWidget.hidden) {
 			findCount.title = findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
 				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
 			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
-			statusTimer = setTimeout(() => { findStatus.textContent = findCount.textContent; }, 500);
+			statusTimer = setTimeout(announceCount, 500);
 		}
 	});
 }
@@ -265,7 +273,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			}
 			// Closed Find opens with the last search of any preview, and searching shows its highlights or stops a search pdf.js kept
 			if (findWidget.hidden) {
-				const searchAgain = data.query ? data.previous === undefined : !!findInput.value && !!viewer.findController?.state;
+				const searchAgain = data.query ? data.previous === undefined : !!findInput.value;
 				findInput.value = data.query;
 				if (searchAgain) {
 					find('');
