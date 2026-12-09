@@ -63,6 +63,7 @@ import { IWebviewElement, IWebviewService } from '../../webview/browser/webview.
 import './gettingStartedColors.js';
 import { GettingStartedDetailsRenderer } from './gettingStartedDetailsRenderer.js';
 import { gettingStartedCheckedCodicon, gettingStartedUncheckedCodicon } from './gettingStartedIcons.js';
+import { createWrappedCard } from '../../wrapped/browser/wrappedCard.js';
 import { GettingStartedEditorOptions, GettingStartedInput } from './gettingStartedInput.js';
 import { IResolvedWalkthrough, IResolvedWalkthroughStep, IWalkthroughsService, hiddenEntriesConfigurationKey, parseDescription } from './gettingStartedService.js';
 import { RestoreWalkthroughsConfigurationValue, restoreWalkthroughsConfigurationKey } from './startupPage.js';
@@ -953,12 +954,12 @@ export class GettingStartedPage extends EditorPane {
 			$('p.subtitle.description', {}, localize({ key: 'gettingStarted.editingEvolved', comment: ['Shown as subtitle on the Welcome page.'] }, "Editing evolved"))
 		);
 
-		const leftColumn = $('.categories-column.categories-column-left', {},);
-		const rightColumn = $('.categories-column.categories-column-right', {},);
-
 		const startList = this.buildStartList();
 		const recentList = this.buildRecentlyOpenedList();
 		const gettingStartedList = this.buildGettingStartedWalkthroughsList();
+		const wrappedCard = createWrappedCard(this.commandService, this.categoriesSlideDisposables);
+		const leftColumn = $('.categories-column.categories-column-left', {}, startList.getDomElement());
+		const rightColumn = $('.categories-column.categories-column-right', {}, wrappedCard);
 
 		const footerChildren: HTMLElement[] = [];
 		const agentsWindowGraphic = this.categoriesSlideDisposables.add(this.instantiationService.createInstance(AgentsWindowGraphic));
@@ -1007,28 +1008,25 @@ export class GettingStartedPage extends EditorPane {
 		const layoutAgentsWindowGraphic = () => this.fitAgentsWindowGraphic(categoriesContainer, graphic.get());
 
 		const layoutLists = () => {
-			if (gettingStartedList.itemCount) {
-				this.container.classList.remove('noWalkthroughs');
-				reset(rightColumn, gettingStartedList.getDomElement());
-			}
-			else {
-				this.container.classList.add('noWalkthroughs');
-				reset(rightColumn);
-			}
-			setTimeout(() => this.categoriesPageScrollbar?.scanDomNode(), 50);
-			layoutRecentList();
-			layoutAgentsWindowGraphic();
-		};
-
-		const layoutRecentList = () => {
-			if (this.container.classList.contains('noWalkthroughs')) {
-				recentList.setLimit(10);
-				reset(leftColumn, startList.getDomElement());
-				reset(rightColumn, recentList.getDomElement());
+			const hasWalkthroughs = gettingStartedList.itemCount > 0;
+			this.container.classList.toggle('noWalkthroughs', !hasWalkthroughs);
+			const walkthroughs = gettingStartedList.getDomElement();
+			if (hasWalkthroughs) {
+				if (walkthroughs.parentElement !== rightColumn) {
+					rightColumn.appendChild(walkthroughs);
+				}
 			} else {
-				recentList.setLimit(5);
-				reset(leftColumn, startList.getDomElement(), recentList.getDomElement());
+				walkthroughs.remove();
 			}
+
+			const recent = recentList.getDomElement();
+			const recentColumn = hasWalkthroughs ? leftColumn : rightColumn;
+			if (recent.parentElement !== recentColumn) {
+				recentColumn.appendChild(recent);
+			}
+			recentList.setLimit(hasWalkthroughs ? 5 : 10);
+			setTimeout(() => this.categoriesPageScrollbar?.scanDomNode(), 50);
+			layoutAgentsWindowGraphic();
 		};
 
 		gettingStartedList.onDidChange(layoutLists);
@@ -1037,7 +1035,6 @@ export class GettingStartedPage extends EditorPane {
 
 		reset(this.categoriesSlide, categoriesContainer);
 		this.categoriesPageScrollbar?.scanDomNode();
-
 		// The graphics, the banner's text and the section styles differ in height, so fit again whenever any of them changes
 		this.categoriesSlideDisposables.add(autorun(reader => {
 			const shownGraphic = graphic.read(reader);
@@ -1451,6 +1448,7 @@ export class GettingStartedPage extends EditorPane {
 	private iconWidgetFor(category: IResolvedWalkthrough | { icon: { type: 'icon'; icon: ThemeIcon } }) {
 		const widget = category.icon.type === 'icon' ? $(ThemeIcon.asCSSSelector(category.icon.icon)) : $('img.category-icon', { src: category.icon.path });
 		widget.classList.add('icon-widget');
+		widget.setAttribute('aria-hidden', 'true');
 		return widget;
 	}
 

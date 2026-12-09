@@ -16,6 +16,7 @@ import { IViewSize } from '../../../../../base/browser/ui/grid/grid.js';
 import { COMPACT_FLOATING_PANEL_OUTER_MARGIN, isCompactMenuInTitlebar, IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IPaneCompositePart } from '../../../../browser/parts/paneCompositePart.js';
 import { getPinnedViewContainers, IPaneCompositeBarOptions, onDidChangePinnedViewContainers, PaneCompositeBar, setWindowPinnedViewContainers } from '../../../../browser/parts/paneCompositeBar.js';
 import { timeout } from '../../../../../base/common/async.js';
@@ -42,6 +43,8 @@ import { TestInstantiationService } from '../../../../../platform/instantiation/
 import { getMenuBarVisibility, hasNativeMenu, hasNativeTitlebar } from '../../../../../platform/window/common/window.js';
 import { isMacintosh, isWeb } from '../../../../../base/common/platform.js';
 import { setFullscreen } from '../../../../../base/browser/browser.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 
 function stubMenubarServices(instantiationService: TestInstantiationService): void {
 	// The custom menu bar expects the main menu to have at least one (possibly empty) group.
@@ -1216,7 +1219,8 @@ suite('ActivitybarPart', () => {
 		storePinned(pinned);
 
 		return {
-			createBar: (options = activityBarOptions) => disposables.add(instantiationService.createInstance(PaneCompositeBar, ViewContainerLocation.Sidebar, options, Parts.ACTIVITYBAR_PART, new StubPaneCompositePart())),
+			createBar: (options = activityBarOptions, part: IPaneCompositePart = new StubPaneCompositePart()) => disposables.add(instantiationService.createInstance(PaneCompositeBar, ViewContainerLocation.Sidebar, options, Parts.ACTIVITYBAR_PART, part)),
+			instantiationService,
 			storageService,
 			storePinned,
 			getStoredPinned: () => JSON.parse(storageService.get(ActivitybarPart.pinnedViewContainersKey, StorageScope.PROFILE, '[]')),
@@ -1234,6 +1238,78 @@ suite('ActivitybarPart', () => {
 			}
 		};
 	}
+
+	test('runs a tab activation command instead of hiding the selected view container', () => {
+		const launcher = { ...createViewContainer('launcher'), activationCommandId: 'test.openLauncher' };
+		const { createBar, instantiationService } = createPaneCompositeBar([], [launcher]);
+		const calls: string[] = [];
+		instantiationService.stub(IWorkbenchLayoutService, new class extends TestLayoutService {
+			override async setPartHidden(hidden: boolean, part: Parts): Promise<void> {
+				calls.push(`${part}: ${hidden}`);
+			}
+		});
+		instantiationService.stub(ICommandService, {
+			executeCommand: async id => {
+				calls.push(id);
+				return undefined;
+			},
+		});
+		const bar = createBar(activityBarOptions, new class extends StubPaneCompositePart {
+			override getActivePaneComposite(): IPaneComposite {
+				return new class extends mock<IPaneComposite>() {
+					override getId() { return launcher.id; }
+				}();
+			}
+		}());
+		const parent = document.createElement('div');
+		fixture.appendChild(parent);
+		bar.create(parent);
+		bar.layout(48, 100);
+
+		parent.querySelector<HTMLElement>('.action-item[aria-selected="true"]')!.click();
+
+		assert.deepStrictEqual(calls, ['test.openLauncher']);
+	});
+
+	test('selects a command tab for its editor without showing a sidebar and clears it on leaving', () => {
+		const launcher = {
+			...createViewContainer('launcher'),
+			activationCommandId: 'test.openLauncher',
+			activeWhen: ContextKeyExpr.and(ContextKeyExpr.equals('activeEditor', 'test.editor'), ContextKeyExpr.not('sideBarVisible')),
+		};
+		const explorer = createViewContainer('explorer');
+		const { createBar, instantiationService } = createPaneCompositeBar([], [explorer, launcher]);
+		const configurationService = new TestConfigurationService();
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const contextKeyService = disposables.add(new ContextKeyService(configurationService));
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		const activeEditor = contextKeyService.createKey<string>('activeEditor', '');
+		const sideBarVisible = contextKeyService.createKey<boolean>('sideBarVisible', false);
+		const bar = createBar(activityBarOptions, new class extends StubPaneCompositePart {
+			override getActivePaneComposite(): IPaneComposite | undefined {
+				return sideBarVisible.get() ? new class extends mock<IPaneComposite>() {
+					override getId() { return explorer.id; }
+				}() : undefined;
+			}
+		}());
+		const parent = document.createElement('div');
+		fixture.appendChild(parent);
+		bar.create(parent);
+		bar.layout(48, 200);
+		const selected = () => parent.querySelector('.action-item[aria-selected="true"] .action-label')?.getAttribute('aria-label') ?? null;
+		const selections = [selected()];
+
+		activeEditor.set('test.editor');
+		selections.push(selected());
+		sideBarVisible.set(true);
+		selections.push(selected());
+		sideBarVisible.set(false);
+		selections.push(selected());
+		activeEditor.set('other.editor');
+		selections.push(selected());
+
+		assert.deepStrictEqual(selections, [null, 'launcher', 'explorer', 'launcher', null]);
+	});
 
 	test('a bar follows changes of its pinned view containers before extensions are registered', () => {
 		const { createBar, storePinned } = createPaneCompositeBar([{ id: 'explorer', pinned: true, visible: true }, { id: 'search', pinned: true, visible: true }], [createViewContainer('explorer'), createViewContainer('search')]);

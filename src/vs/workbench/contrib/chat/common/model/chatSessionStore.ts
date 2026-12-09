@@ -6,7 +6,6 @@
 import { Sequencer } from '../../../../../base/common/async.js';
 import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
-import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { revive } from '../../../../../base/common/marshalling.js';
 import { equals } from '../../../../../base/common/objects.js';
@@ -30,10 +29,11 @@ import { getStatsForSession } from '../chat.js';
 import { IChatSessionStats, IChatSessionTiming, ResponseModelState } from '../chatService/chatService.js';
 import { ChatAgentLocation, ChatPermissionLevel } from '../constants.js';
 import { ChatEditingSessionState, ModifiedFileEntryState } from '../editing/chatEditingService.js';
-import { ChatModel, ISerializableChatData, ISerializableChatDataIn, ISerializableChatModelInputState, ISerializableChatsData, ISerializedChatDataReference, normalizeSerializableChatData } from './chatModel.js';
+import { ChatModel, ISerializableChatData, ISerializableChatModelInputState, ISerializableChatsData, ISerializedChatDataReference } from './chatModel.js';
 import { ChatSessionOperationLog } from './chatSessionOperationLog.js';
 import { getChatSessionStorageResource, LocalChatSessionUri } from './chatUri.js';
 import { stringifyEntryWithFallback } from './objectMutationLog.js';
+import { decodeChatSessionData } from './retainedChatHistory.js';
 
 const maxPersistedSessions = 400;
 
@@ -734,30 +734,7 @@ export class ChatSessionStore extends Disposable {
 		}
 
 		try {
-			let session: ISerializableChatDataIn;
-			const log = new ChatSessionOperationLog();
-			if (fromLocation === logStorageLocation) {
-				session = revive(log.read(rawData));
-			} else {
-				session = revive(JSON.parse(rawData.toString()));
-			}
-
-			// TODO Copied from ChatService.ts, cleanup
-			// Revive serialized markdown strings in response data
-			for (const request of session.requests) {
-				if (Array.isArray(request.response)) {
-					request.response = request.response.map((response) => {
-						if (typeof response === 'string') {
-							return new MarkdownString(response);
-						}
-						return response;
-					});
-				} else if (typeof request.response === 'string') {
-					request.response = [new MarkdownString(request.response)];
-				}
-			}
-
-			return { value: normalizeSerializableChatData(session), serializer: log };
+			return decodeChatSessionData(rawData, fromLocation === logStorageLocation);
 		} catch (err) {
 			this.reportError('malformedSession', `Malformed session data in ${fromLocation.fsPath}: [${rawData.slice(0, 20).toString()}${rawData.byteLength > 20 ? '...' : ''}]`, err);
 			return undefined;

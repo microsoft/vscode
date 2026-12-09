@@ -8,7 +8,7 @@ import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
 import { dispose, anyEvent, filterEvent, isDescendant, Limiter, pathEquals, toDisposable, eventToPromise } from './util';
-import { Git } from './git';
+import { Git, Repository as BaseRepository } from './git';
 import * as path from 'path';
 import * as fs from 'fs';
 import { fromGitUri } from './uri';
@@ -794,6 +794,31 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		} catch (err) {
 			// noop
 			this.logger.trace(`[Model][openRepository] Opening repository for path='${repoPath}' failed. Error:${err}`);
+			return undefined;
+		}
+	}
+
+	/**
+	 * Opens a low-level repository for read-only queries without adding it to
+	 * Source Control. Never prompts: returns `undefined` unless the repository
+	 * is safe and its location is already trusted.
+	 */
+	async openDetachedRepository(repoPath: string): Promise<BaseRepository | undefined> {
+		try {
+			const { repositoryRoot, unsafeRepositoryMatch } = await this.getRepositoryRoot(repoPath);
+			if (unsafeRepositoryMatch || this.shouldRepositoryBeIgnored(repositoryRoot)) {
+				return undefined;
+			}
+
+			const [dotGit, repositoryRootRealPath] = await Promise.all([this.git.getRepositoryDotGit(repositoryRoot), this.getRepositoryRootRealPath(repositoryRoot)]);
+			const dotGitPath = dotGit.commonPath ?? dotGit.path;
+			if (!await workspace.isResourceTrusted(Uri.file(path.dirname(dotGitPath)))) {
+				return undefined;
+			}
+
+			return this.git.open(repositoryRoot, repositoryRootRealPath, dotGit, this.logger);
+		} catch (err) {
+			this.logger.trace(`[Model][openDetachedRepository] Opening repository for path='${repoPath}' failed. Error:${err}`);
 			return undefined;
 		}
 	}

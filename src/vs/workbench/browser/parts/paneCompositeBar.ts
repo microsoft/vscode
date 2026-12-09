@@ -35,6 +35,8 @@ import { IViewsService } from '../../services/views/common/viewsService.js';
 import { RunOnceScheduler } from '../../../base/common/async.js';
 import { Event } from '../../../base/common/event.js';
 import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
+import { ICommandService } from '../../../platform/commands/common/commands.js';
+import { onUnexpectedError } from '../../../base/common/errors.js';
 
 interface IPlaceholderViewContainer {
 	readonly id: string;
@@ -348,6 +350,26 @@ export class PaneCompositeBar extends Disposable {
 			// Deactivate view container action on close
 			this.compositeBar.deactivateComposite(id);
 		}
+		this.updateActiveComposite();
+	}
+
+	private updateActiveComposite(): void {
+		const viewContainers = this.getViewContainers();
+		const activeLauncher = viewContainers.find(container => container.activationCommandId && container.activeWhen && this.contextKeyService.contextMatchesRules(container.activeWhen));
+		if (activeLauncher) {
+			this.compositeBar.activateComposite(activeLauncher.id);
+			return;
+		}
+
+		const selectedLauncher = viewContainers.find(container => container.activeWhen && this.compositeActions.get(container.id)?.activityAction.checked);
+		if (selectedLauncher) {
+			const visibleContainer = this.paneCompositePart.getActivePaneComposite();
+			if (visibleContainer) {
+				this.compositeBar.activateComposite(visibleContainer.getId());
+			} else {
+				this.compositeBar.deactivateComposite(selectedLauncher.id);
+			}
+		}
 	}
 
 	private onDidRegisterExtensions(): void {
@@ -444,9 +466,18 @@ export class PaneCompositeBar extends Disposable {
 			const disposables = new DisposableStore();
 			disposables.add(viewContainerModel.onDidChangeContainerInfo(() => this.updateCompositeBarActionItem(viewContainer, viewContainerModel)));
 			disposables.add(viewContainerModel.onDidChangeActiveViewDescriptors(() => this.showOrHideViewContainer(viewContainer)));
+			if (viewContainer.activeWhen) {
+				const keys = new Set(viewContainer.activeWhen.keys());
+				disposables.add(this.contextKeyService.onDidChangeContext(e => {
+					if (e.affectsSome(keys)) {
+						this.updateActiveComposite();
+					}
+				}));
+			}
 
 			this.viewContainerDisposables.set(viewContainer.id, disposables);
 		}
+		this.updateActiveComposite();
 	}
 
 	private onDidDeregisterViewContainer(viewContainer: ViewContainer): void {
@@ -889,6 +920,8 @@ class ViewContainerActivityAction extends CompositeBarAction {
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IActivityService private readonly activityService: IActivityService,
+		@IViewDescriptorService private readonly viewDescriptorService: IViewDescriptorService,
+		@ICommandService private readonly commandService: ICommandService,
 	) {
 		super(compositeBarActionItem);
 		this.updateActivity();
@@ -907,7 +940,7 @@ class ViewContainerActivityAction extends CompositeBarAction {
 		this.activities = this.activityService.getViewContainerActivities(this.compositeBarActionItem.id);
 	}
 
-	override async run(event: { preserveFocus: boolean }): Promise<void> {
+	override async run(event?: { preserveFocus?: boolean; dragOver?: boolean }): Promise<void> {
 		if (isMouseEvent(event) && event.button === 2) {
 			return; // do not run on right click
 		}
@@ -919,7 +952,17 @@ class ViewContainerActivityAction extends CompositeBarAction {
 		}
 		this.lastRun = now;
 
-		const focus = (event && 'preserveFocus' in event) ? !event.preserveFocus : true;
+		const activationCommandId = this.viewDescriptorService.getViewContainerById(this.compositeBarActionItem.id)?.activationCommandId;
+		if (activationCommandId && !event?.dragOver) {
+			try {
+				await this.commandService.executeCommand(activationCommandId);
+			} catch (error) {
+				onUnexpectedError(error);
+			}
+			return;
+		}
+
+		const focus = !event?.preserveFocus;
 
 		if (this.part === Parts.ACTIVITYBAR_PART) {
 			const sideBarVisible = this.layoutService.isVisible(Parts.SIDEBAR_PART);

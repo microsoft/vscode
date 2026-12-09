@@ -116,6 +116,17 @@ export interface IViewContainerDescriptor {
 	readonly openCommandActionDescriptor?: OpenCommandActionDescriptor;
 
 	/**
+	 * Command to run when the user activates the container's tab instead of toggling or focusing the container.
+	 * The command owns navigation and does not have to reveal the container.
+	 */
+	readonly activationCommandId?: string;
+
+	/**
+	 * Selection state for a command-based tab whose destination can be outside the container.
+	 */
+	readonly activeWhen?: ContextKeyExpression;
+
+	/**
 	 * Storage id to use to store the view container state.
 	 * If not provided, it will be derived.
 	 */

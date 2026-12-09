@@ -1,0 +1,115 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.welcome-wrapped-card {
+	container: welcome-wrapped-card / inline-size;
+	margin-block: var(--vscode-spacing-size40) var(--vscode-spacing-size160);
+	margin-inline-end: var(--vscode-spacing-size160);
+	padding: var(--vscode-spacing-size160);
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-charts-purple) 45%, var(--vscode-editor-background));
+	border-radius: var(--vscode-cornerRadius-large);
+	background:
+		linear-gradient(100deg, var(--vscode-charts-blue), var(--vscode-charts-purple), var(--vscode-charts-orange)) top / 100% var(--vscode-spacing-size20) no-repeat,
+		radial-gradient(ellipse at 100% 50%, color-mix(in srgb, var(--vscode-charts-purple) 18%, transparent), transparent 65%),
+		var(--vscode-editor-background);
+	color: var(--vscode-editor-foreground);
+}
+
+.welcome-wrapped-card-layout {
+	display: grid;
+	grid-auto-flow: column;
+	grid-template-columns: minmax(0, 1fr);
+	grid-auto-columns: min(26%, 96px);
+	gap: var(--vscode-spacing-size80);
+}
+
+.welcome-wrapped-card-copy {
+	display: grid;
+	justify-items: start;
+	gap: var(--vscode-spacing-size40);
+	overflow-wrap: anywhere;
+}
+
+.welcome-wrapped-card .welcome-wrapped-card-kicker,
+.welcome-wrapped-card .welcome-wrapped-card-title,
+.welcome-wrapped-card .welcome-wrapped-card-description {
+	margin: 0;
+	white-space: normal;
+}
+
+.welcome-wrapped-card .welcome-wrapped-card-kicker {
+	font-size: var(--vscode-fontSize-label3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.welcome-wrapped-card .welcome-wrapped-card-title {
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.welcome-wrapped-card .welcome-wrapped-card-description {
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.welcome-wrapped-card .monaco-text-button {
+	width: fit-content;
+	max-width: 100%;
+	margin-block-start: var(--vscode-spacing-size80);
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+
+.welcome-wrapped-card-art {
+	position: relative;
+	display: grid;
+	place-items: center;
+	align-self: center;
+	aspect-ratio: 1;
+	border-radius: 50%;
+	background:
+		radial-gradient(circle, transparent 55%, color-mix(in srgb, var(--vscode-charts-purple) 45%, transparent) 56% 58%, transparent 59%),
+		linear-gradient(135deg, color-mix(in srgb, var(--vscode-charts-blue) 35%, transparent), color-mix(in srgb, var(--vscode-charts-purple) 35%, transparent));
+}
+
+.monaco-workbench .welcome-wrapped-card-art > .codicon.codicon-gift {
+	font-size: calc(2 * var(--vscode-codiconFontSize));
+	transform: rotate(-12deg);
+}
+
+.welcome-wrapped-card-art > .codicon-sparkle {
+	position: absolute;
+	inset-block-start: 5%;
+	inset-inline-end: 5%;
+}
+
+@container welcome-wrapped-card (max-width: 200px) {
+	.welcome-wrapped-card-art {
+		display: none;
+	}
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .welcome-wrapped-card {
+	border-color: var(--vscode-contrastBorder);
+	background: var(--vscode-editor-background);
+}
+
+.monaco-workbench:is(.hc-black, .hc-light) .welcome-wrapped-card-art {
+	display: none;
+}
+
+/* In the center of an empty Chat */
+.interactive-session .welcome-wrapped-card.chat-wrapped-card {
+	box-sizing: border-box;
+	width: 100%;
+	max-width: 350px;
+	margin: 0;
+	padding: var(--vscode-spacing-size120);
+}
+
+.interactive-session .chat-wrapped-card .welcome-wrapped-card-title {
+	font-size: var(--vscode-fontSize-heading3);
+}

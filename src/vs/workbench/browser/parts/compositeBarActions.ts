@@ -596,7 +596,7 @@ export class CompositeActionViewItem extends CompositeBarActionViewItem {
 		// Activate on drag over to reveal targets
 		[this.badge, this.label].forEach(element => this._register(new DelayedDragHandler(element, () => {
 			if (!this.action.checked) {
-				this.action.run();
+				this.action.run({ dragOver: true });
 			}
 		})));
 

@@ -126,6 +126,7 @@ import { getSessionPullRequests } from '../../common/github/sessionGitHubReferen
 import { IShownChat } from '../../../../services/sessions/common/sessionPane.js';
 import { InputFocusedContextKey } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { Radio } from '../../../../../base/browser/ui/radio/radio.js';
+import { sessionsListNavigationItems } from './sessionsListNavigation.js';
 
 const $ = DOM.$;
 
@@ -1854,6 +1855,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			if (!element) {
 				return;
 			}
+			if (isSessionSection(element) && element.navigationItem) {
+				if (this.contextKeyService.contextMatchesRules(element.navigationItem.when)) {
+					this.customViewService.showCustomView(element.navigationItem.viewId);
+				}
+				return;
+			}
 			if (isPendingSessionItem(element)) {
 				try {
 					await element.open();
@@ -1944,8 +1951,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		// the agents workbench.
 		const phoneKeys = new Set<string>([IsPhoneLayoutContext.key]);
 		const sectionVisibilityKeys = new Set<string>([ChatAutomationsEnabledContext.key, ChatContextKeys.enabled.key]);
+		this._register(runOnChange(sessionsListNavigationItems, () => this.update()));
 		this._register(this.contextKeyService.onDidChangeContext(e => {
-			if (e.affectsSome(sectionVisibilityKeys)) {
+			if (e.affectsSome(sectionVisibilityKeys) || sessionsListNavigationItems.get().some(item => e.affectsSome(new Set(item.when.keys())))) {
 				this.update();
 			}
 			if (!e.affectsSome(phoneKeys)) {
@@ -2370,6 +2378,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 			pendingDraftItems,
 			pendingSessionMoves: this.pendingSessionMoves,
 			showNavigationShortcuts,
+			navigationItems: sessionsListNavigationItems.get().filter(item => this.contextKeyService.contextMatchesRules(item.when)).map(navigationItem => ({
+				id: `customView:${navigationItem.id}`, label: navigationItem.label, sessions: [], navigationItem,
+			})),
 			showAutomations: this.contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true,
 			showCustomizations: this.options.showCustomizations?.() ?? showNavigationShortcuts,
 			showsCanvasesSection: this.showsCanvasesSection(),
@@ -2630,6 +2641,12 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return;
 		}
 		this.navigationList.setSelection([]);
+		if (section.navigationItem) {
+			if (this.contextKeyService.contextMatchesRules(section.navigationItem.when)) {
+				this.customViewService.showCustomView(section.navigationItem.viewId);
+			}
+			return;
+		}
 		if (section.pinnedCanvas) {
 			await this.options.pinnedCanvases?.show(section.pinnedCanvas);
 			return;

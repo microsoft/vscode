@@ -1,0 +1,74 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { mock } from '../../../../../base/test/common/mock.js';
+import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IFileService } from '../../../../../platform/files/common/files.js';
+import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
+import { IWrappedHistoryService } from '../../browser/wrappedHistory.js';
+import { WrappedView } from '../../browser/wrappedView.js';
+import { aggregateWrapped, IWrappedTurn } from '../../common/wrapped.js';
+
+const start = new Date(2026, 3, 10, 12).getTime();
+const asOf = new Date(2026, 11, 3, 12).getTime();
+const turns: readonly IWrappedTurn[] = Array.from({ length: 42 }, (_, index) => ({
+	id: String(index), session: `fixture-session-${index % 4}`, harness: index % 2 ? 'Copilot' : 'Claude',
+	startedAt: start + index * 3_600_000, endedAt: start + index * 3_600_000 + 900_000, duration: 900_000, completed: true,
+	model: { id: 'fixture', attribution: 'reported', displayName: 'Fixture model with a deliberately long historical display label' },
+	tokens: [{ model: 'fixture', inputTokens: 123_456, outputTokens: 12_345, cachedTokens: 100_000 }],
+	skills: ['Fixture test skill'], mcpServers: [{ name: 'Fixture MCP server' }],
+}));
+
+async function renderWrapped(context: ComponentFixtureContext, options: { empty?: boolean; partial?: boolean; summary?: boolean; model?: boolean; narrow?: boolean; focus?: boolean }): Promise<void> {
+	const { container, disposableStore, theme } = context;
+	container.style.width = options.narrow ? '340px' : '1000px';
+	container.classList.add('monaco-workbench');
+	const snapshot = aggregateWrapped(options.empty ? [] : options.partial ? turns.slice(0, 1).map(turn => ({ ...turn, tokens: undefined, endedAt: undefined, duration: undefined, skills: undefined, mcpServers: undefined })) : turns, 2026, asOf);
+	const services = createEditorServices(disposableStore, {
+		colorTheme: theme,
+		additionalServices: reg => {
+			reg.defineInstance(IWrappedHistoryService, {
+				_serviceBrand: undefined,
+				read: async () => ({ snapshot, github: undefined, blobby: { enabled: false, unlocked: 3, total: 12 }, sources: ['Fixture local history'], failedRecords: options.partial ? 1 : 0, unavailableSources: ['Fixture unavailable harness'] }),
+			});
+			reg.defineInstance(IFileService, new class extends mock<IFileService>() { });
+			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {
+				override async showSaveDialog() { return undefined; }
+			});
+		},
+	});
+	const view = disposableStore.add(services.createInstance(WrappedView));
+	view.render(container);
+	await waitForFixtureDomCondition(container, () => !!container.querySelector('h2'), disposableStore);
+	const chapters = container.querySelectorAll<HTMLElement>('.wrapped-chapters .monaco-button');
+	if (options.summary || options.model) {
+		const target = options.summary ? chapters.item(chapters.length - 1) : [...chapters].find(button => button.textContent === 'Model Rotation');
+		if (!target) {
+			throw new Error('Expected recap chapter is missing');
+		}
+		target.click();
+	}
+	if (options.summary) {
+		if (!container.querySelector('.wrapped-export')) {
+			throw new Error('Expected summary dashboard is missing');
+		}
+	}
+	if (options.focus) {
+		const target = chapters.item(0);
+		context.focus({ focus: () => target.focus() });
+	}
+}
+
+const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
+
+export default defineThemedFixtureGroup({ path: 'sessions/wrapped/' }, {
+	Overview: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, {}) }),
+	PartialHistory: defineComponentFixture({ render: context => renderWrapped(context, { partial: true }) }),
+	Empty: defineComponentFixture({ render: context => renderWrapped(context, { empty: true }) }),
+	LongModelLabel: defineComponentFixture({ render: context => renderWrapped(context, { model: true }) }),
+	SummaryPreview: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { summary: true }) }),
+	Narrow: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { narrow: true }) }),
+	ChapterFocus: defineComponentFixture({ ...highContrast, render: context => renderWrapped(context, { focus: true }) }),
+});
