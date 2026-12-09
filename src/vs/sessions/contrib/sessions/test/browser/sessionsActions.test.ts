@@ -71,7 +71,8 @@ import { ArchiveChatAction, ArchiveSessionAction } from '../../../../../workbenc
 import { createTestSession, TestCommandService } from './sessionsListTestUtils.js';
 import { INewSessionComposerService, NewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
 import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
-import { ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, SessionItemIsCloudContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionGroupItem, ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_ENVIRONMENT_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, SessionItemIsCloudContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { WorkspaceSelectionOrigin, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../../workbench/services/sessions/common/workspaceSelection.js';
 import { ARCHIVE_CHAT_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { SessionInChatEditorContext, IsPhoneLayoutContext, MultipleSessionsVisibleContext, SessionHasSplitChatsContext, SessionActiveChatHasSideChatsContext, SessionActiveChatIsClosableContext, SessionActiveChatResourceContext, SessionIdContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionsFocusContext, SessionsListPromoteNewChatActionContext, SessionsListRearrangeContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -2787,6 +2788,65 @@ suite('Sessions - Actions', () => {
 			});
 		});
 	}
+
+	test('a group starts its new session like its most recent session, in the workspace it was created in, and the session joins the group', async () => {
+		const api = URI.file('/work/api');
+		const workspaceFile = URI.file('/workspaces/product.code-workspace');
+		const workspace: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [api, URI.file('/work/web')], owned: true };
+		const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+		const inFolder = createTestSession('in-folder', { providerId: 'local-provider', folders: [URI.file('/work/tools')], createdAt: minutesAgo(2) }).session;
+		const inWorkspace = createTestSession('in-workspace', { providerId: 'local-provider', folders: [api], workspaceFile, workspaceLabel: 'product', createdAt: minutesAgo(1) }).session;
+		const calls: string[] = [];
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(INewSessionComposerService, disposables.add(new NewSessionComposerService()));
+		instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			getNewSessionTarget: () => undefined,
+			isNewSessionTargetAvailable: () => true,
+			resolveWorkspace: () => ({ providerId: 'resolved-provider', workspace: upcastPartial<ISessionWorkspace>({}) }),
+		}));
+		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
+			enabled: constObservable(true),
+			getWorkspace: uri => isEqual(uri, workspaceFile) ? workspace : undefined,
+		}));
+		instantiationService.stub(ISessionGroupsService, upcastPartial<ISessionGroupsService>({ setPendingNewSessionGroup: groupId => calls.push(`group ${groupId}`) }));
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+			activeSession: constObservable(undefined),
+			gridHost: upcastPartial<ISessionHost>({ session: constObservable(undefined) }),
+			focusActiveSession: () => calls.push('focus'),
+			openNewSession: async () => {
+				calls.push('open');
+				return { session: undefined, trustDeclined: false };
+			},
+		}));
+		stubMissingSessionHostsFromSessionsService(instantiationService);
+		instantiationService.stub(ISessionsPartService, upcastPartial<ISessionsPartService>({
+			getSessionView: () => upcastPartial<SessionView>({
+				selectWorkspace: (folder, options) => {
+					calls.push(`select ${options?.providerId} ${folder.path} ${options?.workspaceConfig?.uri.path}`);
+					return 'applied';
+				},
+			}),
+		}));
+		instantiationService.stub(ICommandService, new TestCommandService());
+		instantiationService.stub(ISessionsNavigationService, instantiationService.createInstance(SessionsServiceNavigationService));
+		const run = async (id: string, sessions: ISession[]) => {
+			await CommandsRegistry.getCommand(NEW_SESSION_IN_GROUP_ACTION_ID)!.handler(instantiationService, upcastPartial<ISessionGroupItem>({ group: { id, name: id, createdAt: 0 }, sessions, subtreeSessions: sessions, isEmpty: sessions.length === 0 }));
+			calls.push('---');
+		};
+
+		// Sessions of several workspaces start like the most recent one, in the workspace it was created in
+		await run('mixed', [inFolder, inWorkspace]);
+		// A session created for a folder alone starts in its folder
+		await run('folder', [inFolder]);
+		// Without sessions, the composer keeps its own choice
+		await run('empty', []);
+
+		assert.deepStrictEqual(calls, [
+			'open', 'select local-provider /work/api /workspaces/product.code-workspace', 'focus', 'group mixed', '---',
+			'open', 'select local-provider /work/tools undefined', 'focus', 'group folder', '---',
+			'open', 'group empty', 'focus', '---',
+		]);
+	});
 
 	test('a repository section starts like its most recent session in an available environment, or in a chosen environment', async () => {
 		const providers = [

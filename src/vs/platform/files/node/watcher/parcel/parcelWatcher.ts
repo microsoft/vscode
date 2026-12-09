@@ -16,12 +16,33 @@ import { GLOBSTAR, ParsedPattern, patternsEquals } from '../../../../../base/com
 import { BaseWatcher } from '../baseWatcher.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
 import { normalizeNFC } from '../../../../../base/common/normalization.js';
-import { normalize, join } from '../../../../../base/common/path.js';
+import { normalize, join, resolve } from '../../../../../base/common/path.js';
 import { isLinux, isMacintosh, isWindows } from '../../../../../base/common/platform.js';
 import { Promises, realcase } from '../../../../../base/node/pfs.js';
 import { FileChangeType, IFileChange } from '../../../common/files.js';
 import { coalesceEvents, IRecursiveWatchRequest, parseWatcherPatterns, IRecursiveWatcherWithSubscribe, isFiltered, IWatcherErrorEvent } from '../../../common/watcher.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
+
+/**
+ * On Windows, normalize path-separator backslashes to forward slashes before
+ * passing exclude patterns to `@parcel/watcher` or `parseWatcherPatterns`.
+ * Otherwise picomatch treats `\` in glob excludes as a regex escape rather
+ * than a path separator, breaking matching and causing C++ std::regex
+ * `error_backref` crashes on segments like `\01...`.
+ *
+ * Backslashes immediately preceding glob metacharacters that are valid in
+ * Windows filenames (`[`, `]`, `{`, `}`, `(`, `)`, `!`, `+`, `@`) are
+ * preserved so literal directory excludes like `C:\Users\[archive]\dist`
+ * remain non-glob paths and escaped globs like `**\/\[generated\]\/**` keep
+ * their escapes intact.
+ */
+function normalizeParcelExclude(exclude: string): string {
+	if (!isWindows || !exclude.includes('\\')) {
+		return exclude;
+	}
+
+	return exclude.replace(/\\(?![[\]{}()!+@])/g, '/');
+}
 
 export class ParcelWatcherInstance extends Disposable {
 
@@ -39,6 +60,7 @@ export class ParcelWatcherInstance extends Disposable {
 
 	private readonly includes: ParsedPattern[] | undefined;
 	private readonly excludes: ParsedPattern[] | undefined;
+	private readonly excludePaths: string[] | undefined;
 
 	private readonly subscriptions = new Map<string, Set<(change: IFileChange) => void>>();
 
@@ -66,8 +88,10 @@ export class ParcelWatcherInstance extends Disposable {
 		super();
 
 		const ignoreCase = !isLinux;
+		const excludes = this.request.excludes?.map(normalizeParcelExclude);
 		this.includes = this.request.includes ? parseWatcherPatterns(this.request.path, this.request.includes, ignoreCase) : undefined;
-		this.excludes = this.request.excludes ? parseWatcherPatterns(this.request.path, this.request.excludes, ignoreCase) : undefined;
+		this.excludes = excludes ? parseWatcherPatterns(this.request.path, excludes, ignoreCase) : undefined;
+		this.excludePaths = this.request.excludes?.map(exclude => resolve(this.request.path, exclude));
 
 		this._register(toDisposable(() => this.subscriptions.clear()));
 	}
@@ -123,7 +147,11 @@ export class ParcelWatcherInstance extends Disposable {
 	}
 
 	exclude(path: string): boolean {
-		return Boolean(this.excludes?.some(exclude => exclude(path)));
+		const ignoreCase = !isLinux;
+		return Boolean(
+			this.excludes?.some(exclude => exclude(path)) ||
+			this.excludePaths?.some(excludePath => isEqualOrParent(path, excludePath, ignoreCase))
+		);
 	}
 
 	async stop(joinRestart: Promise<void> | undefined): Promise<void> {
@@ -394,14 +422,15 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 		}
 	}
 
-	private addPredefinedExcludes(initialExcludes: string[]): string[] {
-		const excludes = [...initialExcludes];
+	protected addPredefinedExcludes(initialExcludes: string[]): string[] {
+		const excludes = initialExcludes.map(normalizeParcelExclude);
 
 		const predefinedExcludes = ParcelWatcher.PREDEFINED_EXCLUDES[process.platform];
 		if (Array.isArray(predefinedExcludes)) {
 			for (const exclude of predefinedExcludes) {
-				if (!excludes.includes(exclude)) {
-					excludes.push(exclude);
+				const normalizedExclude = normalizeParcelExclude(exclude);
+				if (!excludes.includes(normalizedExclude)) {
+					excludes.push(normalizedExclude);
 				}
 			}
 		}
@@ -685,7 +714,8 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcherWithS
 			const previous = requestsForCorrelation.get(path);
 			if (previous && request.correlationId === undefined) {
 				const includes = !previous.includes?.length || !request.includes?.length ? undefined : [...previous.includes, ...request.includes];
-				const excludes = previous.excludes.filter(exclude => request.excludes.includes(exclude));
+				const requestExcludes = new Set(request.excludes.map(normalizeParcelExclude));
+				const excludes = previous.excludes.filter(exclude => requestExcludes.has(normalizeParcelExclude(exclude)));
 				const broad = !request.includes?.length ? request : previous;
 				requestsForCorrelation.set(path, !includes
 					? { ...broad, excludes }

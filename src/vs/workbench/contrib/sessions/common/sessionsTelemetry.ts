@@ -138,6 +138,21 @@ export function logSessionsListCompactViewState(telemetryService: ITelemetryServ
 	telemetryService.publicLog2<SessionsListCompactViewStateEvent, SessionsListCompactViewStateClassification>('vscodeAgents.sessionsList/compactViewState', { enabled });
 }
 
+type SessionsListSeparateGroupsAndWorkspacesToggledEvent = {
+	enabled: boolean;
+};
+
+type SessionsListSeparateGroupsAndWorkspacesToggledClassification = {
+	owner: 'lszomoru';
+	comment: 'The user turned Separate Groups and Workspaces on or off in the sessions list (its overflow menu, or the phone\'s view sheet).';
+	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether groups and workspaces are separated after the toggle.' };
+};
+
+/** Logs that the user turned Separate Groups and Workspaces on or off in the sessions list. */
+export function logSessionsListSeparateGroupsAndWorkspacesToggled(telemetryService: ITelemetryService, enabled: boolean): void {
+	telemetryService.publicLog2<SessionsListSeparateGroupsAndWorkspacesToggledEvent, SessionsListSeparateGroupsAndWorkspacesToggledClassification>('vscodeAgents.sessionsList/separateGroupsAndWorkspacesToggled', { enabled });
+}
+
 export function logSessionArtifactOpen(telemetryService: ITelemetryService, sessionId: string, kind: SessionArtifactKind, isArtifact: boolean, source: SessionArtifactOpenSource = 'recorded'): void {
 	reportSessionArtifactOpen(telemetryService, { surface: 'agentsWindow', agentSessionId: hashSessionIdForTelemetry(sessionId), kind, isArtifact, source });
 }
@@ -306,7 +321,7 @@ export type SessionWorkspaceActionKind = 'workspace' | 'group';
 export type SessionWorkspaceActionSource =
 	/** A sessions list header toolbar, row context menu, row double-click, or the list's own New Group. */
 	| 'sessionsList'
-	/** The New Session composer's workspace picker: a row's toolbar, or a missing workspace's row. */
+	/** The New Session composer's workspace picker: a row's toolbar, a missing workspace's row, Open Workspace from File... or New Workspace... */
 	| 'picker'
 	/** The Workspace editor's Remove Workspace... for a missing workspace file. */
 	| 'workspaceEditor'
@@ -376,7 +391,7 @@ type SessionWorkspaceActionEvent = {
 type SessionWorkspaceActionClassification = {
 	owner: 'lszomoru';
 	comment: 'One user act on a workspace or a custom group of sessions in the Agents window: creating, editing, removing, deleting or opening it, and how that ended. Measures whether people create, use and reuse workspaces.';
-	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user did: create, edit, remove (keeping its workspace file), delete (also moving its workspace file to the trash), openInEditor (in an editor window), or open (an editor window handed its workspace file to the Agents window).' };
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user did: create, edit, remove (keeping its workspace file), delete (also moving its workspace file to the trash), openInEditor (in an editor window), or open (an editor window handed its workspace file to the Agents window, or the user picked one with Open Workspace from File...).' };
 	kind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user acted on: workspace, or group (a custom group of sessions).' };
 	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Where the user started the action: sessionsList, picker (the New Session workspace picker), workspaceEditor, editorWindow, newMenuOrCommandPalette (New Workspace... or New Group... without arguments), commandPalette, or unknown.' };
 	outcome: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How the action ended: done, cancelled by the user, or failed.' };

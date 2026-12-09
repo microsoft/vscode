@@ -12,6 +12,7 @@ import { extUri } from '../../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
@@ -28,8 +29,8 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IFileQuery, ISearchComplete, ISearchService } from '../../../../../workbench/services/search/common/search.js';
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import { ISessionsTasksService } from '../../../chat/browser/sessionsTasksService.js';
-import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
-import { ISendRequestSentEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ChatInteractivity, IChat, ISession, ISessionFolder, ISessionWorkspace, SessionRepositoryKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { ISendRequestSentEvent, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ISessionsPartService } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
 import { ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
@@ -94,6 +95,8 @@ class AssignmentContextTelemetryService extends TestExperimentTriggerTelemetrySe
 
 class TestTelemetryService extends NullTelemetryServiceShape {
 	readonly events: { name: string; copilotSku: unknown }[] = [];
+	/** The Changes actions, with which changes they ran on and the session's number of repositories. */
+	readonly changesActions: { name: string; scope: unknown; repositoryCount: unknown }[] = [];
 	readonly requestSentEvents: IRequestSentTelemetry[] = [];
 	readonly requestSentPayloads: unknown[] = [];
 	readonly sessionCounts: ISessionCountsTelemetry[] = [];
@@ -108,6 +111,9 @@ class TestTelemetryService extends NullTelemetryServiceShape {
 	override publicLog2(eventName?: string, data?: unknown): void {
 		if (eventName && typeof data === 'object' && data !== null) {
 			this.events.push({ name: eventName, copilotSku: Reflect.get(data, 'copilotSku') });
+			if (Object.hasOwn(data, 'scope')) {
+				this.changesActions.push({ name: eventName, scope: Reflect.get(data, 'scope'), repositoryCount: Reflect.get(data, 'repositoryCount') });
+			}
 		}
 		if (eventName === 'agents/sessionSummary') {
 			this.sessionSummaries.push(data);
@@ -241,11 +247,13 @@ class TestFileCountSearchService extends mock<ISearchService>() {
 suite('SessionsTelemetryContribution', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function setup(sessions: readonly ISession[], activeSession?: IObservable<ITestSessionWithChat | undefined>, visibleSessions: readonly (ITestSessionWithChat | undefined)[] = [], options: { searchService?: ISearchService; telemetryLevel?: TelemetryLevel; chatEntitlementService?: IChatEntitlementService; providersService?: ISessionsProvidersService } = {}): { telemetryService: TestTelemetryService; storageService: InMemoryStorageService; onWillSendRequest: Emitter<ISession>; onDidSendRequest: Emitter<ISendRequestSentEvent>; onDidArchiveSession: Emitter<ISession>; onModelAdded: Emitter<ITextModel>; onDidInvokeChangesetOperation: Emitter<ISessionChangesetOperationInvokedEvent>; onDidExecuteCommand: Emitter<ICommandEvent> } {
+	function setup(sessions: readonly ISession[], activeSession?: IObservable<ITestSessionWithChat | undefined>, visibleSessions: readonly (ITestSessionWithChat | undefined)[] = [], options: { searchService?: ISearchService; telemetryLevel?: TelemetryLevel; chatEntitlementService?: IChatEntitlementService; providersService?: ISessionsProvidersService } = {}): { telemetryService: TestTelemetryService; storageService: InMemoryStorageService; onWillSendRequest: Emitter<ISession>; onDidSendRequest: Emitter<ISendRequestSentEvent>; onDidArchiveSession: Emitter<ISession>; onModelAdded: Emitter<ITextModel>; contribution: SessionsTelemetryContribution; onDidChangeSessions: Emitter<ISessionsChangeEvent>; onDidDeleteSession: Emitter<ISession>; onDidInvokeChangesetOperation: Emitter<ISessionChangesetOperationInvokedEvent>; onDidExecuteCommand: Emitter<ICommandEvent> } {
 		const onWillSendRequest = disposables.add(new Emitter<ISession>());
 		const onDidSendRequest = disposables.add(new Emitter<ISendRequestSentEvent>());
 		const onDidArchiveSession = disposables.add(new Emitter<ISession>());
 		const onModelAdded = disposables.add(new Emitter<ITextModel>());
+		const onDidChangeSessions = disposables.add(new Emitter<ISessionsChangeEvent>());
+		const onDidDeleteSession = disposables.add(new Emitter<ISession>());
 		const onDidInvokeChangesetOperation = disposables.add(new Emitter<ISessionChangesetOperationInvokedEvent>());
 		const onDidExecuteCommand = disposables.add(new Emitter<ICommandEvent>());
 		const sessionsManagementService = new class extends mock<ISessionsManagementService>() {
@@ -253,11 +261,11 @@ suite('SessionsTelemetryContribution', () => {
 			override readonly onDidSendRequest = onDidSendRequest.event;
 			override readonly onDidArchiveSession = onDidArchiveSession.event;
 			override readonly onDidUnarchiveSession = Event.None;
-			override readonly onDidDeleteSession = Event.None;
+			override readonly onDidDeleteSession = onDidDeleteSession.event;
 			override readonly onDidDeleteChat = Event.None;
 			override readonly onDidRenameChat = Event.None;
 			override readonly onDidRenameSession = Event.None;
-			override readonly onDidChangeSessions = Event.None;
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
 			override readonly onDidInvokeChangesetOperation = onDidInvokeChangesetOperation.event;
 			override getSessions(): ISession[] { return [...sessions]; }
 			override getSession(resource: URI): ISession | undefined { return sessions.find(s => s.resource.toString() === resource.toString()); }
@@ -296,7 +304,7 @@ suite('SessionsTelemetryContribution', () => {
 			override getModels() { return []; }
 		}();
 
-		disposables.add(new SessionsTelemetryContribution(
+		const contribution = disposables.add(new SessionsTelemetryContribution(
 			sessionsManagementService,
 			sessionsService,
 			focusedSessionHostServiceOf(sessionsService.activeSession),
@@ -322,8 +330,59 @@ suite('SessionsTelemetryContribution', () => {
 			options.chatEntitlementService ?? new TestChatEntitlementService(),
 		));
 
-		return { telemetryService, storageService, onWillSendRequest, onDidSendRequest, onDidArchiveSession, onModelAdded, onDidInvokeChangesetOperation, onDidExecuteCommand };
+		return { telemetryService, storageService, onWillSendRequest, onDidSendRequest, onDidArchiveSession, onModelAdded, onDidInvokeChangesetOperation, onDidExecuteCommand, contribution, onDidChangeSessions, onDidDeleteSession };
 	}
+
+	function registeredDisposableCount(contribution: SessionsTelemetryContribution): number {
+		return (Reflect.get(Reflect.get(contribution, '_store'), '_toDispose') as Set<object>).size;
+	}
+
+	for (const doneReason of ['deletedRemotely', 'archivedRemotely'] as const) {
+		test(`releases completed ${doneReason} timers while the window remains open`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const { contribution, onDidSendRequest, onDidChangeSessions, telemetryService } = setup([]);
+			const initial = registeredDisposableCount(contribution);
+
+			for (let i = 0; i < 3; i++) {
+				const current = { ...session, sessionId: `remote-${i}`, resource: URI.parse(`test:///remote-${i}`), isArchived: constObservable(doneReason === 'archivedRemotely') };
+				onDidSendRequest.fire({ session: current, chat, isNewSession: true, isNewChat: true, options: { query: 'request' } });
+				onDidChangeSessions.fire({
+					added: [], removed: doneReason === 'deletedRemotely' ? [current] : [],
+					changed: doneReason === 'archivedRemotely' ? [current] : [],
+				});
+				await timeout(101);
+
+				assert.strictEqual(registeredDisposableCount(contribution), initial);
+			}
+
+			assert.deepStrictEqual(telemetryService.sessionSummaries.map(summary => Reflect.get(summary as object, 'doneReason')), [doneReason, doneReason, doneReason]);
+		}));
+	}
+
+	test('releases the deferred timer after local deletion claims the summary', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { contribution, onDidSendRequest, onDidChangeSessions, onDidDeleteSession, telemetryService } = setup([session]);
+		const initial = registeredDisposableCount(contribution);
+		onDidSendRequest.fire({ session, chat, isNewSession: true, isNewChat: true, options: { query: 'request' } });
+		onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+		onDidDeleteSession.fire(session);
+
+		await timeout(101);
+
+		assert.deepStrictEqual({
+			registrations: registeredDisposableCount(contribution),
+			reasons: telemetryService.sessionSummaries.map(summary => Reflect.get(summary as object, 'doneReason')),
+		}, { registrations: initial, reasons: ['deleted'] });
+	}));
+
+	test('cancels pending remote summaries when the telemetry contribution is disposed', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const { contribution, onDidSendRequest, onDidChangeSessions, telemetryService } = setup([session]);
+		onDidSendRequest.fire({ session, chat, isNewSession: true, isNewChat: true, options: { query: 'request' } });
+		onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+
+		contribution.dispose();
+		await timeout(101);
+
+		assert.deepStrictEqual(telemetryService.sessionSummaries, []);
+	}));
 
 	test('reconciles delayed sessions after a same-ID provider replacement', async () => {
 		const providers = disposables.add(new SessionsProvidersService(disposables.add(new TestLifecycleService())));
@@ -833,5 +892,49 @@ suite('SessionsTelemetryContribution', () => {
 			],
 			summary: { commit: 1, commitAndSync: 1, syncChanges: 1, mergeChanges: 2, mergePullRequest: 0, createPullRequest: 1, createDraftPullRequest: 1, hasUpdatePullRequest: false },
 		});
+	});
+
+	test('reports which changes a Changes action ran on, and the session\'s number of repositories', async () => {
+		const folder = (path: string, isRepository: boolean): ISessionFolder => ({
+			root: URI.file(path),
+			workingDirectory: URI.file(path),
+			name: path,
+			description: undefined,
+			gitRepository: isRepository ? { uri: URI.file(path), workTreeUri: undefined, baseBranchName: 'main', gitHubInfo: constObservable(undefined) } : undefined,
+		});
+		// An agent host session reports its repositories: its folder's own and one in a subfolder
+		const agentHostSession = {
+			...session,
+			sessionId: 'agentHost',
+			resource: URI.parse('test:///agentHost'),
+			workspace: constObservable<ISessionWorkspace>({
+				...createWorkspace(URI.file('/mono'), [folder('/mono', true)]),
+				repositories: [
+					{ root: URI.file('/mono'), folder: URI.file('/mono'), kind: SessionRepositoryKind.Folder },
+					{ root: URI.file('/mono/lib'), folder: URI.file('/mono'), kind: SessionRepositoryKind.Nested },
+				],
+			}),
+		};
+		// A folder whose Git information says it is not a repository
+		const notARepository = (path: string): ISessionFolder => {
+			const base = folder(path, true);
+			return { ...base, gitRepository: { ...base.gitRepository!, isRepository: constObservable(false) } };
+		};
+		// A Copilot CLI session does not: its folders that are a repository count
+		const cliSession = { ...session, sessionId: 'cli', resource: URI.parse('test:///cli'), workspace: constObservable(createWorkspace(URI.file('/app'), [folder('/app', true), folder('/notes', false), notARepository('/scratch')])) };
+		const { telemetryService, onDidInvokeChangesetOperation, onDidExecuteCommand, onDidSendRequest } = setup([agentHostSession, cliSession]);
+
+		onDidInvokeChangesetOperation.fire({ session: agentHostSession, operationId: 'commit', isRepositoryChangeset: true });
+		onDidInvokeChangesetOperation.fire({ session: agentHostSession, operationId: 'sync' });
+		onDidExecuteCommand.fire({ commandId: 'github.copilot.sessions.commit', args: [cliSession.resource] });
+		onDidSendRequest.fire({ session: agentHostSession, chat, isNewSession: false, isNewChat: false, options: { query: 'Create a pull request', metadata: createPullRequestChatMeta({ draft: false, agentMerge: false }) } });
+		await timeout(0);
+
+		assert.deepStrictEqual(telemetryService.changesActions, [
+			{ name: 'agents/commit', scope: 'oneRepository', repositoryCount: 2 },
+			{ name: 'agents/syncChanges', scope: 'allRepositories', repositoryCount: 2 },
+			{ name: 'agents/commit', scope: 'allRepositories', repositoryCount: 1 },
+			{ name: 'agents/createPullRequest', scope: 'unknown', repositoryCount: 2 },
+		]);
 	});
 });

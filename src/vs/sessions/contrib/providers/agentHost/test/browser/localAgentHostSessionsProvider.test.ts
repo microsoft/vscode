@@ -54,7 +54,7 @@ import type { AgentChatMoveDestination } from '../../../../../../platform/agentH
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangesetUri, uncommittedChangesetDescription, uncommittedChangesetLabel } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
 import { withSessionRepositories } from '../../../../../../platform/agentHost/common/meta/agentSessionRepositoriesMeta.js';
 import { toRemoteSessionMessageMetadata, withRemoteSessionOrigin } from '../../../../../../platform/agentHost/common/meta/agentRemoteSessionMeta.js';
@@ -86,7 +86,7 @@ import { ILanguageModelsService, type ILanguageModelChatMetadata } from '../../.
 import type { IChatModel, IChatModelInputState, IInputModel } from '../../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { ISessionChangeEvent, ISessionsProvider, type INestedChatWorkspace, NestedChatWorkspaceError, type ISessionsProviderCreateSessionOptions } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { CanvasOpenFailedError } from '../../../../../../workbench/contrib/canvases/common/agentHostCanvasConsent.js';
-import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
+import { BRANCH_CHANGES_CHANGESET_ID, ChatInteractivity, ChatModelSource, ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionWorkspace, SESSION_CHANGES_CHANGESET_ID, SessionStatus, TURN_CHANGES_CHANGESET_ID, toSessionId, UNCOMMITTED_CHANGES_CHANGESET_ID, type ISessionAgentRef } from '../../../../../../workbench/services/sessions/common/session.js';
 import { readSessionChangesStats } from '../../../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { getSessionGitHubReferences } from '../../../../../../workbench/contrib/sessions/common/github/sessionGitHubReferences.js';
 import { ISessionsManagementService, WorkspaceNotTrustedError } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
@@ -1937,9 +1937,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
-	test('recomputes protection for a selected non-default base branch when configuration changes', async () => {
+	test('keeps session workspaces when the git.branchProtection setting changes', async () => {
 		const configService = new TestConfigurationService();
-		await configService.setUserConfiguration('git.branchProtection', []);
 		agentHost.addSession(createSession('branch-protection', {
 			summary: 'Branch Protection',
 			project: { uri: URI.file('/repo'), displayName: 'repo' },
@@ -1960,19 +1959,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 			chats: [],
 			_meta: withSessionGitState(undefined, { branchName: 'agents/session', baseBranchName: 'release' }),
 		});
-		const repository = session.workspace.get()?.folders[0]?.gitRepository;
-		const before = repository?.baseBranchProtected;
+		const workspace = session.workspace.get();
+		const changed: string[] = [];
+		disposables.add(provider.onDidChangeSessions(event => changed.push(...event.changed.map(candidate => candidate.sessionId))));
 
+		// A folder that brings or takes the setting, such as one the Agents window mounts, must not rebuild every session
 		await configService.setUserConfiguration('git.branchProtection', ['release']);
 		fireConfigChange(configService, 'git.branchProtection');
 
-		assert.deepStrictEqual({
-			before,
-			after: session.workspace.get()?.folders[0]?.gitRepository?.baseBranchProtected,
-		}, {
-			before: false,
-			after: true,
-		});
+		assert.deepStrictEqual({ sameWorkspace: session.workspace.get() === workspace, changed }, { sameWorkspace: true, changed: [] });
 	});
 
 	test('always advertises agent-host Claude', () => {
@@ -13859,6 +13854,46 @@ suite('LocalAgentHostSessionsProvider', () => {
 			]);
 		});
 
+		test('a change of the check exclusions reads them only for the folders that run Agent Merge', async () => {
+			const agentMergeDirectory = URI.file('/workspace-agent-merge');
+			const otherDirectory = URI.file('/workspace-no-agent-merge');
+			const inspected: string[] = [];
+			const configurationService = new class extends TestConfigurationService {
+				override inspect<T>(key: string, overrides?: { resource?: URI | null }) {
+					if (key === gitHubPullRequestMarkReadyIgnoredChecksSetting && overrides?.resource) {
+						inspected.push(overrides.resource.path);
+						return { ...super.inspect<T>(key, overrides), workspaceFolderValue: ['new-check'] as T };
+					}
+					return super.inspect<T>(key, overrides);
+				}
+			}();
+			const provider = createProvider(disposables, agentHost, undefined, { configurationService });
+			setupMultiChatSession(provider, 'ignored-checks-agent-merge', [agentMergeDirectory]);
+			setupMultiChatSession(provider, 'ignored-checks-other', [otherDirectory]);
+			const defaultChat = buildDefaultChatUri(AgentSession.uri('copilotcli', 'ignored-checks-agent-merge').toString());
+			const meta = withWorkingDirectoryKey(undefined, agentMergeDirectory.toString(), agentMergeDirectory.toString());
+			agentHost.setSessionState('ignored-checks-agent-merge', 'copilotcli', {
+				...makeState([makeChatSummary(defaultChat, '', ProtocolSessionStatus.Idle, [agentMergeDirectory.toString()])], { defaultChat, meta, workingDirectories: [agentMergeDirectory.toString()] }),
+				config: { schema: { type: 'object', properties: {} }, values: { [SessionConfigKey.AgentMergeFolders]: { [getWorkingDirectoryKey(agentMergeDirectory.toString())]: { enabled: true, chat: defaultChat } } } },
+			});
+			await timeout(0);
+			inspected.length = 0;
+			const dispatchCount = agentHost.dispatchedActions.length;
+
+			// Mounting or removing a folder whose settings define the key fires this for every cached session
+			fireConfigChange(configurationService, gitHubPullRequestMarkReadyIgnoredChecksSetting);
+			await timeout(0);
+
+			const readyIgnoredChecks = agentHost.dispatchedActions.slice(dispatchCount).map(({ action }) => {
+				const folders = (action as { config?: Record<string, Record<string, { readyIgnoredChecks?: readonly string[] }>> }).config?.[SessionConfigKey.AgentMergeFolders] ?? {};
+				return Object.values(folders).map(state => state.readyIgnoredChecks);
+			});
+			assert.deepStrictEqual({ inspected: [...new Set(inspected)], readyIgnoredChecks }, {
+				inspected: [agentMergeDirectory.path],
+				readyIgnoredChecks: [[['new-check']]],
+			});
+		});
+
 		test('a chat that moved away with its Agent Merge leaves its folder off for the chats that stay, at once', () => {
 			const provider = createProvider(disposables, agentHost);
 			const directory = URI.file('/workspace-moved-away');
@@ -20456,6 +20491,24 @@ suite('LocalAgentHostSessionsProvider', () => {
 			});
 		});
 
+		test('a draft of several folders gives each repository its own Uncommitted changeset once its backend session exists, whose Checkout checks out that repository', async () => {
+			const provider = createProvider(disposables, agentHost);
+			const single = provider.createNewSession(api, provider.sessionTypes[0].id);
+			const session = provider.createNewSession(api, provider.sessionTypes[0].id, { folders: [api, web] });
+			await timeout(0);
+			const backend = agentHost.createdSessionUris.at(-1)!;
+			const owner = (folder: URI) => URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(backend.toString(), getWorkingDirectoryScopeId([folder.toString()])))).toString();
+			const uncommitted = session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			assert.deepStrictEqual({
+				web: uncommitted?.resource?.toString(),
+				api: session.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID)?.resource?.toString(),
+				cached: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted,
+				notAFolder: session.getRepositoryChangeset?.(URI.file('/elsewhere'), UNCOMMITTED_CHANGES_CHANGESET_ID),
+				// A draft of one folder has no repository changesets: its changes are its chat's
+				singleFolder: single.getRepositoryChangeset?.(api, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { web: owner(web), api: owner(api), cached: true, notAFolder: undefined, singleFolder: undefined });
+		});
+
 		test('an agent of one working directory gets no other folders, and its draft of a workspace keeps the workspace for its first request', async () => {
 			setAgentWorkingDirectories(false);
 			const provider = createProvider(disposables, agentHost);
@@ -20695,7 +20748,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 
 		for (const kind of agentHostConnectionKinds) {
-			test(`gives a repository of a session its own Branch changeset, observed only while its changes are (${kind.name})`, async () => {
+			test(`gives a repository of a session its own Branch and Uncommitted changesets, observed only while its changes are (${kind.name})`, async () => {
 				agentHost.resourceUris = kind.resourceUris;
 				const provider = createProvider(disposables, agentHost);
 				await timeout(0);
@@ -20704,7 +20757,9 @@ suite('LocalAgentHostSessionsProvider', () => {
 				fireSessionMetaChanged(agentHost, 'repositories', withFolderScopeGitState(undefined, getWorkingDirectoryScopeId([web.toString()]), { branchName: 'main' }, [web.toString()]));
 				const session = provider.getSessions()[0];
 				const owner = URI.parse(buildBranchChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
+				const uncommittedOwner = URI.parse(buildUncommittedChangesetUri(buildFolderChangesetOwnerUri(AgentSession.uri('copilotcli', 'repositories').toString(), getWorkingDirectoryScopeId([web.toString()])))).toString();
 				const changeset = session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID);
+				const uncommitted = session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID);
 				const subscriptions = () => agentHost.sessionSubscribeCounts.get(owner) ?? 0;
 				const before = subscriptions();
 				const observed = session.mainChat.get().observeChanges!();
@@ -20716,10 +20771,18 @@ suite('LocalAgentHostSessionsProvider', () => {
 					resource: changeset?.resource?.toString(),
 					cached: session.getRepositoryChangeset?.(kind.toClient(web), BRANCH_CHANGES_CHANGESET_ID) === changeset,
 					notARepository: session.getRepositoryChangeset?.(kind.toClient(URI.file('/elsewhere')), BRANCH_CHANGES_CHANGESET_ID),
-					otherChangeset: session.getRepositoryChangeset?.(kind.toClient(web), 'uncommitted'),
+					// Its Uncommitted changeset too, whose Commit commits that repository's changes only, named as the chats' is
+					uncommitted: { resource: uncommitted?.resource?.toString(), label: uncommitted?.label, description: uncommitted?.description, cached: session.getRepositoryChangeset?.(kind.toClient(web), UNCOMMITTED_CHANGES_CHANGESET_ID) === uncommitted },
+					// The other changesets are the chats' only
+					session: session.getRepositoryChangeset?.(kind.toClient(web), SESSION_CHANGES_CHANGESET_ID),
+					turn: session.getRepositoryChangeset?.(kind.toClient(web), TURN_CHANGES_CHANGESET_ID),
 					before,
 					during,
-				}, { resource: owner, cached: true, notARepository: undefined, otherChangeset: undefined, before: 0, during: 1 });
+				}, {
+					resource: owner, cached: true, notARepository: undefined,
+					uncommitted: { resource: uncommittedOwner, label: uncommittedChangesetLabel(), description: uncommittedChangesetDescription(), cached: true },
+					session: undefined, turn: undefined, before: 0, during: 1,
+				});
 			});
 		}
 
@@ -20776,7 +20839,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 				repositories: session.workspace.get()?.repositories,
 				api: session.getRepositoryChangeset?.(api, BRANCH_CHANGES_CHANGESET_ID),
 				web: session.getRepositoryChangeset?.(web, BRANCH_CHANGES_CHANGESET_ID),
-			}, { repositories: undefined, api: undefined, web: undefined });
+				webUncommitted: session.getRepositoryChangeset?.(web, UNCOMMITTED_CHANGES_CHANGESET_ID),
+			}, { repositories: undefined, api: undefined, web: undefined, webUncommitted: undefined });
 		});
 
 		test('gives a session of one folder no repository changesets', async () => {

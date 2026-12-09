@@ -138,6 +138,13 @@ export interface IServerToolGroup {
 	 * prefix such as Claude's `mcp__<server>__` before calling).
 	 */
 	getDisplay?(toolName: string, args: unknown, result?: IServerToolDisplayResult): IServerToolDisplay | undefined;
+
+	/**
+	 * The result the agent receives, as a successful call, when a person skips the confirmation of
+	 * {@link toolName} with {@link args}; see {@link IAgentServerToolHost.getSkippedResult}. Absent or
+	 * `undefined` keeps the provider's denial.
+	 */
+	getSkippedResult?(toolName: string, args: unknown): string | undefined;
 }
 
 /** What the pure display path ({@link IServerToolGroup.getDisplay} without a host) needs of a group. */
@@ -281,6 +288,10 @@ export class AgentServerToolHost implements IAgentHostServerToolService {
 			...(display.confirmationMessage !== undefined ? { confirmationMessage: display.confirmationMessage } : {}),
 			...(display.hideConfirmationInput !== undefined ? { hideConfirmationInput: display.hideConfirmationInput } : {}),
 		};
+	}
+
+	getSkippedResult(toolName: string, args: unknown): string | undefined {
+		return this._groupByToolName.get(toolName)?.getSkippedResult?.(this._currentToolName(toolName), args);
 	}
 
 	executeTool(chatUri: URI, toolName: string, rawArgs: unknown, toolCallId?: string): string | Promise<string> {
