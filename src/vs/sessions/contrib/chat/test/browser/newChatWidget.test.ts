@@ -1313,6 +1313,35 @@ suite('NewChatWidget', () => {
 			]);
 		});
 
+		test('keeps the content of a draft whose saved workspace now starts in another folder, rather than restoring it in its folder alone', async () => {
+			const session = upcastPartial<ISession>({
+				sessionId: 'restored', providerId: 'provider', sessionType: 'agent',
+				isQuickChat: constObservable(false),
+				workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [{ root: requested, workingDirectory: requested, name: 'requested', description: undefined }] })),
+			});
+			const fixture = createHarness(session);
+			const opened: IOpenNewSessionOptions[] = [];
+			// The draft's folder was removed from its workspace, whose file the picker keeps selected in the folder it starts with now
+			const savedWorkspaceUri = URI.file('/product.code-workspace');
+			const workspace = { uri: savedWorkspaceUri, name: 'Product', folders: [URI.file('/new'), URI.file('/docs')] };
+			Reflect.set(fixture.harness, '_workspacePicker', {
+				...workspaceIdentity(),
+				setSelectedWorkspace: () => { },
+				selectedSessionWorkspace: workspace,
+				selectedWorkspaceConfig: workspace,
+				sessionFolderUris: undefined,
+			});
+			Reflect.set(fixture.harness.sessionsService, 'openNewSession', async (options: IOpenNewSessionOptions) => { opened.push(options); return { session, created: true }; });
+
+			const error = await fixture.restore({ ...draft, target: { ...draft.target, sessionWorkspaceUri: savedWorkspaceUri } }).then(() => undefined, (error: Error) => error.message);
+
+			assert.deepStrictEqual({ error, opened: opened.length, configured: fixture.configured.length }, {
+				error: 'The saved draft\'s workspace is unavailable. Its content has been kept.',
+				opened: 0,
+				configured: 0,
+			});
+		});
+
 		test('cancelling before target restoration preserves the previous input and Send availability', async () => {
 			const fixture = createHarness(upcastPartial<ISession>({}));
 			const pending = new DeferredPromise<void>();

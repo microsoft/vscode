@@ -66,6 +66,7 @@ import { IChatViewOptions, INewSessionDraftHost, INewSessionTarget, INewSessionV
 import { INewSessionPresentationController } from '../newSessionPresentation.js';
 import { NewChatUserInteraction } from './newChatUserInteraction.js';
 import { WorkspaceSelectionOrigin, ISelectNoWorkspaceOptions, ISelectWorkspaceOptions, WorkspaceSelectionResult } from '../../../../services/sessions/common/workspaceSelection.js';
+import { IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { ISessionPickerFocusOptions, ISessionPickerVisibility, noSessionPickerVisibility } from '../../common/sessionPickerVisibility.js';
 import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../agentFeedback.js';
 import { AgentFeedbackState, IAgentFeedback } from '../agentFeedbackModel.js';
@@ -163,15 +164,19 @@ export function areNewSessionWelcomePhrasesEnabled(configurationService: IConfig
 }
 
 /**
- * The workspace configuration and folders a new session in `folderUri` is created in: those the picker selects, only
- * while they start in that folder. A selection of another folder, such as one made after a send began, has none.
+ * The workspace, its configuration and the folders a new session in `folderUri` is created in: those the picker selects,
+ * only while they start in that folder. A selection of another folder, such as one made after a send began, or a
+ * workspace that starts in another folder now, has none.
  */
-function getSessionWorkspaceFor(picker: Pick<WorkspacePicker, 'selectedWorkspaceConfig' | 'sessionFolderUris'>, uriIdentityService: IUriIdentityService, folderUri: URI): { readonly workspaceConfig?: ISessionWorkspaceConfig; readonly folders?: readonly URI[] } {
+function getSessionWorkspaceFor(picker: Pick<WorkspacePicker, 'selectedSessionWorkspace' | 'selectedWorkspaceConfig' | 'sessionFolderUris'>, uriIdentityService: IUriIdentityService, folderUri: URI): { readonly sessionWorkspace?: IRecentSessionWorkspace; readonly workspaceConfig?: ISessionWorkspaceConfig; readonly folders?: readonly URI[] } {
+	const startsInFolder = (folders: readonly URI[] | undefined) => !!folders && uriIdentityService.extUri.isEqual(folders[0], folderUri);
+	const sessionWorkspace = picker.selectedSessionWorkspace;
 	const workspaceConfig = picker.selectedWorkspaceConfig;
 	const folders = picker.sessionFolderUris;
 	return {
-		workspaceConfig: workspaceConfig && uriIdentityService.extUri.isEqual(workspaceConfig.folders[0], folderUri) ? workspaceConfig : undefined,
-		folders: folders && uriIdentityService.extUri.isEqual(folders[0], folderUri) ? folders : undefined,
+		sessionWorkspace: startsInFolder(sessionWorkspace?.folders) ? sessionWorkspace : undefined,
+		workspaceConfig: startsInFolder(workspaceConfig?.folders) ? workspaceConfig : undefined,
+		folders: startsInFolder(folders) ? folders : undefined,
 	};
 }
 
@@ -1765,7 +1770,7 @@ export class NewChatWidget extends Disposable {
 				branch: target.configuration?.branch,
 			};
 			// The workspace and folders of the draft's session, as the picker restored them for its folder
-			const { workspaceConfig, folders } = target.folderUri ? getSessionWorkspaceFor(this._workspacePicker, this.uriIdentityService, target.folderUri) : {};
+			const { sessionWorkspace, workspaceConfig, folders } = target.folderUri ? getSessionWorkspaceFor(this._workspacePicker, this.uriIdentityService, target.folderUri) : {};
 			const extUri = this.uriIdentityService.extUri;
 			const workspaceUnavailable = () => new Error(localize('draft.workspaceUnavailable', "The saved draft's workspace is unavailable. Its content has been kept."));
 			// A saved workspace the picker no longer resolves, also by a former name, or saved folders it does not select,
@@ -1774,7 +1779,6 @@ export class NewChatWidget extends Disposable {
 			// The same folders in any order: a workspace's folders can be reordered after the draft was saved
 			const isSameFolderSet = (candidates: readonly URI[], expected: readonly URI[]) => candidates.length === expected.length
 				&& expected.every(folder => candidates.some(candidate => extUri.isEqual(candidate, folder)));
-			const sessionWorkspace = this._workspacePicker.selectedSessionWorkspace;
 			// A workspace whose file can no longer be read keeps only its last known folders: it is not restored
 			const isSavedWorkspace = !!sessionWorkspace && !sessionWorkspace.missing && !!target.sessionWorkspaceUri
 				&& [sessionWorkspace.uri, ...sessionWorkspace.previousUris ?? []].some(uri => extUri.isEqual(uri, target.sessionWorkspaceUri));
