@@ -4,9 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { EDITOR_FONT_DEFAULTS } from '../../../../editor/common/config/fontInfo.js';
-import { IUnwrappedGlyph, UnwrappedPalette, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
+import { unwrappedCardHeight, unwrappedCardWidth } from './unwrappedMotifs.js';
 import { IUnwrappedStat, unwrappedShareHashtag } from './unwrappedPresentation.js';
-import { unwrappedFrameScene } from './unwrappedScenes.js';
 import { wrapUnwrappedText } from './unwrappedImageExport.js';
 
 /** The last page of the story, as people share it: 9:16, the size stories use. */
@@ -14,6 +13,15 @@ export const unwrappedStoryImageWidth = 1080;
 export const unwrappedStoryImageHeight = 1920;
 
 const uiFont = '"Segoe WPC", "Segoe UI", system-ui, -apple-system, sans-serif';
+
+/** The theme colors the shared image is drawn with. */
+export interface IUnwrappedStoryPalette {
+	readonly accent: string;
+	readonly fg: string;
+	readonly muted: string;
+	readonly cursor: string;
+	readonly lineNumber: string;
+}
 
 export interface IUnwrappedStoryImage {
 	/** The product name at the top, as on the card. */
@@ -23,14 +31,14 @@ export interface IUnwrappedStoryImage {
 	readonly caption?: string;
 	/** Totals and language names only, never projects, models or tools. */
 	readonly stats: readonly IUnwrappedStat[];
-	readonly palette: UnwrappedPalette;
+	readonly palette: IUnwrappedStoryPalette;
 	readonly background: string;
 	readonly logo?: HTMLImageElement;
 }
 
 /**
- * Draws the closing card of the story at 1080 by 1920, from the same frame of bits and the same text as the page, so
- * what people preview on the card is what they share.
+ * Draws the closing card of the story at 1080 by 1920, with the same text and layout as the page: the totals as lines in
+ * an editor, each with the cursor that typed it, so what people preview on the card is what they share.
  */
 export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnwrappedStoryImage): void {
 	canvas.width = unwrappedStoryImageWidth;
@@ -45,30 +53,12 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 
 	context.fillStyle = image.background;
 	context.fillRect(0, 0, canvas.width, canvas.height);
-	for (const [x, y, strength] of [[0, 0, 0.22], [canvas.width, canvas.height, 0.16]] as const) {
-		const gradient = context.createRadialGradient(x, y, 0, x, y, canvas.width * 1.1);
-		gradient.addColorStop(0, palette.accent);
-		gradient.addColorStop(1, 'transparent');
-		context.globalAlpha = strength;
-		context.fillStyle = gradient;
-		context.fillRect(0, 0, canvas.width, canvas.height);
-	}
-	context.globalAlpha = 1;
-
-	// The frame of bits that spells HAPPY CODING!, exactly as the page draws it once it settles.
-	const scene = unwrappedFrameScene({ top: 5, bottom: unwrappedRows - 1 });
-	const glyph: IUnwrappedGlyph = { ch: '', a: 0, tone: 'accent' };
-	context.font = `${(unwrappedCellHeight - 2) * scale}px ${EDITOR_FONT_DEFAULTS.fontFamily}`;
-	context.textBaseline = 'top';
-	for (let r = 0; r < unwrappedRows; r++) {
-		for (let c = 0; c < unwrappedCols; c++) {
-			if (scene.glyph(c, r, scene.settle, glyph, { pointer: undefined, reduced: true })) {
-				context.globalAlpha = glyph.a;
-				context.fillStyle = palette[glyph.tone];
-				context.fillText(glyph.ch, (c * unwrappedCellWidth + 0.5) * scale, offsetY + (r * unwrappedCellHeight + 1) * scale);
-			}
-		}
-	}
+	const gradient = context.createRadialGradient(0, 0, 0, 0, 0, canvas.width * 1.1);
+	gradient.addColorStop(0, palette.accent);
+	gradient.addColorStop(1, 'transparent');
+	context.globalAlpha = 0.16;
+	context.fillStyle = gradient;
+	context.fillRect(0, 0, canvas.width, canvas.height);
 	context.globalAlpha = 1;
 
 	const u = (value: number) => value * scale;
@@ -83,7 +73,7 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 	}
 	context.fillText(image.brand, u(logo ? 41 : 18), offsetY + u(32));
 
-	// The words sit straight on the card inside the frame, where the page puts them.
+	// The words sit straight on the card, where the page puts them.
 	const x = u(36);
 	const right = u(unwrappedCardWidth - 36);
 	const textWidth = right - x;
@@ -110,12 +100,20 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 			y += u(23.8);
 		}
 	}
+	// The totals, one line each in the editor font, with line numbers in the gutter and a cursor at the end of each line.
 	y += u(26);
-	for (const stat of image.stats) {
+	const mono = EDITOR_FONT_DEFAULTS.fontFamily;
+	image.stats.forEach((stat, index) => {
+		context.font = `${u(12)}px ${mono}`;
+		context.fillStyle = palette.lineNumber;
+		const number = String(index + 1);
+		context.fillText(number, x - u(10) - context.measureText(number).width, y + u(3.5));
 		context.font = `600 ${u(14)}px ${uiFont}`;
 		const valueWidth = context.measureText(stat.value).width;
 		context.fillStyle = palette.fg;
 		context.fillText(stat.value, right - valueWidth, y + u(2));
+		context.fillStyle = palette.cursor;
+		context.fillRect(right + u(2), y + u(1), u(2), u(18));
 		context.font = `${u(14)}px ${uiFont}`;
 		const labelWidth = context.measureText(stat.label).width;
 		context.fillStyle = palette.muted;
@@ -128,7 +126,7 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 		}
 		context.globalAlpha = 1;
 		y += u(19.6 + 11);
-	}
+	});
 	y += u(26 - 11);
 	if (logo) {
 		context.drawImage(logo, x, y, u(18), u(18));

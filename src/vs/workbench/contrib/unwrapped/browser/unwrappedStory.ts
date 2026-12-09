@@ -3,17 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Codicon } from '../../../../base/common/codicons.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
-import { IUnwrappedSnapshot } from '../common/unwrapped.js';
+import { dayOfYear, IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
-import { IUnwrappedChapter, IUnwrappedStat, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedVerdict } from './unwrappedPresentation.js';
-import { IUnwrappedScene } from './unwrappedField.js';
-import { IUnwrappedSceneLayout, unwrappedBarsScene, unwrappedDailyScene, unwrappedDiffScene, unwrappedFloppyScene, unwrappedFrameScene, unwrappedGiftScene, unwrappedGraphScene, unwrappedHourglassScene, unwrappedLastDay, unwrappedLevelScene, unwrappedLockScene, unwrappedRankingScene, unwrappedTreeScene, unwrappedTrophyScene, unwrappedWaveScene, unwrappedYearDigitsScene } from './unwrappedScenes.js';
+import { IUnwrappedChapter, IUnwrappedStat, formatUnwrappedDuration, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedVerdict } from './unwrappedPresentation.js';
+import { IUnwrappedPickItem, UnwrappedMotifFactory, unwrappedCursorsMotif, unwrappedDebugMotif, unwrappedGhostMotif, unwrappedPaletteMotif, unwrappedProposedEditMotif, unwrappedQuickPickMotif, unwrappedWorkingMotif, unwrappedYearLineMotif } from './unwrappedMotifs.js';
 
 /** The chart color a page is built around. Each page gets its own, so moving through the story feels like turning pages. */
 export type UnwrappedAccent = 'blue' | 'purple' | 'green' | 'orange' | 'yellow';
 
-/** How a page arranges its text: above its artwork, or on a glass panel over it. */
 export type UnwrappedPageKind = 'gift' | 'intro' | 'chapter' | 'verdict' | 'finale';
 
 export interface IUnwrappedPage {
@@ -26,14 +26,19 @@ export interface IUnwrappedPage {
 	/** The number behind {@link value}, when it can count up. */
 	readonly amount?: number;
 	readonly format?: (value: number) => string;
+	/** Whether the motif brings the value in itself, instead of the value counting up. */
+	readonly motifOwnsValue?: boolean;
 	readonly caption?: string;
-	/** A short line that says how to read the artwork. */
+	/** A short line that says how to read the motif. */
 	readonly note?: string;
 	readonly stats?: readonly IUnwrappedStat[];
 	readonly chapter?: IUnwrappedChapter;
 	/** How long autoplay stays on the page. Undefined pages wait for the reader. */
 	readonly duration?: number;
-	readonly scene: (layout: IUnwrappedSceneLayout) => IUnwrappedScene;
+	/** The VS Code feature that tells the page, in motion. */
+	readonly motif?: UnwrappedMotifFactory;
+	/** Names the motif, for styling. */
+	readonly motifKind?: string;
 	/** Everything on the page as plain text, for screen readers and the Accessible View. */
 	readonly text: string;
 }
@@ -49,77 +54,87 @@ function formatHour(hour: number): string {
 	return `${String(hour).padStart(2, '0')}:00`;
 }
 
-function hourTicks(): { index: number; label: string }[] {
-	return [0, 6, 12, 18].map(index => ({ index, label: String(index).padStart(2, '0') }));
-}
-
 function lines(...parts: (string | undefined)[]): string {
 	return parts.filter(part => !!part).join('\n');
 }
 
-function rankItems(chapter: IUnwrappedChapter): { name: string; count: number; value: string }[] {
-	return (chapter.ranking ?? []).map(item => ({ name: item.name, count: item.count, value: formatUnwrappedRankingCount(chapter, item.count) }));
+function rankItems(chapter: IUnwrappedChapter, icon?: ThemeIcon): IUnwrappedPickItem[] {
+	return (chapter.ranking ?? []).map(item => ({ label: item.name, description: formatUnwrappedRankingCount(chapter, item.count), icon }));
 }
 
-/** Picks the artwork for a chapter from the data behind it. */
-function chapterScene(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, hasChat: boolean): { scene: (layout: IUnwrappedSceneLayout) => IUnwrappedScene; note?: string } {
+function iconFor(id: string): ThemeIcon | undefined {
+	switch (id) {
+		case 'models': return Codicon.sparkle;
+		case 'toolkit': return Codicon.tools;
+		case 'projects': return Codicon.repo;
+		case 'languages': return Codicon.fileCode;
+		case 'extensions': return Codicon.extensions;
+		case 'github': return Codicon.gitPullRequest;
+		default: return undefined;
+	}
+}
+
+interface IChapterMotif {
+	readonly motif?: UnwrappedMotifFactory;
+	readonly kind?: string;
+	readonly ownsValue?: boolean;
+	readonly note?: string;
+}
+
+/** Picks the VS Code feature that tells a chapter, from the data behind it. */
+function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, hasChat: boolean): IChapterMotif {
 	const editor = snapshot.editor;
-	const last = unwrappedLastDay(snapshot.year, snapshot.asOf);
+	const today = dayOfYear(snapshot.asOf, snapshot.year);
 	switch (chapter.id) {
 		case 'year':
-			return snapshot.daily?.length
-				? {
-					scene: layout => unwrappedDailyScene({ daily: snapshot.daily!, year: snapshot.year, last, describe: count => count === 1 ? localize('unwrapped.scene.turn', "1 chat turn") : localize('unwrapped.scene.turns', "{0} chat turns", formatUnwrappedNumber(count)) }, layout),
-					note: localize('unwrapped.note.year', "Every 1 is a day you showed up. Gold is your longest streak."),
-				}
-				: { scene: layout => unwrappedYearDigitsScene(snapshot.activeDays, layout), note: localize('unwrapped.note.yearDays', "That's how many days you showed up.") };
-		case 'tokens': {
-			const input = chapter.split?.[0];
-			const output = chapter.split?.[1];
 			return {
-				scene: layout => unwrappedLevelScene([
-					{ share: input?.amount ?? 1, label: input?.label ?? '', tone: 'accent' },
-					{ share: output?.amount ?? 0, label: output?.label ?? '', tone: 'gold' },
-				], layout),
+				kind: 'ghost', ownsValue: true,
+				motif: unwrappedGhostMotif({
+					daily: snapshot.daily, year: snapshot.year, today,
+					describe: count => count === 1 ? localize('unwrapped.motif.turn', "1 chat turn") : localize('unwrapped.motif.turns', "{0} chat turns", formatUnwrappedNumber(count)),
+				}),
 			};
-		}
 		case 'rhythm':
 		case 'editorRhythm': {
 			const saves = chapter.hoursKind === 'saves';
 			return {
-				scene: layout => unwrappedBarsScene({
-					values: chapter.hours ?? [],
-					ticks: hourTicks(),
-					peakLabel: chapter.value,
+				kind: 'debug', ownsValue: true,
+				motif: unwrappedDebugMotif({
+					hours: chapter.hours ?? [],
 					describe: (hour, count) => saves
-						? localize('unwrapped.scene.hourSaves', "{0}: {1} saves", formatHour(hour), formatUnwrappedNumber(count))
-						: localize('unwrapped.scene.hourTurns', "{0}: {1} turn starts", formatHour(hour), formatUnwrappedNumber(count)),
-				}, layout),
+						? localize('unwrapped.motif.hourSaves', "{0}: {1} saves", formatHour(hour), formatUnwrappedNumber(count))
+						: localize('unwrapped.motif.hourTurns', "{0}: {1} turn starts", formatHour(hour), formatUnwrappedNumber(count)),
+					inlineValue: count => saves
+						? localize('unwrapped.motif.inlineSaves', "{0} saves", formatUnwrappedNumber(count))
+						: localize('unwrapped.motif.inlineTurns', "{0} turns", formatUnwrappedNumber(count)),
+				}),
 			};
 		}
 		case 'longest':
-			return { scene: layout => unwrappedHourglassScene(chapter.value, layout) };
-		case 'projects':
-			return { scene: layout => unwrappedTreeScene(rankItems(chapter), layout) };
+			return snapshot.longestTurnMs === undefined ? {} : {
+				kind: 'working', ownsValue: true,
+				motif: unwrappedWorkingMotif({ durationMs: snapshot.longestTurnMs, format: formatUnwrappedDuration }),
+			};
 		case 'editor':
-			return !hasChat && editor?.daily?.length
-				? {
-					scene: layout => unwrappedDailyScene({ daily: editor.daily!, year: snapshot.year, last, describe: count => count === 1 ? localize('unwrapped.scene.save', "1 save") : localize('unwrapped.scene.saves', "{0} saves", formatUnwrappedNumber(count)) }, layout),
-					note: localize('unwrapped.note.editor', "Every 1 is a day you saved something. Gold is your longest streak."),
-				}
-				: { scene: layout => unwrappedFloppyScene(layout) };
-		case 'commits': {
-			const git = editor?.git;
-			return { scene: layout => unwrappedDiffScene(git?.insertions ?? 0, git?.deletions ?? 0, layout) };
-		}
-		case 'github':
-			return { scene: layout => unwrappedGraphScene(layout) };
-		case 'blobby':
-			return { scene: layout => unwrappedWaveScene(layout) };
-		case 'tryChat':
-			return { scene: layout => unwrappedLockScene(layout) };
+			return {
+				kind: 'ghost', ownsValue: true,
+				motif: unwrappedGhostMotif({
+					daily: !hasChat ? editor?.daily : undefined, year: snapshot.year, today,
+					describe: count => count === 1 ? localize('unwrapped.motif.save', "1 save") : localize('unwrapped.motif.saves', "{0} saves", formatUnwrappedNumber(count)),
+				}),
+			};
+		case 'tokens':
+			return {
+				kind: 'pick',
+				motif: unwrappedQuickPickMotif((chapter.split ?? []).map(item => ({ label: item.label, description: item.value }))),
+			};
+		case 'commits':
+			return {
+				kind: 'pick',
+				motif: unwrappedQuickPickMotif((chapter.split ?? []).map(item => ({ label: item.label, description: item.value }))),
+			};
 		default:
-			return { scene: layout => unwrappedRankingScene(rankItems(chapter), layout) };
+			return chapter.ranking?.length ? { kind: 'pick', motif: unwrappedQuickPickMotif(rankItems(chapter, iconFor(chapter.id))) } : {};
 	}
 }
 
@@ -164,13 +179,14 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 	const hasChat = !!snapshot.turns;
 	const pages: IUnwrappedPage[] = [];
 	const giftTitle = localize('unwrapped.gift.title', "Your {0} is ready.", year);
-	const giftHint = localize('unwrapped.gift.hint', "Click to unwrap");
+	const giftHint = localize('unwrapped.gift.hint', "Press Enter to unwrap");
 	pages.push({
 		id: 'gift', kind: 'gift', accent: 'blue',
 		eyebrow: localize('unwrapped.gift.eyebrow', "VS Code Unwrapped"),
 		title: giftTitle,
 		caption: giftHint,
-		scene: layout => unwrappedGiftScene('ready', layout),
+		motif: unwrappedPaletteMotif({ state: 'ready', command: unwrappedPaletteCommand(), query: unwrappedPaletteQuery() }),
+		motifKind: 'palette',
 		text: lines(giftTitle, localize('unwrapped.gift.text', "Press Right Arrow or Enter to unwrap your year.")),
 	});
 	const introTitle = localize('unwrapped.intro.title', "Here's what you built in {0}.", year);
@@ -179,7 +195,8 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		eyebrow: localize('unwrapped.intro.eyebrow', "Your year in VS Code"),
 		title: introTitle,
 		duration: 4500,
-		scene: layout => unwrappedYearDigitsScene(year, layout),
+		motif: unwrappedYearLineMotif(year),
+		motifKind: 'yearLine',
 		text: introTitle,
 	});
 	const hasRhythm = chapters.some(chapter => chapter.id === 'rhythm');
@@ -187,7 +204,7 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		if (chapter.id === 'summary' || (chapter.id === 'editorRhythm' && hasRhythm)) {
 			continue;
 		}
-		const { scene, note } = chapterScene(chapter, snapshot, hasChat);
+		const { motif, kind, ownsValue, note } = chapterMotif(chapter, snapshot, hasChat);
 		pages.push({
 			id: chapter.id, kind: 'chapter', accent: accents[chapter.id] ?? 'blue',
 			eyebrow: chapter.label,
@@ -199,7 +216,9 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			note,
 			chapter,
 			duration: chapter.id === 'blobby' || chapter.ranking ? defaultDuration + 1500 : defaultDuration,
-			scene,
+			motif,
+			motifKind: kind,
+			motifOwnsValue: ownsValue,
 			text: lines(unwrappedChapterText(chapter), note),
 		});
 	}
@@ -213,7 +232,8 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 			caption: verdict.tagline,
 			stats: verdict.evidence,
 			duration: 8000,
-			scene: layout => unwrappedTrophyScene(layout),
+			motif: unwrappedProposedEditMotif({ removed: eyebrow }),
+			motifKind: 'diff',
 			text: lines(eyebrow, localize('unwrapped.verdict.text', "You are {0}. {1}", verdict.title, verdict.tagline), ...verdict.evidence.map(item => item.text)),
 		});
 	}
@@ -227,8 +247,19 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		title: finaleTitle,
 		caption: finaleCaption,
 		stats,
-		scene: layout => unwrappedFrameScene(layout),
+		motif: unwrappedCursorsMotif(),
+		motifKind: 'cursors',
 		text: lines(finaleEyebrow, finaleTitle, finaleCaption, ...stats.map(item => item.text)),
 	});
 	return pages;
+}
+
+/** The command that opens the recap, as the Command Palette lists it. */
+export function unwrappedPaletteCommand(): string {
+	return localize('unwrapped.palette.command', "Help: Open VS Code Unwrapped");
+}
+
+/** What the palette types on the first page. */
+export function unwrappedPaletteQuery(): string {
+	return localize('unwrapped.palette.query', "unwrap");
 }

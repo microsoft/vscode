@@ -121,9 +121,7 @@ async function renderShareImage(context: ComponentFixtureContext): Promise<void>
 		stats: unwrappedFinaleStats(history),
 		palette: {
 			accent: color('charts.blue', '#57a3f8'), fg: color('foreground', '#bfbfbf'), muted: color('descriptionForeground', '#8c8c8c'),
-			add: color('charts.green', '#86cf86'), remove: color('charts.red', '#ef8773'), gold: color('charts.yellow', '#e0b97f'),
-			blue: color('charts.blue', '#57a3f8'), purple: color('charts.purple', '#ad80d7'), green: color('charts.green', '#86cf86'),
-			orange: color('charts.orange', '#cd861a'), red: color('charts.red', '#ef8773'),
+			cursor: color('editorCursor.foreground', '#aeafad'), lineNumber: color('editorLineNumber.foreground', '#858585'),
 		},
 		background: color('editor.background', '#121314'),
 		logo,

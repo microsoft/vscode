@@ -33,6 +33,7 @@ import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultS
 import { chartsBlue, chartsGreen, chartsOrange, chartsPurple, chartsRed, chartsYellow, descriptionForeground, foreground } from '../../../../platform/theme/common/colorRegistry.js';
 import { ColorScheme, isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { editorCursorForeground, editorLineNumbers } from '../../../../editor/common/core/editorColorRegistry.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IChatPetService } from '../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetVariant, getChatPetColorVariant } from '../../../../workbench/contrib/chat/browser/chatPetColors.js';
@@ -41,13 +42,12 @@ import { AbstractCustomView } from '../../../../workbench/contrib/sessions/brows
 import { CHAT_OPEN_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { aggregateUnwrapped } from '../common/unwrapped.js';
-import { IUnwrappedScene, UnwrappedField, UnwrappedPalette, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
-import { renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
+import { IUnwrappedMotif, IUnwrappedMotifContext, IUnwrappedStatRow, unwrappedCardHeight, unwrappedCardWidth, unwrappedPaletteMotif, unwrappedSparks, unwrappedTypeText, unwrappedCaret, UnwrappedPaletteState } from './unwrappedMotifs.js';
+import { IUnwrappedStoryPalette, renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapters, unwrappedShareCaption } from './unwrappedPresentation.js';
-import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop } from './unwrappedScenes.js';
-import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
+import { IUnwrappedPage, UnwrappedAccent, unwrappedPaletteCommand, unwrappedPaletteQuery, unwrappedStoryPages } from './unwrappedStory.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
@@ -74,17 +74,23 @@ const backZone = 0.3;
 /** Must match the sprite size multiplier in unwrapped.css so exactly one frame is visible. */
 const blobbyScale = 1;
 const blobbyReactions: readonly ChatPetState[] = ['love', 'jump', 'cool', 'clapping', 'sing', 'complete'];
+/** How long a page takes to leave once the next one arrives. */
+const leaveDuration = 520;
 
 interface IPageView {
 	readonly page: IUnwrappedPage;
+	readonly element: HTMLElement;
 	readonly heading: HTMLElement;
-	readonly scene: IUnwrappedScene;
+	readonly caption: HTMLElement | undefined;
+	readonly motif: IUnwrappedMotif | undefined;
 }
 
 /**
- * VS Code Unwrapped as a story: a gift to open, then one page per chapter on a card that sits on a soft backdrop like
- * a small window. Every page is drawn from one field of characters that dissolves into the next, and moves at the
- * reader's pace: click the right side to go on, the left side to go back, or let autoplay turn the pages.
+ * VS Code Unwrapped as a story: one page per chapter on a card that sits on a soft backdrop like a small window. Each
+ * page is told by a VS Code feature in motion: the Command Palette opens the year, numbers arrive as inline
+ * suggestions, the debugger pauses on your busiest hour, the verdict is a proposed edit and many cursors type the
+ * closing card. It moves at the reader's pace: click the right side to go on, the left side to go back, or let
+ * autoplay turn the pages.
  */
 export class UnwrappedView extends AbstractCustomView {
 	readonly title = constObservable(localize('unwrapped.title', "VS Code Unwrapped"));
@@ -95,6 +101,7 @@ export class UnwrappedView extends AbstractCustomView {
 	private readonly autoplay = this._register(new MutableDisposable());
 	private readonly hold = this._register(new MutableDisposable());
 	private readonly blobbyAnimation = this._register(new MutableDisposable());
+	private readonly leaving = this._register(new MutableDisposable());
 	private readonly imageExport: UnwrappedImageExport;
 	private root!: HTMLElement;
 	private card!: HTMLElement;
@@ -105,7 +112,6 @@ export class UnwrappedView extends AbstractCustomView {
 	private below!: HTMLElement;
 	private middle!: HTMLElement;
 	private blobby!: HTMLButtonElement;
-	private field!: UnwrappedField;
 	private previousButton!: HTMLButtonElement;
 	private nextButton!: HTMLButtonElement;
 	private playButton!: Button;
@@ -164,8 +170,6 @@ export class UnwrappedView extends AbstractCustomView {
 		card.setAttribute('aria-roledescription', localize('unwrapped.story', "story"));
 		card.setAttribute('aria-label', this.title.get());
 		DOM.append(card, DOM.$('.unwrapped-tint', { 'aria-hidden': 'true' }));
-		DOM.append(card, DOM.$('.unwrapped-ambient', { 'aria-hidden': 'true' }));
-		this.field = this._register(new UnwrappedField(card, () => this.isReduced(), now => this.onDidRenderField(now)));
 		const chrome = DOM.append(card, DOM.$('.unwrapped-chrome', { 'aria-hidden': 'true' }));
 		this.segments = DOM.append(chrome, DOM.$('.unwrapped-segments'));
 		const brand = DOM.append(chrome, DOM.$('.unwrapped-brand'));
@@ -193,7 +197,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 		this._register(this.themeService.onDidColorThemeChange(() => this.applyPalette()));
 		this._register(this.accessibilityService.onDidChangeReducedMotion(() => {
-			this.field.render();
+			card.classList.toggle('reduced', this.isReduced());
 			this.setPlaying(this.playing && !this.isReduced(), false);
 		}));
 
@@ -261,7 +265,6 @@ export class UnwrappedView extends AbstractCustomView {
 			return false;
 		}
 		this.frozen = frozen;
-		this.field.freeze(frozen);
 		this.setPlaying(false, false);
 		this.show(index, 'init');
 		return true;
@@ -275,7 +278,6 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	setVisible(visible: boolean): void {
-		this.field?.setVisible(visible);
 		if (!visible) {
 			this.pauseTimer();
 		} else {
@@ -343,23 +345,23 @@ export class UnwrappedView extends AbstractCustomView {
 		return image;
 	}
 
-	/** The loading, empty and error states: the gift itself, waiting, with a line of status on its panel. */
-	private showMessage(state: UnwrappedGiftState, title: string, caption: string): void {
+	/** The loading, empty and error states: the Command Palette, running or at rest, with a line of status under it. */
+	private showMessage(state: UnwrappedPaletteState, title: string, caption: string): void {
 		this.pages = [];
 		this.setPlaying(false, false);
 		const page: IUnwrappedPage = {
 			id: state === 'loading' ? 'loading' : 'empty', kind: 'gift', accent: 'blue',
 			eyebrow: this.title.get(), title, caption,
-			scene: layout => unwrappedGiftScene(state, layout),
+			motif: unwrappedPaletteMotif({ state, command: unwrappedPaletteCommand(), query: unwrappedPaletteQuery() }),
+			motifKind: 'palette',
 			text: `${title}\n${caption}`,
 		};
 		this.renderPage(page, 'init');
 	}
 
 	private setCaption(text: string): void {
-		const caption = this.current?.heading.parentElement?.querySelector('.unwrapped-caption');
-		if (caption) {
-			caption.textContent = text;
+		if (this.current?.caption) {
+			this.current.caption.textContent = text;
 		}
 	}
 
@@ -371,10 +373,6 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	private show(index: number, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
-		const leavingGift = this.current?.page.kind === 'gift' && this.pages[index]?.kind === 'intro';
-		if (leavingGift) {
-			this.unwrap();
-		}
 		this.index = index;
 		this.renderPage(this.pages[index], how);
 		if (how === 'keyboard' || how === 'button') {
@@ -386,54 +384,56 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 	}
 
-	/** The ribbon flies off and the bits burst out of the box as it opens. */
-	private unwrap(): void {
-		const center = { x: unwrappedCardWidth / 2, y: unwrappedCardHeight * 0.36 };
-		this.field.shatter(isUnwrappedRibbon, center, 0.34);
-		this.field.burst(center.x, center.y, 90, ['accent', 'gold', 'purple', 'green', 'orange'], { speed: 0.42, up: 0.22 });
-	}
-
 	private renderPage(page: IUnwrappedPage, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
-		DOM.clearNode(this.pageHost);
+		const animate = !this.isReduced() && how !== 'init';
+		this.leave(animate);
 		this.card.dataset.page = page.id;
 		this.card.dataset.kind = page.kind;
 		this.card.dataset.accent = page.accent;
+		this.card.classList.toggle('reduced', this.isReduced());
 		this.applyPalette();
 		this.renderSegments();
 		const element = DOM.append(this.pageHost, DOM.$(`.unwrapped-page.${page.kind}`));
-		if (!this.isReduced() && how !== 'init') {
+		if (page.motifKind) {
+			element.dataset.motif = page.motifKind;
+		}
+		if (animate) {
 			element.classList.add('entering');
 		}
 		const text = DOM.append(element, DOM.$('.unwrapped-text'));
 		DOM.append(text, DOM.$('div.unwrapped-eyebrow')).textContent = page.eyebrow;
 		const heading = DOM.append(text, DOM.$('h2.unwrapped-title'));
 		heading.tabIndex = -1;
-		if (page.kind === 'verdict') {
-			this.decode(heading, page.title);
-		} else {
-			heading.textContent = page.title;
-		}
+		DOM.append(heading, DOM.$('span.unwrapped-sr-only')).textContent = page.title;
+		const title = DOM.append(heading, DOM.$('span.unwrapped-title-text', { 'aria-hidden': 'true' }));
+		let value: HTMLElement | undefined;
 		if (page.value !== undefined) {
-			const value = DOM.append(text, DOM.$('div.unwrapped-value'));
-			const visible = DOM.append(value, DOM.$('span', { 'aria-hidden': 'true' }));
-			DOM.append(value, DOM.$('span.unwrapped-sr-only')).textContent = page.value;
-			this.countUp(visible, page);
+			const container = DOM.append(text, DOM.$('div.unwrapped-value'));
+			value = DOM.append(container, DOM.$('span.unwrapped-value-text', { 'aria-hidden': 'true' }));
+			value.textContent = page.value;
+			DOM.append(container, DOM.$('span.unwrapped-sr-only')).textContent = page.value;
 		}
+		let caption: HTMLElement | undefined;
 		if (page.caption) {
-			DOM.append(text, DOM.$('p.unwrapped-caption')).textContent = page.caption;
+			caption = DOM.append(text, DOM.$('p.unwrapped-caption'));
+			caption.textContent = page.caption;
 		}
 		if (page.note) {
 			DOM.append(text, DOM.$('p.unwrapped-note')).textContent = page.note;
 		}
+		const stats: IUnwrappedStatRow[] = [];
 		if (page.stats?.length) {
 			const list = DOM.append(text, DOM.$(page.kind === 'finale' ? 'dl.unwrapped-stats' : 'ul.unwrapped-evidence'));
 			for (const stat of page.stats) {
 				if (page.kind === 'finale') {
 					const row = DOM.append(list, DOM.$('div'));
-					DOM.append(row, DOM.$('dt')).textContent = stat.label;
-					DOM.append(row, DOM.$('dd')).textContent = stat.value;
+					const label = DOM.append(row, DOM.$('dt'));
+					label.textContent = stat.label;
+					const value = DOM.append(row, DOM.$('dd'));
+					value.textContent = stat.value;
+					stats.push({ row, label, value });
 				} else {
 					const item = DOM.append(list, DOM.$('li'));
 					item.setAttribute('aria-label', stat.text);
@@ -449,44 +449,81 @@ export class UnwrappedView extends AbstractCustomView {
 			DOM.append(sign, DOM.$('span')).textContent = '#vscodeunwrapped';
 		}
 		this.renderActions(text, page);
+		const stage = DOM.append(element, DOM.$('.unwrapped-motif'));
 
-		// The artwork fills what the text leaves free.
-		const layout = this.sceneLayout(page, text);
-		const scene = page.scene(layout);
-		this.current = { page, heading, scene };
-		this.field.show(scene, how === 'init' && page.kind !== 'gift');
+		const context = this.motifContext(stage, text, title, value, stats);
+		// Every page is written the way code is: the title types in behind the caret.
+		const caret = unwrappedCaret(title);
+		unwrappedTypeText(context, title, page.title, { delay: 120, speed: 24, caret }, () => {
+			context.after(context.reduced ? 0 : 650, () => caret.remove());
+		});
+		if (value && !page.motifOwnsValue) {
+			this.countUp(value, page);
+		}
+		const motif = page.motif?.(context) ?? undefined;
+		this.current = { page, element, heading, caption, motif };
 		this.renderBlobby(page);
 		this.renderBelow(page);
 		this.readout.textContent = '';
-		if (page.kind === 'finale' && how !== 'init') {
-			this.celebrate(unwrappedCardWidth / 2, unwrappedCardHeight * 0.45);
-		}
-		if (page.kind === 'verdict' && how !== 'init' && !this.isReduced()) {
-			// A few gold bits pop as the trophy lands.
-			const targetWindow = DOM.getWindow(this.card);
-			const handle = targetWindow.setTimeout(() => {
-				this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 });
-			}, 650);
-			this.pageStore.add(toDisposable(() => targetWindow.clearTimeout(handle)));
-		}
 		this.scheduleAutoplay(true);
 	}
 
-	private sceneLayout(page: IUnwrappedPage, text: HTMLElement): IUnwrappedSceneLayout {
-		const chromeRows = 5;
-		switch (page.kind) {
-			case 'gift':
-			case 'intro': {
-				const textTop = Math.floor(text.offsetTop / unwrappedCellHeight);
-				return { top: chromeRows + 1, bottom: Math.max(chromeRows + 12, textTop - 1) };
-			}
-			case 'finale':
-				return { top: chromeRows, bottom: unwrappedRows - 1 };
-			default: {
-				const textBottom = Math.ceil((text.offsetTop + text.offsetHeight) / unwrappedCellHeight);
-				return { top: Math.min(unwrappedRows - 14, textBottom + 1), bottom: unwrappedRows - 3 };
+	/** What a page's motif can draw in and reach, with timers that end when the page does. */
+	private motifContext(stage: HTMLElement, text: HTMLElement, title: HTMLElement, value: HTMLElement | undefined, stats: readonly IUnwrappedStatRow[] = []): IUnwrappedMotifContext {
+		const store = this.pageStore;
+		const targetWindow = DOM.getWindow(this.card);
+		return {
+			stage, text, title, value, stats, store,
+			reduced: this.isReduced(),
+			after: (ms, run) => {
+				const handle = targetWindow.setTimeout(run, ms);
+				store.add(toDisposable(() => targetWindow.clearTimeout(handle)));
+			},
+			animate: step => {
+				const frame = store.add(new MutableDisposable());
+				const start = Date.now();
+				const tick = () => {
+					if (step(Date.now() - start)) {
+						frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, tick);
+					}
+				};
+				tick();
+			},
+			announce: message => status(message),
+			describe: description => {
+				this.readout.textContent = description ?? '';
+			},
+			next: () => this.go(this.index + 1, 'keyboard'),
+		};
+	}
+
+	/** The page that was showing plays its exit while the next one arrives, so one object turns into the next. */
+	private leave(animate: boolean): void {
+		const previous = this.current?.element;
+		this.leaving.clear();
+		if (!previous) {
+			DOM.clearNode(this.pageHost);
+			return;
+		}
+		if (!animate) {
+			DOM.clearNode(this.pageHost);
+			return;
+		}
+		for (const child of [...this.pageHost.children]) {
+			if (child !== previous) {
+				child.remove();
 			}
 		}
+		previous.classList.remove('entering');
+		previous.classList.add('leaving');
+		previous.setAttribute('aria-hidden', 'true');
+		previous.inert = true;
+		const targetWindow = DOM.getWindow(this.card);
+		const handle = targetWindow.setTimeout(() => previous.remove(), leaveDuration);
+		this.leaving.value = toDisposable(() => {
+			targetWindow.clearTimeout(handle);
+			previous.remove();
+		});
 	}
 
 	private renderActions(container: HTMLElement, page: IUnwrappedPage): void {
@@ -639,13 +676,8 @@ export class UnwrappedView extends AbstractCustomView {
 			const rect = card.getBoundingClientRect();
 			return { x: (e.clientX - rect.left) / this.scale, y: (e.clientY - rect.top) / this.scale };
 		};
-		const interactive = (target: EventTarget | null) => DOM.isHTMLElement(target) && !!target.closest('button, a, .unwrapped-action');
-		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_MOVE, (e: PointerEvent) => {
-			const point = toCard(e);
-			this.field.setPointer(point.x, point.y);
-		}));
+		const interactive = (target: EventTarget | null) => DOM.isHTMLElement(target) && !!target.closest('button, a, input, .unwrapped-action');
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_LEAVE, () => {
-			this.field.setPointer(undefined);
 			this.readout.textContent = '';
 		}));
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_DOWN, (e: PointerEvent) => {
@@ -685,7 +717,10 @@ export class UnwrappedView extends AbstractCustomView {
 			const page = this.pages[this.index];
 			const point = toCard(e);
 			if (page.kind === 'finale') {
-				this.celebrate(point.x, point.y);
+				// A click on the last page sparks, like the cursors did.
+				if (!this.isReduced()) {
+					unwrappedSparks(this.motifContext(this.current?.element ?? card, card, card, undefined), this.current?.element ?? card, point.x, point.y, 14);
+				}
 				return;
 			}
 			if (page.kind !== 'gift' && point.x < unwrappedCardWidth * backZone) {
@@ -698,6 +733,10 @@ export class UnwrappedView extends AbstractCustomView {
 
 	private onKeyDown(e: KeyboardEvent): void {
 		const event = new StandardKeyboardEvent(e);
+		if (this.current?.motif?.onKeyDown?.(event)) {
+			DOM.EventHelper.stop(e, true);
+			return;
+		}
 		if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !this.pages.length) {
 			return;
 		}
@@ -727,31 +766,6 @@ export class UnwrappedView extends AbstractCustomView {
 		this.go(target, 'keyboard');
 	}
 
-	/** Bits burst from a point in every chart color, then rain down. */
-	private celebrate(x: number, y: number): void {
-		this.field.burst(x, y, 70, ['blue', 'purple', 'green', 'orange', 'gold', 'red'], { speed: 0.4, up: 0.2 });
-	}
-
-	private onDidRenderField(now: number): void {
-		const scene = this.current?.scene;
-		if (!scene) {
-			return;
-		}
-		const cell = this.field.pointerCell;
-		const description = cell ? scene.describe?.(cell.c, cell.r) : undefined;
-		if (this.readout.textContent !== (description ?? '')) {
-			this.readout.textContent = description ?? '';
-		}
-		if (!this.blobby.hidden && scene.surface) {
-			// Blobby rides the wave.
-			const column = Math.floor(unwrappedCols * 0.66);
-			const top = scene.surface(column, this.field.sceneTime) * unwrappedCellHeight;
-			const size = this.blobby.offsetHeight || 72;
-			this.blobby.style.transform = `translate(${column * unwrappedCellWidth - size / 2}px, ${top - size + 14}px)`;
-		}
-		void now;
-	}
-
 	private renderBlobby(page: IUnwrappedPage): void {
 		const show = page.id === 'blobby';
 		this.blobby.hidden = !show;
@@ -775,9 +789,6 @@ export class UnwrappedView extends AbstractCustomView {
 			const reaction = blobbyReactions[this.blobbyReaction++ % blobbyReactions.length];
 			this.blobbyBusy = true;
 			this.blobbyAnimation.value = this.animateBlobby(reaction, variant(), idle);
-			const rect = this.blobby.getBoundingClientRect();
-			const cardRect = this.card.getBoundingClientRect();
-			this.field.burst((rect.left + rect.width / 2 - cardRect.left) / this.scale, (rect.top - cardRect.top) / this.scale + 10, 18, ['gold', 'accent'], { speed: 0.22, up: 0.25, chars: '1' });
 			status(localize('unwrapped.blobby.reacted', "Blobby reacts."));
 		}));
 	}
@@ -840,29 +851,7 @@ export class UnwrappedView extends AbstractCustomView {
 		step();
 	}
 
-	/** The reveal: the title scrambles through bits, then resolves from left to right. */
-	private decode(heading: HTMLElement, title: string): void {
-		DOM.append(heading, DOM.$('span.unwrapped-sr-only')).textContent = title;
-		const visible = DOM.append(heading, DOM.$('span', { 'aria-hidden': 'true' }));
-		if (this.isReduced()) {
-			visible.textContent = title;
-			return;
-		}
-		const targetWindow = DOM.getWindow(heading);
-		const frame = this.pageStore.add(new MutableDisposable());
-		const start = Date.now();
-		const step = () => {
-			const elapsed = Date.now() - start;
-			const resolved = Math.floor(Math.max(0, elapsed - 500) / 45);
-			visible.textContent = [...title].map((ch, i) => i < resolved || ch === ' ' ? ch : Math.random() < 0.5 ? '0' : '1').join('');
-			if (resolved < title.length) {
-				frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
-			}
-		};
-		step();
-	}
-
-	private palette(accent: UnwrappedAccent): UnwrappedPalette {
+	private palette(accent: UnwrappedAccent): IUnwrappedStoryPalette {
 		const theme = this.themeService.getColorTheme();
 		const color = (id: string, fallback: string) => theme.getColor(id)?.toString() ?? fallback;
 		const fg = color(foreground, '#cccccc');
@@ -881,14 +870,8 @@ export class UnwrappedView extends AbstractCustomView {
 			accent: highContrast ? fg : accent === 'yellow' ? gold : charts[accent],
 			fg,
 			muted: color(descriptionForeground, fg),
-			add: charts.green,
-			remove: charts.red,
-			gold: highContrast ? fg : gold,
-			blue: charts.blue,
-			purple: charts.purple,
-			green: charts.green,
-			orange: charts.orange,
-			red: charts.red,
+			cursor: color(editorCursorForeground, fg),
+			lineNumber: color(editorLineNumbers, color(descriptionForeground, fg)),
 		};
 	}
 
@@ -901,9 +884,7 @@ export class UnwrappedView extends AbstractCustomView {
 			return;
 		}
 		const accent = (this.card.dataset.accent as UnwrappedAccent | undefined) ?? 'blue';
-		const palette = this.palette(accent);
-		this.card.style.setProperty('--unwrapped-accent', palette.accent);
-		this.field.setPalette(palette);
+		this.card.style.setProperty('--unwrapped-accent', this.palette(accent).accent);
 	}
 
 	private button(parent: HTMLElement, label: string, store: DisposableStore, action: () => void, options: IButtonOptions = {}): Button {
@@ -931,7 +912,7 @@ export class UnwrappedView extends AbstractCustomView {
 		const method = DOM.append(about, DOM.$('dl'));
 		for (const [term, detail] of [
 			[localize('unwrapped.about.method.period.term', "Time period"), localize('unwrapped.about.method.period', "Activity from January 1, 2026 until now, in your local time zone. Undated records are left out, and a turn seen twice is counted once.")],
-			[localize('unwrapped.about.method.bits.term', "Your year in bits"), localize('unwrapped.about.method.bits', "One row per month and one character per day: a 1 for each day with at least one chat turn and a 0 for each day without. Brighter 1s are busier days, and gold marks your longest streak. Dots are days still ahead.")],
+			[localize('unwrapped.about.method.minimap.term', "Your year as a minimap"), localize('unwrapped.about.method.minimap', "One column per month and one line per day. A line's length shows how busy that day was, and days without a chat turn are blank. The highlight marks your longest streak. Days still ahead are empty.")],
 			[localize('unwrapped.about.method.chats.term', "Chats included"), localize('unwrapped.about.method.chats', "Both local editor chats and Copilot sessions are counted, including Copilot CLI, Copilot app, and other local agent harness sessions saved on this device. Deleted chats, chats from other devices, and cloud-only sessions are not included.")],
 			[localize('unwrapped.about.method.sessions.term', "Turns, sessions, and active days"), localize('unwrapped.about.method.sessions', "A turn is one request and its response. Sessions are counted if they had a turn this year. Active days are calendar days with at least one turn; your streak is the most consecutive active days.")],
 			[localize('unwrapped.about.method.tokens.term', "Tokens"), localize('unwrapped.about.method.tokens', "The total is recorded input plus output tokens, from turns that recorded complete token usage. Cache-read tokens are shown separately and are not added to the total.")],
@@ -939,9 +920,8 @@ export class UnwrappedView extends AbstractCustomView {
 			[localize('unwrapped.about.method.rankings.term', "Harnesses, models, skills, and MCP servers"), localize('unwrapped.about.method.rankings', "Ranked by the number of turns that used them. A skill counts once per turn. Projects are ranked by number of sessions.")],
 			[localize('unwrapped.about.method.editor.term', "Editor and languages"), localize('unwrapped.about.method.editor', "From Local History save times: saves, distinct files saved, active days, and your busiest day. Languages are ranked by distinct files saved.")],
 			[localize('unwrapped.about.method.extensions.term', "Extensions"), localize('unwrapped.about.method.extensions', "While a VS Code window is focused, usage is sampled once a minute. Extensions are ranked by the number of days they were active.")],
-			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used. The pile of + and − characters is in proportion to the lines you added and removed.")],
+			[localize('unwrapped.about.method.commits.term', "Commits and lines"), localize('unwrapped.about.method.commits', "Commits by your configured Git author in local repositories, counted once even if they appear in several clones or worktrees. Only commit times and line counts are used.")],
 			[localize('unwrapped.about.method.github.term', "GitHub"), localize('unwrapped.about.method.github', "Totals are GitHub search result counts for public pull requests you opened and merged, public pull requests opened this year that you reviewed, and public issues you opened. Reviews submitted in another year are included. Top repositories come from up to 100 of your public pull requests.")],
-			[localize('unwrapped.about.method.texture.term', "The 0s and 1s"), localize('unwrapped.about.method.texture', "Where the bits are only texture, they spell HAPPY CODING! in binary.")],
 		]) {
 			DOM.append(method, DOM.$('dt')).textContent = term;
 			DOM.append(method, DOM.$('dd')).textContent = detail;
@@ -954,6 +934,7 @@ export class UnwrappedView extends AbstractCustomView {
 			localize('unwrapped.help.orientation', "VS Code Unwrapped tells the story of your year one page at a time, starting with a gift to unwrap. Press Enter or Right Arrow to unwrap it."),
 			localize('unwrapped.help.arrows', "Press Right Arrow or Left Arrow for the next or previous page, and Home or End for the first or last page. Focus moves to the new page's heading. The Previous Page and Next Page buttons beside the story do the same."),
 			localize('unwrapped.help.autoplay', "Pages turn on their own every few seconds unless reduced motion or a screen reader is active. Press Space or use Pause to stop autoplay, and Play to resume it."),
+			localize('unwrapped.help.features', "Some pages play a VS Code feature. Press Tab to accept a number shown as an inline suggestion, and use Keep to accept the proposed edit on the verdict page."),
 			localize('unwrapped.help.view', "Read the current page in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.help.share', "On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
 		].join('\n\n') : this.current?.page.text ?? this.root?.textContent ?? '';
@@ -990,7 +971,6 @@ export class UnwrappedView extends AbstractCustomView {
 		this.frame.style.width = `${unwrappedCardWidth * scale}px`;
 		this.frame.style.height = `${unwrappedCardHeight * scale}px`;
 		this.card.style.transform = `scale(${scale})`;
-		this.field.setScale(scale);
 	}
 
 	override dispose(): void {

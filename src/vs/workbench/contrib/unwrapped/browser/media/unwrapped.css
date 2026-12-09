@@ -91,66 +91,14 @@
 	transition: --unwrapped-accent 700ms ease;
 }
 
-/* Unwrapped is a short seasonal moment, so each page gets a bold wash of its own color. */
+/* Unwrapped is a short seasonal moment, so each page gets a wash of its own color. */
 .unwrapped-view .unwrapped-tint {
 	position: absolute;
 	inset: 0;
 	background:
-		radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--unwrapped-accent) 24%, transparent), transparent 64%),
-		radial-gradient(110% 64% at 100% 100%, color-mix(in srgb, var(--unwrapped-accent) 15%, transparent), transparent 62%);
+		radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--unwrapped-accent) 18%, transparent), transparent 64%),
+		radial-gradient(110% 64% at 100% 100%, color-mix(in srgb, var(--unwrapped-accent) 10%, transparent), transparent 62%);
 	pointer-events: none;
-}
-
-.unwrapped-view .unwrapped-ambient {
-	position: absolute;
-	inset: 0;
-	overflow: hidden;
-	pointer-events: none;
-}
-
-.unwrapped-view .unwrapped-ambient::before,
-.unwrapped-view .unwrapped-ambient::after {
-	content: '';
-	position: absolute;
-	width: 260px;
-	height: 220px;
-	border-radius: 50%;
-	background: var(--unwrapped-accent);
-	filter: blur(56px);
-	opacity: 0.16;
-}
-
-.unwrapped-view .unwrapped-ambient::before {
-	top: 210px;
-	left: -150px;
-}
-
-.unwrapped-view .unwrapped-ambient::after {
-	right: -170px;
-	bottom: -100px;
-	opacity: 0.1;
-}
-
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::before,
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::after {
-	animation: unwrapped-drift 20s ease-in-out infinite alternate;
-}
-
-.monaco-enable-motion .unwrapped-view .unwrapped-ambient::after {
-	animation-delay: -10s;
-}
-
-@keyframes unwrapped-drift {
-	to {
-		transform: translate(60px, -50px) scale(1.15);
-	}
-}
-
-.unwrapped-view .unwrapped-field {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
 }
 
 /* Progress at the very top and the product name under it, drawn on the card itself so it all reads as one surface. */
@@ -248,10 +196,20 @@
 
 .unwrapped-view .unwrapped-page {
 	box-sizing: border-box;
+	display: flex;
+	flex-direction: column;
 	padding: 64px 24px 28px;
 }
 
-.unwrapped-view .unwrapped-page :is(a, button, .unwrapped-action) {
+/* Where the page's VS Code feature plays out: everything under the text. */
+.unwrapped-view .unwrapped-motif {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	margin-top: var(--vscode-spacing-size200);
+}
+
+.unwrapped-view .unwrapped-page :is(a, button, input, .unwrapped-action, .unwrapped-minimap, .unwrapped-debug) {
 	pointer-events: auto;
 }
 
@@ -337,12 +295,13 @@
 	color: var(--vscode-descriptionForeground);
 }
 
-/* On the gift and the year, the words sit under the artwork, straight on the card. */
-.unwrapped-view .unwrapped-page:is(.gift, .intro) .unwrapped-text {
-	position: absolute;
-	right: 24px;
-	bottom: 30px;
-	left: 24px;
+/* On the first two pages the words sit at the bottom and the feature takes the middle of the card. */
+.unwrapped-view .unwrapped-page:is(.gift, .intro) {
+	flex-direction: column-reverse;
+}
+
+.unwrapped-view .unwrapped-page:is(.gift, .intro) .unwrapped-motif {
+	margin: 0;
 }
 
 .unwrapped-view .unwrapped-page.gift .unwrapped-caption {
@@ -351,7 +310,7 @@
 	font-size: 13px;
 }
 
-/* The last page sits inside its frame of bits. */
+/* The last page reads like an editor: the totals are lines, each typed by its own cursor. */
 .unwrapped-view .unwrapped-page.finale .unwrapped-text {
 	position: absolute;
 	top: 90px;
@@ -374,12 +333,27 @@
 	gap: 11px;
 	margin: 26px 0 0;
 	font-size: 14px;
+	counter-reset: unwrapped-line;
 }
 
 .unwrapped-view .unwrapped-stats div {
+	position: relative;
 	display: flex;
 	align-items: baseline;
 	gap: 8px;
+	min-height: 19.6px;
+	counter-increment: unwrapped-line;
+}
+
+.unwrapped-view .unwrapped-stats div::before {
+	content: counter(unwrapped-line);
+	position: absolute;
+	left: -22px;
+	width: 12px;
+	color: var(--vscode-editorLineNumber-foreground);
+	font-family: var(--monaco-monospace-font);
+	font-size: 12px;
+	text-align: right;
 }
 
 /* Dotted leaders, like the tree of projects. */
@@ -401,6 +375,10 @@
 	margin: 0;
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-view .unwrapped-stats div.typing:not(.leader) dt::after {
+	visibility: hidden;
 }
 
 .unwrapped-view .unwrapped-sign {
@@ -475,6 +453,866 @@
 .unwrapped-view .unwrapped-blobby:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: 2px;
+}
+
+/* Pages hand over: the old page leaves while the next arrives. */
+.unwrapped-view .unwrapped-page.leaving {
+	pointer-events: none;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.leaving {
+	animation: unwrapped-leave 240ms ease both;
+}
+
+@keyframes unwrapped-leave {
+	to {
+		opacity: 0;
+	}
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-motif {
+	animation: unwrapped-fade-in 420ms 120ms ease both;
+}
+
+@keyframes unwrapped-fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+/* The caret: the thread through the story. It holds still while typing and blinks once it rests. */
+.unwrapped-view .unwrapped-caret {
+	display: inline-block;
+	width: 2px;
+	height: 1.05em;
+	margin-left: 1px;
+	vertical-align: -0.14em;
+	background: var(--vscode-editorCursor-foreground);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-caret:not(.typing) {
+	animation: unwrapped-blink 1060ms steps(1, end) infinite;
+}
+
+@keyframes unwrapped-blink {
+	50% {
+		opacity: 0;
+	}
+}
+
+.unwrapped-view .unwrapped-motif-note {
+	margin: var(--vscode-spacing-size100) 0 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+/* The Command Palette, at the size it opens at, on the card itself. */
+.unwrapped-view .unwrapped-page.gift .unwrapped-motif {
+	position: static;
+}
+
+.unwrapped-view .unwrapped-palette {
+	position: absolute;
+	top: 232px;
+	right: 18px;
+	left: 18px;
+	box-sizing: border-box;
+	height: 78px;
+	padding: 6px;
+	overflow: hidden;
+	border: var(--vscode-strokeThickness) solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+	border-radius: var(--vscode-cornerRadius-large);
+	background: var(--vscode-quickInput-background);
+	color: var(--vscode-quickInput-foreground);
+	box-shadow: 0 6px 24px var(--vscode-widget-shadow);
+	font-size: 13px;
+}
+
+.unwrapped-view .unwrapped-palette-input {
+	display: flex;
+	align-items: center;
+	box-sizing: border-box;
+	height: 28px;
+	padding: 0 7px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: var(--vscode-input-background);
+	color: var(--vscode-input-foreground);
+}
+
+.unwrapped-view .unwrapped-palette-field {
+	flex: 1;
+	min-width: 0;
+	padding: 0;
+	border: none;
+	outline: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+}
+
+.unwrapped-view .unwrapped-palette-list {
+	margin-top: 6px;
+}
+
+.unwrapped-view .unwrapped-palette-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--vscode-spacing-size80);
+	box-sizing: border-box;
+	width: 100%;
+	height: 26px;
+	padding: 0 8px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.unwrapped-view .unwrapped-palette-row[hidden] {
+	display: none;
+}
+
+.unwrapped-view .unwrapped-palette-row.focused {
+	background: var(--vscode-quickInputList-focusBackground);
+	color: var(--vscode-quickInputList-focusForeground);
+}
+
+.unwrapped-view .unwrapped-palette-row:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.unwrapped-view .unwrapped-palette-row.empty {
+	color: var(--vscode-descriptionForeground);
+	cursor: default;
+}
+
+.unwrapped-view .unwrapped-palette-match {
+	color: var(--vscode-list-highlightForeground);
+	font-weight: 600;
+}
+
+.unwrapped-view .unwrapped-palette-row.focused .unwrapped-palette-match {
+	color: var(--vscode-quickInputList-focusHighlightForeground);
+}
+
+.unwrapped-view .unwrapped-palette-detail {
+	color: var(--vscode-descriptionForeground);
+	font-size: 12px;
+}
+
+.unwrapped-view .unwrapped-palette-row.focused .unwrapped-palette-detail {
+	color: inherit;
+	opacity: 0.8;
+}
+
+/* While history loads, the palette's own progress bar runs along its top edge. */
+.unwrapped-view .unwrapped-palette-progress {
+	position: absolute;
+	inset: 0 0 auto;
+	height: 2px;
+	overflow: hidden;
+}
+
+.unwrapped-view .unwrapped-palette-progress::before {
+	content: '';
+	position: absolute;
+	width: 30%;
+	height: 100%;
+	background: var(--vscode-progressBar-background);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-palette-progress::before {
+	animation: unwrapped-progress 1.6s linear infinite;
+}
+
+@keyframes unwrapped-progress {
+	from {
+		transform: translateX(-100%);
+	}
+
+	to {
+		transform: translateX(340%);
+	}
+}
+
+/* Enter runs the command: the palette opens out into the story. */
+.unwrapped-view .unwrapped-page.gift.leaving {
+	z-index: 4;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.gift.leaving {
+	animation: none;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.gift.leaving .unwrapped-text,
+.monaco-enable-motion .unwrapped-view .unwrapped-page.gift.leaving :is(.unwrapped-palette-input, .unwrapped-palette-list) {
+	animation: unwrapped-leave 140ms ease both;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.gift.leaving .unwrapped-palette {
+	animation: unwrapped-palette-open 520ms cubic-bezier(0.2, 0.7, 0.1, 1) both;
+}
+
+@keyframes unwrapped-palette-open {
+	70% {
+		opacity: 1;
+	}
+
+	to {
+		top: 0;
+		right: 0;
+		left: 0;
+		height: 660px;
+		border-radius: 18px;
+		opacity: 0;
+	}
+}
+
+/* The year, typed on line 1 of an empty editor. */
+.unwrapped-view .unwrapped-year-line {
+	position: absolute;
+	top: 46%;
+	left: -4px;
+	display: flex;
+	align-items: baseline;
+	gap: var(--vscode-spacing-size120);
+	transform: translateY(-50%);
+	font-family: var(--monaco-monospace-font);
+}
+
+.unwrapped-view .unwrapped-line-number {
+	color: var(--vscode-editorLineNumber-activeForeground);
+	font-size: 13px;
+}
+
+.unwrapped-view .unwrapped-year-digits {
+	color: var(--unwrapped-accent);
+	font-size: 100px;
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: -0.04em;
+}
+
+.unwrapped-view .unwrapped-year-digits .unwrapped-caret {
+	width: 4px;
+	margin-left: 6px;
+	vertical-align: -0.08em;
+}
+
+/* A number that arrives as an inline suggestion. */
+.unwrapped-view .unwrapped-page[data-motif='ghost'] .unwrapped-value {
+	overflow: visible;
+	font-family: var(--monaco-monospace-font);
+	font-size: 52px;
+	font-weight: 600;
+	letter-spacing: -0.04em;
+}
+
+.unwrapped-view .unwrapped-ghost-line {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+}
+
+.unwrapped-view .unwrapped-ghost-line .unwrapped-caret {
+	position: absolute;
+	top: 50%;
+	left: 0;
+	height: 0.92em;
+	margin: -0.46em 0 0 -3px;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-ghost-line .unwrapped-caret {
+	transition: transform 520ms cubic-bezier(0.2, 0.7, 0.1, 1);
+}
+
+.unwrapped-view .unwrapped-ghost {
+	opacity: 0;
+	background-image: linear-gradient(90deg, var(--unwrapped-accent) 40%, var(--vscode-editorGhostText-foreground) 60%);
+	background-position: 100% 0;
+	background-size: 250% 100%;
+	background-clip: text;
+	-webkit-background-clip: text;
+	color: transparent;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-ghost {
+	transition: opacity 160ms ease, background-position 520ms cubic-bezier(0.2, 0.7, 0.1, 1);
+}
+
+.unwrapped-view .unwrapped-ghost-line.shown .unwrapped-ghost {
+	opacity: 1;
+}
+
+.unwrapped-view .unwrapped-ghost-line.accepted .unwrapped-ghost {
+	background-position: 0 0;
+}
+
+/* The Tab keycap, drawn like VS Code's keybinding labels. It is a real button: clicking it accepts too. */
+.unwrapped-view .unwrapped-keycap {
+	opacity: 0;
+	padding: 3px 7px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-keybindingLabel-border);
+	border-bottom-color: var(--vscode-keybindingLabel-bottomBorder);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-keybindingLabel-background);
+	color: var(--vscode-keybindingLabel-foreground);
+	box-shadow: inset 0 -1px 0 var(--vscode-widget-shadow);
+	font-family: inherit;
+	font-size: 13px;
+	font-weight: 400;
+	letter-spacing: 0;
+	line-height: 1;
+	cursor: pointer;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-keycap {
+	transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.unwrapped-view .unwrapped-ghost-line.shown .unwrapped-keycap {
+	opacity: 1;
+}
+
+.unwrapped-view .unwrapped-ghost-line.accepted .unwrapped-keycap {
+	opacity: 0;
+	transform: translateY(3px);
+	pointer-events: none;
+}
+
+.unwrapped-view .unwrapped-keycap:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* The year as a minimap: one column per month, one line per day, as long as that day was busy. */
+.unwrapped-view .unwrapped-minimap {
+	position: relative;
+	cursor: default;
+}
+
+.unwrapped-view .unwrapped-minimap-months {
+	display: grid;
+	grid-template-columns: repeat(12, 1fr);
+	gap: 4px;
+}
+
+.unwrapped-view .unwrapped-minimap-month {
+	display: flex;
+	flex-direction: column;
+}
+
+.unwrapped-view .unwrapped-minimap-lines {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	padding: 5px 3px;
+	color: color-mix(in srgb, var(--vscode-foreground) 38%, transparent);
+}
+
+.unwrapped-view .unwrapped-minimap-line {
+	position: relative;
+	height: 3px;
+}
+
+.unwrapped-view .unwrapped-minimap-line.active::before {
+	content: '';
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--unwrapped-width);
+	border-radius: 1px;
+	background: currentColor;
+}
+
+.unwrapped-view .unwrapped-minimap-line.streak {
+	color: var(--unwrapped-accent);
+}
+
+.unwrapped-view .unwrapped-minimap-line:hover::after {
+	content: '';
+	position: absolute;
+	inset: -1px -2px;
+	border-radius: 1px;
+	background: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
+}
+
+.unwrapped-view .unwrapped-minimap-label {
+	display: block;
+	margin-top: auto;
+	color: var(--vscode-editorLineNumber-foreground);
+	font-family: var(--monaco-monospace-font);
+	font-size: 10px;
+	text-align: center;
+}
+
+.unwrapped-view .unwrapped-minimap-slider {
+	position: absolute;
+	top: 0;
+	bottom: 15px;
+	left: calc(var(--unwrapped-index) * ((100% - 44px) / 12 + 4px));
+	width: calc((100% - 44px) / 12);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-minimapSlider-background);
+	opacity: 0.6;
+	pointer-events: none;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-minimap.revealing .unwrapped-minimap-lines {
+	animation: unwrapped-minimap-reveal 300ms cubic-bezier(0.2, 0.7, 0.1, 1) both;
+	animation-delay: calc(200ms + var(--unwrapped-index) * 85ms);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-minimap.revealing .unwrapped-minimap-slider {
+	animation: unwrapped-minimap-scan 1220ms linear both;
+}
+
+@keyframes unwrapped-minimap-reveal {
+	from {
+		clip-path: inset(0 0 100% 0);
+	}
+
+	to {
+		clip-path: inset(0);
+	}
+}
+
+@keyframes unwrapped-minimap-scan {
+	from {
+		left: 0;
+	}
+}
+
+/* Your day in the debugger: one line per hour, a breakpoint on the busiest one, and the paused line highlighted. */
+.unwrapped-view .unwrapped-debug {
+	position: relative;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	cursor: default;
+}
+
+.unwrapped-view .unwrapped-debug-line {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 15px;
+}
+
+.unwrapped-view .unwrapped-debug-glyph {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 14px;
+	color: var(--vscode-debugIcon-breakpointForeground);
+}
+
+.unwrapped-view .unwrapped-debug .codicon {
+	font-size: 12px;
+}
+
+.unwrapped-view .unwrapped-debug-number {
+	flex: none;
+	width: 16px;
+	color: var(--vscode-editorLineNumber-foreground);
+	text-align: end;
+}
+
+.unwrapped-view .unwrapped-debug-line.paused .unwrapped-debug-number {
+	color: var(--vscode-editorLineNumber-activeForeground);
+}
+
+.unwrapped-view .unwrapped-debug-code {
+	position: relative;
+	flex: 1;
+	height: 4px;
+	color: color-mix(in srgb, var(--vscode-foreground) 42%, transparent);
+}
+
+.unwrapped-view .unwrapped-debug-code::before {
+	content: '';
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: var(--unwrapped-width, 0);
+	border-radius: 2px;
+	background: linear-gradient(90deg, currentColor var(--unwrapped-break), transparent var(--unwrapped-break), transparent calc(var(--unwrapped-break) + 3%), currentColor calc(var(--unwrapped-break) + 3%));
+}
+
+.unwrapped-view .unwrapped-debug-line.paused .unwrapped-debug-code {
+	color: var(--unwrapped-accent);
+}
+
+.unwrapped-view .unwrapped-debug-line:hover .unwrapped-debug-code {
+	color: var(--vscode-foreground);
+}
+
+.unwrapped-view .unwrapped-debug-inline {
+	position: absolute;
+	top: 50%;
+	left: calc(var(--unwrapped-width) + 8px);
+	transform: translateY(-50%);
+	white-space: nowrap;
+	padding: 0 4px;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-editor-inlineValuesBackground);
+	color: var(--vscode-editor-inlineValuesForeground);
+	font-size: 10px;
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-debug-line.paused .unwrapped-debug-inline {
+	opacity: 1;
+}
+
+.unwrapped-view .unwrapped-debug-highlight {
+	position: absolute;
+	top: 0;
+	right: -24px;
+	left: -24px;
+	height: 15px;
+	background: var(--vscode-editor-stackFrameHighlightBackground);
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-debug-arrow {
+	position: absolute;
+	top: 0;
+	left: 0;
+	z-index: 1;
+	display: grid;
+	place-items: center;
+	width: 14px;
+	height: 15px;
+	color: var(--vscode-debugIcon-breakpointCurrentStackframeForeground);
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-debug.running :is(.unwrapped-debug-highlight, .unwrapped-debug-arrow) {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-debug-inline {
+	transition: opacity 260ms ease;
+}
+
+.unwrapped-view .unwrapped-value-text.unwrapped-reveal {
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-value-text.unwrapped-reveal.shown {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-value-text.unwrapped-reveal {
+	transition: opacity 300ms ease;
+}
+
+/* The longest turn, replayed as Chat's working state. */
+.unwrapped-view .unwrapped-working {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size240);
+}
+
+.unwrapped-view .unwrapped-working-icon {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 120px;
+	height: 120px;
+	color: var(--unwrapped-accent);
+}
+
+.unwrapped-view .unwrapped-working-icon .monaco-pixel-spinner {
+	transform: scale(7);
+}
+
+.unwrapped-view .unwrapped-working .unwrapped-working-check {
+	position: absolute;
+	color: var(--vscode-charts-green);
+	font-size: 72px;
+	opacity: 0;
+	transform: scale(0.6);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-working :is(.monaco-pixel-spinner, .unwrapped-working-check) {
+	transition: opacity 260ms ease, transform 420ms cubic-bezier(0.2, 0.7, 0.1, 1.4);
+}
+
+.unwrapped-view .unwrapped-working.done .monaco-pixel-spinner {
+	opacity: 0;
+	transform: scale(4);
+}
+
+.unwrapped-view .unwrapped-working.done .unwrapped-working-check {
+	opacity: 1;
+	transform: scale(1);
+}
+
+.unwrapped-view .unwrapped-working-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: 14px;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-working:not(.done) .unwrapped-working-label {
+	background: linear-gradient(90deg, var(--vscode-descriptionForeground) 0%, var(--vscode-descriptionForeground) 30%, var(--vscode-chat-thinkingShimmer) 50%, var(--vscode-descriptionForeground) 70%, var(--vscode-descriptionForeground) 100%);
+	background-size: 400% 100%;
+	background-clip: text;
+	-webkit-background-clip: text;
+	-webkit-text-fill-color: transparent;
+	animation: unwrapped-shimmer 2s steps(60, end) infinite;
+}
+
+@keyframes unwrapped-shimmer {
+	from {
+		background-position: 120% 0;
+	}
+
+	to {
+		background-position: -120% 0;
+	}
+}
+
+/* The verdict as a proposed edit: the question struck out, the answer inserted, until Keep settles it. */
+.unwrapped-view .unwrapped-page.verdict .unwrapped-eyebrow {
+	display: none;
+}
+
+.unwrapped-view .unwrapped-diff-removed {
+	position: relative;
+	max-height: 80px;
+	margin: 0 0 6px;
+	color: var(--vscode-foreground);
+	font-size: 22px;
+	font-weight: 600;
+	line-height: 1.3;
+}
+
+.unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed, .unwrapped-title)::before {
+	position: absolute;
+	left: -16px;
+	font-family: var(--monaco-monospace-font);
+	font-size: 14px;
+	font-weight: 400;
+	line-height: inherit;
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-diff .unwrapped-diff-removed::before {
+	content: '-';
+	color: var(--vscode-charts-red);
+}
+
+.unwrapped-view .unwrapped-diff .unwrapped-title {
+	position: relative;
+	font-size: 34px;
+}
+
+.unwrapped-view .unwrapped-diff .unwrapped-title::before {
+	content: '+';
+	color: var(--vscode-charts-green);
+}
+
+.unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed span, .unwrapped-title-text, .unwrapped-caption) {
+	padding: 0 3px;
+	border-radius: var(--vscode-cornerRadius-xSmall);
+	box-decoration-break: clone;
+	-webkit-box-decoration-break: clone;
+}
+
+.unwrapped-view .unwrapped-diff .unwrapped-caption {
+	display: inline;
+	line-height: 1.6;
+}
+
+.unwrapped-view .unwrapped-diff.proposed .unwrapped-diff-removed span {
+	background: var(--vscode-diffEditor-removedTextBackground);
+	text-decoration: line-through;
+	text-decoration-thickness: 2px;
+}
+
+.unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-title-text, .unwrapped-caption) {
+	background-color: var(--vscode-diffEditor-insertedTextBackground);
+}
+
+.unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-diff-removed, .unwrapped-title)::before {
+	opacity: 1;
+}
+
+.unwrapped-view .unwrapped-diff.kept .unwrapped-diff-removed {
+	max-height: 0;
+	margin: 0;
+	overflow: hidden;
+	opacity: 0;
+}
+
+.unwrapped-view .unwrapped-diff.kept :is(.unwrapped-title-text, .unwrapped-caption) {
+	background-color: transparent;
+}
+
+.unwrapped-view .unwrapped-diff.kept :is(.unwrapped-diff-removed, .unwrapped-title)::before {
+	opacity: 0;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed, .unwrapped-diff-removed span, .unwrapped-title-text, .unwrapped-caption, .unwrapped-diff-removed::before, .unwrapped-title::before) {
+	transition: background-color 420ms ease, opacity 300ms ease, max-height 360ms cubic-bezier(0.2, 0.7, 0.1, 1), margin 360ms ease;
+}
+
+.unwrapped-view .unwrapped-diff-actions {
+	position: absolute;
+	bottom: 10px;
+	left: 0;
+	display: flex;
+	gap: var(--vscode-spacing-size80);
+}
+
+.unwrapped-view .unwrapped-diff-actions .monaco-button {
+	width: auto;
+	padding-inline: 14px;
+}
+
+.unwrapped-view .unwrapped-diff-actions.kept {
+	visibility: hidden;
+	opacity: 0;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff-actions {
+	transition: opacity 240ms ease, visibility 0s linear 240ms;
+}
+
+/* Many cursors: when they finish typing, they rest and fade. */
+.unwrapped-view .unwrapped-text.cursors.rested .unwrapped-caret {
+	opacity: 0;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-text.cursors .unwrapped-caret {
+	transition: opacity 400ms ease;
+}
+
+.unwrapped-view .unwrapped-stats dt .unwrapped-caret,
+.unwrapped-view .unwrapped-stats dd .unwrapped-caret {
+	margin-left: 1px;
+}
+
+/* A few 0s and 1s fly from a cursor when it finishes, like a keystroke sparking. */
+.unwrapped-view .unwrapped-spark {
+	position: absolute;
+	z-index: 5;
+	font-family: var(--monaco-monospace-font);
+	font-size: 11px;
+	font-weight: 600;
+	pointer-events: none;
+	opacity: 0;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-spark {
+	animation: unwrapped-spark 820ms cubic-bezier(0.2, 0.7, 0.1, 1) both;
+}
+
+@keyframes unwrapped-spark {
+	from {
+		opacity: 1;
+		transform: translate(-50%, -50%);
+	}
+
+	to {
+		opacity: 0;
+		transform: translate(calc(-50% + var(--unwrapped-dx)), calc(-50% + var(--unwrapped-dy))) rotate(var(--unwrapped-spin));
+	}
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='blue'] {
+	color: var(--vscode-charts-blue);
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='purple'] {
+	color: var(--vscode-charts-purple);
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='green'] {
+	color: var(--vscode-charts-green);
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='orange'] {
+	color: var(--vscode-charts-orange);
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='yellow'] {
+	color: var(--vscode-charts-yellow);
+}
+
+.unwrapped-view .unwrapped-spark[data-tone='red'] {
+	color: var(--vscode-charts-red);
+}
+
+/* A ranking as a quick pick list, your #1 on the focused row. */
+.unwrapped-view .unwrapped-pick-list {
+	display: grid;
+	gap: 2px;
+}
+
+.unwrapped-view .unwrapped-pick-row {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	height: 30px;
+	padding: 0 10px;
+	border-radius: var(--vscode-cornerRadius-medium);
+	font-size: 13px;
+}
+
+.unwrapped-view .unwrapped-pick-row.focused {
+	background: var(--vscode-quickInputList-focusBackground);
+	color: var(--vscode-quickInputList-focusForeground);
+}
+
+.unwrapped-view .unwrapped-pick-row .codicon {
+	color: var(--unwrapped-accent);
+}
+
+.unwrapped-view .unwrapped-pick-label {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unwrapped-view .unwrapped-pick-description {
+	color: var(--vscode-descriptionForeground);
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-view .unwrapped-pick-row.focused .unwrapped-pick-description {
+	color: inherit;
+	opacity: 0.8;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-pick.entering .unwrapped-pick-row {
+	animation: unwrapped-row-in 380ms cubic-bezier(0.2, 0.7, 0.1, 1) both;
+	animation-delay: calc(300ms + var(--unwrapped-index) * 70ms);
+}
+
+@keyframes unwrapped-row-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+/* Blobby, at the bottom of the page. */
+.unwrapped-view .unwrapped-card[data-page='blobby'] .unwrapped-blobby {
+	transform: translate(153px, 440px);
 }
 
 /* Beside and below the card */
@@ -583,8 +1421,8 @@
 }
 
 /* High contrast: a solid surface, without washes or blur. */
-.hc-black .unwrapped-view :is(.unwrapped-tint, .unwrapped-ambient),
-.hc-light .unwrapped-view :is(.unwrapped-tint, .unwrapped-ambient) {
+.hc-black .unwrapped-view .unwrapped-tint,
+.hc-light .unwrapped-view .unwrapped-tint {
 	display: none;
 }
 
@@ -594,8 +1432,3 @@
 	background: none;
 }
 
-@media (prefers-reduced-transparency: reduce) {
-	.unwrapped-view .unwrapped-ambient {
-		display: none;
-	}
-}
