@@ -1423,6 +1423,29 @@ async function readHooks(
 	return [];
 }
 
+/**
+ * Reads the hooks of the plugin at `pluginUri`: those its manifest declares inline, or else those of its hook files.
+ */
+export async function readPluginHooks(
+	pluginUri: URI,
+	formatConfig: IPluginFormatConfig,
+	manifest: Record<string, unknown> | undefined,
+	fileService: IFileService,
+	workspaceRoot: URI | undefined,
+	userHome: URI,
+	boundaryUri?: URI,
+): Promise<readonly IParsedHookGroup[]> {
+	const hooksSection = getPluginManifestComponent(formatConfig, 'hooks', manifest);
+	if (hooksSection && typeof hooksSection === 'object' && !Array.isArray(hooksSection) && !(hasKey(hooksSection, { paths: true }))) {
+		const embeddedHooks = formatConfig.parseHooks(joinPath(pluginUri, formatConfig.manifestPath), hooksSection, pluginUri, workspaceRoot, userHome);
+		if (embeddedHooks.length > 0) {
+			return embeddedHooks;
+		}
+	}
+	const hookDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'hooks', formatConfig.hookConfigPath, hooksSection, boundaryUri);
+	return readHooks(pluginUri, hookDirs, formatConfig, fileService, workspaceRoot, userHome);
+}
+
 async function readMcpServers(
 	pluginUri: URI,
 	paths: readonly URI[],
@@ -1524,13 +1547,11 @@ export async function parsePlugin(
 	}
 
 	// Resolve component directories from manifest
-	const hooksSection = getPluginManifestComponent(formatConfig, 'hooks', manifest);
 	const mcpSection = getPluginManifestComponent(formatConfig, 'mcpServers', manifest);
 	const skillsSection = getPluginManifestComponent(formatConfig, 'skills', manifest);
 	const agentsSection = getPluginManifestComponent(formatConfig, 'agents', manifest);
 	const rulesSection = getPluginManifestComponent(formatConfig, 'rules', manifest);
 	const commandsSection = getPluginManifestComponent(formatConfig, 'commands', manifest);
-	const hookDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'hooks', formatConfig.hookConfigPath, hooksSection, boundaryUri);
 	const mcpDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'mcpServers', '.mcp.json', mcpSection, boundaryUri);
 	const skillDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'skills', 'skills', skillsSection, boundaryUri);
 	const agentDirs = resolvePluginComponentDirs(pluginUri, formatConfig, 'agents', 'agents', agentsSection, boundaryUri);
@@ -1549,17 +1570,8 @@ export async function parsePlugin(
 		);
 	}
 
-	// Handle embedded hooks in manifest
-	let embeddedHooks: IParsedHookGroup[] = [];
-	if (hooksSection && typeof hooksSection === 'object' && !Array.isArray(hooksSection) && !(hasKey(hooksSection, { paths: true }))) {
-		const manifestUri = joinPath(pluginUri, formatConfig.manifestPath);
-		embeddedHooks = formatConfig.parseHooks(manifestUri, hooksSection, pluginUri, workspaceRoot, userHome);
-	}
-
 	const [hooks, mcpServers, skills, agents, instructions, commands] = await Promise.all([
-		embeddedHooks.length > 0
-			? Promise.resolve(embeddedHooks)
-			: readHooks(pluginUri, hookDirs, formatConfig, fileService, workspaceRoot, userHome),
+		readPluginHooks(pluginUri, formatConfig, manifest, fileService, workspaceRoot, userHome, boundaryUri),
 		embeddedMcp.length > 0
 			? Promise.resolve(embeddedMcp)
 			: readPluginMcpServers(pluginUri, mcpDirs, formatConfig, fileService),

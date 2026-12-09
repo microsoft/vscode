@@ -19,7 +19,7 @@ import { localize } from '../../../../../nls.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../../../../platform/agentHost/common/connectionTelemetry.js';
-import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlPolicyDisabledErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { FileOperationResult, FileSystemProviderErrorCode, IFileService, toFileOperationResult, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -35,7 +35,6 @@ import { getGitHubEnvironmentAuthentication, getGitHubEnvironmentSessions } from
 const sharingStorageKey = 'agentHost.missionControl.sharing';
 const gitDefaultCloneDirectorySetting = 'git.defaultCloneDirectory';
 const environmentNameStorageKey = 'agentHost.missionControl.environmentName';
-const missionControlIgnoreRemoteControlPolicy = 'chat.agentHost.experimentalMissionControl.ignoreRemoteControlPolicy';
 const missionControlDisableRepositoryMetadata = 'chat.agentHost.experimentalMissionControl.disableRepositoryMetadata';
 
 /** Keeps the original message, so the notification is unchanged, and adds the file system error code. */
@@ -98,7 +97,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)
 				|| e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
 				void this.setEnabled(false).catch(error => this._reportWithdrawalError(error));
-			} else if (e.affectsConfiguration(missionControlIgnoreRemoteControlPolicy) || e.affectsConfiguration(MissionControlUseLocalCredentialsSettingId)) {
+			} else if (e.affectsConfiguration(MissionControlUseLocalCredentialsSettingId)) {
 				void this._withdraw().catch(error => this._reportWithdrawalError(error));
 				this._update.schedule();
 			} else if (e.affectsConfiguration(AgentHostDefaultCloneDirectorySettingId) || e.affectsConfiguration(gitDefaultCloneDirectorySetting) || e.affectsConfiguration(missionControlDisableRepositoryMetadata)) {
@@ -419,11 +418,6 @@ export class MissionControlSharingService extends Disposable implements IMission
 		if (useLocalCredentials) {
 			this._logService.warn('[Mission Control] Local credential delegation enabled: same-owner remote clients will run GitHub and Copilot work with the desktop credentials and their permissions');
 		}
-		const remoteControlPolicySetting = this._configuration.inspect<boolean>(missionControlIgnoreRemoteControlPolicy);
-		const ignoreRemoteControlPolicy = (remoteControlPolicySetting.userLocalValue ?? remoteControlPolicySetting.applicationValue) === true;
-		if (ignoreRemoteControlPolicy) {
-			this._logService.warn('[Mission Control] Device remote-control policy override enabled: registration will omit enterprise remote-control restrictions');
-		}
 		let cloneRoot: string | undefined;
 		for (const settingId of [AgentHostDefaultCloneDirectorySettingId, gitDefaultCloneDirectorySetting]) {
 			const setting = this._configuration.inspect<string | null>(settingId);
@@ -446,7 +440,6 @@ export class MissionControlSharingService extends Disposable implements IMission
 			live: true,
 			...(this.environmentName.get() ? { name: this.environmentName.get() } : {}),
 			useLocalCredentials,
-			...(ignoreRemoteControlPolicy ? { ignoreRemoteControlPolicy: true } : {}),
 			...(disableRepositoryMetadata ? { disableRepositoryMetadata: true } : {}),
 		}).catch(error => {
 			if (!interactive || isCancellationError(error)) {
@@ -456,6 +449,9 @@ export class MissionControlSharingService extends Disposable implements IMission
 			const diagnostic = getConnectionDiagnosticError(error);
 			if (diagnostic.code === MissionControlOwnerMismatchErrorCode) {
 				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.ownerMismatch', "This Agent Host belongs to a different GitHub account. Restart VS Code to share it with another account."), 'ownerMismatch', { cause: error, diagnostic });
+			}
+			if (diagnostic.code === MissionControlPolicyDisabledErrorCode) {
+				throw new GitHubEnvironmentSharingError(localize('missionControlSharing.policyDisabled', "Your organization does not allow sharing this computer as a GitHub environment."), 'policyDisabled', { cause: error, diagnostic });
 			}
 			const { errorCategory } = getConnectionTelemetryError(diagnostic);
 			let message: string;

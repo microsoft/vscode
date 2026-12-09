@@ -75,7 +75,8 @@ import { CodexProxyService, ICodexProxyService } from '../../node/codex/codexPro
 import { RecordingAgentSdkDownloader } from './testAgentSdkDownloader.js';
 import { IAgentHostSessionOpenTelemetry } from '../../node/agentHostSessionOpenTelemetry.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, COPILOT_HYDRA_FUSION_MODEL_ID } from '../../common/copilotCliConfig.js';
-import { agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
+import { agentModelCatalogErrorKey, agentModelCatalogStatusKey } from '../../common/agentModelCatalogStatus.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { isAgentModelFusion, readAgentModelAutoTierPromotionsMeta, readAgentModelAutoTiersMeta, readAgentModelFusionInlineChatTier } from '../../common/meta/agentModelMeta.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
 import { AgentHostGitHubMcpServerEnabledSettingId, buildAgentHostOTelEnv } from '../../common/agentService.js';
@@ -1573,7 +1574,7 @@ class ResumePathCopilotAgent extends CopilotAgent {
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
+		super(false, logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 	}
 
 	protected override _createCopilotClient(options: CopilotClientOptions): CopilotClient {
@@ -1628,7 +1629,7 @@ class TestableCopilotAgent extends CopilotAgent {
 		@IAgentHostAuthenticationService authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostClientCommandsRegistry clientCommandsRegistry: IAgentHostClientCommandsRegistry,
 	) {
-		super(logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
+		super(false, logService, instantiationService, sessionDataService, gitService, configurationService, sessionTitleSignal, managedSettingsService, gitHubEndpointService, otelService, completions, NULL_CHECKPOINT_SERVICE, NULL_REVIEW_SERVICE, customizationEnablementService, environmentService, productService, byokBridgeRegistry, telemetryService, copilotApiService, proxyResolver, fileService, worktreeIsolation, startupPerformance, byokLmProxyService, localModelSetupService, sessionStateStore, copilotHomeService, requestService, accountService, authenticationService, clientCommandsRegistry);
 		this._now = now;
 	}
 
@@ -1801,7 +1802,7 @@ function createTestAgentContext(disposables: Pick<DisposableStore, 'add'>, optio
 		? options.useRealResumePath
 			? instantiationService.createInstance(ResumePathCopilotAgent, options.copilotClient)
 			: instantiationService.createInstance(TestableCopilotAgent, options.copilotClient, options.now ?? Date.now)
-		: instantiationService.createInstance(CopilotAgent);
+		: instantiationService.createInstance(CopilotAgent, false);
 	sessionDataServicesByAgent.set(agent, sessionDataService);
 	sessionStateStoresByAgent.set(agent, sessionStateStore);
 	return { agent, instantiationService, authenticationService, configurationService: configService, worktreeIsolation, managedSettingsService, fileService, stateManager };
@@ -1839,7 +1840,7 @@ function createAgentSessionThroughAgent(agent: CopilotAgent, instantiationServic
 	const launchPlan: CopilotSessionLaunchPlan = {
 		kind: 'create',
 		client: {
-			rpc: { managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }) } },
+			rpc: { managedSettings: options?.managedSettings ?? createUnmanagedCopilotSettings(), account: new class extends mock<CopilotClient['rpc']['account']>() { }, sandbox: { proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() { }, getHostSupport: async () => ({ supported: true, capabilities: [] }), checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); } } },
 			createSession: async options => {
 				createOptions = options;
 				reportManagedSettings(options);
@@ -2020,6 +2021,7 @@ suite('CopilotAgent', () => {
 		const params: Parameters<CopilotClient['rpc']['sandbox']['proxyCa']['getStatus']>[0][] = [];
 		const sandbox: CopilotClient['rpc']['sandbox'] = {
 			getHostSupport: async () => { assert.fail('Certificate installation must not enable sandboxing'); },
+			checkRequirements: async () => { throw new Error('Unexpected checkRequirements'); }, verifyRequirements: async () => { throw new Error('Unexpected verifyRequirements'); },
 			proxyCa: new class extends mock<CopilotClient['rpc']['sandbox']['proxyCa']>() {
 				override checkInstallationSupport = async () => { calls.push('support'); return true; };
 				override getStatus: CopilotClient['rpc']['sandbox']['proxyCa']['getStatus'] = async value => {
@@ -3947,6 +3949,112 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
 		].sort());
+	});
+
+	test('host harness policy resolves device settings on demand and refreshes only for changed GitHub credentials', async () => {
+		const client = new TestCopilotClient([], [{ id: 'gpt-4o', name: 'GPT-4o' }]);
+		const accountPolicy = new DeferredPromise<void>();
+		client.resolveManagedSettings = async ({ gitHubToken }) => {
+			if (gitHubToken) {
+				await accountPolicy.p;
+			}
+			return {
+				...client.managedSettingsResolution,
+				resolved: {
+					...client.managedSettingsResolution.resolved,
+					settings: { vscode: { allowedHarnesses: gitHubToken ? ['claude'] : ['codex'] } },
+				},
+			};
+		};
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(async () => {
+			await accountPolicy.complete();
+			await disposeAgent(agent);
+		});
+		const beforeCreation = { starts: client.startCallCount, requests: client.managedSettingsRequests.length };
+		const { deniedHarnesses: device } = await managedSettingsService.resolve();
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const { deniedHarnesses: refreshing } = managedSettingsService.policy.get();
+		await accountPolicy.complete();
+		const { deniedHarnesses: account } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		await waitForState(agent.models, models => models.length > 0);
+		const requestsBeforeReapplyingToken = client.managedSettingsRequests.length;
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const requestsAfterReapplyingToken = client.managedSettingsRequests.length - requestsBeforeReapplyingToken;
+		const { deniedHarnesses: current } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({
+			beforeCreation,
+			device: [...device],
+			refreshing: [...refreshing],
+			account: [...account],
+			current: [...current],
+			stops: client.stopCallCount,
+			tokens: [...new Set(client.managedSettingsRequests.map(request => request.gitHubToken))],
+			requestsAfterReapplyingToken,
+		}, {
+			beforeCreation: { starts: 0, requests: 0 },
+			device: ['claude'],
+			refreshing: ['claude'],
+			account: ['codex'],
+			current: ['codex'],
+			stops: 0,
+			tokens: [undefined, 'new-token'],
+			requestsAfterReapplyingToken: 0,
+		});
+	});
+
+	test('host harness policy re-queries the runtime so tightened policy applies without a credential change', async () => {
+		const client = new TestCopilotClient([]);
+		const policy: { settings: ManagedSettingsResolveResult['layers'][number]['settings'] } = { settings: {} };
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: policy.settings },
+			layers: [{ source: 'device', settings: policy.settings }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		policy.settings = { vscode: { allowedHarnesses: ['claude'] } };
+		const { deniedHarnesses: after } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex'] });
+	});
+
+	test('host harness policy follows a restarted client once policy is in use', async () => {
+		const client = new TestCopilotClient([]);
+		let allowedHarnesses = ['codex'];
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: { vscode: { allowedHarnesses } } },
+		});
+		const { agent, configurationService, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		allowedHarnesses = ['claude'];
+		configurationService.updateRootConfig({ [CopilotCliConfigKey.RuntimePath]: process.execPath });
+		await client.waitForCalls(() => client.stopCallCount === 1);
+		// Start the replacement client for an unrelated reason; the advertised policy must follow it.
+		await agent.getManagedSettingsDiagnostics();
+		const { deniedHarnesses: after } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude'], after: ['codex'] });
+	});
+
+	test('host harness governance ignores device keys VS Code does not read', async () => {
+		const client = new TestCopilotClient([]);
+		const device = { remoteControl: { mode: 'requireSSO' } };
+		const server = { permissions: { deny: ['shell(rm)'] } };
+		let governed = false;
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: governed ? { ...device, ...server } : device },
+			layers: governed ? [{ source: 'device', settings: device }, { source: 'server', settings: server }] : [{ source: 'device', settings: device }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: deviceOnly } = await managedSettingsService.resolve();
+		governed = true;
+		await agent.authenticate('https://api.github.com', 'governed-token');
+		const { deniedHarnesses: withServer } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.size > 0);
+		assert.deepStrictEqual({ deviceOnly: [...deviceOnly], withServer: [...withServer] }, { deviceOnly: [], withServer: ['claude', 'codex'] });
 	});
 
 	test('managed settings keep eager config resolution pending and apply restrictive approval modes', async () => {
@@ -6571,11 +6679,13 @@ suite('CopilotAgent', () => {
 		assert.deepStrictEqual(published, [copilotEntraDiscoveryResource, GITHUB_COPILOT_PROTECTED_RESOURCE.resource, copilotEntraDiscoveryResource]);
 	});
 
-	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean } = {}) {
+	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
 			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			const service = options.service === 'm365'
+				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
+				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
@@ -6585,8 +6695,8 @@ suite('CopilotAgent', () => {
 							advance: async () => ({ kind: 'completed', result: { status: 'completed', host: service.host, login: service.login } }),
 							cancel: async () => { },
 						}),
-						getActive: async () => ({ account: { ...service, active: true, supportsInference: true, derivedFrom: 'runtime-base' } }),
-						switchActive: async () => { throw new Error('unexpected account switch'); },
+						getActive: async () => ({ ...service, supportsInference: true, derivedFrom: 'runtime-base' }),
+						setActive: async () => { throw new Error('unexpected account switch'); },
 					}),
 				}),
 				disconnect: async () => { },
@@ -6617,14 +6727,17 @@ suite('CopilotAgent', () => {
 			assert.ok(provider);
 			await provider({ kind: 'identity', clientId: copilotEntraClientId, reason: 'signIn' }, { isCancellationRequested: false, onCancellationRequested: Event.None });
 			await authenticationService.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity', accountId: 'selected' }, [agent]);
+			const audience = options.service === 'm365' ? copilotEntraM365Audience : copilotEntraEmuAudience;
 			const request = {
 				kind: 'token' as const, clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' as const,
-				audience: copilotEntraEmuAudience, scopes: [`${copilotEntraEmuAudience}/.default`], skipCachedAccessToken: false,
+				audience, scopes: [`${audience}/.default`], skipCachedAccessToken: false,
 			};
-			await provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
+			// A ready account waits for a client to supply its service's credential, so the request is answered once it arrives.
+			const requested = provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
 			await authenticationService.authenticate({
-				resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: request.scopes, token: 'synthetic-resource', expiresIn: 3600, accountId: 'selected',
+				resource: copilotEntraResources.get(audience)!, scopes: request.scopes, token: 'synthetic-resource', expiresIn: 3600, accountId: 'selected',
 			}, [agent]);
+			await requested;
 			assert.strictEqual(accountKind(), options.failDiscovery ? 'error' : 'ready');
 		};
 		if ((options.microsoft ?? true) && !options.deferMicrosoft) {
@@ -9785,6 +9898,26 @@ suite('CopilotAgent', () => {
 			});
 		});
 
+		test('a caller with its own credential may choose a registered model source\'s model, which its own catalog does not list', async () => {
+			const { agent } = setup();
+			afterTest(() => disposeAgent(agent));
+			const session = AgentSession.uri('copilotcli', 'scoped-model-source');
+			const chat = defaultChatUri(session);
+			const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
+			const context = { ...exactChatContext(session, chat, session), credentials };
+			await agent.getModelsForCredentials(credentials);
+			const endpoint = { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' } as const;
+			agent.setModelSources([{ id: 'vscode.byok/copilotcli/customendpoint/Example', format: BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, credential: 'key-1', definition: { requiresCredential: true, models: [{ id: 'gpt-x', endpoint }] } }]);
+			const sourceModel = agent.models.get().find(model => model.modelSourceId !== undefined);
+			assert.ok(sourceModel);
+			await provisionSession(agent, { session, credentials, model: { id: 'gpt-4o' }, workingDirectories: [URI.file(process.cwd())] });
+			const choose = (id: string) => agent.chats.changeModel(chat, { id }, context).then(() => 'chosen', (error: Error) => error.message);
+			assert.deepStrictEqual({ sourceModel: await choose(sourceModel.id), unlisted: await choose('missing-model') }, {
+				sourceModel: 'chosen',
+				unlisted: 'Model \'missing-model\' is not available.',
+			});
+		});
+
 		test('scoped model catalogs isolate grants and refresh after rotation without changing host models', async () => {
 			const { agent, clients } = setup(undefined, [], [], undefined, {
 				onClientCreated: (client, options) => {
@@ -10394,14 +10527,20 @@ suite('CopilotAgent', () => {
 			target.discardActiveTurn();
 			const subagent = stub(target, 'hasActiveSubagents').get(() => true);
 			disposables.add(toDisposable(() => subagent.restore()));
-			configurationService.updateRootConfig({ [CopilotCliConfigKey.PolicyHelper]: { path: '/opt/policy-helper' } });
+			configurationService.updateRootConfig({
+				[CopilotCliConfigKey.PolicyHelper]: { path: '/opt/policy-helper', timeoutMs: 30_000 },
+				[CopilotCliConfigKey.PolicyHelperFailureMode]: 'failClosed',
+			});
 			await agent.chats.sendMessage(chat, 'busy', [directory], undefined, 'second', undefined, context);
 			target.discardActiveTurn();
 			const deferredStops = clients.filter((_client, index) => options[index].github?.token !== undefined).map(client => client.stopCallCount);
 			subagent.restore();
 			await agent.chats.sendMessage(chat, 'idle', [directory], undefined, 'third', undefined, context);
 			chatEntriesBySdkId(agent).get(launches.at(-1)!.sessionId)!.chatSession.discardActiveTurn();
-			configurationService.updateRootConfig({ [CopilotCliConfigKey.PolicyHelper]: { path: '' } });
+			configurationService.updateRootConfig({
+				[CopilotCliConfigKey.PolicyHelper]: { path: '' },
+				[CopilotCliConfigKey.PolicyHelperFailureMode]: '',
+			});
 			await agent.chats.sendMessage(chat, 'removed', [directory], undefined, 'fourth', undefined, context);
 
 			assert.deepStrictEqual({
@@ -10410,12 +10549,14 @@ suite('CopilotAgent', () => {
 				kinds: launches.map(launch => launch.kind),
 				oldSends: launches[0].runtime.sendCalls,
 				helpers: options.filter(option => option.github?.token !== undefined).map(option => option.runtime?.env?.COPILOT_CLI_POLICY_HELPER),
+				modes: options.filter(option => option.github?.token !== undefined).map(option => option.runtime?.env?.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE),
 			}, {
 				deferredStops: [0],
 				stops: [1, 1, 0],
 				kinds: ['create', 'resume', 'resume'],
 				oldSends: 2,
-				helpers: [undefined, '{"path":"/opt/policy-helper","args":[]}', undefined],
+				helpers: [undefined, '{"path":"/opt/policy-helper","args":[],"timeoutMs":30000}', undefined],
+				modes: [undefined, 'failClosed', undefined],
 			});
 		});
 
@@ -12097,20 +12238,72 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('Microsoft discovery readiness does not enable automation execution', () => {
-		const { agent, instantiationService } = createTestAgentContext(disposables, {
-			copilotClient: new TestCopilotClient([], []),
-			rootConfig: { [CopilotCliConfigKey.M365Enabled]: true },
-		});
-		afterTest(() => disposeAgent(agent));
-		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
-		const context = upcastPartial<ReturnType<ICopilotAccountService['requireReady']>>({ kind: 'ready' });
-		const read = stub(accountService.state, 'read').returns(context);
-		try {
-			assert.strictEqual(agent.isReadyForAutomation(undefined), false);
-		} finally {
-			read.restore();
+	test('a Microsoft account is ready for automation once a service is ready and its credential is not being asked for', async () => {
+		const signedOut = await useMicrosoftAccount({ deferMicrosoft: true });
+		const gitHubAccount = await useMicrosoftAccount({ deferMicrosoft: true, githubToken: 'automation-token' });
+		const discoveryFailed = await useMicrosoftAccount({ failDiscovery: true });
+		const m365 = await useMicrosoftAccount({ service: 'm365' });
+		const gitHub = await useMicrosoftAccount({ service: 'github' });
+
+		// A model the person brought themselves needs no Copilot account, but no session opens while a Microsoft account is selected and not ready.
+		const byokBridgeRegistry = new ByokLmBridgeRegistry();
+		const ownModel = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([], []), byokBridgeRegistry, rootConfig: { [CopilotCliConfigKey.M365Enabled]: true } });
+		afterTest(() => disposeAgent(ownModel.agent));
+		const modelSnapshots = disposables.add(new Emitter<IByokLmModelInfo[]>());
+		disposables.add(byokBridgeRegistry.register('renderer', { chat: async () => ({ output: [] }), onDidChangeModels: modelSnapshots.event, onDidDelta: Event.None }));
+		modelSnapshots.fire([{ vendor: 'openai', id: 'gpt-5', modelIdentifier: 'openai/OpenAI/gpt-5' }]);
+		await waitForState(ownModel.agent.models, models => models.length === 1);
+		const model = { id: ownModel.agent.models.get()[0].id };
+		const ownModelSignedOut = ownModel.agent.isReadyForAutomation(model);
+		const accountService = ownModel.instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		const ownModelWhile: Record<string, boolean> = {};
+		for (const kind of ['discovering', 'choiceRequired', 'activating'] as const) {
+			const read = stub(accountService.state, 'read').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind }));
+			try {
+				ownModelWhile[kind] = ownModel.agent.isReadyForAutomation(model);
+			} finally {
+				read.restore();
+			}
 		}
+
+		const token = { isCancellationRequested: false, onCancellationRequested: Event.None };
+		const request = (audience: string, skipCachedAccessToken: boolean) => ({
+			kind: 'token' as const, clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' as const, audience, scopes: [`${audience}/.default`], skipCachedAccessToken,
+		});
+		const provider = getCreatedClientOptions(gitHub.agent).at(-1)?.entra?.tokenProvider;
+		assert.ok(provider);
+		const readyOnGitHubCopilot = gitHub.agent.isReadyForAutomation(undefined);
+		// The runtime asks for the other service's credential at every sign-in; a conversation on the chosen service does not need it.
+		await provider(request(copilotEntraM365Audience, false), token);
+		const otherServiceAskedFor = gitHub.agent.authenticationRequired.get()?.resource.resource;
+		const readyWhileOtherServiceAskedFor = gitHub.agent.isReadyForAutomation(undefined);
+		// The runtime rejects the chosen service's credential, so the host asks a client for a new one and answers with it.
+		const challenging = provider(request(copilotEntraEmuAudience, true), token);
+		const credentialAskedFor = gitHub.agent.isReadyForAutomation(undefined);
+		await gitHub.authenticationService.authenticate({
+			resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: request(copilotEntraEmuAudience, true).scopes, token: 'replacement-resource', expiresIn: 3600, accountId: 'selected',
+		}, [gitHub.agent]);
+		const challenged = await challenging;
+
+		assert.deepStrictEqual({
+			signedOut: signedOut.agent.isReadyForAutomation(undefined),
+			gitHubAccount: gitHubAccount.agent.isReadyForAutomation(undefined),
+			ownModelSignedOut, ownModelWhile,
+			discoveryFailed: discoveryFailed.agent.isReadyForAutomation(undefined),
+			readyOnMicrosoft365: m365.agent.isReadyForAutomation(undefined),
+			readyOnGitHubCopilot, otherServiceAskedFor, readyWhileOtherServiceAskedFor,
+			challenged, credentialAskedFor,
+			credentialSupplied: gitHub.agent.isReadyForAutomation(undefined),
+		}, {
+			signedOut: false,
+			gitHubAccount: true,
+			ownModelSignedOut: true, ownModelWhile: { discovering: false, choiceRequired: false, activating: false },
+			discoveryFailed: false,
+			readyOnMicrosoft365: true,
+			readyOnGitHubCopilot: true, otherServiceAskedFor: copilotEntraResources.get(copilotEntraM365Audience), readyWhileOtherServiceAskedFor: true,
+			challenged: { kind: 'token', accountId: 'selected', accessToken: 'replacement-resource' }, credentialAskedFor: false,
+			credentialSupplied: true,
+		});
 	});
 
 	test('keeps the requirement raised when a second revocation arrives while tokenless', async () => {
@@ -12718,6 +12911,50 @@ suite('CopilotAgent', () => {
 			await disposeAgent(agent);
 		}
 	}));
+
+	for (const failing of ['models', 'managedSettings'] as const) {
+		test(`reports an OpenSSL failure as the model catalogue error until a refresh succeeds (${failing})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const client = new TestCopilotClient([], [{
+				id: 'gpt-4o',
+				name: 'GPT-4o',
+			}]);
+			const runtimeError = 'Request models.list failed with message: GenericFailure, {"kind":"network","message":"invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime"}';
+			let openSslMissing = true;
+			if (failing === 'models') {
+				for (let i = 0; i < 5; i++) {
+					client.modelListErrors.push(new Error(runtimeError));
+				}
+			} else {
+				client.resolveManagedSettings = async () => {
+					if (openSslMissing) {
+						throw new Error(runtimeError);
+					}
+					return client.managedSettingsResolution;
+				};
+			}
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			const catalog = () => {
+				const values = configurationService.getRootConfigValues?.() ?? {};
+				return { status: values[agentModelCatalogStatusKey('copilotcli')], error: values[agentModelCatalogErrorKey('copilotcli')] };
+			};
+			try {
+				await agent.authenticate('https://api.github.com', 'token');
+				await client.waitForCalls(() => client.modelListRequests.length >= 5);
+				// In virtual time every retry timer due within these 10 ms runs first.
+				await new Promise(resolve => setTimeout(resolve, 10));
+				const failed = catalog();
+				openSslMissing = false;
+				await agent.refreshModels();
+
+				assert.deepStrictEqual({ failed, recovered: catalog() }, {
+					failed: { status: 'error', error: { errorType: 'openSslUnavailable', message: getCopilotRuntimeOpenSslErrorMessage(runtimeError) } },
+					recovered: { status: 'ready', error: null },
+				});
+			} finally {
+				await disposeAgent(agent);
+			}
+		}));
+	}
 
 	test('retains the previous model catalog when a token refresh cannot update it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const client = new TestCopilotClient([], [{
@@ -17821,16 +18058,16 @@ suite('CopilotAgent', () => {
 			};
 			const flags = ['EXISTING', 'OTHER', 'DYNAMIC_AUTO_TIERS'];
 			assert.deepStrictEqual(await Promise.all([
-				undefined, { path: '/opt/policy-helper' }, { path: '/opt/policy-helper', args: ['--mode', 'copilot'] }, { path: '   ' },
+				undefined, { path: '/opt/policy-helper' }, { path: '/opt/policy-helper', args: ['--mode', 'copilot'], timeoutMs: 30_000 }, { path: '   ' },
 			].map(launchEnv)), [
 				{ flags, helper: undefined, ambient: undefined },
 				{ flags: [...flags, 'POLICY_HELPER'], helper: '{"path":"/opt/policy-helper","args":[]}', ambient: undefined },
-				{ flags: [...flags, 'POLICY_HELPER'], helper: '{"path":"/opt/policy-helper","args":["--mode","copilot"]}', ambient: undefined },
+				{ flags: [...flags, 'POLICY_HELPER'], helper: '{"path":"/opt/policy-helper","args":["--mode","copilot"],"timeoutMs":30000}', ambient: undefined },
 				{ flags, helper: undefined, ambient: undefined },
 			]);
 		});
 
-		test('restarts for policy helper addition, path and argument changes, and removal, but not equivalent values', async () => {
+		test('restarts for policy helper addition, path, argument and timeout changes, and removal, but not equivalent values', async () => {
 			const client = new TestCopilotClient([]);
 			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
 			afterTest(() => disposeAgent(agent));
@@ -17840,6 +18077,9 @@ suite('CopilotAgent', () => {
 				{ args: [], path: '/opt/helper' },
 				{ path: '/opt/helper', args: ['--first'] },
 				{ path: '/opt/helper', args: ['--second'] },
+				{ path: '/opt/other', args: ['--second'] },
+				{ timeoutMs: 30_000, args: ['--second'], path: '/opt/other' },
+				{ path: '/opt/other', args: ['--second'], timeoutMs: 30_000 },
 				{ path: '/opt/other', args: ['--second'] },
 				{ path: '' },
 				undefined,
@@ -17857,10 +18097,53 @@ suite('CopilotAgent', () => {
 					'{"path":"/opt/helper","args":["--first"]}',
 					'{"path":"/opt/helper","args":["--second"]}',
 					'{"path":"/opt/other","args":["--second"]}',
+					'{"path":"/opt/other","args":["--second"],"timeoutMs":30000}',
+					'{"path":"/opt/other","args":["--second"]}',
 					undefined,
 				],
-				stops: 5,
+				stops: 7,
 			});
+		});
+
+		test('restarts for policy helper failure mode set, change and removal and strips inherited overrides', async () => {
+			const client = new TestCopilotClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			const ambient = {
+				COPILOT_CLI_POLICY_HELPER_FAILURE_MODE: 'failClosed',
+				copilot_cli_policy_helper_failure_mode: 'ignore',
+			};
+			const environment = stub(agent as unknown as { _createCopilotCliEnvironment(): Record<string, string | undefined> }, '_createCopilotCliEnvironment')
+				.callsFake(() => ({ ...ambient }));
+			try {
+				await agent.listChatsToMigrate();
+				for (const value of ['failClosed', 'failClosed', 'ignore', '', undefined]) {
+					configurationService.updateRootConfig({ [CopilotCliConfigKey.PolicyHelperFailureMode]: value });
+					await agent.listChatsToMigrate();
+				}
+				assert.deepStrictEqual({
+					environments: getCreatedClientOptions(agent).map(options => ({
+						mode: options.runtime?.env?.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE,
+						otherCase: options.runtime?.env?.copilot_cli_policy_helper_failure_mode,
+					})),
+					stops: client.stopCallCount,
+					ambient,
+				}, {
+					environments: [
+						{ mode: undefined, otherCase: undefined },
+						{ mode: 'failClosed', otherCase: undefined },
+						{ mode: 'ignore', otherCase: undefined },
+						{ mode: undefined, otherCase: undefined },
+					],
+					stops: 3,
+					ambient: {
+						COPILOT_CLI_POLICY_HELPER_FAILURE_MODE: 'failClosed',
+						copilot_cli_policy_helper_failure_mode: 'ignore',
+					},
+				});
+			} finally {
+				await disposeAgent(agent);
+				environment.restore();
+			}
 		});
 
 		test('uses the captured policy helper during startup and retries a stale snapshot', async () => {
@@ -17878,19 +18161,27 @@ suite('CopilotAgent', () => {
 			const { agent, configurationService } = createTestAgentContext(disposables, {
 				copilotClient: client,
 				proxyResolver,
-				rootConfig: { [CopilotCliConfigKey.PolicyHelper]: { path: '/opt/first' } },
+				rootConfig: {
+					[CopilotCliConfigKey.PolicyHelper]: { path: '/opt/first' },
+					[CopilotCliConfigKey.PolicyHelperFailureMode]: 'ignore',
+				},
 			});
 			const startup = agent.listChatsToMigrate();
 			try {
 				await requested.p;
-				configurationService.updateRootConfig({ [CopilotCliConfigKey.PolicyHelper]: { path: '/opt/second' } });
+				configurationService.updateRootConfig({
+					[CopilotCliConfigKey.PolicyHelper]: { path: '/opt/second' },
+					[CopilotCliConfigKey.PolicyHelperFailureMode]: 'failClosed',
+				});
 				pending.complete([]);
 				await startup;
 				assert.deepStrictEqual({
 					helpers: getCreatedClientOptions(agent).map(options => options.runtime?.env?.COPILOT_CLI_POLICY_HELPER),
+					modes: getCreatedClientOptions(agent).map(options => options.runtime?.env?.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE),
 					stops: client.stopCallCount,
 				}, {
 					helpers: ['{"path":"/opt/first","args":[]}', '{"path":"/opt/second","args":[]}'],
+					modes: ['ignore', 'failClosed'],
 					stops: 1,
 				});
 			} finally {
@@ -19565,10 +19856,10 @@ suite('CopilotAgent', () => {
 			});
 		});
 
-		for (const change of ['addition', 'arguments', 'removal'] as const) {
+		for (const change of ['addition', 'arguments', 'timeout', 'removal'] as const) {
 			test(`defers policy helper ${change} until an in-flight turn ends`, async () => {
 				const initial = change === 'addition' ? undefined : { path: '/opt/helper' };
-				const updated = change === 'removal' ? { path: '' } : { path: '/opt/helper', args: ['--updated'] };
+				const updated = change === 'removal' ? { path: '' } : change === 'timeout' ? { path: '/opt/helper', timeoutMs: 30_000 } : { path: '/opt/helper', args: ['--updated'] };
 				const client = new StopCountingClient([]);
 				const { agent, configurationService } = createTestAgentContext(disposables, {
 					copilotClient: client,
@@ -19592,10 +19883,40 @@ suite('CopilotAgent', () => {
 				}, {
 					duringTurn: { stopCount: 0, disposed: false },
 					afterTurn: { stopCount: 1, disposed: true },
-					helper: change === 'removal' ? undefined : '{"path":"/opt/helper","args":["--updated"]}',
+					helper: change === 'removal' ? undefined : change === 'timeout' ? '{"path":"/opt/helper","args":[],"timeoutMs":30000}' : '{"path":"/opt/helper","args":["--updated"]}',
 				});
 			});
 		}
+
+		test('defers policy helper failure mode set, change and removal until in-flight turns end', async () => {
+			const client = new StopCountingClient([]);
+			const { agent, configurationService } = createTestAgentContext(disposables, { copilotClient: client });
+			afterTest(() => disposeAgent(agent));
+			await agent.listChatsToMigrate();
+			const changes = [];
+			for (const mode of ['failClosed', 'ignore', '']) {
+				const chat = busyChatStub();
+				setDefaultSessionStub(agent, 'busy-helper-mode', chat);
+				const stopsBefore = client.stopCallCount;
+				configurationService.updateRootConfig({ [CopilotCliConfigKey.PolicyHelperFailureMode]: mode });
+				await timeout(0);
+				const duringTurn = { stops: client.stopCallCount - stopsBefore, disposed: chat.disposed };
+				chat.hasActiveTurn = false;
+				reportChatTurnEnded(agent);
+				await client.waitForCalls(() => client.stopCallCount === stopsBefore + 1);
+				await agent.listChatsToMigrate();
+				changes.push({
+					duringTurn,
+					afterTurn: { stops: client.stopCallCount - stopsBefore, disposed: chat.disposed },
+					mode: getCreatedClientOptions(agent).at(-1)?.runtime?.env?.COPILOT_CLI_POLICY_HELPER_FAILURE_MODE,
+				});
+			}
+			assert.deepStrictEqual(changes, ['failClosed', 'ignore', undefined].map(mode => ({
+				duringTurn: { stops: 0, disposed: false },
+				afterTurn: { stops: 1, disposed: true },
+				mode,
+			})));
+		});
 
 		test('applies local index changes after the active turn finishes', async () => {
 			const client = new StopCountingClient([]);
@@ -25364,12 +25685,13 @@ suite('CopilotAgent', () => {
 				const source = { id: 'laptop/team', format: MODEL_ROUTER_MODEL_SOURCE_FORMAT, definition: { fileName: 'team.model-router.yaml', content: routerFile('Plan on the laptop.') } };
 				h.agent.setModelSources([source]);
 				// A client's own credential, whose models are listed for it. This turn is not cancelled; the listing it waits for is.
-				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: 'caller-token', expiresAt: undefined, revision: 1 }) };
-				const route = (turnId: string, id: string) => {
-					h.client.modelListErrors.push(new CancellationError());
-					return h.agent.resolveTurnModel(h.chat, { turnId, selection: { id }, text: 'build it', previousTurns: [] }, { ...h.context, credentials }, CancellationToken.None)
-						.then(() => 'routed', (error: Error) => getErrorCode(error) ?? (isCancellationError(error) ? 'cancelled' : 'failed'));
-				};
+				const callerToken = 'caller-token';
+				const credentials = { getCredential: () => ({ resource: 'https://api.github.com', token: callerToken, expiresAt: undefined, revision: 1 }) };
+				const modelList = stub(h.client.rpc.models, 'list').callThrough();
+				disposables.add(toDisposable(() => modelList.restore()));
+				modelList.withArgs({ gitHubToken: callerToken }).rejects(new CancellationError());
+				const route = (turnId: string, id: string) => h.agent.resolveTurnModel(h.chat, { turnId, selection: { id }, text: 'build it', previousTurns: [] }, { ...h.context, credentials }, CancellationToken.None)
+					.then(() => 'routed', (error: Error) => getErrorCode(error) ?? (isCancellationError(error) ? 'cancelled' : 'failed'));
 				assert.deepStrictEqual({
 					registered: await route('turn-1', modelRouterFileModelId({ name: 'team', modelSourceId: source.id })),
 					host: await route('turn-2', 'model-router:team'),
@@ -28349,7 +28671,7 @@ suite('CopilotAgent', () => {
 			} satisfies ICustomizationEnablementService);
 			const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
 			services.set(IInstantiationService, instantiationService);
-			return { agent: instantiationService.createInstance(CopilotAgent), stateManager };
+			return { agent: instantiationService.createInstance(CopilotAgent, false), stateManager };
 		}
 
 		test('constructs and serves session-addressed calls without the state manager registered', async () => {
@@ -28630,7 +28952,7 @@ suite('CopilotAgent', () => {
 			} as INativeEnvironmentService);
 			const instantiationService: IInstantiationService = disposables.add(new InstantiationService(services));
 			services.set(IInstantiationService, instantiationService);
-			const agent = instantiationService.createInstance(CopilotAgent);
+			const agent = instantiationService.createInstance(CopilotAgent, false);
 			afterTest(() => disposeAgent(agent));
 			const copilotSession = AgentSession.uri('copilotcli', 'titled-session');
 			const claudeSession = AgentSession.uri('claude', 'other-provider-session');
@@ -31243,6 +31565,37 @@ suite('CopilotAgent', () => {
 				} as unknown as CopilotAgentSession;
 			};
 		}
+
+		test('new standard Copilot sessions reserve the host UUID only with consent from a known settings scope', async () => {
+			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
+			const session = AgentSession.uri('ahp-session', sdkId);
+			const chat = defaultChatUri(session);
+			const userHome = URI.file(await fs.mkdtemp(`${os.tmpdir()}/copilot-sync-scratch-`));
+			afterTest(() => fs.rm(userHome.fsPath, { recursive: true, force: true }));
+			const sharedIdentity: boolean[] = [];
+			for (const { enabled, workspace, workingDirectories } of [
+				{ enabled: false, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: undefined, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: true, workspace: null, workingDirectories: [URI.file('/workspace')] },
+				{ enabled: false, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
+				{ enabled: true, workspace: { kind: 'workspaceless' } as const, workingDirectories: undefined },
+				{ enabled: true, workspace: null, workingDirectories: undefined },
+			]) {
+				const agent = createTestAgent(disposables, {
+					copilotClient: new TestCopilotClient([]),
+					userHome,
+					sessionDataService: disposables.add(new TestSessionDataService()),
+					rootConfig: { [CopilotCliConfigKey.SessionSyncEnabled]: enabled },
+				});
+				afterTest(() => disposeAgent(agent));
+				await agent.authenticate('https://api.github.com', 'token');
+				const result = await agent.chats.createChat(chat, exactChatContext(session, chat, session), {
+					workingDirectories, deferBacking: true, sessionSyncWorkspace: workspace,
+				});
+				sharedIdentity.push(JSON.parse(result!.providerData!).sdkSessionId === sdkId);
+			}
+			assert.deepStrictEqual(sharedIdentity, [false, true, false, false, true, false]);
+		});
 
 		test('one createChat entry serves both a deferred first backing and an eager additional backing', async () => {
 			const sessionDataService = disposables.add(new TestSessionDataService());

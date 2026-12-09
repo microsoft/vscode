@@ -13,6 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, ManagedSettingsData, NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { NullOpenerService } from '../../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
@@ -194,6 +195,7 @@ function createProvidersService(providers: readonly ITestProvider[]): ISessionsP
 function createConfigurationService(defaultModel?: string): IConfigurationService {
 	return {
 		getValue: key => key === ChatConfiguration.DefaultModel ? defaultModel : undefined,
+		inspect: key => ({ value: key === ChatConfiguration.DefaultModel ? defaultModel : undefined }),
 		onDidChangeConfiguration: Event.None as Event<IConfigurationChangeEvent>,
 	} as IConfigurationService;
 }
@@ -232,6 +234,7 @@ function runConformanceScenario(
 		storage,
 		createConfigurationService(configuredModel ? models.get(configuredModel)!.metadata.id : undefined),
 		register(new NullLogService()),
+		new NullManagedSettingsService(),
 	));
 	const currentModel = [...models].find(([, candidate]) => candidate.identifier === selection.state.get().currentModel?.identifier)?.[0];
 	const conversationModel = [...models].find(([, candidate]) => candidate.identifier === testSession.modelId.get())?.[0];
@@ -319,6 +322,7 @@ suite('SessionModelSelection', () => {
 				disposables.add(new InMemoryStorageService()),
 				createConfigurationService(),
 				disposables.add(new NullLogService()),
+				new NullManagedSettingsService(),
 			));
 			const languageModelsService = new class extends mock<ILanguageModelsService>() {
 				override getVendors() {
@@ -381,6 +385,44 @@ suite('SessionModelSelection', () => {
 		});
 	}
 
+	test('in last-used mode a new chat leaves an enforced default once its policy is removed, after managed settings report the new mode', () => {
+		const session = createSession('provider', SessionStatus.Untitled);
+		const provider = disposables.add(createProvider('provider', (id, source) => session.modelId.set(id, undefined, source)));
+		const storage = disposables.add(new InMemoryStorageService());
+		storeSelectedModel(storage, ChatAgentLocation.Chat, modelTarget, first.identifier);
+		let policyValue: string | undefined = second.metadata.id;
+		const configurationChanged = disposables.add(new Emitter<IConfigurationChangeEvent>());
+		const configurationService = {
+			getValue: key => key === ChatConfiguration.DefaultModel ? policyValue : undefined,
+			inspect: key => key === ChatConfiguration.DefaultModel ? { value: policyValue, policyValue } : { value: undefined },
+			onDidChangeConfiguration: configurationChanged.event,
+		} as IConfigurationService;
+		let managedSettings: ManagedSettingsData = { [COPILOT_TOP_LEVEL_MODEL_KEY]: second.metadata.id };
+		const managedSettingsChanged = disposables.add(new Emitter<void>());
+		const selection = disposables.add(new SessionModelSelection(
+			testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
+			{}, createProvidersService([provider]), storage, configurationService, disposables.add(new NullLogService()),
+			new class extends NullManagedSettingsService {
+				override readonly onDidChangeManagedSettings = managedSettingsChanged.event;
+				override getManagedSettings(): ManagedSettingsData { return managedSettings; }
+			}(),
+		));
+		const current = () => selection.state.get().currentModel?.identifier;
+		const enforced = current();
+		// Managed settings report the new mode before the policy that enforced the old one is removed.
+		managedSettings = { ...managedSettings, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' };
+		managedSettingsChanged.fire();
+		const policyStillSet = current();
+		policyValue = undefined;
+		configurationChanged.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === ChatConfiguration.DefaultModel }));
+		assert.deepStrictEqual({ enforced, policyStillSet, policyRemoved: current(), writes: provider.writes }, {
+			enforced: second.identifier,
+			policyStillSet: second.identifier,
+			policyRemoved: first.identifier,
+			writes: [second.identifier, first.identifier],
+		});
+	});
+
 	test('managed models seed new chats, preserve available existing choices and replace unavailable ones', () => {
 		const managed = { ...second, metadata: { ...second.metadata, managedModelDefaults: { model: true, keys: [] } } };
 		const observations = [];
@@ -397,7 +439,7 @@ suite('SessionModelSelection', () => {
 				const selection = disposables.add(new SessionModelSelection(
 					testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
 					{ modelConfiguration: true }, createProvidersService([provider]), storage,
-					createConfigurationService(first.metadata.id), disposables.add(new NullLogService()),
+					createConfigurationService(first.metadata.id), disposables.add(new NullLogService()), new NullManagedSettingsService(),
 				));
 				observations.push({ status, selected, current: selection.state.get().currentModel?.identifier, writes: [...provider.writes] });
 			}
@@ -611,7 +653,7 @@ suite('SessionModelSelection', () => {
 				testChatSourceOf(observableValue<ITestSessionWithChat | undefined>('session', session.session)),
 				{ modelConfiguration: true, fallbackModelConfiguration: service },
 				createProvidersService([provider]), disposables.add(new InMemoryStorageService()),
-				createConfigurationService(), disposables.add(new NullLogService()),
+				createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const access = selection.modelConfiguration!;
 			await access.setModelConfiguration(first.identifier, { thinkingLevel: 'high', contextSize: 1_000_000 });
@@ -682,8 +724,8 @@ suite('SessionModelSelection', () => {
 			provider.getAutomationModelConfiguration = sessionId => sessionId === firstSession.session.sessionId ? firstConfiguration : secondConfiguration;
 			const providers = createProvidersService([provider]);
 			const storage = disposables.add(new InMemoryStorageService());
-			const selection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), { modelConfiguration: true }, providers, storage, createConfigurationService(), disposables.add(new NullLogService())));
-			const normalSelection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), {}, providers, storage, createConfigurationService(), disposables.add(new NullLogService())));
+			const selection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), { modelConfiguration: true }, providers, storage, createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService()));
+			const normalSelection = disposables.add(new SessionModelSelection(testChatSourceOf(activeSession), {}, providers, storage, createConfigurationService(), disposables.add(new NullLogService()), new NullManagedSettingsService()));
 			const access = selection.modelConfiguration!;
 			const values = [access.getModelConfiguration(first.identifier)];
 			const writesAfterOpening = [...languageModelsService.writes];
@@ -770,6 +812,7 @@ suite('SessionModelSelection', () => {
 				disposables.add(new InMemoryStorageService()),
 				createConfigurationService(),
 				disposables.add(new NullLogService()),
+				new NullManagedSettingsService(),
 			));
 			const restored = {
 				modelId: session.modelId.get(),
@@ -855,6 +898,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: draftSelection.state.get().currentModel?.identifier, writes: provider.writes }, {
@@ -874,6 +918,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: nextSelection.state.get().currentModel?.identifier, writes: nextProvider.writes }, {
@@ -894,6 +939,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -927,6 +973,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		const boundModel = selection.state.get().currentModel?.identifier;
 		bound.set(testSession.activeChat.get(), undefined);
@@ -948,6 +995,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: selection.state.get().currentModel?.identifier, writes: provider.writes }, {
@@ -968,6 +1016,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -994,6 +1043,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		session.set(secondSession.session, undefined);
@@ -1026,6 +1076,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(second.identifier);
@@ -1061,6 +1112,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(second.identifier, false);
@@ -1092,6 +1144,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(third.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(first.identifier, false), true);
@@ -1119,7 +1172,7 @@ suite('SessionModelSelection', () => {
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		assert.throws(() => selection.selectModel(second.identifier), /rejected/);
@@ -1151,6 +1204,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		provider.models = [second];
 
@@ -1174,6 +1228,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		testSession.modelId.set(second.identifier, undefined);
@@ -1193,6 +1248,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1220,6 +1276,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		const beforeResolve = { current: selection.state.get().currentModel?.identifier, writes: [...provider.writes] };
 		provider.modelsResolved = true;
@@ -1248,6 +1305,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		const beforeResolve = {
 			current: selection.state.get().currentModel?.identifier,
@@ -1300,6 +1358,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		provider.models = [first, auto];
@@ -1327,6 +1386,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService('missing-family'),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeArrival = {
@@ -1366,6 +1426,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const selected = selection.selectModel(first.identifier);
@@ -1399,6 +1460,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const storedAfterConfiguredDefault = storage.get(selectedModelStorageKey, StorageScope.PROFILE);
@@ -1428,6 +1490,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		testSession.activeChat.set(createChat('chat:/provider/two'), undefined);
@@ -1450,6 +1513,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		session.set(secondSession.session, undefined);
@@ -1478,6 +1542,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onChatOne = selection.state.get().currentModel?.identifier;
@@ -1515,6 +1580,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(first.identifier);
@@ -1552,6 +1618,7 @@ suite('SessionModelSelection', () => {
 			// sit disabled waiting for a preference it was never going to use.
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1583,6 +1650,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(third.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(first.identifier), true);
@@ -1609,6 +1677,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 		// As the picker maps a Fusion tier onto the HydraFusion model that runs it.
 		disposables.add(autorun(reader => {
@@ -1648,6 +1717,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);
@@ -1691,6 +1761,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const whilePending = selection.state.get().currentModel?.identifier;
@@ -1722,6 +1793,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1746,6 +1818,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			configuration,
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const seeded = selection.state.get().currentModel?.identifier;
@@ -1779,6 +1852,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({ current: selection.state.get().currentModel?.identifier }, {
@@ -1804,6 +1878,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const accepted = selection.selectModel(gpt.identifier);
@@ -1836,6 +1911,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(configured.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.strictEqual(selection.selectModel(picked.identifier), true);
@@ -1866,6 +1942,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeHydration = {
@@ -1918,6 +1995,7 @@ suite('SessionModelSelection', () => {
 			storage,
 			createConfigurationService(undefined),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		assert.deepStrictEqual({
@@ -1956,6 +2034,7 @@ suite('SessionModelSelection', () => {
 			// A configured default is only kept out by a model the conversation chose.
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const writtenSource = (testSession.activeChat.get() as ITestChat).modelSource.get();
@@ -1983,6 +2062,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(first.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const afterSeeding = selection.state.get().currentModel?.identifier;
@@ -2017,6 +2097,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		// Seeded with the only model available, then claimed by a peer as their own pick.
@@ -2050,6 +2131,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onFirstChat = selection.state.get().currentModel?.identifier;
@@ -2084,6 +2166,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onOwnModel = selection.state.get().currentModel?.identifier;
@@ -2126,6 +2209,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		provider.models = [];
@@ -2159,6 +2243,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(second.metadata.id),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const onFinishedChat = selection.state.get().currentModel?.identifier;
@@ -2184,6 +2269,7 @@ suite('SessionModelSelection', () => {
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
 			disposables.add(new NullLogService()),
+			new NullManagedSettingsService(),
 		));
 
 		const beforeEmpty = selection.state.get().currentModel?.identifier;
@@ -2215,7 +2301,7 @@ suite('SessionModelSelection', () => {
 			createProvidersService([provider]),
 			storage,
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);
@@ -2245,7 +2331,7 @@ suite('SessionModelSelection', () => {
 			createProvidersService([provider]),
 			disposables.add(new InMemoryStorageService()),
 			createConfigurationService(),
-			logService,
+			logService, new NullManagedSettingsService(),
 		));
 
 		selection.selectModel(second.identifier);

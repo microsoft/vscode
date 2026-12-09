@@ -6,7 +6,7 @@
 import { raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { toErrorMessage } from '../../../../base/common/errorMessage.js';
-import { CancellationError } from '../../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { isEqual } from '../../../../base/common/resources.js';
 import { isString } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -29,6 +29,7 @@ import { withSessionCreationReference } from '../../../../platform/agentHost/com
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatSessionsService } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { ILanguageModelsService } from '../../../../workbench/contrib/chat/common/languageModels.js';
@@ -62,6 +63,27 @@ interface IRemoteSessionCandidate {
 }
 
 type RemoteSessionsProvider = IAgentHostSessionsProvider & { readonly remoteAddress: string };
+
+/** What a remote session starts in, as telemetry reports it. */
+type RemoteSessionTargetKind = 'devContainerEnvironment' | 'devContainerFolder' | 'other';
+
+type RemoteSessionCreateEvent = {
+	targetKind: RemoteSessionTargetKind | undefined;
+	outcome: 'started' | 'failed' | 'cancelled';
+};
+
+type RemoteSessionCreateClassification = {
+	owner: 'chrmarti';
+	comment: 'Reports what the create_remote_session agent tool starts sessions in, e.g., to understand whether agents continue in a Dev Container they created.';
+	targetKind: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The host of the session: devContainerEnvironment (a Dev Container environment), devContainerFolder (the Dev Container of a folder or sample) or other. Not set when creation failed before selecting a host, and the request pinned none that is available.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'started (the session accepted the prompt), failed or cancelled.' };
+};
+
+function getRemoteSessionTargetKind(provider: RemoteSessionsProvider): RemoteSessionTargetKind {
+	return provider.devContainerEnvironmentHost !== undefined ? 'devContainerEnvironment'
+		: provider.devContainerSourceWorkspace !== undefined ? 'devContainerFolder'
+			: 'other';
+}
 
 /** The permissions and mode of the creating chat, which a new session inherits where its target offers them. */
 interface IRemoteSessionSourceSettings {
@@ -120,6 +142,7 @@ export class RemoteSessionService implements IRemoteSessionService {
 		@IRemoteSessionChatService private readonly backgroundChats: IRemoteSessionChatService,
 		@ILanguageModelsService private readonly languageModelsService: ILanguageModelsService,
 		@IChatSessionsService private readonly chatSessionsService: IChatSessionsService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) { }
 
 	listHosts(): readonly IRemoteSessionHost[] {
@@ -140,9 +163,7 @@ export class RemoteSessionService implements IRemoteSessionService {
 		const providers = this.remoteProviders();
 		const requested = options.workspace?.uri;
 		const pinnedBy = options.hostId ?? (requested?.scheme === AGENT_HOST_SCHEME ? requested.authority : undefined);
-		const provider = options.hostId !== undefined
-			? providers.find(provider => provider.id === options.hostId)
-			: requested?.scheme === AGENT_HOST_SCHEME ? providers.find(provider => agentHostAuthority(provider.remoteAddress) === requested.authority) : undefined;
+		const provider = this.getPinnedProvider(options, providers);
 		let workspace: string | undefined;
 		if (requested?.scheme === AGENT_HOST_SCHEME) {
 			// Only the host's own connection decodes its URIs; creation fails for a URI of another host or an unavailable one.
@@ -153,6 +174,14 @@ export class RemoteSessionService implements IRemoteSessionService {
 			workspace = getDirectoryLabel(requested);
 		}
 		return { host: provider && this.getHostName(provider, providers), pinnedBy, workspace };
+	}
+
+	/** The available host that the options pin, by `hostId` or by an Agent Host workspace URI. */
+	private getPinnedProvider(options: ICreateRemoteSessionOptions, providers: readonly RemoteSessionsProvider[]): RemoteSessionsProvider | undefined {
+		const requested = options.workspace?.uri;
+		return options.hostId !== undefined
+			? providers.find(provider => provider.id === options.hostId)
+			: requested?.scheme === AGENT_HOST_SCHEME ? providers.find(provider => agentHostAuthority(provider.remoteAddress) === requested.authority) : undefined;
 	}
 
 	async getSourceModel(source: URI, token: CancellationToken): Promise<IRemoteSessionSourceModelInfo | undefined> {
@@ -197,8 +226,15 @@ export class RemoteSessionService implements IRemoteSessionService {
 		if (this.requests.size >= maxRemoteSessionCreations) {
 			throw new Error(localize('remoteSessions.creationLimit', "Remote session creation limit reached ({0} requests per window).", maxRemoteSessionCreations));
 		}
-		const result = this.doCreateSession(options, source, token);
+		// The selected host, else the one the options pin.
+		let target = this.getPinnedProvider(options, this.remoteProviders());
+		const result = this.doCreateSession(options, source, token, selected => target = selected);
 		this.requests.set(key, { input, result });
+		const report = (outcome: RemoteSessionCreateEvent['outcome']) => this.telemetryService.publicLog2<RemoteSessionCreateEvent, RemoteSessionCreateClassification>('vscodeAgents.remoteSessions/create', {
+			targetKind: target && getRemoteSessionTargetKind(target),
+			outcome,
+		});
+		void result.then(() => report('started'), error => report(isCancellationError(error) ? 'cancelled' : 'failed'));
 		return result;
 	}
 
@@ -436,7 +472,7 @@ export class RemoteSessionService implements IRemoteSessionService {
 		return eligible;
 	}
 
-	private async doCreateSession(options: ICreateRemoteSessionOptions, sourceResource: URI, token: CancellationToken): Promise<ICreatedRemoteSession> {
+	private async doCreateSession(options: ICreateRemoteSessionOptions, sourceResource: URI, token: CancellationToken, onDidSelect: (provider: RemoteSessionsProvider) => void): Promise<ICreatedRemoteSession> {
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
@@ -458,6 +494,7 @@ export class RemoteSessionService implements IRemoteSessionService {
 			|| (this.lastSelected.get(a.host.id) ?? 0) - (this.lastSelected.get(b.host.id) ?? 0)
 			|| a.host.id.localeCompare(b.host.id));
 		const selected = candidates[0];
+		onDidSelect(selected.provider);
 		this.assertTargetConnection(selected);
 		const pendingCreations = this.pendingCreations.get(selected.host.id) ?? 0;
 		this.pendingCreations.set(selected.host.id, pendingCreations + 1);

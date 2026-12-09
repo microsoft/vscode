@@ -714,6 +714,33 @@
 	margin-left: var(--vscode-spacing-size60);
 }
 
+/* The repository a branch picker is of, in a session of several: [repo] name +N, then [branch] branch. The name is spaced from its icon as the branch label (.sessions-chat-dropdown-label) is; the badge after the name counts the other repositories. */
+.sessions-chat-repository {
+	display: flex;
+	align-items: center;
+	flex-shrink: 0;
+	margin-left: var(--vscode-spacing-size60);
+	margin-right: var(--vscode-spacing-size80);
+	white-space: nowrap;
+}
+
+.sessions-chat-repository-count {
+	flex-shrink: 0;
+	margin-left: var(--vscode-spacing-size40);
+	padding: 0 var(--vscode-spacing-size40);
+	border-radius: var(--vscode-cornerRadius-medium);
+	/* A quiet pill, as the secondary badges of the pickers, rather than the accent badge */
+	background-color: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+	line-height: var(--vscode-spacing-size160);
+}
+
+.new-chat-widget-container .compact-picker .sessions-chat-repository-icon,
+.new-chat-widget-container .compact-picker .sessions-chat-repository {
+	display: none;
+}
+
 .sessions-chat-picker-slot {
 	display: flex;
 	align-items: center;

@@ -17,6 +17,7 @@ import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agent
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
 import { AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
 import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
+import { MissionControlPolicyDisabledError } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
 import { NullTelemetryServiceShape } from '../../../platform/telemetry/common/telemetryUtils.js';
 import { readGithubEnvironmentOptions, ServerAgentHostManager, type IServerAgentHostManagerOptions } from '../../node/serverAgentHostManager.js';
@@ -441,6 +442,18 @@ suite('ServerAgentHostManager', () => {
 			lookedUpId: starter.managementChannel.calls.some(call => call.command === 'getMissionControlEnvironmentId'),
 			disposed: starter.connectionStores.every(store => store.isDisposed),
 		}, { error: diagnostic, ready: [], lookedUpId: false, disposed: true });
+	});
+
+	test('stops the GitHub environment without retrying when enterprise policy prohibits it', async () => {
+		starter.managementChannel.setCallResult('configureMissionControl', { error: getConnectionDiagnosticError(new MissionControlPolicyDisabledError('Disabled by policy')) });
+		const disabled: string[] = [];
+		const manager = createManager({ githubEnvironment, onGithubEnvironmentPolicyDisabled: reason => disabled.push(reason) });
+		await assert.rejects(manager.ensureStarted(), /Disabled by policy/);
+		starter.managementChannel.setCallResult('configureMissionControl', undefined);
+		starter.managementChannel.setCallResult('getMissionControlEnvironmentId', 'environment-123');
+		await manager.ensureStarted();
+		starter.connectionTrackerChannel.getEmitter('onDidWithdrawGitHubEnvironmentForPolicy').fire('Withdrawn by policy');
+		assert.deepStrictEqual({ disabled, starts: starter.startCount }, { disabled: ['Disabled by policy', 'Withdrawn by policy'], starts: 2 });
 	});
 
 	test('allows the CLI to gracefully shut down a registered GitHub environment', async () => {

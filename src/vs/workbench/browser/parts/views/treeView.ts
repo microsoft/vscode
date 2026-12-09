@@ -979,6 +979,11 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 	}
 
 	private hideMessage(): void {
+		if (isRenderedMessageValue(this._messageValue)) {
+			this._messageValue.disposables.dispose();
+		}
+		// Forget the message, or the empty tree stays hidden behind a message that is no longer shown
+		this._messageValue = undefined;
 		this.resetMessageElement();
 		this.messageElement?.classList.add('hide');
 		this.layout(this._height, this._width);
@@ -1143,9 +1148,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		// Hide tree container only when there is a message and tree is empty and not refreshing
 		if (this._messageValue && isTreeEmpty && !this.refreshing && this.treeContainer) {
 			// If there's a dnd controller then hiding the tree prevents it from being dragged into.
-			if (!this.dragAndDropController) {
-				this.treeContainer.classList.add('hide');
-			}
+			this.treeContainer.classList.toggle('hide', !this.dragAndDropController);
 			this.domNode.setAttribute('tabindex', '0');
 		} else if (this.treeContainer) {
 			this.treeContainer.classList.remove('hide');

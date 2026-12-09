@@ -299,7 +299,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 	[AgentSandboxSettingId.AgentSandboxRepairEnabled]: {
 		included: false,
 		type: 'boolean',
-		default: false,
+		default: true,
 		tags: ['experimental'],
 		markdownDescription: localize('agentSandbox.repairEnabled', "Whether the sandbox warning offers **Repair**, which installs missing sandbox dependencies on the session's agent host and then restarts it. Requires an agent host whose Copilot runtime can check sandbox requirements."),
 	},
@@ -370,7 +370,7 @@ export const terminalChatAgentToolsConfiguration: IStringDictionary<IConfigurati
 		tags: ['chatPermissions'],
 		markdownDescription: localize('agentSandbox.allowLocalNetwork', "Allow the sandboxed process to reach hosts on the local network. Windows needs this on when a proxy, host rules, or credential masking is used: it reaches the local listener over host loopback, and a sandboxed command will not launch without it. The local proxy checks destination addresses for direct connections. An upstream proxy resolves its own destinations."),
 		type: 'boolean',
-		default: false,
+		default: true,
 		restricted: true,
 	},
 	[AgentSandboxSettingId.AgentSandboxAllowUnsandboxedCommands]: {

@@ -74,6 +74,12 @@ export interface IAgentHostFilterService {
 	/** Fires when {@link selectedHostId} or {@link hosts} changes. */
 	readonly onDidChange: Event<void>;
 
+	/**
+	 * Fires with the entry ID when {@link setSelectedHostId} selects an entry, such as when the user picks a place,
+	 * but not when the selection falls back to another entry automatically.
+	 */
+	readonly onDidSelectHost: Event<string>;
+
 	/** Fires when {@link isDiscovering} changes. */
 	readonly onDidChangeDiscovering: Event<void>;
 
