@@ -1665,6 +1665,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
+		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1695,6 +1696,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			// Runs the fine-tuned secret detection model in /security-review. Always explicit, so runtime
 			// defaults cannot turn it on without the VS Code opt-in.
 			SECURITY_REVIEW_FINE_TUNED_MODEL: securityReviewSecretDetectionEnabled,
+			// Hands /review off to the runtime's built-in `code-review:main` agent. Always explicit, so the
+			// runtime's own rollout cannot change /review in VS Code without the VS Code setting.
+			CODE_REVIEW_PLUGIN: codeReviewAgentEnabled,
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
 		};
