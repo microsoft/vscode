@@ -219,6 +219,11 @@ export interface IEditorResolverServiceGetAllEditorsOptions {
 	 * Excludes registrations that cannot create a diff editor.
 	 */
 	readonly isDiffEditor?: boolean;
+
+	/**
+	 * Excludes registrations that cannot open an untitled resource.
+	 */
+	readonly isUntitled?: boolean;
 }
 
 export const enum EditorMatchRuleSource {
