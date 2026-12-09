@@ -828,7 +828,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			{
 				sessionId: this.sessionId,
 				workingDirectory: this.workingDirectory!,
-				additionalDirectories: rebuild ? this._desiredAdditionalDirectories : this._appliedAdditionalDirectories,
+				additionalDirectories: this._desiredAdditionalDirectories,
 				model: this._provisionalModel,
 				abortController,
 				permissionMode,
