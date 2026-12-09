@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PasswordResponses, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
-import { EventBus, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
 
@@ -15,8 +15,7 @@ type ExtensionMessage =
 	| { readonly type: 'zoom'; readonly value: number | string }
 	| { readonly type: 'goToPage'; readonly page: string }
 	| { readonly type: 'goToSection'; readonly index: number }
-	| { readonly type: 'find'; readonly query: string; readonly again: boolean; readonly previous: boolean }
-	| { readonly type: 'findClose' };
+	| { readonly type: 'find'; readonly query: string; readonly previous?: boolean };
 
 type Destination = string | unknown[];
 
@@ -24,6 +23,10 @@ const vscode = acquireVsCodeApi<{ readonly location: string }>();
 const assets = new URL('pdfjs/', import.meta.url).href;
 const container = document.getElementById('viewerContainer') as HTMLDivElement;
 const message = document.getElementById('message')!;
+const findWidget = document.getElementById('findWidget')!;
+const findInput = document.getElementById('findInput') as HTMLInputElement;
+const findCount = document.getElementById('findCount')!;
+const findStatus = document.getElementById('findStatus')!;
 
 // The worker can't load files through the service worker of the webview, so start it from its
 // source and let pdf.js load CMaps and fonts on the page (`useWorkerFetch: false`)
@@ -52,6 +55,8 @@ linkService.setViewer(viewer);
 let loadingTask: PDFDocumentLoadingTask | undefined;
 let loads = Promise.resolve();
 let latestLoad = 0;
+// The load during which the last step of a search went back, which a new version of the file repeats
+let backStepLoad = 0;
 let sectionDestinations: Destination[] = [];
 let setPassword: ((password: string) => void) | undefined;
 
@@ -93,9 +98,15 @@ async function load(data: Uint8Array, id: number): Promise<void> {
 			// pdf.js, restore the position again when some pages have another size
 			void viewer.pagesPromise?.then(() => location && !viewer.hasEqualPageSizes && id === latestLoad && restore());
 		}, { once: true });
+		// pdf.js drops the search of a document that another replaces, but keeps one made before the first
+		const rerun = !!viewer.pdfDocument && !findWidget.hidden && !!findInput.value;
 		viewer.setDocument(pdfDocument);
 		linkService.setDocument(pdfDocument);
 		message.textContent = '';
+		findCount.title = findCount.textContent = findStatus.textContent = '';
+		if (rerun) {
+			find('', backStepLoad === id);
+		}
 
 		const [pageLabels, sections] = await Promise.all([pdfDocument.getPageLabels(), getSections(pdfDocument)]);
 		viewer.setPageLabels(pageLabels);
@@ -141,9 +152,79 @@ eventBus.on('updateviewarea', ({ location }: { location: { pageNumber: number; p
 		vscode.postMessage({ type: 'view', page: location.pageNumber, scale: viewer.currentScale });
 	}
 });
-for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
-	eventBus.on(event, ({ matchesCount }: { matchesCount: { current: number; total: number } }) => vscode.postMessage({ type: 'find', ...matchesCount }));
+
+/** Searches the whole document with pdf.js, which only renders the text of the pages near the viewport. */
+function find(type: '' | 'again', findPrevious = false): void {
+	backStepLoad = type && findPrevious ? latestLoad : 0;
+	// pdf.js extracts the text of every page first, so step only with a query; an empty search clears the highlights
+	if (!type || findInput.value) {
+		eventBus.dispatch('find', { source: null, type, query: findInput.value, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious, matchDiacritics: false });
+	}
 }
+
+function search(): void {
+	vscode.postMessage({ type: 'findQuery', query: findInput.value });
+	findCount.title = findCount.textContent = findStatus.textContent = '';
+	find('');
+}
+
+function hideFind(): void {
+	// The webview keeps its active element while another editor has the focus
+	if (document.hasFocus() && findWidget.contains(document.activeElement)) {
+		container.focus();
+	}
+	findWidget.hidden = true;
+	findCount.title = findCount.textContent = findStatus.textContent = '';
+	eventBus.dispatch('findbarclose', { source: null });
+}
+
+// Search only the text that an input method editor commits
+findInput.addEventListener('input', event => {
+	if (!(event as InputEvent).isComposing) {
+		search();
+	}
+});
+findInput.addEventListener('compositionend', search);
+document.getElementById('findPrevious')!.addEventListener('click', () => find('again', true));
+document.getElementById('findNext')!.addEventListener('click', () => find('again', false));
+document.getElementById('findClose')!.addEventListener('click', hideFind);
+
+let statusTimer = 0;
+for (const event of ['updatefindmatchescount', 'updatefindcontrolstate']) {
+	eventBus.on(event, ({ state, matchesCount: { current, total } }: { state?: number; matchesCount: { current: number; total: number } }) => {
+		// pdf.js counts the matches page by page, so announce the count once it settles, and a new request cancels that
+		clearTimeout(statusTimer);
+		// A pending search still has the count of the previous one, and closed Find shows none
+		if (state !== FindState.PENDING && !findWidget.hidden) {
+			findCount.title = findCount.textContent = total ? findWidget.dataset.matches!.replace('{0}', String(current)).replace('{1}', String(total))
+				: state === FindState.NOT_FOUND ? findWidget.dataset.noResults! : '';
+			findCount.classList.toggle('no-results', state === FindState.NOT_FOUND);
+			statusTimer = setTimeout(() => { findStatus.textContent = findCount.textContent; }, 500);
+		}
+	});
+}
+
+document.addEventListener('keydown', event => {
+	const ctrl = event.ctrlKey || event.metaKey;
+	// An input method editor composes text with keys such as Enter and Escape
+	const composing = event.isComposing || event.keyCode === 229;
+	// Like in the editor, Escape closes Find also while the focus is in the document
+	if (event.key === 'Escape' && !composing && !findWidget.hidden) {
+		event.stopPropagation();
+		hideFind();
+	} else if (findWidget.contains(document.activeElement)) {
+		if (event.key === 'Enter' && document.activeElement === findInput && !composing && !ctrl && !event.altKey) {
+			find('again', event.shiftKey);
+		}
+		// The webview also sends keys to the workbench, which could run a keybinding instead: Enter and
+		// Space press a button, undo and redo are matched by key code, and AltGr is Ctrl+Alt on Windows
+		if (composing || ((event.key === 'Enter' || event.key === ' ') && !ctrl && !event.altKey)
+			|| (ctrl && !event.altKey && (event.keyCode === 90 || (event.keyCode === 89 && !event.shiftKey)))
+			|| (event.getModifierState('AltGraph') && [...event.key].length === 1)) {
+			event.stopPropagation();
+		}
+	}
+});
 
 window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) => {
 	switch (data.type) {
@@ -157,6 +238,7 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 		case 'message':
 			if (data.load === undefined || data.load === latestLoad) {
 				message.textContent = data.text;
+				hideFind();
 			}
 			break;
 		case 'password':
@@ -178,10 +260,25 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 			void linkService.goToDestination(sectionDestinations[data.index]);
 			break;
 		case 'find':
-			eventBus.dispatch('find', { source: null, type: data.again ? 'again' : '', query: data.query, caseSensitive: false, entireWord: false, highlightAll: true, findPrevious: data.previous, matchDiacritics: false });
-			break;
-		case 'findClose':
-			eventBus.dispatch('findbarclose', { source: null });
+			if (message.textContent) {
+				break;
+			}
+			// Closed Find opens with the last search of any preview, and searching shows its highlights or stops a search pdf.js kept
+			if (findWidget.hidden) {
+				const searchAgain = data.query ? data.previous === undefined : !!findInput.value && !!viewer.findController?.state;
+				findInput.value = data.query;
+				if (searchAgain) {
+					find('');
+				}
+			}
+			findWidget.hidden = false;
+			// Like in the editor, Find Next shows Find without taking the focus
+			if (data.previous !== undefined && findInput.value) {
+				find('again', data.previous);
+				break;
+			}
+			findInput.focus();
+			findInput.select();
 			break;
 	}
 });
@@ -203,7 +300,12 @@ window.addEventListener('resize', () => {
 	viewer.update();
 });
 
-// Keyboard navigation scrolls the focused element, so move focus from the webview to the document
-window.addEventListener('focus', () => container.focus());
+// Keyboard navigation scrolls the focused element, so move focus from the webview to the document,
+// unless it is in the find widget
+window.addEventListener('focus', () => {
+	if (!findWidget.contains(document.activeElement)) {
+		container.focus();
+	}
+});
 
 vscode.postMessage({ type: 'ready' });
