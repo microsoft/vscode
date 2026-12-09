@@ -5,6 +5,8 @@
 
 import { getActiveElement } from '../../../../../../base/browser/dom.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
+import { HoverPosition } from '../../../../../../base/browser/ui/hover/hoverWidget.js';
+import { disposableTimeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
 import { localize, localize2 } from '../../../../../../nls.js';
@@ -13,7 +15,7 @@ import { ICommandService } from '../../../../../../platform/commands/common/comm
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { KeybindingWeight } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
-import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
@@ -66,7 +68,7 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 			return;
 		}
 		const sessions = accessor.get(IChatSessionsService);
-		const notifications = accessor.get(INotificationService);
+		const hovers = accessor.get(IHoverService);
 		// Clicked in the input's toolbar: the user goes on in the input.
 		if (getActiveElement()?.closest('.monaco-toolbar')) {
 			widget.focusInput();
@@ -75,7 +77,12 @@ registerAction2(class SuggestNextMessageAction extends Action2 {
 		if (!suggested) {
 			const message = localize('nextActionPrediction.noSuggestion', "No suggestion right now");
 			status(message);
-			notifications.status(message, { hideAfter: 3000 });
+			// Beside the input the user is in, in both windows: the Agents window has no status bar.
+			const target = widget.inputEditor.getDomNode();
+			const hover = target ? hovers.showInstantHover({ content: message, target, position: { hoverPosition: HoverPosition.ABOVE } }) : undefined;
+			if (hover) {
+				disposableTimeout(() => hover.dispose(), 3000);
+			}
 		}
 	}
 });

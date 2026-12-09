@@ -32,7 +32,7 @@ import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatc
 import '../../../browser/sessionObserver/sessionObserver.contribution.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
-import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { IChatSessionsService } from '../../../common/chatSessionsService.js';
 import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
@@ -549,15 +549,17 @@ suite('chatSessionObserver', () => {
 		const results = [true, false, undefined];
 		const asked: string[] = [];
 		const statuses: string[] = [];
+		const input = document.createElement('div');
 		const instantiation = store.add(new TestInstantiationService());
-		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse('agent-host-copilot:/s') }) }) }));
+		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse('agent-host-copilot:/s') }), inputEditor: upcastPartial<IChatWidget['inputEditor']>({ getDomNode: () => input }) }) }));
 		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => results[asked.push(resource.toString()) - 1] }));
-		instantiation.stub(INotificationService, upcastPartial<INotificationService>({ status: message => { statuses.push(String(message)); return { close: () => { } }; } }));
+		// By the input, where the user is: the Agents window has no status bar.
+		instantiation.stub(IHoverService, upcastPartial<IHoverService>({ showInstantHover: options => { statuses.push(`${options.content} @${options.target === input ? 'input' : 'elsewhere'}`); return undefined; } }));
 		instantiation.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: ((_options: unknown, task: (progress: unknown) => Promise<unknown>) => task({ report: () => { } })) as IProgressService['withProgress'] }));
 		for (const _ of results) {
 			await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(NextActionPredictionSuggestCommandId)!.handler(accessor));
 		}
-		assert.deepStrictEqual({ asked, statuses }, { asked: ['agent-host-copilot:/s', 'agent-host-copilot:/s', 'agent-host-copilot:/s'], statuses: ['No suggestion right now', 'No suggestion right now'] });
+		assert.deepStrictEqual({ asked, statuses }, { asked: ['agent-host-copilot:/s', 'agent-host-copilot:/s', 'agent-host-copilot:/s'], statuses: ['No suggestion right now @input', 'No suggestion right now @input'] });
 	});
 
 	test('Suggest Next Message has its key and its sparkle in Copilot chats only', () => {
