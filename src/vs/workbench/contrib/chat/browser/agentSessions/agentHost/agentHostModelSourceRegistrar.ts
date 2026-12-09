@@ -113,7 +113,7 @@ interface IByokVendorModelSources {
 }
 
 type IByokVendorModelResolution =
-	| { readonly endpoint: IByokEndpoint; readonly modelId?: string; readonly toolCalling?: unknown; readonly vision?: unknown; readonly bridgeReason?: undefined }
+	| { readonly endpoint: IByokEndpoint; readonly modelId?: string; readonly toolCalling?: unknown; readonly vision?: unknown; readonly adaptiveThinking?: true; readonly bridgeReason?: undefined }
 	| { readonly endpoint?: undefined; readonly bridgeReason: CustomEndpointBridgeReason | 'notConfigured' };
 
 /**
@@ -181,7 +181,7 @@ function resolveConfiguredModel(group: ILanguageModelsProviderGroup, metadata: I
 		return { bridgeReason: 'notConfigured' };
 	}
 	const resolution = resolveEndpoint(settings);
-	return resolution.endpoint ? { endpoint: resolution.endpoint, toolCalling: settings.toolCalling, vision: settings.vision } : resolution;
+	return resolution.endpoint ? { ...resolution, toolCalling: settings.toolCalling, vision: settings.vision } : resolution;
 }
 
 /** Resolves a model the vendor's provider lists itself, at the vendor's fixed endpoint. */
@@ -233,6 +233,7 @@ function toByokEndpointModel(identifier: string, metadata: ILanguageModelChatMet
 		...(maxContextWindowTokens !== undefined ? { maxContextWindowTokens } : {}),
 		...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
 		...(typeof reasoningEffortSchema?.default === 'string' ? { defaultReasoningEffort: reasoningEffortSchema.default } : {}),
+		...(resolution.adaptiveThinking ? { adaptiveThinking: true } : {}),
 		// The id the BYOK bridge served the model under, `<vendor>/[<group>/]<id>`.
 		aliases: [identifier],
 	};
