@@ -194,6 +194,7 @@ import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -202,7 +203,6 @@ import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuth
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
 import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
-import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
@@ -5816,64 +5816,36 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
-	private _syncAnswerBoxDrafts(part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
-		const inputReq = part$.get().request;
-		const questions = inputReq.questions ?? [];
-		if (!questions.length) {
-			return;
-		}
-		const watching = store.add(new MutableDisposable<DisposableStore>());
-		const update = () => {
-			if (part$.get().response !== undefined || !this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
-				watching.clear();
-				return;
-			}
-			if (watching.value) {
-				return;
-			}
-			const watchStore = new DisposableStore();
-			const watch = (model: ITextModel) => {
-				const position = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME && isEqual(getChatQuestionAnswerSessionResource(model.uri), opts.sessionResource)
-					? getChatQuestionAnswerQuestion(model.uri) : undefined;
-				const question = position?.requestId === inputReq.id && position.count === questions.length ? questions[position.index] : undefined;
-				if (!question) {
-					return;
+	/**
+	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
+	 * Prediction.
+	 */
+	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): void {
+		const requestId = part$.get().request.id;
+		const sent = new Map<string, string>();
+		const pending = new Map<string, string>();
+		const scheduler = store.add(new RunOnceScheduler(() => {
+			for (const [questionId, text] of pending) {
+				if ((sent.get(questionId) ?? '') === text || part$.get().response !== undefined) {
+					continue;
 				}
-				const modelStore = new DisposableStore();
-				const publish = () => {
-					if (part$.get().response !== undefined || !this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
-						return;
-					}
-					const text = model.getValue();
-					this._dispatchAction(opts.backendSession, {
-						type: ActionType.ChatInputAnswerChanged,
-						requestId: inputReq.id,
-						questionId: question.id,
-						answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
-					}, opts.chatURI);
-				};
-				const scheduler = modelStore.add(new RunOnceScheduler(publish, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
-				modelStore.add(model.onDidChangeContent(() => scheduler.schedule()));
-				modelStore.add(model.onWillDispose(() => {
-					scheduler.flush();
-					modelStore.dispose();
-				}));
-				watchStore.add(modelStore);
-				publish();
-			};
-			this._modelService.getModels().forEach(watch);
-			watchStore.add(this._modelService.onModelAdded(watch));
-			watching.value = watchStore;
-		};
-		store.add(autorun(reader => {
-			part$.read(reader);
-			update();
-		}));
-		store.add(this._nextActionPredictionRegistry.onDidChangeServed(resource => {
-			if (isEqual(resource, opts.sessionResource)) {
-				update();
+				sent.set(questionId, text);
+				this._dispatchAction(opts.backendSession, {
+					type: ActionType.ChatInputAnswerChanged,
+					requestId,
+					questionId,
+					answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+				}, opts.chatURI);
 			}
-		}));
+			pending.clear();
+		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+		carousel.onDidChangeAnswerText = (questionId, text) => {
+			if (part$.get().response === undefined && this._nextActionPredictionRegistry.isServed(opts.sessionResource, this._config.connection)) {
+				pending.set(questionId, text);
+				scheduler.schedule();
+			}
+		};
+		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
 	}
 
 	private _setupInputRequestPart(
@@ -5886,7 +5858,6 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		// it while an observer is rendering it. This covers all render
 		// paths below, since each is reached only through this method.
 		store.add(this._markInputRequestRendered(opts.chatURI, inputReq.id, opts.sessionResource));
-		this._syncAnswerBoxDrafts(part$, store, opts);
 		const planReview = readAgentPlanReview(inputReq);
 		if (planReview) {
 			this._setupPlanReviewInputRequest(part$, planReview, store, opts);
@@ -5917,6 +5888,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
+		this._syncAnswerDrafts(carousel, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;

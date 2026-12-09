@@ -48,7 +48,6 @@ import { ChatAttachmentModel } from '../../../browser/attachments/chatAttachment
 import { IChatAttachmentResolveService } from '../../../browser/attachments/chatAttachmentResolveService.js';
 import { ChatInputPart } from '../../../browser/widget/input/chatInputPart.js';
 import { ChatWidget } from '../../../browser/widget/chatWidget.js';
-import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { AgentHostNextActionPredictionRegistry, IAgentHostNextActionPredictionRegistry } from '../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
 import { AgentHostInputCompletions } from '../../../browser/widget/input/editor/agentHostInputCompletions.js';
 import { IChatVariablesService, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
@@ -13123,28 +13122,37 @@ suite('AgentHostChatContribution', () => {
 			await turnPromise;
 		}));
 
-		test('answer editor publishes restored text on sharing and flushes edits on disposal', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { sessionHandler, agentHostService, chatAgentService, modelService, instantiationService } = createContribution(disposables);
+		test('a carousel shares the answers the user types as drafts, each once', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService, instantiationService } = createContribution(disposables);
 			const agentHostNextActionPredictionRegistry = instantiationService.get(IAgentHostNextActionPredictionRegistry);
 			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/new-answer-draft-sync' });
-			const answerUri = URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/answer', query: sessionResource.toString(), fragment: 'q0of1@input-1' });
-			modelService.setModelContent(answerUri, 'restored answer');
-			const model = modelService.getModel(answerUri)!;
-			const { turnPromise, turnId, fire, session } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
+			const { turnPromise, collected, turnId, fire, session } = await startTurn(sessionHandler, agentHostService, chatAgentService, disposables, { sessionResource });
 			fire({
 				type: ActionType.ChatInputRequested,
-				request: { id: 'input-1', message: 'A question', questions: [{ kind: ChatInputQuestionKind.Text, id: 'question-1', message: 'What?', required: true }] },
+				request: {
+					id: 'input-1', message: 'Two questions', questions: [
+						{ kind: ChatInputQuestionKind.Text, id: 'question-1', message: 'What?', required: false },
+						{ kind: ChatInputQuestionKind.Text, id: 'question-2', message: 'Why?', required: false },
+					],
+				},
 			} as ChatAction);
 			await timeout(10);
+			const carousel = collected.flat().find(part => part.kind === 'questionCarousel');
+			assert.ok(carousel instanceof ChatQuestionCarouselData);
 			agentHostService.dispatchedActions.length = 0;
 			agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, true);
 			disposables.add(toDisposable(() => agentHostNextActionPredictionRegistry.setServed(sessionResource, agentHostService, session!, false)));
-			model.setValue('edited answer');
-			model.dispose();
-			const answers = agentHostService.dispatchedActions.flatMap(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [action.answer] : []);
-			assert.deepStrictEqual(answers, [
-				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'restored answer' } },
-				{ state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'edited answer' } },
+			carousel.onDidChangeAnswerText!('question-1', 'a draft');
+			await timeout(500);
+			// Showing a question again reports its unchanged text: nothing goes to the host.
+			carousel.onDidChangeAnswerText!('question-1', 'a draft');
+			await timeout(500);
+			carousel.completion.complete({ answers: { 'question-2': 'because' } });
+			await timeout(10);
+			assert.deepStrictEqual(agentHostService.dispatchedActions.map(({ action }) => action.type === ActionType.ChatInputAnswerChanged ? [action.questionId, action.answer]
+				: action.type === ActionType.ChatInputCompleted ? action.answers : undefined).filter(Boolean), [
+				['question-1', { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: 'a draft' } }],
+				{ 'question-2': { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Text, value: 'because' } } },
 			]);
 			fire({ type: ActionType.ChatTurnComplete, turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction);
 			await turnPromise;

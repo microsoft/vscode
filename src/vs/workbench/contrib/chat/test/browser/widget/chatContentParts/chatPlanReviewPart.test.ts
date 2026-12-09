@@ -1348,6 +1348,8 @@ suite('ChatPlanReviewPart', () => {
 					dispose() { },
 					submit() { },
 					reportInteraction: state => interactions.push(state),
+					bindAnswerBox: () => toDisposable(() => { }),
+					focusAnswer() { },
 				}),
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
 			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };

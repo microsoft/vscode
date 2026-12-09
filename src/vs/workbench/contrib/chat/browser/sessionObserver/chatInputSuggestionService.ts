@@ -6,7 +6,7 @@
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { getOrSet, ResourceMap } from '../../../../../base/common/map.js';
 import { autorun } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
@@ -21,7 +21,7 @@ import { InlineCompletionsController } from '../../../../../editor/contrib/inlin
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { ChatInputSuggestionState, IChatInputAnswerSurface, IChatInputSuggestion, IChatInputSuggestionEvent, IChatInputSuggestionQuestionAnswer, IChatInputSuggestionService, IChatRequestSubmission, suggestedAnswerForQuestion } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IChatWidget, IChatWidgetService } from '../chat.js';
-import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
+import { CHAT_QUESTION_ANSWER_SCHEME } from '../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { chatInputInlineCompletionsSetting } from '../widget/input/editor/chatInputInlineSuggestions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
@@ -269,6 +269,30 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	private readonly answerSurfaces = new ResourceMap<Set<IAnswerSurface>>();
+	/** The carousel question each answer box answers, as its carousel bound it to its surface. */
+	private readonly answerBoxes = new WeakMap<ITextModel, { readonly session: URI; readonly requestId: string; readonly index: number; readonly count: number }>();
+	private readonly focusedAnswers = new ResourceMap<{ readonly requestId: string; readonly question: number }>();
+	private readonly _onDidChangeFocusedAnswer = this._register(new Emitter<URI>());
+	readonly onDidChangeFocusedAnswer = this._onDidChangeFocusedAnswer.event;
+
+	getFocusedAnswer(session: URI): { readonly requestId: string; readonly question: number } | undefined {
+		return this.focusedAnswers.get(session);
+	}
+
+	private setFocusedAnswer(session: URI, requestId: string | undefined, question: number | undefined): void {
+		const current = this.focusedAnswers.get(session);
+		if (requestId === undefined || question === undefined) {
+			if (!current || (requestId !== undefined && current.requestId !== requestId)) {
+				return;
+			}
+			this.focusedAnswers.delete(session);
+		} else if (current?.requestId === requestId && current.question === question) {
+			return;
+		} else {
+			this.focusedAnswers.set(session, { requestId, question });
+		}
+		this._onDidChangeFocusedAnswer.fire(session);
+	}
 
 	private answerEntry(session: URI, kind: AnswerKind, requestId: string | undefined): IEntry | undefined {
 		const entry = this.entries.get(session);
@@ -311,6 +335,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		}, store));
 		const dispose = () => {
 			store.dispose();
+			this.setFocusedAnswer(session, requestId ?? '', undefined);
 			if (active.delete(target) && !active.size) {
 				this.answerSurfaces.delete(session);
 				if (this.composerEntry(session)?.suggestion.answer) {
@@ -344,6 +369,23 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					this._onDidChangeSuggestions.fire(session);
 				}
 			},
+			bindAnswerBox: (model, index, count) => {
+				if (kind !== 'answer' || requestId === undefined) {
+					return Disposable.None;
+				}
+				const box = { session, requestId, index, count };
+				this.answerBoxes.set(model, box);
+				return toDisposable(() => {
+					if (this.answerBoxes.get(model) === box) {
+						this.answerBoxes.delete(model);
+					}
+				});
+			},
+			focusAnswer: index => {
+				if (kind === 'answer' && requestId !== undefined && active.has(target)) {
+					this.setFocusedAnswer(session, requestId, index);
+				}
+			},
 			dispose,
 		};
 	}
@@ -361,16 +403,15 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	}
 
 	private provide(model: ITextModel, position: Position, _context: InlineCompletionContext, _token: CancellationToken): InlineCompletions<ISuggestionItem> | undefined {
-		const answerSession = getChatQuestionAnswerSessionResource(model.uri);
-		const question = getChatQuestionAnswerQuestion(model.uri);
+		const question = model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME ? this.answerBoxes.get(model) : undefined;
 		let session: URI | undefined;
 		let text: string | undefined;
 		let entry: IEntry | undefined;
-		if (answerSession) {
-			session = answerSession;
-			if (!question?.requestId) {
+		if (model.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME) {
+			if (!question) {
 				return undefined;
 			}
+			session = question.session;
 			entry = this.answerBoxEntry(session, question.requestId);
 			text = suggestedAnswerForQuestion(entry?.suggestion.answer, question.index, question.count)?.freeform;
 		} else {

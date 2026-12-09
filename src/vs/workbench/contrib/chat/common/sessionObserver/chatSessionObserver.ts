@@ -7,6 +7,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
+import type { ITextModel } from '../../../../../editor/common/model.js';
 import { createDecorator, IInstantiationService, ServiceIdentifier } from '../../../../../platform/instantiation/common/instantiation.js';
 
 export interface IActiveChatSession {
@@ -88,6 +89,10 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	reportInteraction(state: 'shown' | 'accepted'): void;
 	/** With each question's own answer, in order, when there are several. */
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): void;
+	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
+	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
+	/** Tells which question's answer box has focus, or that none has. */
+	focusAnswer(index: number | undefined): void;
 }
 
 export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');
@@ -102,6 +107,9 @@ export interface IChatInputSuggestionService {
 	readonly onDidChangeSuggestionState: Event<IChatInputSuggestionEvent>;
 	readonly onDidSubmitRequest: Event<IChatRequestSubmission>;
 	claimAnswerSurface(session: URI, kind: 'answer' | 'planDecision', requestId: string | undefined): IChatInputAnswerSurface;
+	/** The carousel question whose answer box has focus in the session, as its surface tells. */
+	getFocusedAnswer(session: URI): { readonly requestId: string; readonly question: number } | undefined;
+	readonly onDidChangeFocusedAnswer: Event<URI>;
 }
 
 export interface IChatSessionAttention {

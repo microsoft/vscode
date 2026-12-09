@@ -22,6 +22,7 @@ import { IChatQuestionAnswerValue, IChatQuestionCarousel } from '../../../../com
 import { IChatContentPartRenderContext } from '../../../../browser/widget/chatContentParts/chatContentParts.js';
 import { ChatQuestionCarouselData } from '../../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
+import { CHAT_QUESTION_ANSWER_SCHEME } from '../../../../browser/widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { AgentHostAutoReplyAnswer } from '../../../../../../../platform/agentHost/common/agentHostSchema.js';
 import { IAccessibilityService } from '../../../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../../../platform/accessibility/test/common/testAccessibilityService.js';
@@ -2799,6 +2800,7 @@ suite('ChatQuestionCarouselPart', () => {
 			const reported: { kind: string; selected: readonly string[]; text: string }[] = [];
 			const questions: unknown[] = [];
 			const interactions: string[] = [];
+			const boxes: string[] = [];
 			let claims = 0;
 			let answer = initial;
 			const changed = store.add(new Emitter<void>());
@@ -2811,6 +2813,11 @@ suite('ChatQuestionCarouselPart', () => {
 						dispose: () => { claims--; },
 						submit: (selected, text, byQuestion) => { reported.push({ kind, selected, text }); questions.push(byQuestion); },
 						reportInteraction: state => interactions.push(state),
+						bindAnswerBox: (_model, index, count) => {
+							boxes.push(`bound ${index} of ${count}`);
+							return toDisposable(() => boxes.push(`unbound ${index}`));
+						},
+						focusAnswer: index => boxes.push(`focus ${index}`),
 					};
 				},
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
@@ -2818,7 +2825,7 @@ suite('ChatQuestionCarouselPart', () => {
 				answer = next;
 				changed.fire();
 			};
-			return { service, reported, questions, interactions, claims: () => claims, suggest };
+			return { service, reported, questions, interactions, boxes, claims: () => claims, suggest };
 		}
 		const runner = (): IChatQuestionCarousel['questions'][number] => ({
 			id: 'q1', type: 'singleSelect', title: 'Which runner?', defaultValue: 'a',
@@ -2944,8 +2951,7 @@ suite('ChatQuestionCarouselPart', () => {
 			widget.navigateToNextQuestion();
 			assert.deepStrictEqual(items().map(i => i.classList.contains('checked')), [false, true]);
 			widget.navigateToNextQuestion();
-			const answerBox = codeEditorService.listCodeEditors().map(e => e.getModel()).find(m => m?.uri.fragment);
-			assert.strictEqual(answerBox?.uri.fragment, 'q2of3@input-request', 'the answer box identifies its question and request');
+			assert.ok(s.boxes.includes('bound 2 of 3'), 'the answer box is bound to its question on the answer surface');
 			submit();
 			assert.deepStrictEqual(submittedAnswers?.get('q1'), { selectedValue: 'vitest', freeformValue: undefined });
 			assert.deepStrictEqual((submittedAnswers?.get('q2') as { selectedValues: string[] }).selectedValues, ['reminders']);
@@ -2955,7 +2961,7 @@ suite('ChatQuestionCarouselPart', () => {
 		test('suggested words that come after the carousel shows stay out of the answer box, and submitting as is still sends them', () => {
 			const s = stubSuggestions({});
 			createWidget(createPendingCarousel([{ id: 'q1', type: 'text', title: 'Script name' }, { ...runner(), id: 'q2' }]), undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
-			const box = () => codeEditorService.listCodeEditors().map(e => e.getModel()).find(m => m?.uri.fragment.startsWith('q'))?.getValue();
+			const box = () => codeEditorService.listCodeEditors().map(e => e.getModel()).find(m => m?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME)?.getValue();
 
 			s.suggest({ questions: [{ freeform: 'greet.rs' }, { freeform: 'jest' }] });
 			assert.strictEqual(box(), '', 'the words are the box\'s ghost text, not its value');
@@ -2973,6 +2979,21 @@ suite('ChatQuestionCarouselPart', () => {
 			setAnswer('hello.rs');
 			submit();
 			assert.strictEqual(submittedAnswers?.get('q1'), 'hello.rs');
+		});
+
+		test('binds each answer box to its question on the answer surface, and tells the carousel what the user types', () => {
+			const s = stubSuggestions({ freeform: 'greet.rs' });
+			const carousel = new ChatQuestionCarouselData([{ id: 'q1', type: 'text', title: 'Script name' }, { id: 'q2', type: 'text', title: 'Language' }], true, 'input-request');
+			const typed: string[] = [];
+			carousel.onDidChangeAnswerText = (questionId, text) => typed.push(`${questionId}: ${text}`);
+			createWidget(carousel, undefined, mainWindow.document.body, inst => inst.stub(IChatInputSuggestionService, s.service));
+			setAnswer('hello.rs');
+			widget.navigateToNextQuestion();
+			setAnswer('rust');
+			assert.deepStrictEqual({ boxes: s.boxes, typed }, {
+				boxes: ['bound 0 of 2', 'unbound 0', 'bound 1 of 2'],
+				typed: ['q1: hello.rs', 'q2: rust'],
+			});
 		});
 
 		test('a newer suggestion re-picks only questions the user hasn\'t answered', () => {

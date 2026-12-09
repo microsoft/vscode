@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
-import { IChatDraftResolution, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatDraftResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -152,16 +152,22 @@ suite('chatSessionObserver', () => {
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async (model = input) => (await features.inlineCompletionsProvider.all(model)[0].provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
-		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted };
+		/** An answer box of a carousel, bound to its surface as the carousel binds it. */
+		const answerBox = (claim: IChatInputAnswerSurface, index = 0, count = 1) => {
+			const model = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/box-${index}`, query: session.toString() })));
+			store.add(claim.bindAnswerBox(model, index, count));
+			return model;
+		};
+		return { service, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted, answerBox };
 	}
 
 	test('answer surfaces: a shown carousel takes the answer from the input; the answer goes with the suggestion it showed', async () => {
 		const session = URI.parse('agent-host-claude:/s2');
-		const { service, states, submissions, provide } = suggestionHarness(session);
-		const answerBox = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a1', query: session.toString(), fragment: 'q0of1@q1' })));
+		const { service, states, submissions, provide, answerBox: bindBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'a1', answer: { questionId: 'q1', selectedOptions: ['vitest'], freeform: 'with coverage' } });
 
 		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		const answerBox = bindBox(claim);
 		assert.strictEqual(await provide(), undefined);
 		assert.strictEqual((await provide(answerBox))?.insertText, 'with coverage');
 
@@ -180,14 +186,14 @@ suite('chatSessionObserver', () => {
 
 	test('answer surfaces: a suggestion the runtime withdraws after the surface showed it stays there until it is submitted, and goes with the answer', async () => {
 		const session = URI.parse('agent-host-copilot:/s9');
-		const { service, submissions, provide, provider } = suggestionHarness(session);
+		const { service, submissions, provide, provider, answerBox: bindBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'a1', answer: { questionId: 'q1', selectedOptions: ['stderr'], freeform: 'always' } });
 		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
 		let changes = 0;
 		store.add(claim.onDidChangeAnswer(() => changes++));
 		claim.reportInteraction('shown');
 		service.setSuggestion(session, undefined);
-		const answerBox = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a9', query: session.toString(), fragment: 'q0of1@q1' })));
+		const answerBox = bindBox(claim);
 		assert.deepStrictEqual([claim.answer?.selectedOptions, changes, (await provide(answerBox))?.insertText], [['stderr'], 0, 'always']);
 		claim.submit(['stderr'], '');
 
@@ -197,7 +203,7 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(session, undefined);
 		service.setSuggestion(session, { id: 'a3', answer: { questionId: 'q3', freeform: 'stdout' } });
 		const dismissed = store.add(service.claimAnswerSurface(session, 'answer', 'q3'));
-		const box3 = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/a10', query: session.toString(), fragment: 'q0of1@q3' })));
+		const box3 = bindBox(dismissed);
 		const shown = (await provide(box3))!;
 		provider.handleItemDidShow?.({ items: [shown] }, shown, '', undefined as never);
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never);
@@ -207,11 +213,10 @@ suite('chatSessionObserver', () => {
 
 	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s7');
-		const { service, states, submissions, provide, provider } = suggestionHarness(session);
-		const box = (fragment: string) => store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/${fragment}`, query: session.toString(), fragment })));
-		const [first, second] = [box('q0of2@c1'), box('q1of2@c1')];
+		const { service, states, submissions, provide, provider, answerBox } = suggestionHarness(session);
 		service.setSuggestion(session, { id: 'm1', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
 		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'c1'));
+		const [first, second] = [answerBox(claim, 0, 2), answerBox(claim, 1, 2)];
 		assert.strictEqual(await provide(first), undefined, 'the first question is a pick, with no words');
 		const shown = (await provide(second))!;
 		assert.strictEqual(shown.insertText, 'Personal');
@@ -250,23 +255,23 @@ suite('chatSessionObserver', () => {
 
 	test('a targeted answer belongs only to its request, even when reused suggestion ids and stale editor callbacks overlap', async () => {
 		const session = URI.parse('agent-host-copilot:/s1');
-		const { service, states, submissions, provide, provider, accepted, input } = suggestionHarness(session);
+		const { service, states, submissions, provide, provider, accepted, input, answerBox } = suggestionHarness(session);
 		const stale = store.add(service.claimAnswerSurface(session, 'answer', 'old'));
 		const wrongKind = store.add(service.claimAnswerSurface(session, 'planDecision', 'next'));
 		const current = store.add(service.claimAnswerSurface(session, 'answer', 'next'));
-		const box = (fragment: string) => store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/${fragment}`, query: session.toString(), fragment })));
-		const oldBox = box('q0of1@old');
+		const oldBox = answerBox(stale);
+		const unbound = store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: '/unbound', query: session.toString() })));
 		service.setSuggestion(session, { id: 's1', answer: { questionId: 'old', freeform: 'old answer' } });
 		const oldItem = (await provide(oldBox))!;
 		service.setSuggestion(session, { id: 's1', answer: { questionId: 'next', freeform: 'new answer' } });
 
-		assert.deepStrictEqual([stale.answer, wrongKind.answer, await provide(oldBox), await provide(box('q0of1')), await provide()], Array(5).fill(undefined));
+		assert.deepStrictEqual([stale.answer, wrongKind.answer, await provide(oldBox), await provide(unbound), await provide()], Array(5).fill(undefined));
 		provider.handleEndOfLifetime?.({ items: [oldItem] }, oldItem, { kind: InlineCompletionEndOfLifeReasonKind.Rejected }, undefined as never);
 		stale.reportInteraction('shown');
 		wrongKind.reportInteraction('accepted');
 		stale.submit([], 'old answer');
 		wrongKind.submit(['Approve'], '');
-		const currentItem = (await provide(box('q0of1@next')))!;
+		const currentItem = (await provide(answerBox(current)))!;
 		assert.strictEqual(currentItem.insertText, 'new answer');
 		provider.handleEndOfLifetime?.({ items: [currentItem] }, currentItem, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		input.setValue('unrelated message');

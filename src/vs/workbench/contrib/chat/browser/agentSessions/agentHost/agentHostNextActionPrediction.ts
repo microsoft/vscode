@@ -5,7 +5,6 @@
 
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
-import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { equals } from '../../../../../../base/common/objects.js';
 import { autorun } from '../../../../../../base/common/observable.js';
@@ -24,12 +23,9 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
-import type { ICodeEditor } from '../../../../../../editor/browser/editorBrowser.js';
-import { ICodeEditorService } from '../../../../../../editor/browser/services/codeEditorService.js';
 import type { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
 import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, IChatSessionObserverService, optionalService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
-import { CHAT_QUESTION_ANSWER_SCHEME, getChatQuestionAnswerQuestion, getChatQuestionAnswerSessionResource } from '../../widget/chatContentParts/chatQuestionAnswerEditor.js';
 import { IAgentHostNextActionPredictionRegistry } from './agentHostNextActionPredictionRegistry.js';
 
 const PRESENCE_DEBOUNCE_MS = 50;
@@ -185,7 +181,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@ILogService private readonly _logService: ILogService,
 		@IStorageService private readonly _storage: IStorageService,
-		@ICodeEditorService private readonly _codeEditors: ICodeEditorService,
 		@IAgentHostNextActionPredictionRegistry private readonly _registry: IAgentHostNextActionPredictionRegistry,
 	) {
 		super();
@@ -268,15 +263,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			this._updateMark(resolution.draft.session);
 		}));
 		this._register(this._observer.onDidChangeActiveSessions(() => this._presenceScheduler.schedule()));
-		const answerFocus = this._register(new DisposableMap<ICodeEditor>());
-		const watchAnswerFocus = (editor: ICodeEditor) => answerFocus.set(editor, Event.any(editor.onDidFocusEditorText, editor.onDidBlurEditorText)(() => {
-			if (editor.getModel()?.uri.scheme === CHAT_QUESTION_ANSWER_SCHEME) {
-				this._presenceScheduler.schedule();
-			}
-		}));
-		this._codeEditors.listCodeEditors().forEach(watchAnswerFocus);
-		this._register(this._codeEditors.onCodeEditorAdd(watchAnswerFocus));
-		this._register(this._codeEditors.onCodeEditorRemove(editor => answerFocus.deleteAndDispose(editor)));
+		this._register(this._suggestions.onDidChangeFocusedAnswer(() => this._presenceScheduler.schedule()));
 		this._register(this._hostService.onDidChangeFocus(focused => {
 			const unseen = focused ? [...this._unseen.values()] : [];
 			if (focused) {
@@ -697,7 +684,7 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			if (entry && resource && this._aiFeaturesEnabled() && this._supports(channel.connection)) {
 				const active = this._observer.activeSessions.find(a => isEqual(a.resource, resource));
 				const shareClientData = this._takesClientData(entry);
-				const focusedAnswer = shareClientData ? this._focusedAnswer(resource) : undefined;
+				const focusedAnswer = shareClientData ? this._suggestions.getFocusedAnswer(resource) : undefined;
 				presence = { clientFocused: active ? active.windowFocused : focused, sessionVisible: !!active, inputFocused: !!active?.inputFocused, ...(focusedAnswer ? { focusedAnswer } : {}), ...(shareClientData ? { shareClientData: true } : {}) };
 			}
 			const presenceKey = JSON.stringify(presence ?? null);
@@ -708,12 +695,6 @@ export class AgentHostNextActionPredictionContribution extends Disposable implem
 			channel.subscription.dispatch({ type: NextActionPredictionActionType.PresenceChanged, ...(presence ? { presence } : {}) });
 			channel.presenceKey = presenceKey;
 		}
-	}
-
-	private _focusedAnswer(resource: URI): IAgentHostNextActionPredictionChatPresence['focusedAnswer'] {
-		const uri = this._codeEditors.getFocusedCodeEditor()?.getModel()?.uri;
-		const question = uri && isEqual(getChatQuestionAnswerSessionResource(uri), resource) ? getChatQuestionAnswerQuestion(uri) : undefined;
-		return question?.requestId !== undefined ? { requestId: question.requestId, question: question.index } : undefined;
 	}
 
 	override dispose(): void {

@@ -1489,10 +1489,21 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			initialValue,
 			sessionResource: this._options.sessionResource ?? this._context?.element?.sessionResource,
 			overflowWidgetsDomNode: this._options.editorOverflowWidgetsDomNode,
-			question: { index: this.carousel.questions.indexOf(question), count: this.carousel.questions.length, ...(this.carousel.resolveId ? { requestId: this.carousel.resolveId } : {}) },
 		}));
 		this._inputBoxes.add(editor.onDidChangeHeight(() => this._onDidChangeHeight.fire()));
 		this._inputBoxes.add(editor.onDidPressEnter(() => this.handleNextOrSubmit()));
+		const carousel = this.carousel;
+		if (carousel instanceof ChatQuestionCarouselData) {
+			this._inputBoxes.add(editor.onDidChangeValue(value => carousel.onDidChangeAnswerText?.(question.id, value)));
+		}
+		const index = this.carousel.questions.indexOf(question);
+		const claim = this._answerClaim.value;
+		const model = editor.editor.getModel();
+		if (claim && model) {
+			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length));
+			this._inputBoxes.add(editor.editor.onDidFocusEditorText(() => claim.focusAnswer(index)));
+			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(undefined)));
+		}
 		// A pick-one question takes an option or a custom answer, not both: beside a suggested pick, no words are offered.
 		const suggestion = this.suggestionFor(question);
 		if (suggestion?.freeform && !this._isCollapsed && !(question.type === 'singleSelect' && suggestion.selectedOptions?.length)) {

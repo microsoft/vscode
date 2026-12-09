@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../../../../base/common/async.js';
-import { Emitter, Event } from '../../../../../../../base/common/event.js';
+import { Emitter } from '../../../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../../../../base/common/map.js';
 import { observableValue } from '../../../../../../../base/common/observable.js';
@@ -14,7 +14,6 @@ import { URI } from '../../../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
-import type { ITextModel } from '../../../../../../../editor/common/model.js';
 import { NextActionPredictionActionType, NextActionPredictionChannelScheme, nextActionPredictionChannel, parseNextActionPredictionChannel, type IAgentHostNextActionPredictionPresence, type IAgentHostNextActionPredictionReport, type IAgentHostNextActionPredictionSnapshot, type IAgentHostNextActionSuggestion } from '../../../../../../../platform/agentHost/common/agentHostNextActionPrediction.js';
 import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelSubscription } from '../../../../../../../platform/agentHost/common/agentHostCustomChannel.js';
 import { AgentHostCustomChannelsMetaKey } from '../../../../../../../platform/agentHost/common/meta/agentHostCustomChannelsMeta.js';
@@ -29,8 +28,6 @@ import { TestConfigurationService } from '../../../../../../../platform/configur
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
-import type { ICodeEditor } from '../../../../../../../editor/browser/editorBrowser.js';
-import type { ICodeEditorService } from '../../../../../../../editor/browser/services/codeEditorService.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { AgentHostNextActionPredictionContribution, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
 import { AgentHostNextActionPredictionRegistry } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionRegistry.js';
@@ -96,6 +93,10 @@ suite('AgentHostNextActionPrediction', () => {
 			readonly submit = new Emitter<IChatRequestSubmission>();
 			readonly onDidChangeSuggestionState = this.state.event;
 			readonly onDidSubmitRequest = this.submit.event;
+			readonly focused = new ResourceMap<{ readonly requestId: string; readonly question: number }>();
+			readonly focusChanged = new Emitter<URI>();
+			readonly onDidChangeFocusedAnswer = this.focusChanged.event;
+			getFocusedAnswer(session: URI) { return this.focused.get(session); }
 			setSuggestion(session: URI, s: IChatInputSuggestion | undefined): void {
 				this.set.push(s);
 				if (s) {
@@ -106,7 +107,7 @@ suite('AgentHostNextActionPrediction', () => {
 			}
 			getSuggestion(session: URI) { return this.current.get(session); }
 			getTakenSuggestion(session: URI) { return this.taken.get(session); }
-			dispose() { this.state.dispose(); this.submit.dispose(); }
+			dispose() { this.state.dispose(); this.submit.dispose(); this.focusChanged.dispose(); }
 		}
 
 		interface ISetupOptions {
@@ -232,7 +233,6 @@ suite('AgentHostNextActionPrediction', () => {
 				get activeSessions() { return activeSessions; },
 				onDidChangeActiveSessions: activeChanged.event,
 			});
-			let focusedAnswer: URI | undefined;
 			let hasFocus = true;
 			const focusChanged = store.add(new Emitter<boolean>());
 			const feeder = store.add(new AgentHostNextActionPredictionContribution(
@@ -252,10 +252,6 @@ suite('AgentHostNextActionPrediction', () => {
 				}),
 				new NullLogService(),
 				options.storage ?? store.add(new InMemoryStorageService()),
-				upcastPartial<ICodeEditorService>({
-					listCodeEditors: () => [], onCodeEditorAdd: Event.None, onCodeEditorRemove: Event.None,
-					getFocusedCodeEditor: () => focusedAnswer ? upcastPartial<ICodeEditor>({ getModel: () => upcastPartial<ITextModel>({ uri: focusedAnswer! }) }) : null,
-				}),
 				agentHostNextActionPredictionRegistry,
 			));
 			if (!options.unbound) {
@@ -284,7 +280,14 @@ suite('AgentHostNextActionPrediction', () => {
 				await configuration.setUserConfiguration(ChatAIDisabledSettingId, value);
 				configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: id => id === ChatAIDisabledSettingId }));
 			};
-			const focusAnswer = (uri: URI | undefined) => focusedAnswer = uri;
+			const focusAnswer = (session: URI, focused: { requestId: string; question: number } | undefined) => {
+				if (focused) {
+					suggestions.focused.set(session, focused);
+				} else {
+					suggestions.focused.delete(session);
+				}
+				suggestions.focusChanged.fire(session);
+			};
 			const setFocus = (focused: boolean) => focusChanged.fire(hasFocus = focused);
 			return { feeder, ...host, attention, configuration, resource, chat, suggestions, drafts, notifications, attentionCleared: () => attentionCleared, activeSessions, activeChanged, fire, addHost, setEnabled, setAIDisabled, connections, focusAnswer, setFocus };
 		}
@@ -473,12 +476,11 @@ suite('AgentHostNextActionPrediction', () => {
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat), { chat, clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true });
 			// An answer box of another session, then the second question of this session's request `ahp-1`.
-			focusAnswer(URI.from({ scheme: 'chatQuestionAnswer', path: '/a', query: 'agent-host-copilot:/other', fragment: 'q0of2@ahp-1' }));
-			activeChanged.fire(activeSessions);
+			focusAnswer(URI.parse('agent-host-copilot:/other'), { requestId: 'ahp-1', question: 0 });
 			await timeout(80);
 			assert.strictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, undefined);
-			focusAnswer(URI.from({ scheme: 'chatQuestionAnswer', path: '/b', query: resource.toString(), fragment: 'q1of2@ahp-1' }));
-			activeChanged.fire(activeSessions);
+			// The answer box's surface tells which question has focus: presence follows without another trigger.
+			focusAnswer(resource, { requestId: 'ahp-1', question: 1 });
 			await timeout(80);
 			assert.deepStrictEqual(presence.at(-1)?.find(p => p.chat === chat)?.focusedAnswer, { requestId: 'ahp-1', question: 1 });
 		});
