@@ -16,7 +16,7 @@ import { withNextActionPredictionSteer, type INextActionSuggestionTake } from '.
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MessageKind, ResponsePartKind, type Message, type ResponsePart } from '../../common/state/sessionState.js';
 import { AgentHostNextActionPredictionEnabledConfigKey, AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey, AgentHostNextActionPredictionHarnessApplySteersConfigKey, AgentHostNextActionPredictionWorkIqConfigKey, AgentHostNextActionPredictionSuggestRepliesConfigKey, AgentHostNextActionPredictionSuggestSteersConfigKey, AgentHostNextActionPredictionSuggestRedraftsConfigKey, AgentHostNextActionPredictionSuggestAnswersConfigKey, AgentHostNextActionPredictionSuggestPlanReviewsConfigKey } from '../../common/agentHostSchema.js';
-import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionPredictionSuggestOutcome, IAgentHostNextActionReportedSession, IAgentHostNextActionSuggestion, IAgentHostNextActionSuggestionAnswerRequest } from '../../common/agentHostNextActionPrediction.js';
 
 /** A root `user.message` that is a steer Next Action Prediction applied: the runtime's only agent-authored `autopilot` message. */
 export function isNextActionPredictionSteer(event: { readonly type: string; readonly agentId?: string; readonly data?: unknown }): boolean {
@@ -348,6 +348,15 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 		}
 	}
 
+	async suggest(): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
+		try {
+			return await this._rpc.nextActionPrediction.suggest();
+		} catch (error) {
+			this._logService.warn('[NAP] suggest failed', error);
+			return { outcome: 'abstained', reason: 'failed' };
+		}
+	}
+
 	private _reportInteraction(request: NextActionPredictionReportInteractionRequest): Promise<unknown> {
 		return this._rpc.nextActionPrediction.reportInteraction(request)
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
@@ -621,6 +630,10 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	attribute(turnId: string, take: INextActionSuggestionTake): void {
 		setBounded(this._takes, turnId, take);
+	}
+
+	async suggest(chat: URI): Promise<IAgentHostNextActionPredictionSuggestOutcome> {
+		return await this._bridges.get(chat)?.suggest() ?? { outcome: 'abstained', reason: 'ineligible' };
 	}
 
 	takeFor(turnId: string): INextActionSuggestionTake | undefined {

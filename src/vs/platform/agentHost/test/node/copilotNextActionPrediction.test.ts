@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
+import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSuggestResult, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
 import { useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
@@ -68,12 +68,14 @@ class FakeSession {
 	readonly optionUpdates: unknown[] = [];
 	reportResult: Promise<void> = Promise.resolve();
 	updateResult = Promise.resolve({ success: true });
+	suggestResult: Promise<NextActionPredictionSuggestResult> = Promise.resolve({ outcome: 'produced', suggestionId: 'p' });
 
 	readonly rpc: Pick<CopilotSession['rpc'], 'nextActionPrediction' | 'options'> = {
 		nextActionPrediction: {
 			reportInteraction: async r => { this.reports.push(r); return this.reportResult; },
 			updateInput: async r => { this.inputs.push(r); },
 			reportSessions: async r => { this.sessions.push(r); },
+			suggest: () => this.suggestResult,
 		},
 		options: { update: async params => { this.optionUpdates.push(params); return this.updateResult; } },
 	};
@@ -404,7 +406,7 @@ suite('CopilotNextActionPrediction', () => {
 
 		const after = startHost();
 		await after.contribution.onHydrateChat({ session: 'ahp-session:/s', chat: chat.toString(), isDefaultChat: true, storageResource: 'ahp-session:/s' }, {});
-		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => after.hub.snapshots().map(c => ({ ...c, session: 'ahp-session:/s' })), report: () => { }, updatePresence: () => { }, clientDisconnected: () => { } });
+		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => after.hub.snapshots().map(c => ({ ...c, session: 'ahp-session:/s' })), report: () => { }, suggest: async () => ({ outcome: 'abstained' }), updatePresence: () => { }, clientDisconnected: () => { } });
 		const opened = channels.open(nextActionPredictionChannel(chat.toString()), 'w');
 		const offered = (opened.state as IAgentHostNextActionPredictionSnapshot).suggestions.map(s => s.id);
 		opened.dispose();
@@ -781,7 +783,7 @@ suite('CopilotNextActionPrediction', () => {
 		const hub = disposables.add(new CopilotNextActionPredictionHub());
 		const session = new FakeSession();
 		disposables.add(hub.register(createBridge(session, { chat: URI.parse('ahp-chat:/c') }).bridge));
-		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => [], report: () => { }, updatePresence: (clientId, presence) => hub.updatePresence(clientId, presence), clientDisconnected: clientId => hub.clientDisconnected(clientId) });
+		const channels = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => [], report: () => { }, suggest: async () => ({ outcome: 'abstained' }), updatePresence: (clientId, presence) => hub.updatePresence(clientId, presence), clientDisconnected: clientId => hub.clientDisconnected(clientId) });
 		const presence = { clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
 		const c = channels.open(nextActionPredictionChannel('ahp-chat:/c'), 'w');
 		// An older window also sends its composer text with its presence.
@@ -860,6 +862,7 @@ suite('CopilotNextActionPrediction', () => {
 			onDidChange: changed.event,
 			snapshots: () => [snapshot('c', 1)],
 			report: (target, report) => calls.push(['report', target.toString(), report.action]),
+			suggest: async () => ({ outcome: 'abstained' }),
 			updatePresence: (clientId, presence) => calls.push(['presence', clientId, presence.map(p => `${p.chat} ${p.sessionVisible}`)]),
 			clientDisconnected: clientId => calls.push(['disconnected', clientId]),
 		});
@@ -892,5 +895,36 @@ suite('CopilotNextActionPrediction', () => {
 				['disconnected', 'a'],
 			],
 		});
+	});
+
+	test('a suggestion request goes to the chat\'s runtime session, and its outcome back to the asking client\'s channel only', async () => {
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		const session = new FakeSession();
+		disposables.add(hub.register(createBridge(session, { chat: URI.parse('ahp-chat:/c') }).bridge));
+		const provider = new NextActionPredictionChannelProvider({ onDidChange: Event.None, snapshots: () => [], report: () => { }, suggest: chat => hub.suggest(chat), updatePresence: () => { }, clientDisconnected: () => { } });
+		const settled: unknown[] = [];
+		const open = (chat: string, clientId: string) => {
+			const opened = provider.open(nextActionPredictionChannel(chat), clientId);
+			disposables.add(opened.onDidAction(action => settled.push([clientId, action])));
+			return opened;
+		};
+		const asking = open('ahp-chat:/c', 'a');
+		const other = open('ahp-chat:/c', 'b');
+		const elsewhere = open('ahp-chat:/d', 'a');
+		asking.dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id: 'r1' });
+		asking.dispatch({ type: NextActionPredictionActionType.SuggestionRequested });
+		await timeout(0);
+		elsewhere.dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id: 'r2' });
+		await timeout(0);
+		session.suggestResult = Promise.reject(new Error('gone'));
+		other.dispatch({ type: NextActionPredictionActionType.SuggestionRequested, id: 'r3' });
+		await timeout(0);
+		[asking, other, elsewhere].forEach(channel => channel.dispose());
+		assert.deepStrictEqual(settled, [
+			['a', { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'r1', outcome: 'produced', suggestionId: 'p' }],
+			// A chat no runtime session runs has nothing to ask.
+			['a', { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'r2', outcome: 'abstained', reason: 'ineligible' }],
+			['b', { type: NextActionPredictionActionType.SuggestionRequestSettled, id: 'r3', outcome: 'abstained', reason: 'failed' }],
+		]);
 	});
 });

@@ -133,10 +133,24 @@ export const enum NextActionPredictionActionType {
 	PresenceChanged = 'x-vscode-nap/presenceChanged',
 	/** Client: what the user did with a suggestion. */
 	InteractionReported = 'x-vscode-nap/interactionReported',
+	/** Client: the user asks for a suggestion for the chat's current input now. */
+	SuggestionRequested = 'x-vscode-nap/suggestionRequested',
+	/** Host, to the client that asked only: what came of its request. The suggestion itself arrives in `suggestionsChanged`. */
+	SuggestionRequestSettled = 'x-vscode-nap/suggestionRequestSettled',
 }
 
 export const nextActionPredictionPresenceChangedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.PresenceChanged), presence: vOptionalProp(chatPresenceValidator) });
 export const nextActionPredictionInteractionReportedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.InteractionReported), report: agentHostNextActionPredictionReportValidator });
+export const nextActionPredictionSuggestionRequestedValidator = vObj({ type: vLiteral(NextActionPredictionActionType.SuggestionRequested), id: vString() });
+/** `reason` says why it abstained: `disabled`, `ineligible`, `declined`, `failed` or `cancelled`, as the runtime documents them. */
+export const nextActionPredictionSuggestionRequestSettledValidator = vObj({
+	type: vLiteral(NextActionPredictionActionType.SuggestionRequestSettled),
+	id: vString(),
+	outcome: vEnum('produced', 'joined', 'current', 'abstained'),
+	suggestionId: vOptionalProp(vString()),
+	reason: vOptionalProp(vString()),
+});
+export type IAgentHostNextActionPredictionSuggestOutcome = Omit<ValidatorType<typeof nextActionPredictionSuggestionRequestSettledValidator>, 'type' | 'id'>;
 
 export type AgentHostNextActionPredictionInput =
 	| { readonly kind: 'composer'; readonly text: string }
