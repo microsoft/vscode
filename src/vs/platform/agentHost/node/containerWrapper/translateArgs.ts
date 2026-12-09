@@ -41,7 +41,7 @@ const runOptions = devContainersCliOptions('run', [
 ]);
 
 /** Options that Apple's CLI takes with the same name and meaning. */
-const sameRunOptions = new Set(['--cap-add', '--cap-drop', '--cidfile', '--dns', '--dns-option', '--dns-search', '--entrypoint', '--env', '--env-file', '--label', '--memory',
+const sameRunOptions = new Set(['--cap-add', '--cap-drop', '--cidfile', '--dns', '--dns-option', '--dns-search', '--entrypoint', '--env', '--env-file', '--memory',
 	'--name', '--platform', '--publish', '--shm-size', '--ulimit', '--user', '--workdir']);
 
 /** Boolean options that Apple's CLI takes with the same name and meaning. */
@@ -137,6 +137,30 @@ export function toAppleVolume(volume: string): string {
 	return [...parts.slice(0, -1), ...readOnly ? ['ro'] : []].join(':');
 }
 
+/** Prefixes a container label value that {@link toAppleLabel} escaped. */
+const escapedLabelPrefix = 'vscode-container-wrapper:';
+
+/**
+ * Converts a Docker `--label` of a container. Apple's `run` and `create` reject a label whose value contains `=`, and drop
+ * a trailing one, so such a value is stored escaped, e.g. the Dev Containers CLI's `devcontainer.metadata`, which has the
+ * configuration's commands and mounts. {@link fromAppleLabels} reads it back.
+ */
+export function toAppleLabel(label: string): string {
+	const separator = label.indexOf('=');
+	const value = label.slice(separator + 1);
+	if (separator === -1 || (!value.includes('=') && !value.startsWith(escapedLabelPrefix))) {
+		return label;
+	}
+	return `${label.slice(0, separator)}=${escapedLabelPrefix}${value.replace(/%/g, '%25').replace(/=/g, '%3D')}`;
+}
+
+/** The labels of a container with the values that {@link toAppleLabel} escaped as Docker's `--label`s gave them. */
+export function fromAppleLabels(labels: Readonly<Record<string, string>>): Record<string, string> {
+	return Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, value.startsWith(escapedLabelPrefix)
+		? value.slice(escapedLabelPrefix.length).replace(/%3D|%25/g, escape => escape === '%3D' ? '=' : '%')
+		: value]));
+}
+
 /**
  * Converts the arguments of `docker run` or `docker create` to those of `container run` or `container create`. Options that
  * Apple's CLI lacks are left out and reported; a container that asks for no memory or CPUs gets {@link getDefaultResources}.
@@ -175,6 +199,9 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 			}
 			case '--volume':
 				args.push('--volume', toAppleVolume(value!));
+				break;
+			case '--label':
+				args.push('--label', toAppleLabel(value!));
 				break;
 			case '--tmpfs':
 				// Apple's CLI takes Docker's mount options after the path, e.g. `ro,noexec,size=64m`.

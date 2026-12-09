@@ -294,6 +294,31 @@ suite('Container wrapper', () => {
 		});
 	});
 
+	test('escapes container label values with an \'=\', which Apple\'s run and create reject, and reads them back unescaped', async () => {
+		const metadata = '[{"postCreateCommand":"a=b && echo %3D"}]';
+		const apple = toAppleRunCommand('create', [
+			'-l', `devcontainer.metadata=${metadata}`, '-l', 'devcontainer.local_folder=/Users/me/project', '-l', 'trailing=x=', '-l', 'prefixed=vscode-container-wrapper:x', 'alpine',
+		], resources);
+		// Apple's CLI stores what follows the first '=' as the value.
+		const labels = Object.fromEntries(apple.args.flatMap((arg, i) => apple.args[i - 1] === '--label' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []));
+		const host = new TestHost();
+		host.containers = [[container('project', 'running', labels)]];
+		assert.deepStrictEqual({
+			labels,
+			ps: await run(host, 'ps', '-q', '--filter', `label=devcontainer.metadata=${metadata}`),
+			inspected: JSON.parse((await run(host, 'inspect', '--format', '{{json .Config.Labels}}', 'project')).stdout),
+		}, {
+			labels: {
+				'devcontainer.metadata': 'vscode-container-wrapper:[{"postCreateCommand":"a%3Db && echo %253D"}]',
+				'devcontainer.local_folder': '/Users/me/project',
+				'trailing': 'vscode-container-wrapper:x%3D',
+				'prefixed': 'vscode-container-wrapper:vscode-container-wrapper:x',
+			},
+			ps: { code: 0, stdout: 'project\n', stderr: '' },
+			inspected: { 'devcontainer.metadata': metadata, 'devcontainer.local_folder': '/Users/me/project', 'trailing': 'x=', 'prefixed': 'vscode-container-wrapper:x' },
+		});
+	});
+
 	test('runs and execs with the wrapper\'s standard input and output, detached containers without', async () => {
 		const host = new TestHost();
 		await run(host, 'run', '--sig-proxy=false', '-a', 'STDOUT', 'alpine', 'true');
