@@ -26,6 +26,8 @@ import { observableValue } from '../../../../../../base/common/observable.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../common/constants.js';
 import { ChatSessionObserver } from '../../../browser/sessionObserver/chatSessionObserver.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
+import { timeout } from '../../../../../../base/common/async.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -466,5 +468,30 @@ suite('chatSessionObserver', () => {
 		opener.dispose();
 		await service.notify(session, { body: 'NAP drafted a steer' });
 		assert.strictEqual(calls.at(-1), 'open');
+	});
+
+	test('attention: clearing a session\'s mark closes its OS notification', async () => {
+		const session = URI.parse('agent-host-copilotcli:/s12');
+		const tokens: CancellationToken[] = [];
+		const host = {
+			focus: async () => { },
+			showToast: (_o: unknown, token: CancellationToken) => new Promise(resolve => {
+				tokens.push(token);
+				const listener = token.onCancellationRequested(() => { listener.dispose(); resolve({ clicked: false, supported: true }); });
+			}),
+		} as unknown as IHostService;
+		const widgets = { getWidgetBySessionResource: () => undefined } as unknown as IChatWidgetService;
+		const chatService = { getSession: () => undefined } as unknown as IChatService;
+		const config = new TestConfigurationService({ [ChatConfiguration.NotifyWindowOnConfirmation]: 'always' });
+		const service = store.add(new ChatSessionAttentionService(host, config, widgets, chatService));
+
+		service.setAttention(session, { icon: Codicon.commentDraft, tooltip: 'Run the tests' });
+		const notified = service.notify(session, { body: 'Run the tests' });
+		await timeout(0);
+		service.setAttention(session, undefined);
+		const closed = tokens.map(t => t.isCancellationRequested);
+		service.clear();
+		await notified;
+		assert.deepStrictEqual(closed, [true]);
 	});
 });

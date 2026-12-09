@@ -41,8 +41,12 @@ export class ChatSessionAttentionService extends Disposable implements IChatSess
 	setAttention(session: URI, attention: IChatSessionAttention | undefined): void {
 		if (attention) {
 			this.attention.set(session, attention);
-		} else if (!this.attention.delete(session)) {
-			return;
+		} else {
+			// Its notification would open a session with nothing to see.
+			this.toasts.deleteAndDispose(session.toString());
+			if (!this.attention.delete(session)) {
+				return;
+			}
 		}
 		this._onDidChangeAttention.fire(session);
 	}
