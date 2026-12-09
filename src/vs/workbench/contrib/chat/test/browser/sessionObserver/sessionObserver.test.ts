@@ -7,7 +7,7 @@ import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
-import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission, NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -30,6 +30,15 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import '../../../browser/sessionObserver/sessionObserver.contribution.js';
+import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
+import { IChatSessionsService } from '../../../common/chatSessionsService.js';
+import { KeybindingsRegistry } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { isIMenuItem, MenuId, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
+import { IContext } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
 
 suite('chatSessionObserver', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -534,5 +543,31 @@ suite('chatSessionObserver', () => {
 			nextActionPredictionSuggestAnswers: true,
 			nextActionPredictionSuggestPlanReviews: true,
 		});
+	});
+
+	test('Suggest Next Message asks the focused chat\'s session for a suggestion, and says quietly when none comes', async () => {
+		const results = [true, false, undefined];
+		const asked: string[] = [];
+		const statuses: string[] = [];
+		const instantiation = store.add(new TestInstantiationService());
+		instantiation.stub(IChatWidgetService, upcastPartial<IChatWidgetService>({ lastFocusedWidget: upcastPartial<IChatWidget>({ viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource: URI.parse('agent-host-copilot:/s') }) }) }));
+		instantiation.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ requestInputSuggestion: async resource => results[asked.push(resource.toString()) - 1] }));
+		instantiation.stub(INotificationService, upcastPartial<INotificationService>({ status: message => { statuses.push(String(message)); return { close: () => { } }; } }));
+		instantiation.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: ((_options: unknown, task: (progress: unknown) => Promise<unknown>) => task({ report: () => { } })) as IProgressService['withProgress'] }));
+		for (const _ of results) {
+			await instantiation.invokeFunction(accessor => CommandsRegistry.getCommand(NextActionPredictionSuggestCommandId)!.handler(accessor));
+		}
+		assert.deepStrictEqual({ asked, statuses }, { asked: ['agent-host-copilot:/s', 'agent-host-copilot:/s', 'agent-host-copilot:/s'], statuses: ['No suggestion right now', 'No suggestion right now'] });
+	});
+
+	test('Suggest Next Message has its key and its sparkle in Copilot chats only', () => {
+		const keybinding = KeybindingsRegistry.getDefaultKeybindings().find(item => item.command === NextActionPredictionSuggestCommandId);
+		const sparkle = MenuRegistry.getMenuItems(MenuId.ChatExecute).find(item => isIMenuItem(item) && item.command.id === NextActionPredictionSuggestCommandId);
+		const offered = (provider: string) => {
+			const values: Record<string, unknown> = { [ChatContextKeys.enabled.key]: true, [ChatContextKeys.inChatSession.key]: true, [ChatContextKeys.chatIsAgentHostSession.key]: true, [ChatContextKeys.chatAgentHostProviderId.key]: provider, [`config.${NextActionPredictionEnabledSettingId}`]: true };
+			const context: IContext = { getValue: <T>(key: string) => values[key] as T };
+			return [keybinding?.when?.evaluate(context), sparkle?.when?.evaluate(context)];
+		};
+		assert.deepStrictEqual(['copilotcli', 'copilot', 'claude'].map(offered), [[true, true], [true, true], [false, false]]);
 	});
 });

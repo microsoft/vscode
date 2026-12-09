@@ -3,13 +3,22 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { localize2 } from '../../../../../../nls.js';
-import { Action2, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
+import { getActiveElement } from '../../../../../../base/browser/dom.js';
+import { status } from '../../../../../../base/browser/ui/aria/aria.js';
+import { Codicon } from '../../../../../../base/common/codicons.js';
+import { KeyCode, KeyMod } from '../../../../../../base/common/keyCodes.js';
+import { localize, localize2 } from '../../../../../../nls.js';
+import { Action2, MenuId, registerAction2 } from '../../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr } from '../../../../../../platform/contextkey/common/contextkey.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { KeybindingWeight } from '../../../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { IProgressService, ProgressLocation } from '../../../../../../platform/progress/common/progress.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
-import { NextActionPredictionEnabledSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSessionsService } from '../../../common/chatSessionsService.js';
+import { NextActionPredictionEnabledSettingId, NextActionPredictionSuggestCommandId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatWidgetService } from '../../chat.js';
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
 
@@ -28,5 +37,45 @@ registerAction2(class OpenNextActionPredictionSettingsAction extends Action2 {
 	run(accessor: ServicesAccessor): Promise<unknown> {
 		// Every Next Action Prediction setting is advanced, which the settings editor shows only under an advanced tag filter.
 		return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', `@tag:advanced @id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`);
+	}
+});
+
+const nextActionPredictionEnabled = ContextKeyExpr.equals(`config.${NextActionPredictionEnabledSettingId}`, true);
+// The providers `isCopilotAgentHostProvider` accepts: Next Action Prediction serves Copilot chats only.
+const inCopilotAgentHostSession = ContextKeyExpr.or(ChatContextKeys.chatAgentHostProviderId.isEqualTo('copilotcli'), ChatContextKeys.chatAgentHostProviderId.isEqualTo('copilot'));
+
+registerAction2(class SuggestNextMessageAction extends Action2 {
+	constructor() {
+		super({
+			id: NextActionPredictionSuggestCommandId,
+			title: localize2('nextActionPrediction.suggest', "Suggest Next Message"),
+			category,
+			icon: Codicon.sparkle,
+			precondition: ContextKeyExpr.and(ChatContextKeys.enabled, nextActionPredictionEnabled),
+			f1: true,
+			// A reply, a steer while the agent works, or how to go on with what the user is typing: the runtime picks.
+			keybinding: { primary: KeyMod.CtrlCmd | KeyCode.Quote, when: ContextKeyExpr.and(ChatContextKeys.inChatSession, inCopilotAgentHostSession), weight: KeybindingWeight.WorkbenchContrib },
+			menu: { id: MenuId.ChatExecute, group: 'navigation', order: -12, when: ContextKeyExpr.and(inCopilotAgentHostSession, nextActionPredictionEnabled) },
+		});
+	}
+
+	async run(accessor: ServicesAccessor): Promise<void> {
+		const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
+		const session = widget?.viewModel?.sessionResource;
+		if (!widget || !session) {
+			return;
+		}
+		const sessions = accessor.get(IChatSessionsService);
+		const notifications = accessor.get(INotificationService);
+		// Clicked in the input's toolbar: the user goes on in the input.
+		if (getActiveElement()?.closest('.monaco-toolbar')) {
+			widget.focusInput();
+		}
+		const suggested = await accessor.get(IProgressService).withProgress({ location: ProgressLocation.Window, title: localize('nextActionPrediction.suggesting', "Asking for a suggestion...") }, () => sessions.requestInputSuggestion(session));
+		if (!suggested) {
+			const message = localize('nextActionPrediction.noSuggestion', "No suggestion right now");
+			status(message);
+			notifications.status(message, { hideAfter: 3000 });
+		}
 	}
 });
