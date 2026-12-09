@@ -22,7 +22,7 @@ import { IQuickInputService, IQuickPick, IQuickPickItem, ItemActivation } from '
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { IOpenDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IFileDialogService, IOpenDialogOptions, ISaveDialogOptions } from '../../../../../platform/dialogs/common/dialogs.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { SimpleFileDialog } from '../../browser/simpleFileDialog.js';
 
@@ -262,6 +262,85 @@ suite('SimpleFileDialog', () => {
 				promptState: { isPrompt: true, title: 'The folder missing does not exist. Would you like to create it?', value: '/root/missing', selection: ['/root/missing'.length, '/root/missing'.length] },
 				pickerState: { isPicker: true, value: '/root/Xmissing', selection: ['/root/X'.length, '/root/X'.length] },
 				result: undefined,
+			});
+		});
+
+		suite('system dialog', () => {
+			const localFolder = URI.file('/local');
+			const localChildFolder = resources.joinPath(localFolder, 'child');
+
+			async function createLocalDialog() {
+				disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+				await fileService.createFolder(localChildFolder);
+				const requests: { mode: 'open' | 'save'; forceNative: boolean | undefined; availableFileSystems: readonly string[] | undefined; defaultUri: string | undefined }[] = [];
+				const instantiationService = workbenchInstantiationService({ fileService: () => fileService }, disposables);
+				instantiationService.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+					override async preferredHome() {
+						return localFolder;
+					}
+
+					override async showOpenDialog(options: IOpenDialogOptions) {
+						requests.push({ mode: 'open', forceNative: options.forceNative, availableFileSystems: options.availableFileSystems, defaultUri: options.defaultUri?.toString() });
+						return [resources.joinPath(localChildFolder, 'picked.txt')];
+					}
+
+					override async showSaveDialog(options: ISaveDialogOptions) {
+						requests.push({ mode: 'save', forceNative: options.forceNative, availableFileSystems: options.availableFileSystems, defaultUri: options.defaultUri?.toString() });
+						return resources.joinPath(localFolder, 'saved.txt');
+					}
+				});
+				const quickInputService = instantiationService.get(IQuickInputService);
+				const dialog = disposables.add(instantiationService.createInstance(SimpleFileDialog));
+				return { dialog, quickInputService, requests };
+			}
+
+			function clickCustomButton(label: string) {
+				const button = Array.from(mainWindow.document.querySelectorAll<HTMLElement>('.quick-input-widget .quick-input-action .monaco-button')).find(element => element.textContent === label);
+				assert.ok(button);
+				button.click();
+			}
+
+			test('open dialog switches to the system dialog in the current folder', async () => {
+				const { dialog, quickInputService, requests } = await createLocalDialog();
+				const result = dialog.showOpenDialog({ defaultUri: localFolder, canSelectFiles: true, canSelectFolders: false, canSelectMany: false, availableFileSystems: [Schemas.file] });
+				await timeout(0);
+				const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
+				const folder = picker.items.find(item => resources.isEqual(resources.removeTrailingPathSeparator(item.uri), localChildFolder));
+				assert.ok(folder);
+				picker.activeItems = [folder];
+				picker.accept();
+				await timeout(0);
+				const customButton = { visible: picker.customButton, label: picker.customLabel };
+				clickCustomButton('Show System Dialog');
+
+				assert.deepStrictEqual({ customButton, result: (await result)?.map(uri => uri.toString()), requests }, {
+					customButton: { visible: true, label: 'Show System Dialog' },
+					result: [resources.joinPath(localChildFolder, 'picked.txt').toString()],
+					requests: [{ mode: 'open', forceNative: true, availableFileSystems: [Schemas.file], defaultUri: resources.addTrailingPathSeparator(localChildFolder).toString() }],
+				});
+			});
+
+			test('save dialog switches to the system dialog with the file name', async () => {
+				const { dialog, quickInputService, requests } = await createLocalDialog();
+				const result = dialog.showSaveDialog({ defaultUri: resources.joinPath(localFolder, 'new.txt') });
+				await timeout(0);
+				const picker = quickInputService.currentQuickInput as IQuickPick<ResourceItem>;
+				const customButton = { visible: picker.customButton, label: picker.customLabel };
+				clickCustomButton('Show System Dialog');
+
+				assert.deepStrictEqual({ customButton, result: (await result)?.toString(), requests }, {
+					customButton: { visible: true, label: 'Show System Dialog' },
+					result: resources.joinPath(localFolder, 'saved.txt').toString(),
+					requests: [{ mode: 'save', forceNative: true, availableFileSystems: [Schemas.file], defaultUri: resources.joinPath(localFolder, 'new.txt').toString() }],
+				});
+			});
+
+			test('is not offered for files that the system dialog cannot show', async () => {
+				const { picker, result } = await openDialog();
+				const customButton = picker.customButton;
+				picker.hide();
+
+				assert.deepStrictEqual({ customButton, result: await result }, { customButton: false, result: undefined });
 			});
 		});
 	});

@@ -392,6 +392,10 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 						this.filePickBox.customHover = format('{0} ({1})', action.LABEL, label);
 					}
 				}
+			} else if ((this.scheme === Schemas.file) && !this.environmentService.enableSmokeTestDriver) {
+				this.filePickBox.customButton = true;
+				this.filePickBox.customLabel = nls.localize('remoteFileDialog.showSystemDialog', "Show System Dialog");
+				this.filePickBox.customButtonSecondary = true;
 			}
 
 			this.setButtons();
@@ -429,7 +433,12 @@ export class SimpleFileDialog extends Disposable implements ISimpleFileDialog {
 
 				isAcceptHandled = true;
 				isResolving++;
-				if (this.options.availableFileSystems && (this.options.availableFileSystems.length > 1)) {
+				if (this.scheme === Schemas.file) {
+					// Switch to the system file dialog, starting in the folder that is currently shown
+					this.options.forceNative = true;
+					this.options.availableFileSystems = [Schemas.file];
+					this.options.defaultUri = (isSave && this.trailing) ? resources.joinPath(this.currentFolder, this.trailing) : this.currentFolder;
+				} else if (this.options.availableFileSystems && (this.options.availableFileSystems.length > 1)) {
 					this.options.availableFileSystems = this.options.availableFileSystems.slice(1);
 				}
 				this.filePickBox.hide();

@@ -251,4 +251,49 @@ suite('FileDialogService', function () {
 			save: [defaultFile.fsPath, providedSave.fsPath]
 		});
 	});
+
+	test('forceNative uses the native dialog for local files even when the simple dialog is enabled', async function () {
+		const dialogs: string[] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async showOpenDialog(options: OpenDialogOptions) {
+				dialogs.push(`native open ${options.defaultPath}`);
+				return { canceled: true, filePaths: [] };
+			}
+
+			override async showSaveDialog(options: SaveDialogOptions) {
+				dialogs.push(`native save ${options.defaultPath}`);
+				return { canceled: true, filePath: '' };
+			}
+		});
+
+		const simplifiedDialog = new class implements ISimpleFileDialog {
+			async showOpenDialog(options: IOpenDialogOptions): Promise<URI[] | undefined> {
+				dialogs.push(`simple open ${options.defaultUri?.toString()}`);
+				return undefined;
+			}
+
+			async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
+				dialogs.push(`simple save ${options.defaultUri?.toString()}`);
+				return undefined;
+			}
+
+			dispose(): void { }
+		};
+		const dialogService = instantiationService.createInstance(TestFileDialogService, simplifiedDialog);
+		const remoteFile = URI.from({ scheme: Schemas.vscodeRemote, authority: 'testRemote', path: '/test/file' });
+
+		await dialogService.showOpenDialog({ defaultUri: testFile, forceNative: true });
+		await dialogService.showSaveDialog({ defaultUri: testFile, forceNative: true });
+		await dialogService.showOpenDialog({ defaultUri: testFile });
+		await dialogService.showSaveDialog({ defaultUri: testFile });
+		await dialogService.showOpenDialog({ defaultUri: remoteFile, forceNative: true });
+
+		assert.deepStrictEqual(dialogs, [
+			`native open ${testFile.fsPath}`,
+			`native save ${testFile.fsPath}`,
+			`simple open ${testFile.toString()}`,
+			`simple save ${testFile.toString()}`,
+			`simple open ${remoteFile.toString()}`,
+		]);
+	});
 });
