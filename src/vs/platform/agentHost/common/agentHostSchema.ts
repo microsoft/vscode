@@ -1381,6 +1381,7 @@ export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostWorkspaceTrustConfigKey,
 	AgentHostAssistedApprovalInstructionsConfigKey,
 	AgentHostNextActionPredictionEnabledConfigKey,
+	AgentHostNextActionPredictionWorkIqConfigKey,
 	AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey,
 	AgentHostNextActionPredictionHarnessApplySteersConfigKey,
 ]);
