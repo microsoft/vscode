@@ -6,11 +6,10 @@
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { createFileSystemProviderError, FileChangeType, FileSystemProviderCapabilities, FileSystemProviderErrorCode, FileType, IFileChange, IFileSystemProviderWithFileReadWriteCapability, IStat } from '../../../../platform/files/common/files.js';
-
-export const LAYOUT_SETTINGS_SCHEME = 'vscode-layout-settings';
 
 const SETTINGS_FILE_SUFFIX = '/settings.json';
 
@@ -18,7 +17,7 @@ const SETTINGS_FILE_SUFFIX = '/settings.json';
  * Returns the settings file of the named layout with the given identifier.
  */
 export function getLayoutSettingsResource(layoutId: string): URI {
-	return URI.from({ scheme: LAYOUT_SETTINGS_SCHEME, path: `/${layoutId}${SETTINGS_FILE_SUFFIX}` });
+	return URI.from({ scheme: Schemas.vscodeLayoutSettings, path: `/${layoutId}${SETTINGS_FILE_SUFFIX}` });
 }
 
 function toLayoutId(resource: URI): string | undefined {

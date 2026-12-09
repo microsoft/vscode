@@ -9,6 +9,7 @@ import { escapeIcons, stripIcons } from '../../../../base/common/iconLabels.js';
 import { unmnemonicLabel } from '../../../../base/common/labels.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../base/common/platform.js';
+import { Schemas } from '../../../../base/common/network.js';
 import Severity from '../../../../base/common/severity.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
@@ -37,7 +38,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { IWorkbenchConfigurationService } from '../../../services/configuration/common/configuration.js';
 import { LayoutSettings } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService } from '../../../services/panecomposite/browser/panecomposite.js';
-import { LayoutSettingsFileSystemProvider, LAYOUT_SETTINGS_SCHEME } from './layoutSettingsFileSystemProvider.js';
+import { LayoutSettingsFileSystemProvider } from './layoutSettingsFileSystemProvider.js';
 import { ActiveNamedLayoutContext, DEFAULT_NAMED_LAYOUT_ID, HasNamedLayoutsContext, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING, NamedLayoutsEnabledContext } from './namedLayouts.js';
 import { applyNamedLayoutSettingsAtStartup, NamedLayoutSettingsStore, NamedLayoutsService, shareProfilePinnedViewContainersUnlessNamedLayoutActive } from './namedLayoutsService.js';
 
@@ -226,7 +227,7 @@ class NamedLayoutsStartupContribution extends Disposable implements IWorkbenchCo
 		super();
 
 		const settingsProvider = this._register(new LayoutSettingsFileSystemProvider(new NamedLayoutSettingsStore(storageService)));
-		this._register(fileService.registerProvider(LAYOUT_SETTINGS_SCHEME, settingsProvider));
+		this._register(fileService.registerProvider(Schemas.vscodeLayoutSettings, settingsProvider));
 		this._register(storageService.onDidChangeValue(StorageScope.APPLICATION, undefined, this._store)(e => {
 			if (NamedLayoutSettingsStore.isSettingsStorageKey(e.key)) {
 				settingsProvider.refresh();
