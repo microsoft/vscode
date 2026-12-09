@@ -4875,7 +4875,7 @@ suite('AgentHostProtocolClient', () => {
 					if (hasKey(message, { id: true, method: true }) && typeof message.id === 'number') {
 						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { 'vscode.customChannels': ['x-test'] } }
 							: message.method === 'reconnect' ? { type: ReconnectResultType.Replay, actions: [], missing: [] }
-								: message.method === 'subscribe' && (message.params as { channel?: string }).channel === 'x-test:/c' ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
+								: message.method === 'subscribe' && (message.params as { channel?: string }).channel?.startsWith('x-test:') ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
 						queueMicrotask(() => this.fireMessage({ jsonrpc: '2.0', id: message.id, result }));
 					}
 				}
@@ -4902,6 +4902,8 @@ suite('AgentHostProtocolClient', () => {
 		subscription.dispatch({ type: 'x-test/ping' });
 		const reconnected = Event.toPromise(client.onDidReconnect);
 		connections[0].fireClose();
+		// A subscription made while the client reconnects subscribes once.
+		disposables.add(client.subscribeCustomChannel('x-test:/d'));
 		await reconnected;
 		await timeout(0);
 		// A relay client re-authenticates on the same connection, after the host closed its channels.
@@ -4919,7 +4921,7 @@ suite('AgentHostProtocolClient', () => {
 			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
 			others: [],
 			serverSeq: 0,
-			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/c', 'subscribe x-test:/c', 'unsubscribe x-test:/c']],
+			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/d', 'subscribe x-test:/c', 'subscribe x-test:/c', 'subscribe x-test:/d', 'unsubscribe x-test:/c']],
 		});
 	});
 

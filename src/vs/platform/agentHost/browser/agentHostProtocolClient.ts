@@ -2435,6 +2435,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		const onDidSnapshot = store.add(new Emitter<unknown>());
 		const onDidAction = store.add(new Emitter<IAgentHostCustomChannelAction>());
 		let generation = 0;
+		// The generation whose subscribe still waits for its snapshot.
+		let waiting: number | undefined;
 		// Actions before the snapshot wait for it, and only those after it apply.
 		let fromSeq: number | undefined;
 		let buffered: { readonly serverSeq: number; readonly action: object }[] = [];
@@ -2445,11 +2447,12 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		};
 		const subscribe = () => {
 			reset();
-			const current = generation;
+			const current = waiting = generation;
 			this._sendRequest('subscribe', { channel }).then(({ snapshot }) => {
 				if (current !== generation) {
 					return;
 				}
+				waiting = undefined;
 				fromSeq = snapshot!.fromSeq;
 				const pending = buffered;
 				buffered = [];
@@ -2461,6 +2464,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				}
 			}).catch(error => {
 				if (current === generation) {
+					waiting = undefined;
 					this._logService.warn(`[RemoteAgentHostProtocol] subscribe to ${channel} failed`, error);
 				}
 			});
@@ -2489,7 +2493,8 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 				subscribe();
 			}
 		}));
-		store.add(this.onDidReconnect(() => subscribe()));
+		// A reconnect also changes the state to Connected, which subscribed already when this subscription was made offline.
+		store.add(this.onDidReconnect(() => waiting !== generation && subscribe()));
 		if (connected) {
 			subscribe();
 		}
