@@ -1237,7 +1237,9 @@ export interface IAgentService {
 	 * Return completion items for a partially-typed input (e.g. an `@`-mention
 	 * inside a user message the user is composing). Delegates to a pluggable
 	 * set of {@link IAgentHostCompletionItemProvider}s registered with the
-	 * agent host.
+	 * agent host. `params.channel` is the chat URI (`ahp-chat:`) the user is
+	 * composing in; a session URI is also accepted from older clients to mean
+	 * that session's default chat.
 	 *
 	 * Note: this method does not accept a {@link CancellationToken} because
 	 * `CancellationToken`s do not round-trip through the IPC boundary today
@@ -1677,7 +1679,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	closeSessionCanvas?(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	resolveSessionConfig(params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult>;
 	sessionConfigCompletions(params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult>;
-	completions(params: CompletionsParams): Promise<CompletionsResult>;
+	/** Return input completion items for `chat`, the chat (`ahp-chat:`) the user is composing in. */
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult>;
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
 	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;

@@ -1,7 +1,7 @@
 {
   "name": "vscode-reh",
   "version": "0.0.0",
-  "packageManager": "pnpm@12.16.0",
+  "packageManager": "pnpm@12.26.0",
   "nativeBuild": {
     "runtime": "node",
     "target": "24.22.3",
@@ -16,11 +16,11 @@
     "@hpke/core": "^1.9.0",
     "@microsoft/1ds-core-js": "^3.2.13",
     "@microsoft/1ds-post-js": "^3.2.13",
-    "@microsoft/copilot-sdk": "2.0.9-unstable.47594419563.gbb95951",
+    "@microsoft/copilot-sdk": "2.0.10-preview.2",
     "@parcel/watcher": "^2.5.6",
     "@vscode/copilot-api": "^0.5.2",
     "@vscode/deviceid": "^0.1.1",
-    "@vscode/diff": "0.0.2-175",
+    "@vscode/diff": "0.0.2-176",
     "@vscode/fs-copyfile": "2.0.0",
     "@vscode/iconv-lite-umd": "0.7.1",
     "@vscode/native-watchdog": "^1.4.6",
@@ -48,20 +48,20 @@
     "http-proxy-agent": "^7.0.0",
     "https-proxy-agent": "^7.0.2",
     "jschardet": "3.1.4",
-    "katex": "^0.16.22",
+    "katex": "^0.16.47",
     "kerberos": "2.1.1",
     "libsodium-wrappers": "^0.8.4",
     "minimist": "^1.2.8",
     "node-pty": "^1.2.0-beta.19",
-    "tar": "^7.5.20",
+    "tar": "^7.5.24",
     "tas-client": "0.4.6",
     "vscode-oniguruma": "1.7.0",
     "vscode-regexpp": "^3.1.0",
     "vscode-textmate": "^9.4.1",
-    "ws": "^8.19.0",
+    "ws": "^8.23.1",
     "yauzl": "^3.3.1",
     "yazl": "^2.4.3",
-    "zod": "^4.4.3"
+    "zod": "^4.6.7"
   },
-  "copilotRuntimeVersion": "1.0.122-1.unstable.r47594419563.gbb95951"
+  "copilotRuntimeVersion": "1.0.123-2"
 }

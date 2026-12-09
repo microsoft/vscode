@@ -66,7 +66,7 @@ export const sessionsListConfigurationProperties = {
 	[SESSIONS_LIST_NEEDS_YOU_SETTING]: {
 		type: 'boolean',
 		tags: ['experimental', 'advanced'],
-		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last message of each recently finished session needs you, such as a question or a request to review that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed above other finished sessions, but below sessions with notifications. Sends each session's title and last message to the decision model with your Copilot account."),
+		markdownDescription: localize('sessions.list.needsYou.enabled', "Asks a Copilot decision model whether the last response of each recently finished session ends with a question for you that the agent didn't ask with a question prompt. Such sessions show the same icon as sessions waiting for your input, and their hover says why. In Inbox Mode (`#sessions.list.inboxEnabled#`), they are also listed above other finished sessions, but below sessions with notifications. Sends each session's title and last message to the decision model with your Copilot account."),
 		default: false,
 		// Application-wide, like the host permission it mirrors to, which reads only global layers. Mirrored to the ambient
 		// host, which is the one the sessions list asks, also in a remote editor window.

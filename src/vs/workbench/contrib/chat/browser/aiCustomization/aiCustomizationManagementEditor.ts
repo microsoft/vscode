@@ -3683,7 +3683,7 @@ export class AICustomizationManagementEditor extends EditorPane {
 
 		if (origin.kind === 'pluginDetail') {
 			// The active session's harness may have changed while the plugin's customization was shown.
-			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : origin.item;
+			const item = isHarnessPluginDetailInput(origin.item) ? this.pluginListWidget?.resolveInstalledPluginDetailInput(origin.item) : this.pluginListWidget?.resolveMarketplacePluginDetailInput(origin.item);
 			if (item) {
 				await this.showEmbeddedPluginDetail(item, origin.origin, preserveFocus);
 			} else {

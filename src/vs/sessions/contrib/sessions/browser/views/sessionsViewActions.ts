@@ -36,7 +36,7 @@ import { AICustomizationManagementCommands } from '../../../../../workbench/cont
 import { WorkbenchListFocusContextKey } from '../../../../../platform/list/browser/listService.js';
 import { AppearanceCustomizationEnabledContext } from '../../../../../workbench/browser/appearanceCustomization/appearanceCustomizationModel.js';
 
-import { SessionsArchiveActionsContribution, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
+import { SessionsArchiveActionsContribution, openNewSessionLikeLatest, registerSessionsListActions, registerSessionsListReadStateActions } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListActions.js';
 
 registerSessionsListActions();
 registerSessionsListReadStateActions();
@@ -248,14 +248,25 @@ KeybindingsRegistry.registerKeybindingRule({
 	primary: KeyMod.CtrlCmd | KeyCode.KeyO,
 });
 
-/** Opens a new session that will be added to the given group. */
-function openNewSessionInGroup(accessor: ServicesAccessor, context: ISessionGroupItem | undefined): void {
+/**
+ * Opens a new session that will be added to the given group. It starts like the group's most recently created session, in
+ * the workspace that session was created in, as New Session on a workspace row does; an empty group keeps the composer's choice.
+ */
+async function openNewSessionInGroup(accessor: ServicesAccessor, context: ISessionGroupItem | undefined): Promise<void> {
 	if (!context || context.comparison) {
 		return;
 	}
 	const sessionsService = accessor.get(ISessionsService);
 	const sessionGroupsService = accessor.get(ISessionGroupsService);
 	const commandService = accessor.get(ICommandService);
+
+	const openedLike = openNewSessionLikeLatest(accessor, context.subtreeSessions);
+	if (openedLike) {
+		await openedLike;
+		// After the new session opened, as opening it can discard the previous draft, which drops a pending group
+		sessionGroupsService.setPendingNewSessionGroup(context.group.id);
+		return;
+	}
 
 	accessor.get(INewSessionComposerService).notifyUserNavigation();
 	sessionsService.openNewSession();
@@ -284,8 +295,8 @@ registerAction2(class NewSessionInGroupAction extends Action2 {
 			}))
 		});
 	}
-	run(accessor: ServicesAccessor, context?: ISessionGroupItem): void {
-		openNewSessionInGroup(accessor, context);
+	run(accessor: ServicesAccessor, context?: ISessionGroupItem): Promise<void> {
+		return openNewSessionInGroup(accessor, context);
 	}
 });
 
@@ -301,8 +312,8 @@ registerAction2(class NewSessionInFocusedGroupAction extends Action2 {
 			},
 		});
 	}
-	run(accessor: ServicesAccessor): void {
-		openNewSessionInGroup(accessor, getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup());
+	run(accessor: ServicesAccessor): Promise<void> {
+		return openNewSessionInGroup(accessor, getActiveSessionsView(accessor)?.sessionsControl?.getFocusedGroup());
 	}
 });
 

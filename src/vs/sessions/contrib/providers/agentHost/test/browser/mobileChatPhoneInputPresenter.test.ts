@@ -290,7 +290,7 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				},
 			})],
 			[ILifecycleService, store.add(new TestLifecycleService())],
-			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None })],
+			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None, getManagedSettings: () => ({}) })],
 			[IAgentHostService, upcastPartial<IAgentHostService>({})],
 			[IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService],
 			[IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService],

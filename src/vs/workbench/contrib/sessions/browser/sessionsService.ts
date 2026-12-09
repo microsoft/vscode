@@ -19,9 +19,8 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSessionWorkspaceFileTrustRequired } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../services/sessions/common/sessionWorkspaces.js';
 import { IWorkbenchEnvironmentService } from '../../../services/environment/common/environmentService.js';
-import { localize } from '../../../../nls.js';
 import { ChatInteractivity, ChatOriginKind, IChat, ISession, isSessionCreated, SessionStatus } from '../../../services/sessions/common/session.js';
 import { ICreateNewChatInSessionOptions, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, IRecentlyOpenedSessions, ISessionsChangeEvent, ISessionsManagementService, IToggleSessionStickinessEvent } from '../common/sessionsManagement.js';
 import { IChatMovedEvent } from '../common/sessionsProvider.js';
@@ -190,8 +189,7 @@ export function getNewSessionTrustRequest(folderUri: URI, options: Pick<IOpenNew
 		uri: folderUri,
 		uris: options?.folders ?? options?.workspaceConfig?.folders ?? [folderUri],
 		workspaceFile: workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, environmentService) ? workspaceFile : undefined,
-		message: localize('sessionsService.trustFolderMessage', "An agent session will be able to read files, run commands, and make changes in this folder."),
-		pluralMessage: localize('sessionsService.trustFoldersMessage', "An agent session will be able to read files, run commands, and make changes in these folders."),
+		...getSessionFoldersTrustMessages(),
 	};
 }
 

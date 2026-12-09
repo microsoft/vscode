@@ -5,7 +5,7 @@
 
 import { equals } from '../../../../base/common/objects.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
-import { DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
+import { DEFAULT_COPILOT_EXECUTION_SUBAGENT_MODEL, type CopilotPolicyHelperFailureMode, type CopilotSdkLogLevelSetting } from '../../common/copilotCliConfig.js';
 
 export class CopilotAgentStartupConfig {
 	constructor(
@@ -35,6 +35,7 @@ export class CopilotAgentStartupConfig {
 		readonly modelRouter = false,
 		/** `clientDecisions.*`: whether clients may ask decision models through the host. */
 		readonly clientDecisions = false,
+		readonly policyHelperFailureMode: CopilotPolicyHelperFailureMode | undefined = undefined,
 	) { }
 
 	/**
@@ -65,7 +66,10 @@ export class CopilotAgentStartupConfig {
 		return Object.entries(this)
 			.filter(([key, value]) => key === 'managedSettingsPermissions'
 				? !equals(value, otherEntries.get(key))
-				: value !== otherEntries.get(key))
+				// Client decisions only matter at startup through the DECISIONS_API flag, so they restart the client only when that changes.
+				: key === 'clientDecisions'
+					? this.decisionsApi !== other.decisionsApi
+					: value !== otherEntries.get(key))
 			.map(([key]) => key);
 	}
 }

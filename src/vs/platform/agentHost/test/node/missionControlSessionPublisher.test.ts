@@ -5,6 +5,8 @@
 
 import assert from 'assert';
 import type { CopilotSession } from '@microsoft/copilot-sdk';
+import { promises as fs } from 'fs';
+import { tmpdir } from 'os';
 import sinon from 'sinon';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -12,7 +14,9 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../base/common/observable.js';
+import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
+import { Promises } from '../../../../base/node/pfs.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { FileService } from '../../../files/common/fileService.js';
@@ -44,8 +48,15 @@ function envelope(serverSeq = 1): ActionEnvelope & { readonly action: ChatDeltaA
 suite('MissionControlSessionPublisher', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	let clock: sinon.SinonFakeTimers;
+	let scratchTestRoot: string | undefined;
 	setup(() => { clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
-	teardown(() => sinon.restore());
+	teardown(async () => {
+		sinon.restore();
+		if (scratchTestRoot) {
+			await fs.rm(scratchTestRoot, { recursive: true, force: true });
+			scratchTestRoot = undefined;
+		}
+	});
 
 	function fixture(options: {
 		remotes?: readonly IGitRemote[] | null;
@@ -100,17 +111,32 @@ suite('MissionControlSessionPublisher', () => {
 		};
 	}
 
-	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata'] as const) {
+	for (const scenario of ['sync first', 'environment already shared', 'delayed claim', 'lost enable response', 'restart after lost enable response', 'claim mismatch', 'export refused', 'excluded repository', 'sync disabled after registration', 'sync disabled during confirmation', 'sync disabled before claim is known', 'fork from reserved session', 'workspace opt-in', 'workspace opt-out', 'workspace exclusion before registration', 'workspace exclusion after registration', 'workspace opt-in denied by policy', 'workspace unreadable', 'workspace policy disabled after registration', 'workspace opt-out on resume', 'desktop resume without workspace metadata', 'folderless export', 'folderless export through a symlinked scratch ancestor', 'folderless policy opt-out', 'folderless chat moved before resume', 'folderless with repository exclusions', 'folderless exclusions added during export', 'folder-backed chat without a repository', 'folder-backed chat without a repository but with exclusions', 'local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'GitHub remote with a trailing slash', 'excluded GitHub remote without SDK repository metadata'] as const) {
 		test(`coordinates the SDK export and the existing environment mirror: ${scenario}`, async () => {
 			const sdkId = 'c0fb9a4a-3f2a-4a43-995f-7492133be4e1';
 			const resource = URI.parse(`ahp-session:/${sdkId}`);
 			const key = resource.toString();
 			{
+				const folderless = scenario.startsWith('folderless ');
+				const hasNoGitRoot = folderless || scenario.startsWith('folder-backed chat without a repository');
+				const missingSdkRepository = hasNoGitRoot || ['local repository without remotes', 'non-GitHub remote', 'Git remote lookup failed', 'excluded GitHub remote without SDK repository metadata'].includes(scenario);
+				const hasRepositoryExclusions = ['excluded repository', 'excluded GitHub remote without SDK repository metadata', 'folderless with repository exclusions', 'folder-backed chat without a repository but with exclusions'].includes(scenario);
+				let scratchDirectory = URI.file('/copilot/chats/test');
+				let workingDirectory = folderless ? scratchDirectory : directory;
+				if (scenario === 'folderless export through a symlinked scratch ancestor') {
+					scratchTestRoot = await fs.mkdtemp(join(tmpdir(), 'copilot-sync-'));
+					const target = join(scratchTestRoot, 'real');
+					const link = join(scratchTestRoot, 'link');
+					await fs.mkdir(join(target, 'scratch'), { recursive: true });
+					await fs.symlink(target, link, 'junction');
+					scratchDirectory = URI.file(join(link, 'scratch'));
+					workingDirectory = URI.file(await Promises.realpath(scratchDirectory.fsPath, { strict: true }));
+				}
 				const metadata = new Map<string, string>();
 				const settings: Record<string, unknown> = {
 					[CopilotCliConfigKey.SessionSyncEnabled]: scenario !== 'workspace opt-in',
-					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' ? 'disabled' : 'unmanaged',
-					[CopilotCliConfigKey.SessionSyncExcludeRepositories]: scenario === 'excluded repository' ? ['test-org/*'] : [],
+					[CopilotCliConfigKey.SessionSyncPolicy]: scenario === 'workspace opt-in denied by policy' || scenario === 'folderless policy opt-out' ? 'disabled' : 'unmanaged',
+					[CopilotCliConfigKey.SessionSyncExcludeRepositories]: hasRepositoryExclusions ? ['test-org/*'] : [],
 				};
 				const settingsChanged = store.add(new Emitter<void>());
 				const fileChanges = store.add(new Emitter<FileChangesEvent>());
@@ -155,22 +181,38 @@ suite('MissionControlSessionPublisher', () => {
 						override async tryOpenDatabase() { return this.openDatabase(); }
 					}(),
 					new class extends mock<IAgentHostGitService>() {
-						override async getFetchRemoteUrls() { return ['https://github.com/test-org/repository']; }
+						override async getRepositoryRoot() {
+							return hasNoGitRoot ? undefined : workingDirectory;
+						}
+						override hasGitRoot() {
+							return constObservable(!hasNoGitRoot);
+						}
+						override async getFetchRemoteUrls() {
+							switch (scenario) {
+								case 'Git remote lookup failed': return undefined;
+								case 'local repository without remotes': return [];
+								case 'non-GitHub remote': return ['git@gitlab.com:test-org/repository.git'];
+								case 'GitHub remote with a trailing slash': return ['https://github.com/test-org/repository.git/'];
+								case 'excluded GitHub remote without SDK repository metadata': return ['ssh://git@github.com:2222/test-org/repository.git'];
+								default: return ['https://github.com/test-org/repository'];
+							}
+						}
 					}(),
 					store.add(new NullLogService()),
 					new class extends mock<IFileService>() {
 						override readFile(...args: Parameters<IFileService['readFile']>) { return files.readFile(...args); }
 						override createWatcher() { return { onDidChange: fileChanges.event, dispose() { } }; }
 					}(),
-					scenario === 'desktop resume without workspace metadata',
+					missingSdkRepository || scenario === 'desktop resume without workspace metadata',
 				);
+				const scope = folderless ? { kind: 'workspaceless' as const } : workspace ?? (missingSdkRepository ? { kind: 'folder' as const, uri: directory } : undefined);
 				if (scenario === 'workspace opt-out' || scenario === 'workspace unreadable') {
 					const otherSession = URI.parse('ahp-session:/e0946483-b638-4255-b53b-5032962d16fb');
 					assert.deepStrictEqual([await sync.reserve(resource, workspace), await sync.reserve(otherSession)], [false, true]);
 					return;
 				}
-				if (scenario === 'workspace opt-in denied by policy') {
-					assert.strictEqual(await sync.reserve(resource, workspace), false);
+				if (scenario === 'workspace opt-in denied by policy' || scenario === 'folderless policy opt-out') {
+					assert.strictEqual(await sync.reserve(resource, scope), false);
 					return;
 				}
 				const requests: { mode?: string }[] = [];
@@ -188,8 +230,8 @@ suite('MissionControlSessionPublisher', () => {
 					override metadata = new class extends mock<CopilotSession['rpc']['metadata']>() {
 						override snapshot = async () => {
 							return {
-								sessionId: sdkId, workspacePath: null, workingDirectory: '/workspace/checkout',
-								workspace: { id: sdkId, repository: 'test-org/repository' }, isRemote: false, alreadyInUse: false,
+								sessionId: sdkId, workspacePath: null, workingDirectory: workingDirectory.fsPath,
+								workspace: missingSdkRepository ? { id: sdkId } : { id: sdkId, repository: 'test-org/repository' }, isRemote: false, alreadyInUse: false,
 								startTime: at, modifiedTime: at, currentMode: 'interactive' as const, sessionLimits: null,
 							};
 						};
@@ -225,7 +267,7 @@ suite('MissionControlSessionPublisher', () => {
 					metadata.set(`copilot.historySync.${sdkId}`, 'verified');
 					claim = sdkId;
 				} else {
-					assert.ok(await sync.reserve(resource, workspace));
+					assert.ok(await sync.reserve(resource, scope));
 				}
 				if (scenario === 'fork from reserved session') {
 					const fork = 'ahp-session:/e0946483-b638-4255-b53b-5032962d16fb';
@@ -248,7 +290,7 @@ suite('MissionControlSessionPublisher', () => {
 				}
 				const sdk = { sessionId: sdkId, rpc };
 				const lifetime = store.add(new DisposableStore());
-				const start = () => sync.start(resource, sdk, lifetime, () => true, Event.None, true);
+				const start = () => sync.start(resource, sdk, lifetime, () => true, Event.None, true, folderless ? scratchDirectory : undefined);
 				start();
 				if (scenario === 'delayed claim' || scenario === 'lost enable response') {
 					await workspaceRead.p;
@@ -307,11 +349,22 @@ suite('MissionControlSessionPublisher', () => {
 					sync.start(resource, { sessionId: sdkId, rpc }, store.add(new DisposableStore()), () => true, Event.None, true);
 					await clock.tickAsync(0);
 				}
+				if (scenario === 'folderless chat moved before resume') {
+					lifetime.dispose();
+					workingDirectory = directory;
+					sync.start(resource, { sessionId: sdkId, rpc }, store.add(new DisposableStore()), () => true, Event.None, true, scratchDirectory);
+					await clock.tickAsync(0);
+				}
+				if (scenario === 'folderless exclusions added during export') {
+					settings[CopilotCliConfigKey.SessionSyncExcludeRepositories] = ['test-org/*'];
+					settingsChanged.fire();
+					await exportStopped.p;
+				}
 				clock.runAll();
 				await clock.tickAsync(0);
 				assert.deepStrictEqual({ requests, disabled: disable.callCount, mirrored: f.frames().map(frame => frame.session_id) }, {
-					requests: ['excluded repository', 'workspace exclusion before registration', 'desktop resume without workspace metadata'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
-					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration'].includes(scenario) ? 1 : 0,
+					requests: hasRepositoryExclusions || ['workspace exclusion before registration', 'desktop resume without workspace metadata', 'Git remote lookup failed'].includes(scenario) ? [] : Array.from({ length: scenario === 'restart after lost enable response' ? 2 : 1 }, () => ({ mode: 'export' })),
+					disabled: ['claim mismatch', 'sync disabled after registration', 'sync disabled during confirmation', 'workspace exclusion after registration', 'workspace policy disabled after registration', 'folderless exclusions added during export'].includes(scenario) ? 1 : 0,
 					mirrored: scenario === 'claim mismatch' ? [] : [key],
 				});
 			}

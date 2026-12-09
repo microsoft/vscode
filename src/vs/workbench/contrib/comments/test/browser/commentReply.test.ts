@@ -192,6 +192,24 @@ suite('CommentReply', () => {
 		});
 	});
 
+	test('grows a floating reply no taller than its thread has room for, and then scrolls it to its cursor', async () => {
+		const { reply, model } = await createReply(true, { floating: true, fontSize: 14, rendered: true });
+		const editor = reply.commentEditor;
+		reply.layout(300);
+		model.setValue(Array(40).fill('Reply').join('\n'));
+		editor.setPosition({ lineNumber: 40, column: 1 });
+		const unlimited = { height: editor.getLayoutInfo().height, revealsCursor: editor.getScrollTop() > 0 };
+		reply.limitEditorHeight(200);
+		const limited = { height: editor.getLayoutInfo().height, revealsCursor: editor.getScrollTop() > 0 };
+		reply.limitEditorHeight(20);
+
+		assert.deepStrictEqual({ unlimited, limited, belowMinimum: editor.getLayoutInfo().height }, {
+			unlimited: { height: 410, revealsCursor: false },
+			limited: { height: 200, revealsCursor: true },
+			belowMinimum: 90,
+		});
+	});
+
 	test('keeps the editor height before its model is initialized', () => {
 		const instantiationService = createCodeEditorServices(store);
 		const editor = store.add(instantiationService.createInstance(CodeEditorWidget, dom.$('div'), {

@@ -27,6 +27,7 @@ export function isHiddenSessionConfigProperty(key: string, phoneLayout: boolean)
 		return true;
 	}
 	return key === SessionConfigKey.WorktreeFolders
+		|| key === SessionConfigKey.WorktreeFolderBranches
 		|| key === 'remoteSession'
 		|| key === 'enableManagedSettings'
 		|| key === 'enableSessionStore'

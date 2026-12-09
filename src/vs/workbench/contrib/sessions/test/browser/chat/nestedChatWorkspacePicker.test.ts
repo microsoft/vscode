@@ -5,11 +5,16 @@
 
 import assert from 'assert';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { constObservable } from '../../../../../../base/common/observable.js';
+import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { ISessionWorkspaceBrowseAction } from '../../../../../services/sessions/common/session.js';
+import { ISessionFolder, ISessionWorkspace, ISessionWorkspaceBrowseAction, ISessionWorkspaceConfig } from '../../../../../services/sessions/common/session.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
 import { INestedChatFolderInfo, INestedChatWorkspaceSupport } from '../../../common/sessionsProvider.js';
-import { getDefaultNestedChatFolder, getNestedChatFolderMark, getNestedChatFolderOptions, NestedChatFolderChoice, toNestedChatWorkspace } from '../../../browser/chat/nestedChatWorkspacePicker.js';
+import { getDefaultNestedChatFolder, getNestedChatFolderMark, getNestedChatFolderOptions, getNestedChatSessionWorkspace, NestedChatFolderChoice, toNestedChatWorkspace } from '../../../browser/chat/nestedChatWorkspacePicker.js';
 
 suite('NestedChatWorkspacePicker', () => {
 
@@ -66,6 +71,41 @@ suite('NestedChatWorkspacePicker', () => {
 			otherFolderOfWorktreeSession: { icon: Codicon.folder.id, worktreeNote: undefined },
 			scratchOfWorktreeSession: { icon: Codicon.commentDiscussion.id, worktreeNote: undefined },
 			plainSessionFolder: { icon: Codicon.folder.id, worktreeNote: undefined },
+		});
+	});
+
+	test('a session created in a workspace presents its default as the workspace, while workspaces are enabled', () => {
+		const workspaceFile = URI.file('/workspaces/product.code-workspace');
+		const config = { uri: workspaceFile, name: 'product', folders: [repo, other] };
+		// The session's current folders, as its provider names them: its default folder runs in a worktree
+		const sessionFolders: ISessionFolder[] = [
+			{ root: repo, workingDirectory: URI.file('/worktrees/repo-fix'), name: 'repo', description: undefined },
+			{ root: other, workingDirectory: other, name: 'other', description: undefined },
+		];
+		const sessionWorkspace = (workspaceConfig: ISessionWorkspaceConfig | undefined, folders = sessionFolders) => upcastPartial<ISessionWorkspace>({ label: 'repo', folders, workspaceConfig });
+		const workspaces = (enabled: boolean, known: IRecentSessionWorkspace | undefined) => upcastPartial<ISessionWorkspacesService>({
+			enabled: constObservable(enabled),
+			workspaces: constObservable(known ? [known] : []),
+			getWorkspace: uri => known && isEqual(uri, known.uri) ? known : undefined,
+		});
+		// Renamed, with another icon and a folder added after the session started, which the session does not have
+		const renamed: IRecentSessionWorkspace = { uri: workspaceFile, name: 'Product', folders: [repo, other, URI.file('/added')], owned: true, icon: Codicon.rocket.id };
+		const present = (workspace: ISessionWorkspace | undefined, service: ISessionWorkspacesService) => {
+			const presented = getNestedChatSessionWorkspace(workspace, service, undefined);
+			return presented && { ...presented, icon: presented.icon.id };
+		};
+		assert.deepStrictEqual({
+			known: present(sessionWorkspace(config), workspaces(true, renamed)),
+			removedFromWorkspaces: present(sessionWorkspace(config), workspaces(true, undefined)),
+			foldersUnreported: present(sessionWorkspace(config, []), workspaces(true, renamed)),
+			workspacesDisabled: present(sessionWorkspace(config), workspaces(false, renamed)),
+			createdForFolders: present(sessionWorkspace(undefined), workspaces(true, renamed)),
+		}, {
+			known: { label: 'Product', description: 'repo, other', icon: Codicon.rocket.id },
+			removedFromWorkspaces: { label: 'product', description: 'repo, other', icon: DEFAULT_SESSION_WORKSPACE_ICON.id },
+			foldersUnreported: { label: 'Product', description: 'repo, other', icon: Codicon.rocket.id },
+			workspacesDisabled: undefined,
+			createdForFolders: undefined,
 		});
 	});
 

@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError } from '../../../base/common/errors.js';
+import { CancellationError, isCancellationError } from '../../../base/common/errors.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import { isAbsolute } from '../../../base/common/path.js';
@@ -14,7 +14,7 @@ import { hasKey } from '../../../base/common/types.js';
 import type { IValidator } from '../../../base/common/validation.js';
 import { ILogService } from '../../log/common/log.js';
 import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, devContainerConnectEnvironmentParamsValidator, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectParamsValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnvironmentParamsValidator, DevContainerGetEnginesExtensionMethod, devContainerGetEnginesParamsValidator, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerWorkspaceParamsValidator, type IAgentHostExtensionNotificationMap } from '../common/agentHostExtensionProtocol.js';
-import { getDevContainerEngines, IDevContainerAgentHostMainService, isValidDevContainerConnectionName, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectResult } from '../common/devContainerAgentHost.js';
+import { getDevContainerEngines, getDevContainerFolderContainersFailureCause, IDevContainerAgentHostMainService, isValidDevContainerConnectionName, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectResult } from '../common/devContainerAgentHost.js';
 import { devContainerEnvironmentImages, isDevContainerEnvironmentId } from '../common/devContainerEnvironments.js';
 import { AhpErrorCodes, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 
@@ -102,7 +102,13 @@ export class DevContainerAgentHostProtocol extends Disposable {
 					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'listFolderContainers does not accept params');
 				}
 				// Listing reads container labels only, so like Docker availability it needs no workspace trust.
-				return this._service.listFolderContainers?.() ?? [];
+				try {
+					return await (this._service.listFolderContainers?.() ?? []);
+				} catch (error) {
+					// The cause crosses the protocol as error data, which older clients ignore; a cancellation means every engine stalled.
+					const failureCause = isCancellationError(error) ? 'timeout' : getDevContainerFolderContainersFailureCause(error) ?? 'other';
+					throw new ProtocolError(JsonRpcErrorCodes.InternalError, error instanceof Error ? error.stack ?? error.message : String(error), { failureCause });
+				}
 			case DevContainerGetEnginesExtensionMethod: {
 				const result = devContainerGetEnginesParamsValidator.validate(params ?? {});
 				if (result.error) {

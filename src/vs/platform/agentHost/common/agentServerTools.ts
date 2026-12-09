@@ -90,6 +90,13 @@ export interface IAgentServerToolHost {
 	 */
 	getConfirmationDisplay(toolName: string, args: unknown): IServerToolConfirmationDisplay | undefined;
 	/**
+	 * The result a call of {@link toolName} with {@link args} returns, as a successful call, when a person skips its
+	 * confirmation: for a tool whose confirmation offers to keep working without it, so that the agent continues the
+	 * task instead of reading the skip as a denial. Providers then complete the call with this text without executing
+	 * the tool. `undefined`, or an absent method, keeps the provider's denial.
+	 */
+	getSkippedResult?(toolName: string, args: unknown): string | undefined;
+	/**
 	 * Executes a server tool for the exact chat that invoked it, dispatching any
 	 * resulting actions, and returns the textual tool result for the agent.
 	 * `toolCallId` identifies the call in the chat's state, when the provider knows it.

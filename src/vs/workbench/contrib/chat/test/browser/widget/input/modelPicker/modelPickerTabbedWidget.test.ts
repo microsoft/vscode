@@ -49,6 +49,7 @@ import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/i
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ChatConfiguration } from '../../../../../common/constants.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../../../browser/widget/input/modelPicker/modelPickerComparison.js';
 import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
@@ -172,6 +173,7 @@ suite('TabbedModelPicker', () => {
 		realContextView?: boolean;
 		policyDefault?: string;
 		userDefault?: string;
+		managedSettings?: ManagedSettingsData;
 		selectedModelId?: string;
 		pinnedModelIds?: string[];
 		controlModels?: IStringDictionary<IModelControlEntry>;
@@ -267,6 +269,13 @@ suite('TabbedModelPicker', () => {
 			getContainer: () => container, mainContainer: container, onDidChangeActiveContainer: Event.None,
 		}));
 		instantiationService.set(IStorageService, disposables.add(new InMemoryStorageService()));
+		let managedSettings = options.managedSettings ?? {};
+		const managedSettingsChanged = disposables.add(new Emitter<void>());
+		instantiationService.set(IManagedSettingsService, upcastPartial<IManagedSettingsService>({
+			onDidChangeManagedSettings: managedSettingsChanged.event,
+			getManagedSettings: () => managedSettings,
+			getManagedSettingValue: key => managedSettings[key],
+		}));
 		let entitlement = options.entitlement ?? ChatEntitlement.Pro;
 		const entitlementChanged = disposables.add(new Emitter<void>());
 		instantiationService.set(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
@@ -333,6 +342,10 @@ suite('TabbedModelPicker', () => {
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
 				entitlementChanged.fire();
+			},
+			setManagedSettings: (value: ManagedSettingsData) => {
+				managedSettings = value;
+				managedSettingsChanged.fire();
 			},
 			get hintDismissed() { return hintDismissed; },
 			get contextViewLayer() { return activeDelegate?.layer; },
@@ -1800,6 +1813,26 @@ suite('TabbedModelPicker', () => {
 			overridden: ['First'], changedPolicy: ['Second'],
 			explanation: 'Your organization sets Second as the default for new chats. You can choose another model for this chat.',
 			unmanagedDetails: null, focusedControl: 'Effort Level', unmanaged: [], selections: [],
+		});
+	});
+
+	test('explains the organization default by mode and refreshes open Details when managed settings change', () => {
+		const organization = { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'Second' };
+		const { popup, setManagedSettings, selections } = createPicker({ managedSettings: { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' } });
+		const badged = defaultBadgeModels(popup);
+		openDetails(popup, 'Second');
+		const explanation = () => popup.querySelector('.chat-model-card-org-default')?.textContent ?? null;
+		const soft = explanation();
+		setManagedSettings({ ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' });
+		const lastUsed = explanation();
+		setManagedSettings({});
+		const unmanaged = explanation();
+		goBack(popup);
+		assert.deepStrictEqual({ badged, soft, lastUsed, unmanaged, unmanagedBadges: defaultBadgeModels(popup), selections }, {
+			badged: ['Second'],
+			soft: 'Your organization sets Second as the default for new chats. If you set your own default model, new chats start on it instead.',
+			lastUsed: 'Your organization sets Second as the default for new chats. New chats start on your own default model or the model you last chose, if you have one.',
+			unmanaged: null, unmanagedBadges: [], selections: [],
 		});
 	});
 
