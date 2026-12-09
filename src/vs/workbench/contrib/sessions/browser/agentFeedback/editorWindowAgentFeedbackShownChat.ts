@@ -5,7 +5,7 @@
 
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, derived, derivedObservableWithCache, observableSignalFromEvent } from '../../../../../base/common/observable.js';
+import { autorun, derived, derivedObservableWithCache, observableSignal, observableSignalFromEvent } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IChatWidgetService } from '../../../chat/browser/chat.js';
 import { IChatViewHostService } from '../../../chat/browser/chatViewHost.js';
@@ -33,6 +33,15 @@ export class EditorWindowAgentFeedbackShownChat extends Disposable {
 		super();
 
 		const focusChanged = observableSignalFromEvent(this, Event.any(chatWidgetService.onDidChangeFocusedSession, chatWidgetService.onDidRemoveWidget));
+		// The focused widget's chat changes with the focused session, the chats of the other widgets with this
+		const widgetChatChanged = observableSignal(this);
+		const widgetsChanged = observableSignalFromEvent(this, Event.any(chatWidgetService.onDidAddWidget, chatWidgetService.onDidRemoveWidget));
+		this._register(autorun(reader => {
+			widgetsChanged.read(reader);
+			for (const widget of chatWidgetService.getAllWidgets()) {
+				reader.store.add(widget.onDidChangeViewModel(() => widgetChatChanged.trigger(undefined)));
+			}
+		}));
 		const sessionsChanged = observableSignalFromEvent(this, sessionsManagementService.onDidChangeSession);
 		const focusedChat = derived(this, reader => {
 			focusChanged.read(reader);
@@ -41,11 +50,12 @@ export class EditorWindowAgentFeedbackShownChat extends Disposable {
 		// Focusing a chat of no session, such as inline chat or Quick Chat, keeps the chat of a session focused before it,
 		// while a widget still shows that chat
 		const focusedSessionChat = derivedObservableWithCache<URI | undefined>(this, (reader, last) => {
-			// Also as a widget closes, while the same chat stays focused
+			// Also as a widget closes or shows another chat, while the same chat stays focused
 			focusChanged.read(reader);
+			widgetChatChanged.read(reader);
 			sessionsChanged.read(reader);
 			const focused = focusedChat.read(reader);
-			if (focused && sessionsManagementService.getSessionForChatResource(focused)) {
+			if (focused && sessionsManagementService.getSessionForChatResource(focused, reader)) {
 				return focused;
 			}
 			return last && chatWidgetService.getWidgetBySessionResource(last) ? last : undefined;
@@ -64,7 +74,7 @@ export class EditorWindowAgentFeedbackShownChat extends Disposable {
 		const shown = derived(this, reader => {
 			sessionsChanged.read(reader);
 			const resource = focusedSessionChat.read(reader) ?? chatViewChat.read(reader);
-			return resource && sessionsManagementService.getSessionForChatResource(resource);
+			return resource && sessionsManagementService.getSessionForChatResource(resource, reader);
 		});
 		// Below the bindings of the features that show chats, which bind with the default priority
 		this._register(shownChatService.bind(shown, { priority: -1 }));

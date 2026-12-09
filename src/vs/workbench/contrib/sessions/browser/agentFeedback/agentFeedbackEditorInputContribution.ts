@@ -23,7 +23,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { isIOS } from '../../../../../base/common/platform.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Keybinding, KeyCodeChord, ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
-import { IAgentFeedbackService } from '../agentFeedback.js';
+import { AGENT_FEEDBACK_NEW_SESSION_RESOURCE, IAgentFeedbackService } from '../agentFeedback.js';
 import { createAgentFeedbackContext, getAddFeedbackLabel, getPRCommentPullRequests, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -273,7 +273,14 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 		this._store.add(this._editor.onDidFocusEditorText(() => this._onSelectionChanged()));
 		this._store.add(this._agentFeedbackService.onDidChangeFeedbackScope(() => {
 			this._clearHoverGlyph();
+			// A draft stays with the session it is written for as its file moves to another session, such as when an editor
+			// window shows another chat that changed the file. A draft for a new session goes with the session it becomes.
+			const draftSessionResource = this._visible && this._hasInputText() && this._sessionResource && !isEqual(this._sessionResource, AGENT_FEEDBACK_NEW_SESSION_RESOURCE) ? this._sessionResource : undefined;
 			this._sessionResource = this._getSessionForModel();
+			if (draftSessionResource) {
+				this._sessionResource = draftSessionResource;
+				return;
+			}
 			if (this._visible && this._widget) {
 				if (!this._sessionResource) {
 					this._autoHide();

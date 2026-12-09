@@ -4,10 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { constObservable, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, IReader, ISettableObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { ResourceSet } from '../../../../../../base/common/map.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -18,12 +17,12 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { IEditorService, IVisibleEditorsChangeEvent } from '../../../../../services/editor/common/editorService.js';
 import { IVisibleEditorPane } from '../../../../../common/editor.js';
 import { EditorInput } from '../../../../../common/editor/editorInput.js';
-import { extUriIgnorePathCase } from '../../../../../../base/common/resources.js';
+import { extUriIgnorePathCase, isEqual } from '../../../../../../base/common/resources.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IFocusedSessionHostService } from '../../../../../services/sessions/browser/sessionHost.js';
 import { IChat, ISession, ISessionFileChange, SessionStatus } from '../../../../../services/sessions/common/session.js';
-import { IChatWidget, IChatWidgetService } from '../../../../chat/browser/chat.js';
+import { IChatWidget, IChatWidgetService, IChatWidgetViewModelChangeEvent } from '../../../../chat/browser/chat.js';
 import { IChatViewHostService, IChatViewHostShownSession } from '../../../../chat/browser/chatViewHost.js';
 import { IChatEditingService } from '../../../../chat/common/editing/chatEditingService.js';
 import { LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
@@ -204,39 +203,95 @@ suite('EditorWindowAgentFeedbackShownChat', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('shows the chat of a session focused last, also while a chat of no session is focused, else the Chat view\'s, below the chats that features show; holds the providers only while a chat of a session can show', () => {
-		const chatViewChat = URI.parse('agent-host-copilot:/chat-view');
-		const chatEditorChat = URI.parse('agent-host-copilot:/chat-editor');
-		const inlineChat = LocalChatSessionUri.forSession('inline');
-		const shownSession = observableValue<IChatViewHostShownSession | undefined>('shownSession', { resource: LocalChatSessionUri.forSession('local'), reason: 'restore' });
-		const onDidChangeFocusedSession = store.add(new Emitter<void>());
-		const onDidRemoveWidget = store.add(new Emitter<IChatWidget>());
-		let lastFocused: URI | undefined = undefined;
-		/** The chats that widgets show. */
-		const widgetChats = new ResourceSet([chatViewChat, chatEditorChat, inlineChat]);
-		const steps: string[] = [];
-		const shownChatService = new EditorWindowShownChatService();
-		const chatOf = (resource: URI) => ({ session: upcastPartial<ISession>({ sessionId: resource.path }), chat: upcastPartial<IChat>({ resource }) });
+	const chatViewChat = URI.parse('agent-host-copilot:/chat-view');
+	const chatEditorChat = URI.parse('agent-host-copilot:/chat-editor');
+	const inlineChat = LocalChatSessionUri.forSession('inline');
 
-		const instantiationService = store.add(new TestInstantiationService());
+	/** A chat widget, and the chat it shows. */
+	interface ITestWidget {
+		chat: URI;
+		readonly widget: IChatWidget;
+		readonly onDidChangeViewModel: Emitter<IChatWidgetViewModelChangeEvent>;
+	}
+
+	let instantiationService: TestInstantiationService;
+	let shownChatService: EditorWindowShownChatService;
+	let shownSession: ISettableObservable<IChatViewHostShownSession | undefined>;
+	let onDidChangeFocusedSession: Emitter<void>;
+	let onDidAddWidget: Emitter<IChatWidget>;
+	let onDidRemoveWidget: Emitter<IChatWidget>;
+	let widgets: ITestWidget[];
+	let lastFocused: URI | undefined;
+	/** The chats that their sessions have not loaded yet. */
+	let unloadedChats: ISettableObservable<readonly URI[]>;
+	let steps: string[];
+
+	const chatOf = (resource: URI) => ({ session: upcastPartial<ISession>({ sessionId: resource.path }), chat: upcastPartial<IChat>({ resource }) });
+
+	function addWidget(chat: URI): ITestWidget {
+		const onDidChangeViewModel = store.add(new Emitter<IChatWidgetViewModelChangeEvent>());
+		const testWidget: ITestWidget = { chat, widget: upcastPartial<IChatWidget>({ onDidChangeViewModel: onDidChangeViewModel.event }), onDidChangeViewModel };
+		widgets.push(testWidget);
+		onDidAddWidget.fire(testWidget.widget);
+		return testWidget;
+	}
+
+	function removeWidget(testWidget: ITestWidget): void {
+		widgets.splice(widgets.indexOf(testWidget), 1);
+		onDidRemoveWidget.fire(testWidget.widget);
+	}
+
+	function showInWidget(testWidget: ITestWidget, chat: URI): void {
+		const previousSessionResource = testWidget.chat;
+		testWidget.chat = chat;
+		testWidget.onDidChangeViewModel.fire({ previousSessionResource, currentSessionResource: chat });
+	}
+
+	function focus(chat: URI): void {
+		lastFocused = chat;
+		onDidChangeFocusedSession.fire();
+	}
+
+	function shown(step: string): void {
+		steps.push(`${step}: ${shownChatService.shown.get()?.session.sessionId ?? 'none'}`);
+	}
+
+	setup(() => {
+		shownSession = observableValue<IChatViewHostShownSession | undefined>('shownSession', { resource: LocalChatSessionUri.forSession('local'), reason: 'restore' });
+		onDidChangeFocusedSession = store.add(new Emitter<void>());
+		onDidAddWidget = store.add(new Emitter<IChatWidget>());
+		onDidRemoveWidget = store.add(new Emitter<IChatWidget>());
+		widgets = [];
+		lastFocused = undefined;
+		unloadedChats = observableValue<readonly URI[]>('unloadedChats', []);
+		steps = [];
+		shownChatService = new EditorWindowShownChatService();
+		// As the window's session host does
+		store.add(autorun(reader => shownChatService.shown.read(reader)));
+
+		instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ acquire: () => { steps.push('acquire'); return toDisposable(() => steps.push('release')); } }));
 		instantiationService.stub(IEditorWindowShownChatService, shownChatService);
 		instantiationService.stub(ISessionsManagementService, new class extends mock<ISessionsManagementService>() {
 			override onDidChangeSession = Event.None;
-			override getSessionForChatResource(resource: URI) { return LocalChatSessionUri.isLocalSession(resource) ? undefined : chatOf(resource); }
+			override getSessionForChatResource(resource: URI, reader?: IReader) {
+				return LocalChatSessionUri.isLocalSession(resource) || unloadedChats.read(reader).some(chat => isEqual(chat, resource)) ? undefined : chatOf(resource);
+			}
 		});
 		instantiationService.stub(IChatWidgetService, new class extends mock<IChatWidgetService>() {
 			override onDidChangeFocusedSession = onDidChangeFocusedSession.event;
+			override onDidAddWidget = onDidAddWidget.event;
 			override onDidRemoveWidget = onDidRemoveWidget.event;
 			override get lastFocusedWidget() { return lastFocused && upcastPartial<IChatWidget>({ viewModel: upcastPartial<IChatViewModel>({ sessionResource: lastFocused }) }); }
-			override getWidgetBySessionResource(resource: URI) { return widgetChats.has(resource) ? upcastPartial<IChatWidget>({}) : undefined; }
+			override getAllWidgets() { return widgets.map(testWidget => testWidget.widget); }
+			override getWidgetBySessionResource(resource: URI) { return widgets.find(testWidget => isEqual(testWidget.chat, resource))?.widget; }
 		});
 		instantiationService.stub(IChatViewHostService, upcastPartial<IChatViewHostService>({ shownSession }));
-		const shown = (step: string) => steps.push(`${step}: ${shownChatService.shown.get()?.session.sessionId ?? 'none'}`);
-		const focus = (resource: URI) => {
-			lastFocused = resource;
-			onDidChangeFocusedSession.fire();
-		};
+	});
+
+	test('shows the chat of a session focused last, also while a chat of no session is focused, else the Chat view\'s, below the chats that features show; holds the providers only while a chat of a session can show', () => {
+		const chatEditor = addWidget(chatEditorChat);
+		addWidget(inlineChat);
 
 		const shownChat = instantiationService.createInstance(EditorWindowAgentFeedbackShownChat);
 		shown('local chat in the Chat view');
@@ -246,8 +301,7 @@ suite('EditorWindowAgentFeedbackShownChat', () => {
 		shown('chat editor focused');
 		focus(inlineChat);
 		shown('inline chat focused');
-		widgetChats.delete(chatEditorChat);
-		onDidRemoveWidget.fire(upcastPartial<IChatWidget>({}));
+		removeWidget(chatEditor);
 		shown('chat editor closed');
 		const chatPart = shownChatService.bind(constObservable(chatOf(URI.parse('agent-host-copilot:/chat-part'))));
 		shown('chat part shows a chat');
@@ -265,6 +319,48 @@ suite('EditorWindowAgentFeedbackShownChat', () => {
 			'chat part shows a chat: /chat-part',
 			'release',
 			'disposed: none',
+		]);
+	});
+
+	test('shows the Chat view\'s chat as the widget of the chat of a session focused last shows another chat, while a chat of no session is focused', () => {
+		shownSession.set({ resource: chatViewChat, reason: 'open' }, undefined);
+		const chatEditor = addWidget(chatEditorChat);
+		addWidget(inlineChat);
+
+		store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));
+		focus(chatEditorChat);
+		focus(inlineChat);
+		shown('inline chat focused');
+		showInWidget(chatEditor, LocalChatSessionUri.forSession('new'));
+		shown('chat editor shows a new chat');
+
+		assert.deepStrictEqual(steps, [
+			'acquire',
+			'inline chat focused: /chat-editor',
+			'chat editor shows a new chat: /chat-view',
+		]);
+	});
+
+	test('shows a restored chat as its session loads it, the Chat view\'s and the one focused last', () => {
+		unloadedChats.set([chatViewChat, chatEditorChat], undefined);
+		shownSession.set({ resource: chatViewChat, reason: 'restore' }, undefined);
+		addWidget(chatEditorChat);
+
+		store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));
+		shown('restored chat in the Chat view');
+		unloadedChats.set([chatEditorChat], undefined);
+		shown('its session loads it');
+		focus(chatEditorChat);
+		shown('restored chat editor focused');
+		unloadedChats.set([], undefined);
+		shown('its session loads it');
+
+		assert.deepStrictEqual(steps, [
+			'acquire',
+			'restored chat in the Chat view: none',
+			'its session loads it: /chat-view',
+			'restored chat editor focused: /chat-view',
+			'its session loads it: /chat-editor',
 		]);
 	});
 });

@@ -52,12 +52,16 @@ const editorContributionIds = [AgentFeedbackEditorWidgetContribution.ID, AgentFe
  * Offers agent feedback in an editor window while {@link EDITOR_WINDOW_AGENT_FEEDBACK_SETTING} is on and AI features are
  * enabled: the feedback widgets of the code editors, the toolbar of editors with feedback, the feedback attachment of chat
  * inputs, the comment widgets of the feedback, and its commands. Code editors get the editor contributions of agent
- * feedback once it is on, and keep them, without feedback, after it turns off. Pull request reviews, which only the Agents
+ * feedback once it is on, and keep them, without feedback, after it turns off. Chat inputs keep their feedback attachments
+ * in sync with the feedback once it is on, so that turning it off removes them. Pull request reviews, which only the Agents
  * window loads, are not offered.
  */
 export class EditorWindowAgentFeedbackContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.editorWindowAgentFeedback';
+
+	/** Kept once created, also while feedback is off. */
+	private _attachments: AgentFeedbackAttachmentContribution | undefined;
 
 	constructor(
 		@IConfigurationService configurationService: IConfigurationService,
@@ -91,7 +95,9 @@ export class EditorWindowAgentFeedbackContribution extends Disposable implements
 			reader.store.add(instantiationService.createInstance(EditorWindowAgentFeedbackShownChat));
 			reader.store.add(instantiationService.createInstance(ActiveSessionFeedbackContextContribution));
 			reader.store.add(instantiationService.createInstance(AgentFeedbackEditorOverlay));
-			reader.store.add(instantiationService.createInstance(AgentFeedbackAttachmentContribution));
+			// Not torn down with the rest: the service can drop the feedback after this tears down as feedback turns off, and
+			// the attachments only remove the feedback they copied into chat inputs as they hear of that
+			this._attachments ??= this._register(instantiationService.createInstance(AgentFeedbackAttachmentContribution));
 			reader.store.add(instantiationService.createInstance(AgentFeedbackAttachmentWidgetContribution));
 			reader.store.add(instantiationService.createInstance(AgentFeedbackWorkbenchCommentsContribution));
 			codeEditorService.listCodeEditors().forEach(createEditorContributions);
