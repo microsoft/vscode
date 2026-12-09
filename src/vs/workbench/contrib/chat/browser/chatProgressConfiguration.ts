@@ -35,7 +35,7 @@ export const chatProgressConfigurationProperties = {
 			localize('chat.progressAnimation.drawMonochromeNoIcon', "Show the indicator without an icon."),
 		],
 		markdownDescription: localize('chat.experimental.persistentProgress', "Controls the progress indicator that stays at the bottom of a response until it finishes. It also reports subagents and background commands that are still running. Use {0} to choose how much detail reasoning and tool calls show.", `\`#${ChatConfiguration.PersistentProgressVerbosity}#\``),
-		tags: ['experimental'],
+		tags: ['preview'],
 		experiment: { mode: 'auto', name: `config.${legacyPersistentProgressSetting}` },
 	},
 	[ChatConfiguration.PersistentProgressVerbosity]: {
@@ -53,7 +53,7 @@ export const chatProgressConfigurationProperties = {
 			localize('chat.progressVerbosity.conversation', "Collapse the reasoning and tool calls between response text into one section. Its header names the current step while it runs, then summarizes what the section did."),
 		],
 		markdownDescription: localize('chat.experimental.persistentProgressVerbosity', "Controls how much detail reasoning and tool calls show in a response. Has no effect when {0} is Off.", `\`#${ChatConfiguration.PersistentProgress}#\``),
-		tags: ['experimental'],
+		tags: ['preview'],
 		experiment: { mode: 'auto', name: `config.${legacyPersistentProgressVerbositySetting}` },
 	},
 	[ChatConfiguration.ResponseStats]: {
@@ -99,7 +99,6 @@ export const legacyChatThinkingConfigurationProperties = {
 		type: 'boolean',
 		default: true,
 		description: localize('chat.agent.thinking.generateTitles', "Generate a summary only when a live thinking section finishes with its header in view. A single extracted reasoning heading is used directly without a model request; multiple headings are used as summary input. Opening a chat, returning to it, scrolling or expanding existing sections never generates titles. Sections that finish off-screen or in background chats keep their existing title or Finished thinking. Conversation sections never use a reasoning heading or a generated summary as their title."),
-		tags: ['experimental'],
 	},
 	[ChatConfiguration.TerminalToolsInThinking]: {
 		type: 'boolean',
@@ -130,7 +129,6 @@ export const legacyChatThinkingConfigurationProperties = {
 		},
 		additionalProperties: false,
 		markdownDescription: localize('chat.agent.thinking.phrases', "Customize the loading messages shown during agent thinking and progress indicators. Use `\"mode\": \"replace\"` to use only your phrases, or `\"mode\": \"append\"` to add them to the defaults."),
-		tags: ['experimental'],
 	},
 } satisfies Record<string, IConfigurationPropertySchema>;
 

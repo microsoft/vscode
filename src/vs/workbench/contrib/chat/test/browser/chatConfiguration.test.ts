@@ -359,7 +359,7 @@ suite('Chat configuration', () => {
 		}, {
 			type: 'string',
 			default: 'draw',
-			tags: ['experimental'],
+			tags: ['preview'],
 			experiment: { mode: 'auto', name: 'config.chat.experimental.persistentProgress' },
 		});
 	});
@@ -383,7 +383,7 @@ suite('Chat configuration', () => {
 		});
 	});
 
-	test('preserves both existing ExP treatment names and experimental metadata', () => {
+	test('preserves both existing ExP treatment names and marks both settings as preview', () => {
 		assert.deepStrictEqual(([
 			ChatConfiguration.PersistentProgress,
 			ChatConfiguration.PersistentProgressVerbosity,
@@ -391,8 +391,8 @@ suite('Chat configuration', () => {
 			const setting = chatProgressConfigurationProperties[key];
 			return { key, tags: setting.tags.filter(tag => tag !== 'onExP'), mode: setting.experiment.mode, treatment: getConfigurationExperimentName(key, setting.experiment) };
 		}), [
-			{ key: 'chat.persistentProgress', tags: ['experimental'], mode: 'auto', treatment: 'config.chat.experimental.persistentProgress' },
-			{ key: 'chat.persistentProgressVerbosity', tags: ['experimental'], mode: 'auto', treatment: 'config.chat.experimental.persistentProgressVerbosity' },
+			{ key: 'chat.persistentProgress', tags: ['preview'], mode: 'auto', treatment: 'config.chat.experimental.persistentProgress' },
+			{ key: 'chat.persistentProgressVerbosity', tags: ['preview'], mode: 'auto', treatment: 'config.chat.experimental.persistentProgressVerbosity' },
 		]);
 	});
 
@@ -492,7 +492,7 @@ suite('Chat configuration', () => {
 			values: ['verbose', 'compact', 'conversation'],
 			labels: ['Verbose', 'Compact', 'Conversation'],
 			descriptions: 3,
-			tags: ['experimental'],
+			tags: ['preview'],
 		});
 	});
 
