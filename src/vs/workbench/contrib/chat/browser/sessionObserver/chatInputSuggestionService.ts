@@ -14,7 +14,6 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { Position } from '../../../../../editor/common/core/position.js';
 import { Range } from '../../../../../editor/common/core/range.js';
-import { EditorOption } from '../../../../../editor/common/config/editorOptions.js';
 import { InlineCompletion, InlineCompletionContext, InlineCompletionEndOfLifeReason, InlineCompletionEndOfLifeReasonKind, InlineCompletions, InlineCompletionsProvider } from '../../../../../editor/common/languages.js';
 import { ITextModel } from '../../../../../editor/common/model.js';
 import { ILanguageFeaturesService } from '../../../../../editor/common/services/languageFeatures.js';
@@ -40,8 +39,6 @@ KeybindingsRegistry.registerKeybindingRule({
 	primary: KeyCode.Escape,
 	when: ContextKeyExpr.and(ChatContextKeys.inChatInput, ContextKeyExpr.or(InlineCompletionContextKeys.inlineSuggestionVisible, InlineCompletionContextKeys.inlineEditVisible)),
 });
-
-const HIDDEN_PLACEHOLDER = ' ';
 
 interface IEntry {
 	readonly suggestion: IChatInputSuggestion;
@@ -250,32 +247,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 	private restoreWidget(w: IChatWidget): void {
 		const enabled = this.configurationService.getValue<boolean>(chatInputInlineCompletionsSetting) === true;
 		w.inputEditor.updateOptions({ inlineSuggest: { enabled, keepOnBlur: false } });
-		this.setPlaceholderHidden(w, false);
-	}
-
-	private readonly hiddenPlaceholders = new WeakMap<IChatWidget, string>();
-
-	/**
-	 * While a suggestion shows as ghost text in a session's inputs, their placeholder (it would trail
-	 * the ghost text) gives way: an editor placeholder of one space renders nothing, and the chat
-	 * input's own placeholder decoration yields to any editor placeholder, as it does to dictation's.
-	 */
-	private markShown(session: URI, shown: boolean): void {
-		this.widgetsOf(session).forEach(w => this.setPlaceholderHidden(w, shown));
-	}
-
-	private setPlaceholderHidden(w: IChatWidget, hidden: boolean): void {
-		const editor = w.inputEditor;
-		if (hidden && !this.hiddenPlaceholders.has(w)) {
-			this.hiddenPlaceholders.set(w, editor.getOption(EditorOption.placeholder) ?? '');
-			editor.updateOptions({ placeholder: HIDDEN_PLACEHOLDER });
-		} else if (!hidden && this.hiddenPlaceholders.has(w)) {
-			const previous = this.hiddenPlaceholders.get(w)!;
-			this.hiddenPlaceholders.delete(w);
-			if (editor.getOption(EditorOption.placeholder) === HIDDEN_PLACEHOLDER) {
-				editor.updateOptions({ placeholder: previous });
-			}
-		}
 	}
 
 	setSuggestion(session: URI, suggestion: IChatInputSuggestion | undefined): void {
@@ -460,8 +431,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const surface = item.answerRequestId ? this.answerBox(item.session, item.answerRequestId) : undefined;
 		if (surface) {
 			surface.shown = e;
-		} else if (!item.answerRequestId) {
-			this.markShown(item.session, true);
 		}
 		this.reportInteraction(item.session, e, 'shown');
 	}
@@ -480,9 +449,6 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		const e = this.currentEntry(item);
 		if (!e) {
 			return;
-		}
-		if (reason.kind !== InlineCompletionEndOfLifeReasonKind.Ignored && !item.answerRequestId) {
-			this.markShown(item.session, false);
 		}
 		if (reason.kind === InlineCompletionEndOfLifeReasonKind.Accepted) {
 			this.onAccepted(item);

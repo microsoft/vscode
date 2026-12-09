@@ -138,10 +138,9 @@ suite('chatSessionObserver', () => {
 
 	function suggestionHarness(session: URI) {
 		const input = store.add(createTextModel('', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/input-2' })));
-		const placeholders: string[] = [];
 		const widget = {
 			viewModel: { sessionResource: session, model: { hasRequests: true } }, visible: true, onDidShow: Event.None, onDidChangeViewModel: Event.None,
-			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: (o: { placeholder?: string }) => { if (o.placeholder !== undefined) { placeholders.push(o.placeholder); } }, getOption: () => '', getContribution: () => undefined },
+			inputEditor: { getModel: () => input, hasTextFocus: () => false, onDidFocusEditorText: Event.None, onDidChangeModelContent: Event.None, updateOptions: () => { }, getContribution: () => undefined },
 		} as unknown as IChatWidget;
 		const widgets = { getAllWidgets: () => [widget], onDidAddWidget: Event.None, onDidRemoveWidget: Event.None } as unknown as IChatWidgetService;
 		const accepted = store.add(new Emitter<IChatRequestAcceptedEvent>());
@@ -155,7 +154,7 @@ suite('chatSessionObserver', () => {
 		store.add(service.onDidSubmitRequest(e => submissions.push(e)));
 		const ctx = { triggerKind: InlineCompletionTriggerKind.Automatic, selectedSuggestionInfo: undefined, includeInlineEdits: false, includeInlineCompletions: true, requestIssuedDateTime: 0, earliestShownDateTime: 0 } as never;
 		const provide = async (model = input) => (await features.inlineCompletionsProvider.all(model)[0].provideInlineCompletions(model, model.getFullModelRange().getEndPosition(), ctx, CancellationToken.None))?.items[0];
-		return { service, drafts, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, placeholders, accepted };
+		return { service, drafts, states, submissions, provide, provider: features.inlineCompletionsProvider.all(input)[0], input, accepted };
 	}
 
 	test('a failed attempt or an unrelated accepted send cannot consume an edited draft', () => {
@@ -237,7 +236,7 @@ suite('chatSessionObserver', () => {
 
 	test('answer surfaces: each question\'s answer box gets its own words, and a multi-question answer goes with its suggestion', async () => {
 		const session = URI.parse('agent-host-copilotcli:/s7');
-		const { service, states, submissions, provide, provider, placeholders } = suggestionHarness(session);
+		const { service, states, submissions, provide, provider } = suggestionHarness(session);
 		const box = (fragment: string) => store.add(createTextModel('', null, undefined, URI.from({ scheme: CHAT_QUESTION_ANSWER_SCHEME, path: `/${fragment}`, query: session.toString(), fragment })));
 		const [first, second] = [box('q0of2@c1'), box('q1of2@c1')];
 		service.setSuggestion(session, { id: 'm1', answer: { questionId: 'c1', questions: [{ selectedOptions: ['Weekly'] }, { freeform: 'Personal' }] } });
@@ -246,7 +245,6 @@ suite('chatSessionObserver', () => {
 		const shown = (await provide(second))!;
 		assert.strictEqual(shown.insertText, 'Personal');
 		provider.handleItemDidShow?.({ items: [shown] }, shown, '', undefined as never);
-		assert.deepStrictEqual(placeholders, [], 'ghost text in an answer box leaves the chat input\'s placeholder as it was');
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		assert.deepStrictEqual(states.filter(s => s.id === 'm1').map(s => s.state), ['shown', 'accepted']);
 
