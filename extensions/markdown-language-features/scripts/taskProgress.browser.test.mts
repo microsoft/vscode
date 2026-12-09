@@ -18,12 +18,16 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 	const html = await buildTaskProgressHtml(path.join(extensionDir, 'markdown-editor-src', 'taskProgress'));
 	const source = '- [ ] Todo\n- [x] Done\n\n```widget:task-progress\n```\n\n```widget:task-progress\n```\n\n```text\nOrdinary code\n```\n';
 	const themes: Record<string, string> = {};
-	for (const name of ['dark', 'light']) {
-		const theme = JSON5.parse(await readFile(fileURLToPath(new URL(`../../theme-defaults/themes/${name}_modern.json`, import.meta.url)), 'utf8')) as { colors: Record<string, string> };
-		const tokens = ['editor.foreground', 'editor.background', 'descriptionForeground', 'progressBar.background', 'focusBorder']
+	for (const [name, file, scheme] of [
+		['dark', 'dark_modern.json', 'dark'],
+		['light', 'light_modern.json', 'light'],
+		['dark2026', '2026-dark.json', 'dark'],
+	] as const) {
+		const theme = JSON5.parse(await readFile(fileURLToPath(new URL(`../../theme-defaults/themes/${file}`, import.meta.url)), 'utf8')) as { colors: Record<string, string> };
+		const tokens = ['editor.foreground', 'editor.background', 'descriptionForeground', 'button.background', 'progressBar.background', 'focusBorder']
+			.filter(token => theme.colors[token])
 			.map(token => `--vscode-${token.replaceAll('.', '-')}: ${theme.colors[token]};`).join(' ');
-		const track = name === 'dark' ? 'rgba(121, 121, 121, 0.4)' : 'rgba(100, 100, 100, 0.4)';
-		themes[name] = `${tokens} --vscode-scrollbarSlider-background: ${track}; --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: ${name};`;
+		themes[name] = `${tokens} --vscode-font-size: 13px; --vscode-font-family: "Segoe UI"; color-scheme: ${scheme};`;
 	}
 	const bundle = await esbuild.build({
 		stdin: {
@@ -64,7 +68,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 					refreshProviders: () => factory.updateProviders([provider]),
 					setTheme: name => {
 						document.documentElement.style.cssText = themes[name];
-						document.body.dataset.vscodeThemeKind = 'vscode-' + name;
+						document.body.dataset.vscodeThemeKind = name === 'light' ? 'vscode-light' : 'vscode-dark';
 					},
 					dispose: () => { view.dispose(); factory.dispose(); },
 				};
@@ -121,8 +125,8 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 			border: getComputedStyle(element).borderTopWidth,
 			padding: getComputedStyle(element).padding,
 		}))), [
-			{ background: 'rgba(0, 0, 0, 0)', border: '1px', padding: '0px' },
-			{ background: 'rgba(0, 0, 0, 0)', border: '1px', padding: '0px' },
+			{ background: 'rgba(0, 0, 0, 0)', border: '0px', padding: '0px' },
+			{ background: 'rgba(0, 0, 0, 0)', border: '0px', padding: '0px' },
 		]);
 		assert.equal(await page.locator('pre.md-code-block').evaluate(element =>
 			getComputedStyle(element).backgroundColor), 'rgb(246, 248, 250)');
@@ -133,7 +137,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 				return Math.abs(frameBounds.top - bounds.top) < 1
 					&& Math.abs(frameBounds.left - bounds.left) < 1
 					&& Math.abs(frameBounds.width - bounds.width) < 1
-					&& Math.abs(editor.getBoundingClientRect().bottom - frameBounds.bottom - 1) < 1;
+					&& Math.abs(editor.getBoundingClientRect().bottom - frameBounds.bottom) < 1;
 			});
 		}));
 		const appearance = () => page.frames().find(frame => frame.parentFrame())!.locator('main').evaluate(main => {
@@ -157,13 +161,17 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 			foreground: 'rgb(204, 204, 204)', description: 'rgb(157, 157, 157)',
 			background: 'rgba(0, 0, 0, 0)', bodyBackground: 'rgba(0, 0, 0, 0)', border: '0px',
 			padding: '12px 16px', colorScheme: 'dark',
-			fill: 'rgb(0, 120, 212)', track: 'rgba(121, 121, 121, 0.4)', fontSize: '13px', transition: '0.22s',
+			fill: 'rgb(0, 120, 212)', track: 'color(srgb 0.8 0.8 0.8 / 0.12)', fontSize: '13px', transition: '0.22s',
 		});
 		await page.evaluate(() => {
 			for (const frame of document.querySelectorAll('iframe')) {
 				frame.contentDocument!.body.dataset.themeTest = 'same-document';
 			}
 		});
+		await page.evaluate('window.taskProgressTest.setTheme("dark2026")');
+		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
+			frame.contentDocument?.body.dataset.themeTest === 'same-document'
+			&& getComputedStyle(frame.contentDocument.getElementById('fill')!).backgroundColor === 'rgb(41, 122, 160)'));
 		await page.evaluate('window.taskProgressTest.setTheme("light")');
 		await page.waitForFunction(() => Array.from(document.querySelectorAll('iframe')).every(frame =>
 			frame.contentDocument?.body.dataset.themeTest === 'same-document'
@@ -237,7 +245,7 @@ it('renders isolated progress widgets with live checkbox/source updates, localiz
 			foreground: 'rgb(59, 59, 59)', description: 'rgb(59, 59, 59)',
 			background: 'rgba(0, 0, 0, 0)', bodyBackground: 'rgba(0, 0, 0, 0)', border: '0px',
 			padding: '12px 16px', colorScheme: 'light',
-			fill: 'rgb(0, 95, 184)', track: 'rgba(100, 100, 100, 0.4)', fontSize: '13px', transition: '0.22s',
+			fill: 'rgb(0, 95, 184)', track: 'color(srgb 0.231373 0.231373 0.231373 / 0.12)', fontSize: '13px', transition: '0.22s',
 		});
 		await page.emulateMedia({ reducedMotion: 'reduce' });
 		await page.evaluate(`window.taskProgressTest.setSource(${JSON.stringify('- [x] Done\n- [ ] Todo\n\n' + zeroSource)})`);
