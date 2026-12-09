@@ -117,6 +117,8 @@ interface IChangesEditorSnapshot {
 	readonly workingDirectories: readonly URI[];
 	readonly repositories: readonly IChangesRepository[];
 	readonly repository: IChangesRepository | undefined;
+	/** The chat and changeset of the main window's active session the changes are of, if they are of that session. */
+	readonly ofActiveSession?: { readonly chat: URI | undefined; readonly changesetId: string | undefined };
 }
 
 const emptyChangesEditorSnapshot: IChangesEditorSnapshot = {
@@ -181,20 +183,25 @@ export function getChangesEditorChanges(owner: object, changesViewService: IChan
 		if (!resource || !isEqual(resource, sessionResource)) {
 			return lastValue ?? emptyChangesEditorSnapshot;
 		}
-		// Once the main window shows another session, the session's own changes load from scratch. Until they did, keep
-		// the changes shown: reporting none would drop the diffs, and the view state the editor saves of them, such as
-		// which files are collapsed.
-		if (!isActive && lastValue && changes.loadingObs.read(reader)) {
-			return lastValue;
-		}
 
 		const session = (isActive ? mainWindowHost.session.read(reader) : undefined) ?? sessionObs.read(reader);
 		const chat = (isActive ? mainWindowHost.chat.read(reader) : undefined) ?? chatObs.read(reader);
+		const changeset = changes.changesetObs?.read(reader);
+		// Once the main window shows another session, the session's own changes load from scratch. Until they did, keep
+		// the main window's changes of the same chat and changeset: reporting none would drop the diffs, and the view state
+		// the editor saves of them, such as which files are collapsed. Later loads, such as of another changeset, show what
+		// the session's own changes report.
+		const handoff = !isActive ? lastValue?.ofActiveSession : undefined;
+		if (lastValue && handoff && isEqual(handoff.chat, chat?.resource) && (!changeset || changeset.id === handoff.changesetId) && changes.loadingObs.read(reader)) {
+			return lastValue;
+		}
+
 		return {
 			changes: changes.changesObs.read(reader),
-			workingDirectories: getChangesetWorkingDirectories(session, chat, changes.changesetObs?.read(reader), reader),
+			workingDirectories: getChangesetWorkingDirectories(session, chat, changeset, reader),
 			repositories: changes.repositoriesObs?.read(reader) ?? [],
 			repository: changes.repositoryObs?.read(reader),
+			ofActiveSession: isActive ? { chat: chat?.resource, changesetId: changeset?.id } : undefined,
 		};
 	});
 	return {

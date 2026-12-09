@@ -214,10 +214,11 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		]);
 	});
 
-	test('keeps the changes of a session the main window stops showing while its own changes load', async () => {
+	test('keeps the changes of a session the main window stops showing while its own changes load, but not on later loads', async () => {
 		const sessionResource = URI.parse('agent-host:test-session');
 		const sourceResource = URI.parse('changes-multi-diff-source:test-session');
-		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'test-session', resource: sessionResource });
+		const chat = upcastPartial<IChat>({ resource: URI.parse('agent-host-chat:/test-session/main') });
+		const session = upcastPartial<ITestSessionWithChat>({ sessionId: 'test-session', resource: sessionResource, activeChat: constObservable(chat) });
 		const otherSession = upcastPartial<ITestSessionWithChat>({ sessionId: 'other-session', resource: URI.parse('agent-host:other-session') });
 		const mainWindowActiveSession = observableValue<ITestSessionWithChat | undefined>('mainWindowActiveSession', session);
 		const sessionsService = new class extends mock<ISessionsService>() {
@@ -228,14 +229,17 @@ suite('ChangesMultiDiffSourceResolver', () => {
 			readonly gridShown = constObservable<readonly (ITestSessionWithChat | undefined)[]>([session]);
 			override readonly slotPanes = testGridPanes(this.gridShown);
 		}();
+		const branch = upcastPartial<ISessionChangeset>({ id: 'branch' });
+		const ownChangeset = observableValue<ISessionChangeset | undefined>('ownChangeset', undefined);
 		const ownChanges = observableValue<readonly ISessionFileChange[]>('ownChanges', []);
 		const ownLoading = observableValue('ownLoading', true);
 		const changesViewService = new class extends mock<IChangesViewService>() {
 			override readonly activeSessionResourceObs = derived(reader => mainWindowActiveSession.read(reader)?.resource);
+			override readonly activeSessionChangesetObs = constObservable<ISessionChangeset | undefined>(branch);
 			override readonly activeSessionChangesObs = derived(reader => [createChange(mainWindowActiveSession.read(reader) === session ? '/workspace/viewed.ts' : '/workspace/other.ts')]);
 			override readonly viewModeObs = observableValue<ChangesViewMode>(this, ChangesViewMode.List);
 			override getSessionChanges() {
-				return upcastPartial<IChangesSessionObservables>({ resourceObs: constObservable<URI | undefined>(sessionResource), changesObs: ownChanges, loadingObs: ownLoading });
+				return upcastPartial<IChangesSessionObservables>({ resourceObs: constObservable<URI | undefined>(sessionResource), changesetObs: ownChangeset, changesObs: ownChanges, loadingObs: ownLoading });
 			}
 		}();
 		let resolver: IMultiDiffSourceResolver | undefined;
@@ -259,15 +263,24 @@ suite('ChangesMultiDiffSourceResolver', () => {
 		record();
 		resolverStore.add(source.resources.onDidChange(record));
 		mainWindowActiveSession.set(otherSession, undefined);
+		ownChangeset.set(branch, undefined);
 		transaction(tx => {
 			ownChanges.set([createChange('/workspace/viewed.ts'), createChange('/workspace/new.ts')], tx);
 			ownLoading.set(false, tx);
 		});
+		// Another changeset whose changes still load, as when it is picked in a window the session moved into.
+		transaction(tx => {
+			ownChangeset.set(upcastPartial<ISessionChangeset>({ id: 'turn' }), tx);
+			ownChanges.set([], tx);
+			ownLoading.set(true, tx);
+		});
 
-		// Reporting no changes meanwhile would drop the diffs and the view state of their files, such as which are collapsed.
+		// Reporting no changes while the session's own changes first load would drop the diffs and the view state of their
+		// files, such as which are collapsed; later loads show what the session's own changes report.
 		assert.deepStrictEqual(observed, [
 			['/workspace/viewed.ts'],
 			['/workspace/new.ts', '/workspace/viewed.ts'],
+			[],
 		]);
 	});
 
