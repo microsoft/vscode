@@ -358,7 +358,7 @@ suite('PluginMarketplacesWidget', () => {
 		assert.deepStrictEqual({ before, adminLabel: fixture.widget.getAccessibilityContent().split('\n\n')[4], toggled: await toggled.p, errors: fixture.errors }, {
 			before: [
 				{ label: 'Auto Update', managed: false, toggle: ['Auto update plugins from team', 'false'] },
-				{ label: 'Managed by your admin', managed: false, toggle: undefined },
+				{ label: undefined, managed: false, toggle: undefined },
 				{ label: 'Auto Update On', managed: true, toggle: undefined },
 				{ label: 'Auto Update Off', managed: true, toggle: undefined },
 				{ label: undefined, managed: false, toggle: undefined },

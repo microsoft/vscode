@@ -293,11 +293,7 @@ export class PluginMarketplacesWidget extends Disposable {
 			store.add(this.hoverService.setupDelayedHoverAtMouse(container, { content: this.getManagedAutoUpdateLabel(entry) }));
 			return;
 		}
-		if (entry.managed) {
-			DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', {}, localize('marketplaces.autoUpdateManaged', "Managed by your admin")));
-			return;
-		}
-		if (entry.autoUpdate === undefined || !provider.setAutoUpdate) {
+		if (entry.managed || entry.autoUpdate === undefined || !provider.setAutoUpdate) {
 			return;
 		}
 		DOM.append(container, DOM.$('span.marketplace-list-item-auto-update-label', { 'aria-hidden': 'true' }, localize('marketplaces.autoUpdate', "Auto Update")));
