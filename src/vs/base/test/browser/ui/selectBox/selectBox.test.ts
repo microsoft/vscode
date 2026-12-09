@@ -191,6 +191,35 @@ suite('SelectBoxList', () => {
 		});
 	}
 
+	for (const { name, selectBorder, expectedPopupHeight } of [
+		{ name: 'fits the last row inside a bordered popup', selectBorder: '#FF0000', expectedPopupHeight: 90 },
+		{ name: 'does not add height to a borderless popup', selectBorder: unthemedSelectBoxStyles.selectBorder, expectedPopupHeight: 88 },
+	]) {
+		test(name, () => {
+			const contextViewProvider = disposables.add(new TestContextViewProvider());
+			const container = document.createElement('div');
+			container.style.cssText = 'position: fixed; top: 50%; width: 150px;';
+			document.body.appendChild(container);
+			disposables.add(toDisposable(() => container.remove()));
+			const selectBox = disposables.add(new SelectBoxList(
+				Array.from({ length: 4 }, (_, index) => ({ text: `Option ${index}` })),
+				0,
+				contextViewProvider,
+				{ ...unthemedSelectBoxStyles, selectBorder },
+			));
+			selectBox.render(container);
+			container.querySelector('select')!.click();
+			const list = contextViewProvider.container.querySelector<HTMLElement>('[role="listbox"]')!;
+			const popup = contextViewProvider.container.querySelector<HTMLElement>('.monaco-select-box-dropdown-container')!;
+
+			// clientHeight excludes the border: the popup's content box must hold all four 22px rows
+			assert.deepStrictEqual(
+				{ list: list.clientHeight, popupContent: popup.clientHeight, popup: popup.offsetHeight },
+				{ list: 88, popupContent: 88, popup: expectedPopupHeight },
+			);
+		});
+	}
+
 	test('passes the requested context view layer to the dropdown', () => {
 		const contextViewProvider = disposables.add(new TestContextViewProvider());
 		const selectBox = disposables.add(new SelectBoxList(
