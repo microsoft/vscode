@@ -11,6 +11,8 @@ import { CancellationError, isCancellationError } from '../../../../base/common/
 import { DeferredPromise, disposableTimeout, Limiter, raceCancellationError, raceTimeout, Sequencer, SequencerByKey, ThrottlerByKey } from '../../../../base/common/async.js';
 import { fetchResourceMetadata } from '../../../../base/common/oauth.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { escapeMarkdownSyntaxTokens } from '../../../../base/common/htmlContent.js';
+import { escapeIcons } from '../../../../base/common/iconLabels.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -281,6 +283,18 @@ const CODEX_MCP_APP_CAPABILITIES: AhpMcpUiHostCapabilities = {
 const MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX = 'mcp_tool_call_approval_';
 const MCP_TOOL_APPROVAL_ANSWER_ALLOW = 'Allow';
 const MCP_TOOL_APPROVAL_ANSWER_DECLINE = '__codex_mcp_decline__';
+
+/**
+ * Message for an approval prompt. Codex's reason is model-authored text of any
+ * length, so it is sent as the message, which clients show in full, rather than
+ * as the prompt's short title. It stays a plain string so that clients render
+ * it literally, and is attributed to Codex so that it is not read as VS Code's
+ * own assessment of the request.
+ */
+function codexApprovalMessage(reason: string | null | undefined, fallback: string): string {
+	const text = reason?.trim();
+	return text ? localize('codex.approval.reason', "Reason from Codex: {0}", text) : fallback;
+}
 
 /**
  * `supported_endpoints` value (on a Copilot CAPI {@link CCAModel}) that marks
@@ -3213,9 +3227,14 @@ export class CodexAgent extends Disposable implements IAgent {
 	private async _handleMcpToolApprovalViaCard(
 		session: ICodexSession,
 		question: ToolRequestUserInputQuestion,
-		entry: { readonly toolCallId: string; readonly turnId: string },
+		entry: { readonly toolCallId: string; readonly turnId: string; readonly toolName: string },
 	): Promise<{ readonly result: ToolRequestUserInputResponse }> {
-		const confirmationTitle = question.question || question.header || 'Run MCP tool';
+		// The question can be long, so it is the message. The title stays short
+		// but names the tool, because some surfaces show only the title next to
+		// their approve button. The name comes from the server, so it is escaped
+		// to render literally. The tool input stays the call's arguments.
+		const invocationMessage = question.question.trim() || question.header.trim()
+			|| localize('codex.approval.mcp.message', "Codex wants to call an MCP tool.");
 		let decision: CommandExecutionApprovalDecision;
 		try {
 			decision = await session.pendingCommandApprovals.registerAndFire(entry.toolCallId, () => {
@@ -3223,9 +3242,8 @@ export class CodexAgent extends Disposable implements IAgent {
 					type: ActionType.ChatToolCallReady,
 					turnId: entry.turnId,
 					toolCallId: entry.toolCallId,
-					invocationMessage: confirmationTitle,
-					toolInput: confirmationTitle,
-					confirmationTitle,
+					invocationMessage,
+					confirmationTitle: { markdown: localize('codex.approval.mcp.title', "Allow MCP tool {0}?", escapeMarkdownSyntaxTokens(escapeIcons(entry.toolName))) },
 				});
 			});
 		} catch (err) {
@@ -4328,7 +4346,6 @@ export class CodexAgent extends Disposable implements IAgent {
 		// or environment.
 		const workingDirectory = params.cwd || undefined;
 		const environment = params.environmentId && params.environmentId !== CODEX_LOCAL_ENVIRONMENT_ID ? params.environmentId : undefined;
-		const confirmationTitle = params.reason ?? 'Run shell command';
 		// Atomically register the deferred and fire the
 		// PendingConfirmation signal so a synchronous responder can't
 		// miss the registration.
@@ -4337,9 +4354,9 @@ export class CodexAgent extends Disposable implements IAgent {
 				type: ActionType.ChatToolCallReady,
 				turnId: entry.turnId,
 				toolCallId: entry.toolCallId,
-				invocationMessage: displayCommand,
+				invocationMessage: codexApprovalMessage(params.reason, displayCommand),
 				toolInput: displayCommand,
-				confirmationTitle,
+				confirmationTitle: localize('codex.approval.shell.title', "Run in terminal?"),
 				// The reducer replaces the whole `_meta` bag, so restate the terminal kind.
 				_meta: {
 					...entry.meta,
@@ -4359,7 +4376,9 @@ export class CodexAgent extends Disposable implements IAgent {
 	}
 
 	private async _handleFileChangeApprovalRequestRpc(params: FileChangeRequestApprovalParams): Promise<{ readonly result: FileChangeRequestApprovalResponse }> {
-		const decision = await this._requestItemApproval(params.threadId, params.itemId, params.reason ?? 'Apply file changes');
+		const decision = await this._requestItemApproval(params.threadId, params.itemId,
+			localize('codex.approval.fileChange.title', "Apply file changes?"),
+			codexApprovalMessage(params.reason, localize('codex.approval.fileChange.message', "Codex wants to apply file changes.")));
 		return { result: { decision: narrowFileChangeDecision(decision) } };
 	}
 
@@ -4369,7 +4388,9 @@ export class CodexAgent extends Disposable implements IAgent {
 			this._logService.warn(`[Codex:${target.session.sessionId}] Denying network escalation during Agent Merge turn`);
 			return { result: { permissions: {}, scope: 'turn' } };
 		}
-		const decision = await this._requestItemApproval(params.threadId, params.itemId, params.reason ?? 'Grant elevated permissions');
+		const decision = await this._requestItemApproval(params.threadId, params.itemId,
+			localize('codex.approval.permissions.title', "Grant elevated permissions?"),
+			codexApprovalMessage(params.reason, localize('codex.approval.permissions.message', "Codex is requesting elevated permissions.")));
 		const granted = decision === 'accept' || decision === 'acceptForSession';
 		return {
 			result: {
@@ -4387,9 +4408,10 @@ export class CodexAgent extends Disposable implements IAgent {
 	 * don't carry their own command string: look up the host tool call for
 	 * the item, fire a pending-confirmation `ChatToolCallReady`, and resolve
 	 * when the user (via {@link respondToPermissionRequest}) decides. Declines
-	 * if the session or item is unknown.
+	 * if the session or item is unknown. The tool call keeps its own input, so
+	 * the prompt shows what is being approved next to the message.
 	 */
-	private async _requestItemApproval(threadId: string, itemId: string, confirmationTitle: string): Promise<CommandExecutionApprovalDecision> {
+	private async _requestItemApproval(threadId: string, itemId: string, confirmationTitle: string, invocationMessage: string): Promise<CommandExecutionApprovalDecision> {
 		const target = this._resolveApprovalTarget(threadId);
 		if (!target) {
 			this._logService.warn(`[Codex] approval request for unknown threadId=${threadId}; declining`);
@@ -4406,8 +4428,7 @@ export class CodexAgent extends Disposable implements IAgent {
 				type: ActionType.ChatToolCallReady,
 				turnId: entry.turnId,
 				toolCallId: entry.toolCallId,
-				invocationMessage: confirmationTitle,
-				toolInput: confirmationTitle,
+				invocationMessage,
 				confirmationTitle,
 			});
 		});
