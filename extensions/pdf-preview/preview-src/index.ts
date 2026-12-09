@@ -254,21 +254,22 @@ async function getSections(pdfDocument: PDFDocumentProxy) {
 /** Returns the explicit form of `destination` and the number of its page. */
 async function resolveDestination(pdfDocument: PDFDocumentProxy, destination: Destination): Promise<{ page: number; destination: unknown[] }> {
 	const explicit = (typeof destination === 'string' ? await pdfDocument.getDestination(destination) : destination) ?? [];
-	const [page, mode, top] = explicit;
-	// pdf.js keeps the place in the current page for a FitH or FitBH without a top, so go to the top of the page, as for a negative top
-	const fixed = top === null && /^FitB?H$/.test((mode as { name?: string } | null)?.name ?? '') ? [page, mode, -1] : explicit;
-	return { page: (typeof page === 'number' ? page : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1, destination: fixed };
+	const [page, mode, first] = explicit;
+	// For a FitH without a top, pdf.js keeps the place in the current page, and for a FitV without a left, goes to the start of the document: go to the top of the page as for a negative top, or to its left edge
+	const fit = typeof first !== 'number' && /^FitB?([HV])$/.exec((mode as { name?: string } | null)?.name ?? '')?.[1];
+	return { page: (typeof page === 'number' ? page : await pdfDocument.getPageIndex(page as Parameters<PDFDocumentProxy['getPageIndex']>[0])) + 1, destination: fit ? [page, mode, fit === 'H' ? -1 : 0] : explicit };
 }
 
 /** Returns how far below the top of its page `PDFViewer.scrollPageIntoView` goes to `destination`, in pixels. */
 function getTopInPage(viewport: PageViewport, [, mode, ...args]: unknown[]): number {
-	const [x0, y0, x1, y1] = viewport.viewBox;
+	// Like pdf.js, the size of the page as it shows, in page units
+	const width = viewport.width / viewport.scale, height = viewport.height / viewport.scale;
 	const [a, b, c, d] = args.map(arg => typeof arg === 'number' ? arg : undefined);
 	const name = (mode as { name?: string } | null)?.name;
 	// Like pdf.js, the corners of the place in page units, where null coordinates are 0, but a missing top, or a negative one of FitH, is the top of the page
-	const corners = name === 'XYZ' ? [[a ?? 0, b ?? y1 - y0]]
-		: name === 'FitH' || name === 'FitBH' ? [[0, a !== undefined && a >= 0 ? a : y1 - y0]]
-		: name === 'FitV' || name === 'FitBV' ? [[a ?? 0, 0], [(a ?? 0) + x1 - x0, y1 - y0]]
+	const corners = name === 'XYZ' ? [[a ?? 0, b ?? height]]
+		: name === 'FitH' || name === 'FitBH' ? [[0, a !== undefined && a >= 0 ? a : height]]
+		: name === 'FitV' || name === 'FitBV' ? [[a ?? 0, 0], [(a ?? 0) + width, height]]
 		: name === 'FitR' ? [[a ?? 0, b ?? 0], [c ?? 0, d ?? 0]]
 		: []; // Fit and FitB go to the top of the page
 	return corners.length ? Math.max(0, Math.min(...corners.map(([x, y]) => viewport.convertToViewportPoint(x, y)[1]))) : 0;
@@ -372,10 +373,13 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 					const focusText = () => {
 						const text: HTMLElement | undefined = viewer.getPageView(target.page - 1)?.textLayer?.div;
 						// Only while the preview has the focus, which can arrive after this message, and until the text takes it, which it can't while it is hidden to be drawn again
-						if (text && document.hasFocus()) {
-							text.focus({ preventScroll: true });
+						if (document.hasFocus()) {
+							text?.focus({ preventScroll: true });
 							if (document.activeElement === text) {
 								focus.abort();
+							} else if (!container.contains(document.activeElement)) {
+								// Meanwhile the document has the focus, not a toolbar field that kept it, e.g. in a floating window, which would take the keys
+								container.focus({ preventScroll: true });
 							}
 						}
 					};
