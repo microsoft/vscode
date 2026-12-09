@@ -341,7 +341,7 @@ class LiveHost {
 		this.service = this.store.add(new AgentServiceNextActionPrediction(
 			upcastPartial<IAgentHostProviderService>({ getProviders: () => [this.agent], onDidRegisterProvider: Event.None, getProviderForChat: () => this.agent }),
 			upcastPartial<IAgentHostChatOwnershipService>({ getChatOwner: chat => this._owners.get(chat) }),
-			{ onDidChange: Event.None, list: async () => [], turns: () => undefined, draft: () => undefined },
+			{ onDidChange: Event.None, list: async () => [], turns: () => undefined, draft: () => undefined, onDidUnregisterChat: Event.None },
 		));
 		this.channels = new NextActionPredictionChannelProvider(this.service);
 		this.store.add(this.service.onDidChange(s => this.published.push(s)));

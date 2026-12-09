@@ -27,6 +27,8 @@ export interface IAgentServiceNextActionPredictionSessions {
 	turns(session: string): readonly Turn[] | undefined;
 	/** The chat's draft in the host's state, which every client showing the chat shows. */
 	draft(chat: string): string | undefined;
+	/** A chat the host no longer holds, such as one of an evicted session. */
+	readonly onDidUnregisterChat: Event<{ readonly chat: string }>;
 }
 
 function reportedTurns(turns: readonly Turn[]): IAgentHostNextActionReportedTurn[] {
@@ -63,6 +65,7 @@ export class AgentServiceNextActionPrediction extends Disposable {
 			this._listen(provider);
 		}
 		this._register(this._providerService.onDidRegisterProvider(provider => this._listen(provider)));
+		this._register(this._sessions.onDidUnregisterChat(({ chat }) => this._all.forEach(nap => nap.forgetReleased?.(URI.parse(chat)))));
 		this._register(this._sessions.onDidChange(({ session }) => {
 			if (this._isReported(session)) {
 				this._remember(session);

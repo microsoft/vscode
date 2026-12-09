@@ -587,6 +587,14 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		}
 	}
 
+	forgetReleased(chat: URI): void {
+		if (!this._bridges.has(chat)) {
+			this._released.delete(chat);
+			this._carried.delete(chat);
+			this._inputs.delete(chat);
+		}
+	}
+
 	forgetChat(chat: URI): void {
 		this._bridges.delete(chat);
 		this._released.delete(chat);

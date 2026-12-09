@@ -35,7 +35,7 @@ const CHAT = URI.parse('agent-host-chat:/chat-1');
 /** A contribution's other services, for tests that keep no reply. */
 const noKeptReplies = [upcastPartial<IAgentHostChatOwnershipService>({}), upcastPartial<IAgentHostSessionStateStore>({}), upcastPartial<ISessionDataService>({}), upcastPartial<AgentHostStateManager>({}), new NullLogService()] as const;
 const sharingPresence = { chat: CHAT.toString(), clientFocused: true, sessionVisible: true, inputFocused: true, shareClientData: true };
-const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined, draft: () => undefined };
+const noSessions: IAgentServiceNextActionPredictionSessions = { onDidChange: Event.None, list: async () => [], turns: () => undefined, draft: () => undefined, onDidUnregisterChat: Event.None };
 
 /** A contribution context whose mementos live in a map the test can count. */
 function createMementoContext(): { context: IAgentHostChatContributionContext; entries: Map<string, ISettableObservable<unknown>> } {
@@ -344,6 +344,32 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual([...(hub as unknown as { readonly _carried: Map<unknown, unknown> })._carried.values()], [{ taken: { id: 'r', steer: false }, reports: [] }]);
 	});
 
+	test('the host forgets what it keeps of a released chat once it evicts the chat, never of one a runtime session runs', () => {
+		const hub = disposables.add(new CopilotNextActionPredictionHub());
+		const agent = new class extends mock<IAgent>() { override readonly nextActionPrediction = hub; }();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override readonly onDidRegisterProvider = Event.None;
+			override getProviders() { return [agent]; }
+		}();
+		const unregistered = disposables.add(new Emitter<{ readonly chat: string }>());
+		const ownership = new class extends mock<IAgentHostChatOwnershipService>() {
+			override getChatOwner() { return undefined; }
+			override findRetainedChatOwner() { return undefined; }
+		}();
+		disposables.add(new AgentServiceNextActionPrediction(providers, ownership, { ...noSessions, onDidUnregisterChat: unregistered.event }));
+		const released = createBridge(new FakeSession(), { chat: URI.parse('ahp-chat:/released') });
+		released.bridge.start();
+		const registration = hub.register(released.bridge);
+		released.changed.fire({ epoch: 1, revision: 1, suggestions: [suggestion('r')] });
+		registration.dispose();
+		const live = createBridge(new FakeSession(), { chat: URI.parse('ahp-chat:/live') });
+		live.bridge.start();
+		disposables.add(hub.register(live.bridge));
+		unregistered.fire({ chat: 'ahp-chat:/released' });
+		unregistered.fire({ chat: 'ahp-chat:/live' });
+		assert.deepStrictEqual(hub.snapshots().map(c => c.chat), ['ahp-chat:/live']);
+	});
+
 	test('a kept reply survives a host restart, offered again on its chat\'s channel with its id, until it is sent', async () => {
 		const chat = URI.parse('ahp-chat:/kept');
 		const metadata = new Map<string, string>();
@@ -474,6 +500,7 @@ suite('CopilotNextActionPrediction', () => {
 			list: async () => [session('claude:/a', now, withSessionGitState(undefined, { branchName: 'main', githubOwner: 'o', githubRepo: 'r' })), session('claude:/b'), session('claude:/c'), session('claude:/old', now - 8 * 86_400_000), session('copilot:/own'), session('remote:/x')],
 			turns: s => held.get(s),
 			draft: () => undefined,
+			onDidUnregisterChat: Event.None,
 		}));
 		// The host lets a session go after it changed: it reports what the session last held, and never loads it.
 		changed.fire({ session: 'claude:/a' });

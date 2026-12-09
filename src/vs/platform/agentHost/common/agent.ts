@@ -2344,6 +2344,8 @@ export interface IAgentNextActionPrediction {
 	clientDisconnected(clientId: string): void;
 	/** Offers a chat's kept reply again after the host restarted. */
 	restoreKept?(kept: IAgentNextActionPredictionChange): void;
+	/** Drops what it keeps of a chat no runtime session runs, once the host evicted the chat. */
+	forgetReleased?(chat: URI): void;
 }
 
 export interface IAgent {
