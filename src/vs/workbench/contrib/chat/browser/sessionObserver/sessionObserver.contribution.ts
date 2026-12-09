@@ -44,6 +44,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey },
 		},
 		[NextActionPredictionHarnessApplySteersSettingId]: {
@@ -52,6 +53,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.replies': {
@@ -60,6 +62,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestRepliesConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.steers': {
@@ -68,6 +71,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestSteersConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.redrafts': {
@@ -76,6 +80,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestRedraftsConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.answers': {
@@ -84,6 +89,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestAnswersConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.planReviews': {
@@ -92,6 +98,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
+			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionSuggestPlanReviewsConfigKey },
 		},
 	},

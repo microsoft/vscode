@@ -31,6 +31,8 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { AgentHostConfigurationSyncTarget, resolveAgentHostConfigurationSyncPatch } from '../../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
 import '../../../browser/sessionObserver/sessionObserver.contribution.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
+import { Extensions as ConfigurationExtensions, getConfigurationExperimentName, IConfigurationRegistry } from '../../../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -532,6 +534,13 @@ suite('chatSessionObserver', () => {
 		service.clear();
 		await notified;
 		assert.deepStrictEqual(closed, [true]);
+	});
+
+	test('an experiment can turn each kind of suggestion and each autopilot behavior on or off on its own', () => {
+		const properties = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties();
+		const ids = Object.keys(properties).filter(id => /^chat\.nextActionPrediction\.(suggest|harness)\./.test(id));
+		assert.deepStrictEqual(ids.map(id => [id, properties[id].experiment?.mode, properties[id].experiment && getConfigurationExperimentName(id, properties[id].experiment)]), ids.map(id => [id, 'auto', `config.${id}`]));
+		assert.strictEqual(ids.length, 7);
 	});
 
 	test('each kind of automatic suggestion mirrors to its agent host key, on unless the user turns it off', () => {
