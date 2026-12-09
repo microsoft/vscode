@@ -214,11 +214,21 @@ async function render(ctx: ComponentFixtureContext, state: FixtureState, width =
 				detailsStore.clear();
 				const content = created.detailsContent;
 				dom.clearNode(content);
-				dom.append(content, dom.$('p')).textContent = skill.description;
+				const description = dom.append(content, dom.$('p'));
+				description.textContent = skill.description;
+				description.style.margin = '0 0 var(--vscode-spacing-size160)';
 				const facts = dom.append(content, dom.$('dl'));
+				facts.style.display = 'grid';
+				facts.style.gridTemplateColumns = 'max-content 1fr';
+				facts.style.gap = 'var(--vscode-spacing-size60) var(--vscode-spacing-size160)';
+				facts.style.margin = '0';
 				for (const [label, value] of [['Source', skill.source], ['Provider', skill.provider], ['Last used', lastUsedLabel(skill)]]) {
-					dom.append(facts, dom.$('dt')).textContent = label;
-					dom.append(facts, dom.$('dd')).textContent = value;
+					const term = dom.append(facts, dom.$('dt'));
+					term.textContent = label;
+					term.style.color = 'var(--vscode-descriptionForeground)';
+					const definition = dom.append(facts, dom.$('dd'));
+					definition.textContent = value;
+					definition.style.margin = '0';
 				}
 			},
 			clear: () => detailsStore.clear(),
