@@ -2806,8 +2806,8 @@ export class ChatPetWidget extends Disposable {
 			this.chatPetService.setScale(scale);
 			status(localize('chatPet.grew', "VS Code pet size: {0} percent", Math.round(scale * 100)));
 		}));
-		const shrink = actions.add(new Action('chat.pet.shrink', localize('chatPet.shrink.action', "Shrink"), 		undefined, preferredScale > CHAT_PET_MIN_SCALE, () => {
-					const scale = getChatPetScale(preferredScale, -CHAT_PET_SCALE_STEP);
+		const shrink = actions.add(new Action('chat.pet.shrink', localize('chatPet.shrink.action', "Shrink"), undefined, preferredScale > CHAT_PET_MIN_SCALE, () => {
+			const scale = getChatPetScale(preferredScale, -CHAT_PET_SCALE_STEP);
 			this.chatPetService.setScale(scale);
 			status(localize('chatPet.shrank', "VS Code pet size: {0} percent", Math.round(scale * 100)));
 		}));

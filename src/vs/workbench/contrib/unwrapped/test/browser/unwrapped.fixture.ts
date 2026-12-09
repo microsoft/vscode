@@ -9,6 +9,7 @@ import { IFileDialogService } from '../../../../../platform/dialogs/common/dialo
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
+import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/browser/widget/chatPetWidgetService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { IUnwrappedHistoryService } from '../../browser/unwrappedHistory.js';
 import { UnwrappedView } from '../../browser/unwrappedView.js';
@@ -40,6 +41,11 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 				override enabled = constObservable(false);
 				override color = constObservable<ChatPetColor>('stable');
 				override toggle() { return true; }
+			});
+			reg.defineInstance(IChatPetWidgetService, {
+				_serviceBrand: undefined,
+				register: () => ({ active: constObservable(false), dispose: () => { } }),
+				getFocusedJumpGame: () => undefined,
 			});
 			reg.defineInstance(IFileService, new class extends mock<IFileService>() { });
 			reg.defineInstance(IFileDialogService, new class extends mock<IFileDialogService>() {

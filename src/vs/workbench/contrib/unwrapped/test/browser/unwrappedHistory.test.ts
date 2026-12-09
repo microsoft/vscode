@@ -295,9 +295,11 @@ suite('VS Code Unwrapped history loading', () => {
 		const requested: string[] = [];
 		const agent = new class extends mock<IAgentHostService>() {
 			override async listSessions() {
-				return [{ session, startTime: startedAt, modifiedTime: startedAt, provider: 'claude', chats: ['main', 'archive', 'continued', 'unavailable'].map(id => ({
-					chat: URI.parse(`claude:/${id}`), kind: 'peer' as const,
-				})) }];
+				return [{
+					session, startTime: startedAt, modifiedTime: startedAt, provider: 'claude', chats: ['main', 'archive', 'continued', 'unavailable'].map(id => ({
+						chat: URI.parse(`claude:/${id}`), kind: 'peer' as const,
+					}))
+				}];
 			}
 			override async readSavedChat(_session: URI, chat: URI): Promise<IAgentHostSavedChat> {
 				requested.push(chat.path);

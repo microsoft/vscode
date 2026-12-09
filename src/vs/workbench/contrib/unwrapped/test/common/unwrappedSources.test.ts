@@ -100,10 +100,12 @@ suite('VS Code Unwrapped history normalization', () => {
 			invocationMessage: '', confirmed: ToolCallConfirmationReason.NotNeeded, success: true, pastTenseMessage: '',
 			_meta: { mcpServerName: 'github', 'vscode.mcpServerDisplayName': 'GitHub' },
 		};
-		const turn: Turn = { ...nativeTurn('mcp'), responseParts: [
-			{ kind: ResponsePartKind.ToolCall, toolCall },
-			{ kind: ResponsePartKind.ToolCall, toolCall },
-		] };
+		const turn: Turn = {
+			...nativeTurn('mcp'), responseParts: [
+				{ kind: ResponsePartKind.ToolCall, toolCall },
+				{ kind: ResponsePartKind.ToolCall, toolCall },
+			]
+		};
 		assert.deepStrictEqual(agentHistoryToUnwrapped([turn], 'session', 'chat', 'copilotcli')[0].mcpServers, [{ name: 'github', displayName: 'GitHub' }]);
 	});
 

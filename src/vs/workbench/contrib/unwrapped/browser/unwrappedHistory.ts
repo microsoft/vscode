@@ -661,7 +661,7 @@ export class UnwrappedHistory extends Disposable implements IUnwrappedHistorySer
 		return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 	}
 
-/** Reads tracked usage, topped up with what is in use right now so a new tracker still has something to show. */
+	/** Reads tracked usage, topped up with what is in use right now so a new tracker still has something to show. */
 	private readUsage(year: number, asOf: number): IUnwrappedEditorUsage | undefined {
 		let usage = readUnwrappedUsage(this.storageService, year);
 		if (new Date(asOf).getFullYear() === year) {
