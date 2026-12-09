@@ -196,7 +196,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 				uri: workspaceFile,
 				name: parsed.name,
 				folders: parsed.folders,
-				owned: managed?.owned ?? this._isOwnedWorkspaceFile(workspaceFile),
+				owned: managed?.owned ?? isOwnedSessionWorkspaceFile(workspaceFile, this.environmentService),
 				...(managed?.previousUris ? { previousUris: managed.previousUris } : {}),
 			}, this._displayAppearance(parsed, local)),
 			skippedFolders: parsed.hasErrors,
@@ -317,7 +317,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		// An owned workspace file is named after the workspace, which VS Code names its window after; a user's file keeps its name.
 		// So does one that only VS Code's recently opened list tells is on a remote, which knows it by this name only.
 		let newUri = fileUri;
-		if (existing?.owned && this._isOwnedWorkspaceFile(fileUri) && update.name !== undefined && !remoteFromRecents) {
+		if (existing?.owned && isOwnedSessionWorkspaceFile(fileUri, this.environmentService) && update.name !== undefined && !remoteFromRecents) {
 			const renamed = joinPath(dirname(fileUri), this._workspaceFile.toFileName(parsed.name));
 			// Also a name that differs only in case, which the file system can ignore when it compares paths
 			if (basename(renamed) !== basename(fileUri)) {
@@ -326,7 +326,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			}
 		}
 		this._setLocalAppearance(newUri, remainingLocal);
-		const workspace = this._withAppearance({ uri: newUri, name: parsed.name, folders: parsed.folders, owned: existing?.owned ?? this._isOwnedWorkspaceFile(newUri) }, this._displayAppearance(parsed, remainingLocal));
+		const workspace = this._withAppearance({ uri: newUri, name: parsed.name, folders: parsed.folders, owned: existing?.owned ?? isOwnedSessionWorkspaceFile(newUri, this.environmentService) }, this._displayAppearance(parsed, remainingLocal));
 		const result = existing ? this._withHistory(existing, workspace) : workspace;
 		this._replace(fileUri, result, removals);
 		return result;
@@ -337,7 +337,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const file = workspace?.uri ?? uri;
 		const deleteFile = !!options?.deleteFile && hasWorkspaceFileExtension(file);
 		// A user's own workspace file is only ever moved to the trash, never deleted permanently
-		if (deleteFile && !this._isOwnedWorkspaceFile(file) && !this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash)) {
+		if (deleteFile && !isOwnedSessionWorkspaceFile(file, this.environmentService) && !this.fileService.hasCapability(file, FileSystemProviderCapabilities.Trash)) {
 			throw new SessionWorkspaceError(localize('workspaceFileNoTrash', "The workspace file '{0}' cannot be moved to the trash.", this.uriIdentityService.extUri.basename(file)), 'noTrash');
 		}
 		// The workspace stays when its file cannot be deleted
@@ -441,10 +441,6 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 		const workspaces = this._managedWorkspaces.get();
 		// A workspace's current file wins over one that another workspace had before
 		return workspaces.find(workspace => extUri.isEqual(workspace.uri, uri)) ?? workspaces.find(workspace => isSessionWorkspaceUri(workspace, uri, extUri));
-	}
-
-	private _isOwnedWorkspaceFile(uri: URI): boolean {
-		return isOwnedSessionWorkspaceFile(uri, this.environmentService, this.uriIdentityService.extUri);
 	}
 
 	/**
@@ -643,7 +639,7 @@ export class SessionWorkspacesService extends Disposable implements ISessionWork
 			const useTrash = this.fileService.hasCapability(uri, FileSystemProviderCapabilities.Trash);
 			await this.fileService.del(uri, { useTrash });
 		}
-		if (!this._isOwnedWorkspaceFile(uri)) {
+		if (!isOwnedSessionWorkspaceFile(uri, this.environmentService)) {
 			return;
 		}
 		// A non-recursive delete removes the folder only while it is empty, also if something is added to it meanwhile
