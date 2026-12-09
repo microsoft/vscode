@@ -8,6 +8,7 @@ import { Action2, registerAction2 } from '../../../../../../platform/actions/com
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
+import { NextActionPredictionEnabledSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 
 const category = localize2('nextActionPrediction.category', "Next Action Prediction");
 
@@ -23,6 +24,7 @@ registerAction2(class OpenNextActionPredictionSettingsAction extends Action2 {
 	}
 
 	run(accessor: ServicesAccessor): Promise<unknown> {
-		return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', 'chat.nextActionPrediction');
+		// The settings editor shows the advanced enable switch only to an @id: filter that names it.
+		return accessor.get(ICommandService).executeCommand('workbench.action.openSettings', `@id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`);
 	}
 });

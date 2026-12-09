@@ -27,11 +27,14 @@ import type { IConfigurationChangeEvent } from '../../../../../../../platform/co
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import type { IInstantiationService } from '../../../../../../../platform/instantiation/common/instantiation.js';
 import { NullLogService } from '../../../../../../../platform/log/common/log.js';
+import { CommandsRegistry, ICommandService } from '../../../../../../../platform/commands/common/commands.js';
+import { TestInstantiationService } from '../../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { InMemoryStorageService, type IStorageService } from '../../../../../../../platform/storage/common/storage.js';
 import type { IHostService } from '../../../../../../services/host/browser/host.js';
 import { ChatSessionObserver } from '../../../../browser/sessionObserver/chatSessionObserver.js';
 import type { IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { AgentHostNextActionPrediction, reportForDraftResolution, toDraft, toInputSuggestion } from '../../../../browser/agentSessions/agentHost/agentHostNextActionPrediction.js';
+import '../../../../browser/agentSessions/agentHost/agentHostNextActionPredictionActions.js';
 import { ChatDraftRequestService } from '../../../../browser/sessionObserver/chatDraftRequestService.js';
 import { type IActiveChatSession, type IChatSessionAttention, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionService, type IChatRequestSubmission, type IChatSessionAttentionService, NextActionPredictionEnabledSettingId } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
@@ -732,5 +735,17 @@ suite('AgentHostNextActionPrediction', () => {
 			current.dispose();
 			assert.deepStrictEqual({ kept, released: isSubscribed('ahp-chat:/new') }, { kept: [false, false, true], released: false });
 		});
+	});
+});
+
+suite('Next Action Prediction settings command', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('opens the settings with the enable switch, which is advanced, named by its id', async () => {
+		const opened: unknown[] = [];
+		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (...args: unknown[]) => { opened.push(args); return undefined; } }));
+		await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand('chat.nextActionPrediction.openSettings')!.handler(accessor));
+		assert.deepStrictEqual(opened, [['workbench.action.openSettings', `@id:${NextActionPredictionEnabledSettingId},chat.nextActionPrediction.*`]]);
 	});
 });
