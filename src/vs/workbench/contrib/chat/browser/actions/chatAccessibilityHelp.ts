@@ -5,6 +5,7 @@
 
 import { getActiveElement, getWindow, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { AccessibleDiffViewerNext } from '../../../../../editor/browser/widget/diffEditor/commands.js';
@@ -108,6 +109,11 @@ export function getAppWindowScreenshotAccessibilityHelp(): string {
 	return localize('chat.attachments.appWindowScreenshot', "Use Attach Screenshot of App Window{0} to capture the app window you are using or just left. Pick App Window to Screenshot offers a list of windows instead. If macOS requires permission, follow the setup dialog and activate Allow in Settings.", '<keybinding:workbench.action.chat.attachAppWindowScreenshot>');
 }
 
+/** Describes adding folders to a session or chat of the desktop Agents window, for the accessibility help of chat and of the Agents window. */
+export function getSessionFoldersAccessibilityHelp(): string {
+	return localize('chat.attachments.folders', "In a new session with a folder on this computer selected, or in a running chat, open Add Context{0} and choose Folder... to add folders when the harness can work in several. The first folder is the default folder, where the session runs. Added folders appear as pills near the input; focus a pill and press Delete or Backspace to remove its folder.", '<keybinding:workbench.action.chat.attachContext>');
+}
+
 export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'quickChat' | 'editsView' | 'agentView', keybindingService: IKeybindingService, supportsFileReferences: boolean, isSessionsWindow: boolean = false, stickyPromptHeaderShown: boolean = false, sessionStatusPillsSupported: boolean = type === 'panelChat' || type === 'agentView', sessionArchiveNudgeShown: boolean = false, sessionArchiveActionWording = ChatSessionArchiveActionWording.Archive, codexContinuationShown: boolean = false, localModelEnabled: boolean = false, responseSelectionSupported = isResponseSelectionSupported(), sessionWorkingSetEnabled: boolean = false, sessionWorkingSetUndo: boolean = false, sessionWorkingSetReviewEnabled: boolean = true, inlineAttachmentsEnabled: boolean = false, chatResourcesEnabled: boolean = false, appWindowScreenshotsEnabled: boolean = false, sideChatsInSidePane: boolean = false, promptTimelineGutterShown: boolean = false): string {
 	const content = [];
 	if (type !== 'inlineChat' && type !== 'quickChat') {
@@ -120,6 +126,9 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 		}
 	}
 	content.push(localize('chat.attachments.filesPicker', "To attach files without searching a workspace, open Add Context{0} and choose Files. Select one or more files in the file dialog and choose Attach. In the simplified file dialog, use the checkboxes or Space to select items and Enter to attach them. Images can also be attached when the chat and selected model support them. Closing the dialog returns focus to the chat input.", '<keybinding:workbench.action.chat.attachContext>'));
+	if (isSessionsWindow && !isWeb && type !== 'inlineChat' && type !== 'quickChat') {
+		content.push(getSessionFoldersAccessibilityHelp());
+	}
 	if (appWindowScreenshotsEnabled && type !== 'inlineChat') {
 		content.push(getAppWindowScreenshotAccessibilityHelp());
 	}
@@ -134,7 +143,7 @@ export function getAccessibilityHelpText(type: 'panelChat' | 'inlineChat' | 'qui
 			: sessionWorkingSetUndo
 				? localize('chat.sessionWorkingSet.headingKeepUndo', "The Keep, Undo, and View All Edits buttons after the heading keep or undo the changes to every file in the working set, or open all of them in a diff editor. Undo in the heading asks for confirmation.")
 				: localize('chat.sessionWorkingSet.headingKeep', "The Keep and View All Edits buttons after the heading keep the changes to every file in the working set, or open all of them in a diff editor.");
-		content.push(localize('chat.sessionWorkingSet', "The working set above the input lists changes across the whole session instead of showing a Changes pill. Use Tab or Shift+Tab to reach its heading and press Enter or Space to expand or collapse it. {0} Use Tab to reach the file list, Up and Down Arrow to choose a file, and Enter to open it in a regular editor at its first edit. Each file announces its path and added and removed line counts.", headingActions));
+		content.push(localize('chat.sessionWorkingSet', "The working set above the input lists changes across the whole session instead of showing a Changes pill. Use Tab or Shift+Tab to reach its heading and press Enter or Space to expand or collapse it. {0} Use Tab to reach the file list, Up and Down Arrow to choose a file, and Enter to open it in a regular editor at its first edit, or in a diff editor when the {1} setting is enabled. Each file announces its path and added and removed line counts.", headingActions, ChatConfiguration.ReviewInDiffEditor));
 		content.push(!sessionWorkingSetReviewEnabled
 			? localize('chat.sessionWorkingSet.fileView', "To inspect the chosen file's changes, press Tab to reach Open Changes in Diff Editor, then Enter or Space.")
 			: sessionWorkingSetUndo

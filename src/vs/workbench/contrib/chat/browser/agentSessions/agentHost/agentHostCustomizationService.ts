@@ -9,10 +9,10 @@ import { UriTemplate } from '../../../../../../base/common/uriTemplate.js';
 import { autorun } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { disposableTimeout, raceCancellation } from '../../../../../../base/common/async.js';
+import { disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
 import { cancelOnDispose, CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
 import { StringSHA1 } from '../../../../../../base/common/hash.js';
 import { Disposable, DisposableResourceMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
@@ -44,6 +44,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { canLog, ILogger, ILoggerService, ILogService, log, LogLevel } from '../../../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../../../platform/notification/common/notification.js';
 import { CopilotConnectorsError, ICopilotConnectorsService } from '../../aiCustomization/copilotConnectorsService.js';
+import { getConnectorRowPresentation, isConnectorConnectAction } from '../../aiCustomization/connectorPresentation.js';
 import { AuthenticationSession } from '../../../../../services/authentication/common/authentication.js';
 import { localize } from '../../../../../../nls.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
@@ -80,6 +81,8 @@ export interface IAgentHostCustomizationService {
 	resolveRuntimePluginEnablement?(sessionResource: URI, customizations: readonly Customization[]): Promise<readonly Customization[]>;
 	/** Returns this client's plugin source, never a foreign client's filesystem resource. */
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined;
+	/** Maps a resource that the host published, such as a host plugin or a plugin's child, to the client's URI space. */
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined;
 
 	/**
 	 * Waits for {@link getCustomizations} to reflect the session's first state snapshot, or until the caller cancels or the subscription fails.
@@ -137,8 +140,8 @@ export interface IAgentHostCustomizationService {
 	 */
 	authenticateMcpServer(sessionResource: URI, serverId: string): Promise<boolean>;
 
-	/** Changes one scope while preserving all other explicit decisions. */
-	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean): void;
+	/** Changes one scope while preserving all other explicit decisions. `null` removes the scope's decision so it inherits. */
+	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean | null): void;
 	canSetRuntimePluginEnablement?(sessionResource: URI): boolean;
 	setRuntimePluginEnablement?(sessionResource: URI, customizationId: string, scope: 'global' | 'repository', enabled: boolean | null): Promise<void>;
 
@@ -164,6 +167,9 @@ export class NullAgentHostCustomizationService implements IAgentHostCustomizatio
 		return [];
 	}
 	getClientPluginUri(_sessionResource: URI, _plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
+		return undefined;
+	}
+	getHostCustomizationUri(_sessionResource: URI, _uri: string): URI | undefined {
 		return undefined;
 	}
 
@@ -201,7 +207,7 @@ export class NullAgentHostCustomizationService implements IAgentHostCustomizatio
 	authenticateMcpServer(_sessionResource: URI, _serverId: string): Promise<boolean> {
 		return Promise.resolve(false);
 	}
-	setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: readonly CustomizationEnablement[] | undefined, _kind: CustomizationEnablementKind, _enabled: boolean): void {
+	setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: readonly CustomizationEnablement[] | undefined, _kind: CustomizationEnablementKind, _enabled: boolean | null): void {
 		// no-op
 	}
 	async showMcpServerLog(_sessionResource: URI, _serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
@@ -275,6 +281,8 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	private readonly _mcpAutoAuthentication = new Map<string, IMcpAutoAuthenticationAttempt>();
 	private _copilotConnectorAuthorizationInstance: AgentHostCopilotConnectorAuthorization | undefined;
 	private readonly _mcpAuthenticationVerifications = this._register(new DisposableStore());
+	/** Connector sign-ins that can wait on browser consent, ended when their session or this service goes away. */
+	private readonly _connectorSignIns = this._register(new DisposableResourceMap<DisposableStore>());
 	/** Bounds how long Sign In waits for a server to leave the authentication-required state. */
 	protected _mcpAuthenticationVerificationTimeoutMs = MCP_AUTHENTICATION_VERIFICATION_TIMEOUT_MS;
 
@@ -336,6 +344,11 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	getClientPluginUri(sessionResource: URI, plugin: Pick<PluginCustomization, 'uri' | 'clientId'>): URI | undefined {
 		const target = this._resolveTarget(sessionResource);
 		return target && plugin.clientId !== undefined ? getAgentHostCustomizationUri(URI.parse(plugin.uri), target, plugin) : undefined;
+	}
+
+	getHostCustomizationUri(sessionResource: URI, uri: string): URI | undefined {
+		const target = this._resolveTarget(sessionResource);
+		return target ? getAgentHostCustomizationUri(URI.parse(uri), target) : undefined;
 	}
 
 	getMcpServers(sessionResource: URI): readonly IAgentHostMcpServer[] {
@@ -516,6 +529,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	protected _disposeMcpDiagnostics(sessionResource: URI): void {
 		this._mcpDiagnosticSessions.delete(sessionResource);
 		this._mcpLogRegistry.disposeForSession(sessionResource);
+		this._connectorSignIns.deleteAndDispose(sessionResource);
 		// Also drop the session's auth attempts.
 		const prefix = `${sessionResource.toString()}\n`;
 		for (const key of this._mcpAutoAuthentication.keys()) {
@@ -619,8 +633,18 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 	 */
 	private async _authorizeCopilotConnectorMcpServer(sessionResource: URI, target: IAgentHostCustomizationTarget, server: McpServerCustomization, label: string, challenge: string): Promise<boolean> {
 		const connectorName = readMcpServerConnectorName(server);
-		if (!await this._copilotConnectorAuthorization.authorize(label, request => target.authenticate(request))) {
-			return false;
+		let sessionSignIns = this._connectorSignIns.get(sessionResource);
+		if (!sessionSignIns) {
+			sessionSignIns = new DisposableStore();
+			this._connectorSignIns.set(sessionResource, sessionSignIns);
+		}
+		const signIn = sessionSignIns.add(new DisposableStore());
+		try {
+			if (!await this._copilotConnectorAuthorization.authorize(label, connectorName, request => target.authenticate(request), cancelOnDispose(signIn))) {
+				return false;
+			}
+		} finally {
+			sessionSignIns.delete(signIn);
 		}
 		const verification = this._verifyMcpAuthentication(sessionResource, server.id, challenge, true);
 		// Refresh queues behind work in every live session; the verification deadline and disposal still release Sign In.
@@ -718,7 +742,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		};
 	}
 
-	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean): void {
+	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean | null): void {
 		const target = this._resolveTarget(sessionResource);
 		if (!target) {
 			this._logService.warn(`[AgentHostCustomizationService] Cannot change enablement for '${customizationId}' because its session is unavailable.`);
@@ -731,6 +755,13 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		}
 		if (readRuntimePluginEnablement(customization)) {
 			throw new Error(localize('runtimePluginEnablementRequired', "Change this plugin through its owning runtime."));
+		}
+		if (enabled === null) {
+			if (kind === CustomizationEnablementKind.Global) {
+				throw new Error(localize('globalEnablementInheritanceUnsupported', "Global enablement must be enabled or disabled."));
+			}
+			target.setCustomizationEnablement(customization.id, withCustomizationEnablement(currentEnablement, kind, undefined));
+			return;
 		}
 		const entry = kind === CustomizationEnablementKind.Workspace
 			? this._workspaceEnablementEntry(target, enabled)
@@ -898,12 +929,21 @@ class AgentHostCopilotConnectorAuthorization {
 
 	/**
 	 * Authorizes Connectors for the same account and forwards the resulting Copilot credential to the host, so it
-	 * is the credential Connector requests use before the Connector restarts.
+	 * is the credential Connector requests use before the Connector restarts. A Connector whose own connection the
+	 * catalog reports as broken or missing is connected again first, because no credential can repair that.
 	 */
-	async authorize(label: string, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2]): Promise<boolean> {
+	async authorize(label: string, connectorName: string | undefined, authenticate: Parameters<typeof authenticateCopilotConnectorCredential>[2], token: CancellationToken): Promise<boolean> {
 		let authorized: AuthenticationSession;
 		try {
-			authorized = await this._copilotConnectorsService.authorize(CancellationToken.None);
+			// Each step can wait on work that does not observe the token, such as session reconciliation.
+			authorized = await raceCancellationError(this._copilotConnectorsService.authorize(CancellationToken.None), token);
+			const connector = connectorName === undefined ? undefined : (await raceCancellationError(this._copilotConnectorsService.refresh(token), token)).find(connector => connector.name === connectorName);
+			if (connector && isConnectorConnectAction(getConnectorRowPresentation(connector).action)) {
+				await raceCancellationError(this._copilotConnectorsService.connect(connector.name, token), token);
+			}
+			if (token.isCancellationRequested) {
+				throw new CancellationError();
+			}
 		} catch (error) {
 			if (isCancellationError(error)) {
 				status(localize('agentHost.mcpAuthenticationCancelled', "Authentication for {0} was cancelled.", label));
@@ -1128,10 +1168,18 @@ export class WorkbenchAgentHostCustomizationService extends AbstractAgentHostCus
 			this._logService.warn(`[AgentHostCustomizationService] Cannot synchronize global enablement for '${entry.server.name}' because multiple local MCP servers match.`);
 			return;
 		}
-		this._mcpService.enablementModel.setEnabled(
-			localServers[0].definition.id,
-			global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile,
-		);
+		// Every toggle carries the global decision, so only mirror a change, and only the global
+		// level: a profile state would also clear the local workspace decision and select a collision winner.
+		const model = this._mcpService.enablementModel;
+		const id = localServers[0].definition.id;
+		if (model.readProfileEnabled(id) === global.enabled) {
+			return;
+		}
+		if (model.setGlobalEnabled) {
+			model.setGlobalEnabled(id, global.enabled);
+		} else {
+			model.setEnabled(id, global.enabled ? ContributionEnablementState.EnabledProfile : ContributionEnablementState.DisabledProfile);
+		}
 	}
 
 	protected override _resolveTarget(sessionResource: URI): IAgentHostCustomizationTarget | undefined {

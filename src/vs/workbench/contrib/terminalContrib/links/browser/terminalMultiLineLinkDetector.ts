@@ -6,7 +6,7 @@
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
 import { ITerminalLinkDetector, ITerminalLinkResolver, ITerminalSimpleLink } from './links.js';
-import { convertLinkRangeToBuffer, getXtermLineContent } from './terminalLinkHelpers.js';
+import { getVisibleLineText, TerminalLinkLine } from './terminalLinkHelpers.js';
 import { getTerminalLinkType } from './terminalLocalLinkDetector.js';
 import type { IBufferLine, Terminal } from '@xterm/xterm';
 import { ITerminalProcessManager } from '../../../terminal/common/terminal.js';
@@ -62,11 +62,11 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 	) {
 	}
 
-	async detect(lines: IBufferLine[], startLine: number, endLine: number): Promise<ITerminalSimpleLink[]> {
+	async detect(lines: IBufferLine[], startLine: number): Promise<ITerminalSimpleLink[]> {
 		const links: ITerminalSimpleLink[] = [];
 
-		// Get the text representation of the wrapped line
-		const text = getXtermLineContent(this.xterm.buffer.active, startLine, endLine, this.xterm.cols);
+		const linkLine = new TerminalLinkLine(lines, this.xterm.cols, startLine);
+		const { text } = linkLine;
 		if (text === '' || text.length > Constants.MaxLineLength) {
 			return [];
 		}
@@ -99,10 +99,11 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 			let possiblePath: string | undefined;
 			for (let index = startLine - 1; index >= 0; index--) {
 				// Ignore lines that aren't at the beginning of a wrapped line
-				if (this.xterm.buffer.active.getLine(index)!.isWrapped) {
+				const line = this.xterm.buffer.active.getLine(index)!;
+				if (line.isWrapped) {
 					continue;
 				}
-				const text = getXtermLineContent(this.xterm.buffer.active, index, index, this.xterm.cols);
+				const text = getVisibleLineText(line, this.xterm.cols);
 				if (!text.match(/^\s*\d/)) {
 					possiblePath = text;
 					break;
@@ -118,12 +119,12 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 				const type = getTerminalLinkType(linkStat.uri, linkStat.isDirectory, this._uriIdentityService, this._workspaceContextService);
 
 				// Convert the entire line's text string index into a wrapped buffer range
-				const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, {
+				const bufferRange = linkLine.getBufferRange({
 					startColumn: 1,
 					startLineNumber: 1,
 					endColumn: 1 + text.length,
 					endLineNumber: 1
-				}, startLine);
+				});
 
 				const simpleLink: ITerminalSimpleLink = {
 					text: link,
@@ -170,10 +171,11 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 				let possiblePath: string | undefined;
 				for (let index = startLine - 1; index >= 0; index--) {
 					// Ignore lines that aren't at the beginning of a wrapped line
-					if (this.xterm.buffer.active.getLine(index)!.isWrapped) {
+					const line = this.xterm.buffer.active.getLine(index)!;
+					if (line.isWrapped) {
 						continue;
 					}
-					const text = getXtermLineContent(this.xterm.buffer.active, index, index, this.xterm.cols);
+					const text = getVisibleLineText(line, this.xterm.cols);
 					const match = text.match(/\+\+\+ b\/(?<path>.+)/);
 					if (match) {
 						possiblePath = match.groups?.path;
@@ -190,12 +192,12 @@ export class TerminalMultiLineLinkDetector implements ITerminalLinkDetector {
 					const type = getTerminalLinkType(linkStat.uri, linkStat.isDirectory, this._uriIdentityService, this._workspaceContextService);
 
 					// Convert the link to the buffer range
-					const bufferRange = convertLinkRangeToBuffer(lines, this.xterm.cols, {
+					const bufferRange = linkLine.getBufferRange({
 						startColumn: 1,
 						startLineNumber: 1,
 						endColumn: 1 + link.length,
 						endLineNumber: 1
-					}, startLine);
+					});
 
 					const simpleLink: ITerminalSimpleLink = {
 						text: link,

@@ -59,7 +59,8 @@ import { activeSessionViewBackground, activeSessionViewForeground, agentsPanelBa
 import { IWorkspaceSelectionSnapshot } from '../../../../services/sessions/common/workspaceSelection.js';
 import { ISessionsProvidersService, observeSessionSandboxToggle } from '../sessionsProvidersService.js';
 import { ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../services/sessions/browser/sessionHost.js';
-import { IChat } from '../../../../services/sessions/common/session.js';
+import { IChat, ISession } from '../../../../services/sessions/common/session.js';
+import { WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
 import { ChatInputCanScheduleContext, ChatInputSupportsBackgroundContext } from '../../common/contextkeys.js';
 import { ISessionInputPickerVisibility, SessionInputPickerVisibility } from '../../common/sessionPickerVisibility.js';
 import { WorkbenchHoverDelegate } from '../../../../../platform/hover/browser/hover.js';
@@ -73,6 +74,7 @@ import { INewChatVoiceComposer, INewChatVoiceTargetService, NEW_CHAT_VOICE_SENTI
 import { INewSessionComposer, INewSessionComposerPicker, INewSessionPromptOptionsController, INewSessionTargetLabels, NewSessionPromptOptionsState, NewSessionWorkspacePreselectionSource } from '../newSessionComposerService.js';
 import { NewSessionPromptOptionsPresenter } from './newSessionPromptOptions.js';
 import { NewChatUserInteraction } from './newChatUserInteraction.js';
+import { getUnstartedSessionError, offerUnstartedSessionPrompt } from './unstartedSessionPrompt.js';
 import { hasSendableModelSelection } from './sessionModelPickerState.js';
 import { ISessionModelSelection, SessionModelSelection } from './sessionModelSelection.js';
 import { SessionReferenceCompletions } from './sessionReferenceCompletions.js';
@@ -83,6 +85,7 @@ import { isPhoneLayout } from '../../../../browser/parts/sessions/mobileLayout.j
 import { installMobileChipLaneScroll } from '../mobile/mobileChipLaneScroll.js';
 import { shownChatOf } from '../../../../services/sessions/common/sessionPane.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 
 /** Body height the composer lays its chat widget out with; the transcript is hidden, so it only bounds the input. */
 const COMPOSER_LAYOUT_HEIGHT = 200;
@@ -252,6 +255,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		@ISessionHost parentHost: ISessionHost,
 		@ISessionHostService sessionHostService: ISessionHostService,
 		@INotificationService private readonly notificationService: INotificationService,
+		@IClipboardService private readonly clipboardService: IClipboardService,
 	) {
 		super();
 		this.host = parentHost;
@@ -866,22 +870,39 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 	}
 
 	/**
-	 * Gives back the input of a send that did not go out once the composer is gone: to the composer that shows now, else to
-	 * the saved draft that the next composer restores, unless that has input of its own.
+	 * Gives back the input of a send that did not go out once the composer is gone: to the composer that shows now, else,
+	 * while none shows, to the saved draft that the next composer restores, unless that has input of its own. Otherwise,
+	 * such as while the composer that shows has input of its own, which it saves over the saved draft, a notification
+	 * offers to restore it, once the composer can take it, or to copy it. A failure of the send that its host left to the
+	 * composer to report, `error`, is reported along with it.
 	 */
-	private _giveBackUnsentInput(input: IChatDraft): void {
-		if (this.options.restoreUnsentInput?.(input) || this.options.shouldPersistInput?.() === false) {
+	private _giveBackUnsentInput(input: IChatDraft, session: ISession | undefined, error: unknown): void {
+		const restore = () => this.options.restoreUnsentInput?.(input) ?? 'gone';
+		const reportError = () => {
+			if (error !== undefined) {
+				this.notificationService.error(getUnstartedSessionError(error));
+			}
+		};
+		const taken = restore();
+		if (taken === 'restored') {
+			reportError();
 			return;
 		}
-		let saved: IChatDraft | undefined;
-		try {
-			saved = readNewChatDraftState(this.storageService);
-		} catch {
-			// A saved draft that can't be read has no input to keep.
+		if (taken === 'gone' && this.options.shouldPersistInput?.() !== false) {
+			let saved: IChatDraft | undefined;
+			try {
+				saved = readNewChatDraftState(this.storageService);
+			} catch {
+				// A saved draft that can't be read has no input to keep.
+			}
+			if (!saved?.inputText && !saved?.attachments.length) {
+				writeNewChatDraftState(this.storageService, input);
+				reportError();
+				return;
+			}
 		}
-		if (!saved?.inputText && !saved?.attachments.length) {
-			writeNewChatDraftState(this.storageService, input);
-		}
+		// The services of the composer's scope, such as its instantiation service, can be gone by now, such as after its pane closed.
+		offerUnstartedSessionPrompt({ notificationService: this.notificationService, clipboardService: this.clipboardService, sessionsProvidersService: this.sessionsProvidersService }, session, { input, isAlive: () => true, restore }, error);
 	}
 
 	private _writeInputSnapshot(widget: ChatWidget): void {
@@ -1321,11 +1342,14 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		let ownsClearedDraft: (() => boolean) | undefined;
 		let attemptId: string | undefined;
 		let sent = false;
-		const restoreInput = () => {
+		const sentSession = this.options.session.get();
+		// `error`: a failure of the send that its host left to the composer to report.
+		const restoreInput = (error?: unknown) => {
 			if (!isInputAlive()) {
 				// The composer is gone, such as when the session of its draft was removed because the request did not start it.
 				if (this.options.restoreUnsentInput && !this.options.inputSnapshot) {
-					this._giveBackUnsentInput({ inputText: rawQuery, attachments: [...attachments], references: references.length ? references : undefined });
+					const failure = error !== undefined && !isCancellationError(error) && !(error instanceof WorkspaceNotTrustedError) ? error : undefined;
+					this._giveBackUnsentInput({ inputText: rawQuery, attachments: [...attachments], references: references.length ? references : undefined }, sentSession, failure);
 				}
 			} else if (!this.getInputValue() && !widget.attachmentModel.attachments.length) {
 				this.setInputValue(rawQuery);
@@ -1404,7 +1428,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			return true;
 		} catch (error) {
 			userInteraction?.cancel(isCancellationError(error) ? 'cancelled' : 'error');
-			restoreInput();
+			restoreInput(error);
 			this.logService.error('[SharedChatInputComposer] Failed to send request', error);
 			return false;
 		} finally {

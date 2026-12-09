@@ -27,7 +27,7 @@ import { ServiceCollection } from '../../../../../../platform/instantiation/comm
 import { IKeybindingService } from '../../../../../../platform/keybinding/common/keybinding.js';
 import { CellEditState, CellFocusMode, CellFoldingState, EXPAND_CELL_INPUT_COMMAND_ID, IActiveNotebookEditorDelegate, ICellViewModel } from '../../notebookBrowser.js';
 import { collapsedIcon, expandedIcon } from '../../notebookIcons.js';
-import { CellEditorOptions } from './cellEditorOptions.js';
+import { CellEditorOptions, cellEditorViewBackgrounds } from './cellEditorOptions.js';
 import { CellEditorOverflowWidgets } from './cellEditorOverflowWidgets.js';
 import { collapsedCellTTPolicy, MarkdownCellRenderTemplate } from '../notebookRenderingCommon.js';
 import { MarkupCellViewModel } from '../../viewModel/markupCellViewModel.js';
@@ -340,7 +340,8 @@ export class MarkupCell extends Disposable {
 				},
 				allowVariableLineHeights: false,
 			}, {
-				contributions: this.notebookEditor.creationOptions.cellEditorContributions
+				contributions: this.notebookEditor.creationOptions.cellEditorContributions,
+				editorViewBackgrounds: cellEditorViewBackgrounds,
 			}));
 			this.editorOverflowWidgets.bindEditor(this.editor);
 			this.templateData.currentEditor = this.editor;

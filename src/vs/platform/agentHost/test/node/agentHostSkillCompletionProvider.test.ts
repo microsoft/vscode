@@ -111,7 +111,7 @@ suite('AgentHostSkillCompletionProvider', () => {
 	}
 
 	async function run(provider: AgentHostSkillCompletionProvider, text: string, offset = text.length) {
-		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset }, { chat: undefined }, CancellationToken.None);
+		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: 'mock:/session', text, offset }, { session: 'mock:/session', chat: undefined }, CancellationToken.None);
 	}
 
 	test('announces slash as a trigger character', () => {
@@ -144,6 +144,33 @@ suite('AgentHostSkillCompletionProvider', () => {
 				},
 			},
 		}]);
+	});
+
+	test('completes skills when the channel is a chat URI using context.session', async () => {
+		const session = 'mock:/session';
+		const chat = buildDefaultChatUri(session);
+		const agent = new MockAgent('mock');
+		agent.getSessionCustomizations = async () => [
+			plugin('my-skill', [skill('agent-host-docs', 'Use this skill when working on Agent Host code')]),
+		];
+		const provider = disposables.add(new AgentHostSkillCompletionProvider(
+			s => s.toString() === session ? agent : undefined,
+			async s => ({ chat: URI.parse(buildDefaultChatUri(s)), context: createTestAgentChatContext(s, s) }),
+			createSessionDataService(disposables.add(new TestSessionDatabase())),
+		));
+
+		const [withSession, withoutSession] = await Promise.all([
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/', offset: 1 }, { session, chat }, CancellationToken.None),
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/', offset: 1 }, { session: undefined, chat: undefined }, CancellationToken.None),
+		]);
+
+		assert.deepStrictEqual({
+			withSession: withSession.map(item => item.insertText),
+			withoutSession,
+		}, {
+			withSession: ['/my-skill:agent-host-docs '],
+			withoutSession: [],
+		});
 	});
 
 	test('offers the skills the session published without waiting for the agent to resolve them', async () => {

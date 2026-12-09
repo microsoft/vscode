@@ -13,8 +13,9 @@ import { extUri } from '../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
+import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CommentThread } from '../../../../../editor/common/languages.js';
-import { withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
+import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -27,6 +28,7 @@ import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { CommentController } from '../../browser/commentsController.js';
+import { CommentGlyphWidget } from '../../browser/commentGlyphWidget.js';
 import { ICommentInfo, ICommentService } from '../../browser/commentService.js';
 import { ReviewZoneWidget } from '../../browser/commentThreadZoneWidget.js';
 import { ICommentThreadChangedEvent } from '../../common/commentModel.js';
@@ -52,7 +54,8 @@ suite('CommentController', () => {
 	 * updated and disposed, and runs the test with a way to compute the comments again.
 	 * @param display Lets the test decide when displaying a thread's widget finishes.
 	 */
-	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void) => Promise<void>): Promise<void> {
+	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController) => Promise<void>): Promise<void> {
+		const events: string[] = [];
 		const onDidUpdateCommentingRanges = store.add(new Emitter<{ uniqueOwner: string }>());
 		const onDidUpdateCommentThreads = store.add(new Emitter<ICommentThreadChangedEvent>());
 		const commentService = new class extends mock<ICommentService>() {
@@ -69,6 +72,10 @@ suite('CommentController', () => {
 			}
 			override removeContinueOnComment(): undefined {
 				return undefined;
+			}
+			override createCommentThreadTemplate(_uniqueOwner: string, _resource: URI, range: IRange | undefined): Promise<void> {
+				events.push(`template:${range && Range.lift(range)}`);
+				return Promise.resolve();
 			}
 			override resourceHasCommentingRanges(): boolean {
 				return false;
@@ -89,7 +96,6 @@ suite('CommentController', () => {
 		);
 
 		await withAsyncTestCodeEditor(['line 1', 'line 2', 'line 3'], { serviceCollection: services }, async (editor, _viewModel, instantiationService) => {
-			const events: string[] = [];
 			const createWidget = (uniqueOwner: string, thread: CommentThread<IRange>) => new class extends mock<ReviewZoneWidget>() {
 				override get uniqueOwner() {
 					return uniqueOwner;
@@ -132,7 +138,7 @@ suite('CommentController', () => {
 				}, thread => {
 					thread.resource = editor.getModel().uri.toString();
 					onDidUpdateCommentThreads.fire({ uniqueOwner: 'test', owner: 'test', ownerLabel: 'Test', added: [], removed: [], changed: [thread], pending: [] });
-				});
+				}, editor, controller);
 			} finally {
 				controller.dispose();
 			}
@@ -196,6 +202,21 @@ suite('CommentController', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual(events, ['display:thread-1', 'update:thread-1']);
+		});
+	});
+
+	test('keeps a new comment on the selected code of a line that has a comment at the edge of the commenting range', async () => {
+		await withCommentWidgets(() => [], () => Promise.resolve(), async (_recompute, events, _add, _change, editor, controller) => {
+			// The glyph of a comment on the first line of the commenting range, which shows no button to add another.
+			const glyph = new CommentGlyphWidget(editor, 1);
+			try {
+				editor.setSelection(new Selection(1, 1, 1, 5));
+				await controller.addCommentAtLine(editor.getSelection(), undefined);
+			} finally {
+				glyph.dispose();
+			}
+
+			assert.deepStrictEqual(events, ['template:[1,1 -> 1,5]']);
 		});
 	});
 

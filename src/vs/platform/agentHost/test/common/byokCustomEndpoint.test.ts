@@ -58,6 +58,7 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			responsesWithoutThinking: { url: 'https://api.example.test/v1/responses' },
 			messagesWithThinking: { url: 'https://api.anthropic.example.test/v1/messages', thinking: true },
 			messagesWithThinkingBudget: { url: 'https://api.anthropic.example.test/v1/messages', maxThinkingBudget: 8000 },
+			messagesWithThinkingBudgets: { url: 'https://api.anthropic.example.test/v1/messages', minThinkingBudget: 1024, maxThinkingBudget: 8000 },
 			otherEffortFormat: { url: 'https://api.example.test/v1/chat/completions', reasoningEffortFormat: 'responses' },
 		};
 
@@ -99,9 +100,10 @@ suite('resolveCustomEndpointRuntimeEndpoint', () => {
 			azureWithoutOpenAiPath: { bridgeReason: 'apiPath' },
 			azureVersionedWithoutDeployment: { bridgeReason: 'apiPath' },
 			azureExtraQuery: { bridgeReason: 'query' },
-			responsesWithoutThinking: { bridgeReason: 'thinking' },
+			responsesWithoutThinking: { bridgeReason: 'responsesReasoning' },
 			messagesWithThinking: { bridgeReason: 'thinking' },
 			messagesWithThinkingBudget: { bridgeReason: 'thinking' },
+			messagesWithThinkingBudgets: { bridgeReason: 'thinkingBudget' },
 			otherEffortFormat: { bridgeReason: 'reasoningEffortFormat' },
 		});
 	});
