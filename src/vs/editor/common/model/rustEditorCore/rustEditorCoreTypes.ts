@@ -403,12 +403,13 @@ export interface RustTextBuffer {
  * `[nodeId, start, end]` triples in tree order.
  */
 export interface RustDecorationsTrees {
-	insert(tree: number, start: number, end: number, ownerId: number, options: number, versionId: number): number;
+	/** `key`: the options key (`decorationOptionsKeys`), which older builds ignore. */
+	insert(tree: number, start: number, end: number, ownerId: number, options: number, versionId: number, key?: number): number;
 	remove(tree: number, node: number, versionId: number): void;
 	resolve(tree: number, node: number, versionId: number): void;
 	readonly resolvedStart: number;
 	readonly resolvedEnd: number;
-	setOptions(node: number, options: number): void;
+	setOptions(node: number, options: number, key?: number): void;
 	intervalSearch(treeMask: number, start: number, end: number, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, versionId: number, onlyMarginDecorations: boolean): Float64Array;
 	search(treeMask: number, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, versionId: number, onlyMarginDecorations: boolean): Float64Array;
 	collectNodesFromOwner(ownerId: number): Uint32Array;
@@ -471,6 +472,8 @@ export interface RustViewLinesTokens<T extends RustInjectedText> {
 export interface RustViewLinesSource<T extends RustInjectedText = RustInjectedText> {
 	readonly lines: RustViewModelLines<T>;
 	readonly tokens: RustViewLinesTokens<T>;
+	/** The decorations of the lines' text model, when the Rust editor core keeps them. */
+	readonly decorations?: RustDecorationsTrees;
 }
 
 /**

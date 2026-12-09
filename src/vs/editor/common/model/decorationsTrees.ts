@@ -8,6 +8,7 @@ import { Range } from '../core/range.js';
 import * as model from '../model.js';
 import { IntervalNode, IntervalTree, recomputeMaxEnd } from './intervalTree.js';
 import { ModelDecorationOptions } from './textModel.js';
+import type { RustDecorationsTrees } from './rustEditorCore/rustEditorCoreTypes.js';
 
 export function isNodeInOverviewRuler(node: IntervalNode): boolean {
 	return (node.options.overviewRuler && node.options.overviewRuler.color ? true : false);
@@ -51,6 +52,8 @@ export interface IDecorationsTrees extends IDisposable {
 	acceptReplace(offset: number, length: number, textLength: number, forceMoveMarkers: boolean): void;
 	/** Move every node to the offsets of its cached `range` after the text's EOL changed. */
 	acceptEOLChange(versionId: number, getOffsetAt: (lineNumber: number, column: number) => number): void;
+	/** The Rust editor core's trees, when they are these, for a renderer of the same `@vscode/editor-view` module to read in place. */
+	getRustSource?(): RustDecorationsTrees;
 }
 
 export class DecorationsTrees implements IDecorationsTrees {

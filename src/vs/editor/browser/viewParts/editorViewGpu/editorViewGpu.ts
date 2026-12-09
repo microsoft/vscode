@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationPaintInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -28,7 +28,9 @@ import { HorizontalPosition, HorizontalRange, LineVisibleRanges, type ILinesVisi
 import { ViewPart } from '../../view/viewPart.js';
 import { observeDevicePixelDimensions } from '../../gpu/gpuUtils.js';
 import { Range } from '../../../common/core/range.js';
-import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
+import { isModelDecorationVisible, ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
+import { IModelDecoration, PositionAffinity } from '../../../common/model.js';
+import { decorationOptionsKeys } from '../../../common/model/rustEditorCore/rustDecorationKeys.js';
 import { EditorViewDecorationResolver, type IInlineTextStyle } from './editorViewDecorations.js';
 import { applyTextStyleRuns, type ITextStyleRun } from './editorViewTextStyles.js';
 import { LineDecoration, LineDecorationsNormalizer } from '../../../common/viewLayout/lineDecorations.js';
@@ -329,6 +331,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private readonly _builtTextStyle = new WeakMap<ViewLineInput, string>();
 	/** Whether the renderer reads the Rust editor core's view lines, when they back the view model (see `_sendLinesFromViewLines`). */
 	private _readsViewLines = true;
+	/** Whether the renderer reads decorations from the Rust editor core's trees, when they hold them (see `_syncDecorationsInPlace`). */
+	private _paintsDecorationsInPlace = true;
 	/** Whether lines were sent since the renderer last released lines (see `_trimLines`). */
 	private _linesSentSinceTrim = false;
 	/**
@@ -1750,9 +1754,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const foldingControls = new Map<number, FoldingControlInput>();
 		const gutterLines = new Set<number>();
 		const inlineDecorations = new Map<number, InlineDecoration[]>();
+		let paintedInPlace = false;
 		if (start < end) {
 			const viewRange = narrow ? visible : new Range(start + 1, viewModel.getLineMinColumn(start + 1), end, viewModel.getLineMaxColumn(end));
-			for (const decoration of viewModel.getDecorationsInViewport(viewRange)) {
+			// With the Rust editor core, the renderer paints the decorations' content from the trees itself.
+			const inPlace = this._syncDecorationsInPlace(viewRange);
+			paintedInPlace = inPlace !== undefined;
+			for (const decoration of inPlace ?? viewModel.getDecorationsInViewport(viewRange)) {
 				const foldingControl = this._foldingControlForDecoration(decoration);
 				const foldingLine = decoration.range.startLineNumber - 1;
 				if (foldingControl && foldingLine >= start && foldingLine < end) {
@@ -1768,6 +1776,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 					}
 				}
 				this._collectInlineDecoration(decoration, start + 1, end, inlineDecorations);
+				if (paintedInPlace) {
+					continue;
+				}
 				const resolved = this._decorationResolver.resolve(decoration, decorations.length + 1, this._editorView?.decorationStrokeStyles);
 				if (resolved) {
 					decorations.push(...resolved);
@@ -1775,7 +1786,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		}
 		this._setFoldingControls(start, controls);
-		this._applyDelta({ type: 'setDecorations', decorations });
+		if (!paintedInPlace) {
+			this._applyDelta({ type: 'setDecorations', decorations });
+		}
 		// A narrow query covers the renderer's range until it moves.
 		this._decorationWindow = narrow ? { start: range.start, end: range.end } : { start, end };
 		this._decorationMarginsStale = narrow && (this._canvasPlacement?.margin ?? 0) > 0;
@@ -1785,6 +1798,103 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._inlineDecorationLines = { start: start + 1, end };
 		this._decorationsDirty = false;
 		this._lineStateDirty = true;
+	}
+
+	/**
+	 * With the Rust editor core's view lines and decorations behind the view model and a renderer of the
+	 * same module, have the renderer read the decorations of `viewRange` from the trees and paint their
+	 * content itself, each options key resolved once. Returns, as `getDecorationsInViewport` would, the
+	 * decorations painted here: those with folding controls, line-number classes or inline paint, and
+	 * those of the model's decoration providers. `undefined` without in-place decorations.
+	 */
+	private _syncDecorationsInPlace(viewRange: Range): ViewModelDecoration[] | undefined {
+		const editorView = this._editorView;
+		const viewModel = this._context.viewModel;
+		const source = this._paintsDecorationsInPlace && this._readsViewLines && editorView?.syncDecorations ? viewModel.getRustViewLines() : undefined;
+		if (!source?.decorations) {
+			return undefined;
+		}
+		const model = viewModel.model;
+		const filters = viewModel.getDecorationsFilters();
+		let synced: ReturnType<NonNullable<EditorView['syncDecorations']>>;
+		try {
+			synced = editorView!.syncDecorations!(source.decorations, source.lines, { viewRange, versionId: model.getVersionId(), ...filters },
+				key => this._decorationPaint(key),
+				(range, hideIn) => isModelDecorationVisible(model, {
+					id: '', ownerId: 0, range: Range.lift(range),
+					options: { description: '', hideInCommentTokens: hideIn.comments, hideInStringTokens: hideIn.strings },
+				}));
+		} catch (err) {
+			// Query the view model from now on.
+			onUnexpectedError(err);
+			this._paintsDecorationsInPlace = false;
+			return undefined;
+		}
+		const result: ViewModelDecoration[] = [];
+		for (const record of synced.records) {
+			const options = decorationOptionsKeys.optionsOf(record.key);
+			if (options) {
+				result.push(new ViewModelDecoration(Range.lift(record.range), options));
+			}
+		}
+		// Bracket pair colorization and font tokens: inline paint only.
+		let provided: IModelDecoration[] = [];
+		for (const modelRange of synced.modelRanges) {
+			provided = provided.concat(model.getProvidedDecorationsInRange?.(modelRange, filters.ownerId, filters.filterOutValidation, filters.filterFontDecorations) ?? []);
+		}
+		if (synced.modelRanges.length > 1) {
+			// As `getDecorationsInRange` of several stretches: without those found in more than one.
+			const seen = new Set<string>();
+			provided = provided.filter(decoration => !seen.has(decoration.id) && !!seen.add(decoration.id));
+		}
+		const converter = viewModel.coordinatesConverter;
+		const viewRanges = provided.length > 1 && converter.convertModelDecorationRangesToViewRanges?.(
+			Float64Array.from(provided.flatMap(d => [d.range.startLineNumber, d.range.startColumn, d.range.endLineNumber, d.range.endColumn])),
+			Uint8Array.from(provided, d => d.options.isWholeLine ? 1 : 0),
+		);
+		for (let i = 0; i < provided.length; i++) {
+			const decoration = provided[i];
+			const range = viewRanges
+				? new Range(viewRanges[4 * i], viewRanges[4 * i + 1], viewRanges[4 * i + 2], viewRanges[4 * i + 3])
+				: converter.convertModelRangeToViewRange(Range.lift(decoration.range), PositionAffinity.Right);
+			result.push(new ViewModelDecoration(range, decoration.options));
+		}
+		return result;
+	}
+
+	/**
+	 * How the decorations of an options key paint (see `decorationOptionsKeys`): their content as the
+	 * resolver resolves their class, and whether this view paints part of them itself.
+	 */
+	private _decorationPaint(key: number): DecorationPaintInput | null {
+		const options = decorationOptionsKeys.optionsOf(key);
+		if (!options) {
+			return null;
+		}
+		const resolved = this._decorationResolver.resolve(new ViewModelDecoration(new Range(1, 1, 1, 1), options), 1, this._editorView?.decorationStrokeStyles);
+		const hostRecord = !!(options.firstLineDecorationClassName || options.lineNumberClassName || options.inlineClassName
+			|| options.beforeContentClassName || options.afterContentClassName);
+		if (!resolved && !hostRecord) {
+			return null;
+		}
+		return {
+			kinds: resolved?.map(decoration => decoration.kind) ?? [],
+			styleId: resolved?.[0].styleId,
+			zIndex: options.zIndex,
+			wholeLine: options.isWholeLine,
+			fillLineBreak: options.shouldFillLineOnLineBreak ?? false,
+			includeNewLines: resolved?.[0].includeNewLines,
+			showIfCollapsed: options.showIfCollapsed,
+			hostRecord,
+			hideInComments: !!options.hideInCommentTokens,
+			hideInStrings: !!options.hideInStringTokens,
+		};
+	}
+
+	/** Have the renderer resolve the paint of decoration options keys again, after the resolver forgot its own. */
+	private _clearDecorationPaints(): void {
+		this._editorView?.clearDecorationPaints?.();
+		this._decorationsDirty = true;
 	}
 
 	/**
@@ -2174,7 +2284,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (e.hasChanged(EditorOption.editorClassName)) {
 			this._sync.scheduleFullReload();
 			this._decorationResolver.clear();
-			this._decorationsDirty = true;
+			this._clearDecorationPaints();
 		}
 		if (e.hasChanged(EditorOption.fontInfo)) {
 			// Before/after content labels and inline styles resolve in the
@@ -2224,7 +2334,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._focused = e.isFocused;
 		// Decoration rules can depend on it, such as `.focused .selectionHighlight`.
 		this._decorationResolver.setFocused(e.isFocused);
-		this._decorationsDirty = true;
+		this._clearDecorationPaints();
 		this._updateBlinking();
 		return true;
 	}
@@ -2270,8 +2380,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// colors are baked into per-line tokens, so rebuild them all.
 		this._sync.scheduleFullReload();
 		this._decorationResolver.clear();
+		this._clearDecorationPaints();
 		this._bracketGuideColors = undefined;
-		this._decorationsDirty = true;
 		this._lineStateDirty = true;
 		return true;
 	}

@@ -30,6 +30,7 @@ import { TextModelEditSource } from './textModelEditSource.js';
 import { TextEdit } from './core/edits/textEdit.js';
 import { IViewModel } from './viewModel.js';
 import type { ITextCursorOperations } from './cursor/cursorCoreOperations.js';
+import type { RustDecorationsTrees } from './model/rustEditorCore/rustEditorCoreTypes.js';
 
 /**
  * Vertical Lane in the overview ruler of the editor.
@@ -1165,6 +1166,20 @@ export interface ITextModel {
 	 * @return An array with the decorations
 	 */
 	getDecorationsInRange(range: IRange, ownerId?: number, filterOutValidation?: boolean, filterFontDecorations?: boolean, onlyMinimapDecorations?: boolean, onlyMarginDecorations?: boolean): IModelDecoration[];
+
+	/**
+	 * The part of {@link getDecorationsInRange} that the model's decoration providers give (bracket pair
+	 * colorization, font tokens), without its own decorations.
+	 * @internal
+	 */
+	getProvidedDecorationsInRange?(range: IRange, ownerId?: number, filterOutValidation?: boolean, filterFontDecorations?: boolean): IModelDecoration[];
+
+	/**
+	 * The Rust editor core's decorations trees of this model, when they keep its decorations, for a renderer of
+	 * the same `@vscode/editor-view` module to read in place.
+	 * @internal
+	 */
+	getRustDecorationsTrees?(): RustDecorationsTrees | undefined;
 
 	/**
 	 * Gets all the decorations as an array.

@@ -9,6 +9,7 @@ import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isNodeInO
 import { IntervalNode } from '../intervalTree.js';
 import { ModelDecorationOptions } from '../textModel.js';
 import { RustDecorationsTrees as RustTrees } from './rustEditorCoreTypes.js';
+import { decorationOptionsKeys } from './rustDecorationKeys.js';
 
 const enum Tree {
 	NotInOverviewRuler = 0,
@@ -43,6 +44,11 @@ export class RustDecorationsTrees implements IDecorationsTrees {
 	private readonly _ids = new Map<IntervalNode, number>();
 
 	constructor(private readonly _trees: RustTrees) { }
+
+	/** The Rust trees, for a renderer of the same `@vscode/editor-view` module to read in place. */
+	public getRustSource(): RustTrees {
+		return this._trees;
+	}
 
 	public dispose(): void {
 		this._trees.dispose();
@@ -104,7 +110,7 @@ export class RustDecorationsTrees implements IDecorationsTrees {
 	}
 
 	public insert(node: IntervalNode): void {
-		const id = this._trees.insert(treeOf(node), node.start, node.end, node.ownerId, node.metadata & OPTION_BITS, node.cachedVersionId);
+		const id = this._trees.insert(treeOf(node), node.start, node.end, node.ownerId, node.metadata & OPTION_BITS, node.cachedVersionId, decorationOptionsKeys.keyOf(node.options));
 		this._nodes[id] = node;
 		this._ids.set(node, id);
 	}
@@ -126,7 +132,7 @@ export class RustDecorationsTrees implements IDecorationsTrees {
 		node.setOptions(options);
 		const id = this._ids.get(node);
 		if (id !== undefined) {
-			this._trees.setOptions(id, node.metadata & OPTION_BITS);
+			this._trees.setOptions(id, node.metadata & OPTION_BITS, decorationOptionsKeys.keyOf(options));
 		}
 	}
 

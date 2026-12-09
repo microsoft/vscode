@@ -56,6 +56,8 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getFontSizeAtPosition(position: IPosition): string | null;
 	getMinimapDecorationsInRange(range: Range): ViewModelDecoration[];
 	getDecorationsInViewport(visibleRange: Range): ViewModelDecoration[];
+	/** The filters {@link getDecorationsInViewport} reads the model's decorations with. */
+	getDecorationsFilters(): { readonly ownerId: number; readonly filterOutValidation: boolean; readonly filterFontDecorations: boolean };
 	getTextDirection(lineNumber: number): TextDirection;
 	getViewportViewLineRenderingData(visibleRange: Range, lineNumber: number): ViewLineRenderingData;
 	getViewLineRenderingData(lineNumber: number): ViewLineRenderingData;

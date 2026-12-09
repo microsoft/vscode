@@ -16,7 +16,7 @@ import { IEditorConfiguration } from '../../../common/config/editorConfiguration
 import { ConfigurationChangedEvent, EditorFontLigatures, EditorFontVariations, EditorOption, editorOptionsRegistry, FindComputedEditorOptionValueById, IComputedEditorOptions, IEditorOptions, IEnvironmentalOptions } from '../../../common/config/editorOptions.js';
 import { FontInfo } from '../../../common/config/fontInfo.js';
 import { Position } from '../../../common/core/position.js';
-import { Range } from '../../../common/core/range.js';
+import { IRange, Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
 import { getMapForWordSeparators } from '../../../common/core/wordCharacterClassifier.js';
 import { ColumnSelection, IColumnSelectResult } from '../../../common/cursor/cursorColumnSelection.js';
@@ -36,7 +36,10 @@ import { getEditorCore, IEditorCore, setEditorCore, typeScriptEditorCore } from 
 import { loadRustEditorCore } from '../../../common/model/rustEditorCore/rustEditorCore.js';
 import { RustBracketPairsTree } from '../../../common/model/rustEditorCore/rustBracketPairsTree.js';
 import { RustTextBuffer } from '../../../common/model/rustEditorCore/rustTextBuffer.js';
-import { TextModel } from '../../../common/model/textModel.js';
+import { ModelDecorationOptions, TextModel } from '../../../common/model/textModel.js';
+import { decorationOptionsKeys } from '../../../common/model/rustEditorCore/rustDecorationKeys.js';
+import { isModelDecorationVisible } from '../../../common/viewModel/viewModelDecoration.js';
+import { resolveAmdNodeModulePath } from '../../../../amdX.js';
 import { ITokenStore, LeafNode, ListNode, TokenQuality, TokenStore, TokenUpdate } from '../../../common/model/tokens/treeSitter/tokenStore.js';
 import { CustomLineHeightData } from '../../../common/viewLayout/lineHeights.js';
 import { ILinesLayout, LinesLayout } from '../../../common/viewLayout/linesLayout.js';
@@ -264,6 +267,54 @@ function randomInjectedText(random: Random): InjectedTextOptions {
 		widthInEm: random.chance(0.3) ? random.int(3) : undefined,
 		tokens: random.chance(0.3) ? TokenArray.create([new TokenInfo(1 + random.int(3), randomTokenMetadata(random)), new TokenInfo(1 + random.int(5), randomTokenMetadata(random))]) : undefined,
 	};
+}
+
+/** Decoration options of the paints the GPU view resolves, and of the paint it draws itself. */
+const PAINTED_DECORATIONS: IModelDecorationOptions[] = [
+	{ description: 'background', className: 'paint-background', stickiness: TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges },
+	{ description: 'border', className: 'paint-border', isWholeLine: true, zIndex: 3 },
+	{ description: 'find', className: 'findMatch', showIfCollapsed: true },
+	{ description: 'folding', className: 'paint-background', shouldFillLineOnLineBreak: true, firstLineDecorationClassName: 'codicon-folding-expanded', isWholeLine: true },
+	{ description: 'line number', lineNumberClassName: 'line-number' },
+	{ description: 'inline', inlineClassName: 'inline-paint', className: 'not-painted' },
+	{ description: 'hidden in comments', className: 'paint-background', hideInCommentTokens: true },
+	{ description: 'before', beforeContentClassName: 'before-content', isWholeLine: true },
+];
+
+/** The content paint the GPU view would resolve each class to. */
+const CLASS_PAINTS: Record<string, { styleId: number; kinds: ({ kind: 'background'; color: number } | { kind: 'border'; color: number; style: 'solid'; width: number })[] }> = {
+	'paint-background': { styleId: 1, kinds: [{ kind: 'background', color: 0x11223344 }] },
+	'paint-border': { styleId: 2, kinds: [{ kind: 'border', color: 0x55667788, style: 'solid', width: 2 }, { kind: 'background', color: 0x99aabbcc }] },
+	'findMatch': { styleId: 3, kinds: [{ kind: 'background', color: 0xddeeff00 }] },
+};
+
+function paintsDecorationItself(options: IModelDecorationOptions): boolean {
+	return !!(options.firstLineDecorationClassName || options.lineNumberClassName || options.inlineClassName || options.beforeContentClassName || options.afterContentClassName);
+}
+
+/** The `@vscode/editor-view` renderer, as the in-place decoration paint test drives it. */
+interface HeadlessEditorView {
+	syncDecorations(
+		trees: unknown,
+		source: unknown,
+		query: { viewRange: IRange; ownerId: number; filterOutValidation: boolean; filterFontDecorations: boolean; versionId: number },
+		resolvePaint: (key: number) => object | null,
+		isVisible: (range: IRange, hideIn: { comments: boolean; strings: boolean }) => boolean,
+	): { records: { range: IRange; key: number }[]; modelRanges: IRange[] };
+	debugDecorations(): { id: number }[];
+	dispose(): void;
+}
+
+async function createHeadlessEditorView(): Promise<HeadlessEditorView> {
+	const url = resolveAmdNodeModulePath('@vscode/editor-view', 'dist/index.js');
+	const module = await import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as { EditorView: { createHeadless(options: object): Promise<HeadlessEditorView> } };
+	return module.EditorView.createHeadless({
+		config: { fontFamily: 'monospace', fontSize: 14, lineHeight: 19, background: 0x1e1e1eff, foreground: 0xd4d4d4ff, gutterWidth: 60 },
+		rasterProvider: (request: { text: string }) => {
+			const width = Math.max(1, [...request.text].length) * 8;
+			return { width, height: 14, bearingX: 0, bearingY: 14, advance: width, format: 'a8', pixels: new Uint8Array(width * 14) };
+		},
+	});
 }
 
 /** One semantic token on some lines, as quads for `SparseMultilineTokens.create(1, ...)`. */
@@ -694,6 +745,107 @@ suite('Rust editor core', () => {
 			}
 		}
 		assert.ok(seen.wrappedLines > 0 && seen.injectedTexts > 0 && seen.hiddenAreas > 0 && seen.overviewRulerGroups > 0, JSON.stringify(seen));
+	});
+
+	test('the renderer paints decorations from the Rust trees as the view model gives them', async function () {
+		const view = await createHeadlessEditorView();
+		const seen = { content: 0, records: 0, multiRange: 0, hidden: 0 };
+		for (let seed = 1; seed <= 40; seed++) {
+			const store = new DisposableStore();
+			const viewStore = new DisposableStore();
+			try {
+				const random = createRandom(seed);
+				const instantiationService = createModelServices(store);
+				const languageId = 'rustEditorCoreTest';
+				store.add(instantiationService.get(ILanguageService).registerLanguage({ id: languageId }));
+				const languageConfigurationService = instantiationService.get(ILanguageConfigurationService);
+				store.add(languageConfigurationService.register(languageId, { brackets: [['{', '}'], ['(', ')']] }));
+				const model = store.add(instantiateTextModel(instantiationService, randomViewText(random) + randomViewText(random), languageId));
+				const configuration = viewStore.add(new TestEditorConfiguration({ wordWrap: 'wordWrapColumn', wordWrapColumn: 6 + random.int(20) }));
+				const viewModel = viewStore.add(createViewModel(model, configuration, languageConfigurationService));
+				model.switchEditorCore(core!);
+				const owned: string[][] = [[], [], []];
+
+				for (let step = 0; step < 25; step++) {
+					const action = random.int(6);
+					if (action <= 1) {
+						const owner = random.int(3);
+						const decorations: IModelDeltaDecoration[] = Array.from({ length: random.int(6) }, () => ({ range: randomRange(random, model), options: random.pick(PAINTED_DECORATIONS) }));
+						const removed = owned[owner].filter(() => random.chance(0.4));
+						owned[owner] = owned[owner].filter(id => !removed.includes(id)).concat(model.deltaDecorations(removed, decorations, owner));
+					} else if (action === 2) {
+						const edits = randomEdits(random, model, VIEW_TEXTS);
+						try {
+							model.applyEdits(edits);
+						} catch {
+							// Validation can move random ranges onto each other (off surrogate pairs).
+						}
+					} else if (action === 3) {
+						const lineCount = model.getLineCount();
+						const startLineNumber = 1 + random.int(lineCount);
+						viewModel.setHiddenAreas(random.chance(0.5) ? [new Range(startLineNumber, 1, Math.min(lineCount, startLineNumber + random.int(2)), 1)] : []);
+					} else if (action === 4) {
+						model.deltaDecorations([], [{ range: Range.fromPositions(randomRange(random, model).getStartPosition()), options: { description: 'injected', after: randomInjectedText(random) } }]);
+					} else {
+						configuration.updateOptions({ wordWrapColumn: 6 + random.int(20) });
+					}
+
+					const lineCount = viewModel.getLineCount();
+					const start = 1 + random.int(lineCount);
+					const end = start + random.int(lineCount - start + 1);
+					const viewRange = new Range(start, viewModel.getLineMinColumn(start), end, viewModel.getLineMaxColumn(end));
+
+					// What the GPU view paints and records from VS Code's view model.
+					const content: string[] = [];
+					const records: string[] = [];
+					for (const decoration of viewModel.getDecorationsInViewport(viewRange)) {
+						const options = decoration.options;
+						const paint = options.className ? CLASS_PAINTS[options.className] : undefined;
+						for (const kind of paint?.kinds ?? []) {
+							content.push(JSON.stringify({
+								styleId: paint!.styleId, zIndex: options.zIndex ?? 0,
+								startLine: decoration.range.startLineNumber - 1, startColumn: decoration.range.startColumn - 1,
+								endLine: decoration.range.endLineNumber - 1, endColumn: decoration.range.endColumn - 1,
+								wholeLine: !!options.isWholeLine, fillLineBreak: !!options.shouldFillLineOnLineBreak,
+								includeNewLines: options.className === 'findMatch', showIfCollapsed: !!options.showIfCollapsed, kind,
+							}));
+						}
+						if (options instanceof ModelDecorationOptions && paintsDecorationItself(options)) {
+							records.push(`${decoration.range} ${decorationOptionsKeys.keyOf(options)}`);
+						}
+					}
+
+					// What the renderer paints and records, read in place.
+					const filters = viewModel.getDecorationsFilters();
+					const synced = view.syncDecorations(model.getRustDecorationsTrees(), viewModel.getRustViewLines()!.lines, { viewRange, versionId: model.getVersionId(), ...filters },
+						key => {
+							const options = decorationOptionsKeys.optionsOf(key)!;
+							const paint = options.className ? CLASS_PAINTS[options.className] : undefined;
+							return {
+								kinds: paint?.kinds ?? [], styleId: paint?.styleId, zIndex: options.zIndex, wholeLine: options.isWholeLine,
+								fillLineBreak: !!options.shouldFillLineOnLineBreak, includeNewLines: options.className === 'findMatch',
+								showIfCollapsed: options.showIfCollapsed, hostRecord: paintsDecorationItself(options),
+								hideInComments: !!options.hideInCommentTokens, hideInStrings: !!options.hideInStringTokens,
+							};
+						},
+						(range, hideIn) => {
+							seen.hidden++;
+							return isModelDecorationVisible(model, { id: '', ownerId: 0, range: Range.lift(range), options: { description: '', hideInCommentTokens: hideIn.comments, hideInStringTokens: hideIn.strings } });
+						});
+					const actualContent = view.debugDecorations().map(({ id, ...decoration }) => JSON.stringify(decoration));
+					const actualRecords = synced.records.map(record => `${Range.lift(record.range)} ${record.key}`);
+					assert.deepStrictEqual([actualContent.sort(), actualRecords.sort()], [content.sort(), records.sort()], `seed ${seed}, step ${step}, ${viewRange}`);
+					seen.content += content.length;
+					seen.records += records.length;
+					seen.multiRange += synced.modelRanges.length > 1 ? 1 : 0;
+				}
+			} finally {
+				viewStore.dispose();
+				store.dispose();
+			}
+		}
+		view.dispose();
+		assert.ok(seen.content > 0 && seen.records > 0 && seen.multiRange > 0 && seen.hidden > 0, JSON.stringify(seen));
 	});
 
 	test('a live view model keeps its view lines when its model switches editor core', () => {

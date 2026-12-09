@@ -942,6 +942,11 @@ export class ViewModel extends Disposable implements IViewModel {
 		return this._decorations.getDecorationsViewportData(visibleRange).decorations;
 	}
 
+	public getDecorationsFilters(): { readonly ownerId: number; readonly filterOutValidation: boolean; readonly filterFontDecorations: boolean } {
+		const options = this._configuration.options;
+		return { ownerId: this._editorId, filterOutValidation: filterValidationDecorations(options), filterFontDecorations: filterFontDecorations(options) };
+	}
+
 	public getInjectedTextAt(viewPosition: Position): InjectedText | null {
 		return this._lines.getInjectedTextAt(viewPosition);
 	}

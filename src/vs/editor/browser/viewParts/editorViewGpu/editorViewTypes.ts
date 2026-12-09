@@ -9,7 +9,8 @@
  * Positions are zero-based UTF-16; colors are packed 0xRRGGBBAA.
  */
 
-import type { RustInjectedText, RustViewLinesTokens, RustViewModelLines } from '../../../common/model/rustEditorCore/rustEditorCoreTypes.js';
+import type { RustDecorationsTrees, RustInjectedText, RustViewLinesTokens, RustViewModelLines } from '../../../common/model/rustEditorCore/rustEditorCoreTypes.js';
+import type { IRange } from '../../../common/core/range.js';
 
 export interface EditorViewConfig {
 	fontFamily: string;
@@ -213,6 +214,29 @@ export interface DecorationRangeInput extends SelectionInput {
 	includeNewLines?: boolean;
 }
 
+/** How the decorations of one options key paint (see {@link EditorView.syncDecorations}). */
+export interface DecorationPaintInput {
+	kinds: DecorationKindInput[];
+	styleId?: number;
+	zIndex?: number;
+	wholeLine?: boolean;
+	fillLineBreak?: boolean;
+	includeNewLines?: boolean;
+	showIfCollapsed?: boolean;
+	/** Return a record of each decoration, for paint the host draws itself. */
+	hostRecord?: boolean;
+	hideInComments?: boolean;
+	hideInStrings?: boolean;
+}
+
+export interface DecorationsQuery {
+	viewRange: IRange;
+	ownerId: number;
+	filterOutValidation: boolean;
+	filterFontDecorations: boolean;
+	versionId: number;
+}
+
 export type ModelDeltaInput =
 	| { type: 'replaceLines'; start: number; deleteCount: number; insert: LineInput[] }
 	| { type: 'setTokens'; line: number; tokens: TokenInput[] }
@@ -321,6 +345,23 @@ export interface EditorView {
 	setFoldingControls?(start: number, controls: (FoldingControlInput | null)[]): void;
 	/** Absent in npm 0.0.1; hosts must check before rendering padding or view zones. */
 	setVerticalLayout?(layout: VerticalLayoutInput): void;
+	/**
+	 * Paint the decorations of a 1-based view range of `source`, read in place from `trees`, the
+	 * Rust editor core's decorations of its model, as `getDecorationsInViewport` gives them with
+	 * `query`'s filters: their content paint replaces this view's decorations. The view asks
+	 * `resolvePaint` once per options key it doesn't know, until {@link clearDecorationPaints}.
+	 * Returns the view range and key of each decoration whose paint has `hostRecord`, and the model
+	 * ranges read. Absent in npm releases.
+	 */
+	syncDecorations?<T extends RustInjectedText>(
+		trees: RustDecorationsTrees,
+		source: RustViewModelLines<T>,
+		query: DecorationsQuery,
+		resolvePaint: (key: number) => DecorationPaintInput | null,
+		isVisible: (range: IRange, hideIn: { comments: boolean; strings: boolean }) => boolean,
+	): { records: { range: IRange; key: number }[]; modelRanges: IRange[] };
+	/** Forget every resolved options key paint (see {@link syncDecorations}). */
+	clearDecorationPaints?(): void;
 	setConfig(config: EditorViewConfig): void;
 	setViewport(viewport: { width: number; height: number; scrollTop?: number; scrollLeft?: number; devicePixelRatio?: number }): void;
 	decorationRanges(ranges: DecorationRangeInput[]): { line: number; left: number; width: number; continuesOnNextLine: boolean }[][];

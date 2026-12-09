@@ -50,6 +50,7 @@ import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isOptions
 import { IntervalNode } from './intervalTree.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser, typeScriptEditorCore } from './editorCore.js';
+import type { RustDecorationsTrees } from './rustEditorCore/rustEditorCoreTypes.js';
 import type { ITextCursorOperations } from '../cursor/cursorCoreOperations.js';
 import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { AttachedViews } from './tokens/abstractSyntaxTokenBackend.js';
@@ -1864,6 +1865,18 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		pushMany(decorations, this._decorationProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations));
 		pushMany(decorations, this._fontTokenDecorationsProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations, onlyMinimapDecorations));
 		return decorations;
+	}
+
+	public getProvidedDecorationsInRange(range: IRange, ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {
+		const validatedRange = this.validateRange(range);
+
+		const decorations = this._decorationProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations);
+		pushMany(decorations, this._fontTokenDecorationsProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations));
+		return decorations;
+	}
+
+	public getRustDecorationsTrees(): RustDecorationsTrees | undefined {
+		return this._decorationsTree.getRustSource?.();
 	}
 
 	public getOverviewRulerDecorations(ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {

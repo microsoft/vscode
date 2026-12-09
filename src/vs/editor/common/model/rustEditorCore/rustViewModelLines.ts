@@ -414,7 +414,7 @@ export class RustViewModelLines implements IViewModelLines {
 
 	/** The lines and their tokens, for a renderer of the same `@vscode/editor-view` module to read in place. */
 	public getRustSource(): RustViewLinesSource<InjectedTextOptions> {
-		return { lines: this._lines, tokens: this._tokens };
+		return { lines: this._lines, tokens: this._tokens, decorations: this._model.getRustDecorationsTrees?.() };
 	}
 
 	public validateViewPosition(viewLineNumber: number, viewColumn: number, expectedModelPosition: Position): Position {
