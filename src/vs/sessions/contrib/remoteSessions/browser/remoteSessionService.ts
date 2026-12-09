@@ -63,7 +63,7 @@ interface IRemoteSessionCandidate {
 
 type RemoteSessionsProvider = IAgentHostSessionsProvider & { readonly remoteAddress: string };
 
-/** The permissions, mode and sandbox state of the creating chat, which a new session inherits where its target offers them. */
+/** The permissions and mode of the creating chat, which a new session inherits where its target offers them. */
 interface IRemoteSessionSourceSettings {
 	/** Undefined when the chat's permissions could not be read; the target's default permissions apply then. */
 	readonly permission?: ISessionPermissionOption;
