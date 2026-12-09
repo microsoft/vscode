@@ -2444,15 +2444,14 @@ export class PluginListWidget extends Disposable {
 			return;
 		}
 		if (e.element.type === 'group-header') {
-			const session = this.harnessService.activeSessionResource.get();
-			if (e.element.group === 'user' && this.harnessService.getDescriptorForSession(session)?.pluginUpdateProvider) {
+			if (e.element.group === 'user' && this.hasPluginUpdateProvider()) {
 				const disposables = new DisposableStore();
 				const action = disposables.add(new Action(
-					'agentPlugin.checkAndApplyAllUpdates',
-					localize('checkForAndApplyPluginUpdates', "Check for and Apply Updates"),
+					'agentPlugin.updateAll',
+					localize('updatePlugins', "Update Plugins"),
 					undefined,
 					!this.pluginUpdatesService.state.get().loading && !this.pluginUpdatesService.updating.get(),
-					() => this.checkAndApplyPluginUpdates(undefined, session),
+					() => this.commandService.executeCommand(UpdateAgentPluginsCommandId),
 				));
 				this.contextMenuService.showContextMenu({
 					getAnchor: () => e.anchor,

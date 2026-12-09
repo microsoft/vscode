@@ -401,7 +401,6 @@ function createHarnessService(descriptor: IHarnessDescriptor, sessionResource: U
 		override findHarnessById(id: string) { return id === descriptor.id ? descriptor : undefined; }
 		override getActiveDescriptor() { return descriptor; }
 		override getDescriptorForSession() { return descriptor; }
-		override setActiveSession(resource: URI) { activeSessionResource.set(resource, undefined); }
 		override getSessionResourceForHarness() { return activeSessionResource.get(); }
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();

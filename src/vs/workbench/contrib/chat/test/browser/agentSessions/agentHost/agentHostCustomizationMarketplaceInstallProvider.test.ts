@@ -426,7 +426,6 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			}(),
 			new class extends mock<IDialogService>() { }(),
 			new NullLogService(),
-			pluginService,
 		));
 		const changes: string[] = [];
 		store.add(provider.onDidChangeUpdates(() => changes.push('updates')));
