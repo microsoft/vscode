@@ -1185,7 +1185,14 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
 	}
 
 	private async onWorkspaceFolderConfigurationChanged(folder: IWorkspaceFolder): Promise<void> {
-		const [folderConfiguration] = await this.loadFolderConfigurations([folder]);
+		const loader = this.cachedFolderConfigs.get(folder.uri);
+		if (!loader) {
+			return;
+		}
+		const folderConfiguration = await loader.loadConfiguration();
+		if (this.cachedFolderConfigs.get(folder.uri) !== loader) {
+			return;
+		}
 		const previous = { data: this._configuration.toData(), workspace: this.workspace };
 		const folderConfigurationChange = this._configuration.compareAndUpdateFolderConfiguration(folder.uri, folderConfiguration);
 		if (this.getWorkbenchState() === WorkbenchState.FOLDER) {

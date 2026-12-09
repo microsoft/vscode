@@ -1574,6 +1574,49 @@ suite('WorkspaceContextService - Folder', () => {
 			{ configuration: workspaceB.configPath.toString(), folders: ['ShowB'], value: 'b' });
 	});
 
+	test('folder configuration reloads do not overwrite a workspace shown while reading', async () => {
+		const { workspaceKey } = registerShowSettings();
+		const held = disposables.add(new HeldStatFileSystemProvider());
+		disposables.add(folderFileService.registerProvider(HeldStatFileSystemProvider.scheme, held));
+		const heldFolder = URI.from({ scheme: HeldStatFileSystemProvider.scheme, path: '/held' });
+		await folderFileService.writeFile(joinPath(heldFolder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [workspaceKey]: 'a' })));
+		await show(convertToWorkspacePayload(heldFolder));
+		const snapshot = () => ({ folder: testObject.getWorkspace().folders[0].uri.toString(), value: testObject.getValue(workspaceKey) });
+		const before = snapshot();
+		const reading = held.holdStat();
+		const reload = testObject.reloadConfiguration(testObject.getWorkspace().folders[0]);
+		await reading;
+		let during: ReturnType<typeof snapshot>;
+		try {
+			await testObject.showWorkspace(convertToWorkspacePayload(folder));
+			during = snapshot();
+		} finally {
+			held.release();
+			await reload;
+		}
+
+		assert.deepStrictEqual({ before, during, after: snapshot() }, {
+			before: { folder: heldFolder.toString(), value: 'a' },
+			during: { folder: folder.toString(), value: 'default' },
+			after: { folder: folder.toString(), value: 'default' },
+		});
+	});
+
+	test('folder configuration reloads ignore a folder that has left the workspace', async () => {
+		const { workspaceKey } = registerShowSettings();
+		await folderFileService.writeFile(joinPath(folder, '.vscode', 'settings.json'), VSBuffer.fromString(JSON.stringify({ [workspaceKey]: 'a' })));
+		const previousFolder = testObject.getWorkspace().folders[0];
+		const otherFolder = joinPath(ROOT, 'Other');
+		await folderFileService.createFolder(otherFolder);
+		await show(convertToWorkspacePayload(otherFolder));
+
+		await testObject.reloadConfiguration(previousFolder);
+
+		assert.deepStrictEqual(
+			{ folder: testObject.getWorkspace().folders[0].uri.toString(), value: testObject.getValue(workspaceKey) },
+			{ folder: otherFolder.toString(), value: 'default' });
+	});
+
 	test('initialize() under the window\'s own id keeps the session settings, another id clears them', async () => {
 		const { workspaceKey } = registerShowSettings();
 		const workspace = await createShowWorkspace('a', ['ShowA'], {});
