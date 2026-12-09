@@ -299,4 +299,46 @@ suite('Remote tunnel', () => {
 
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
 	});
+
+	test('restores whether the tunnel is shared next to the GitHub environment', async () => {
+		const loggerService = new NullLoggerService();
+		const storageService = new InMemoryStorageService();
+		const coordinators: TestTunnelProcessCoordinator[] = [];
+		const createService = () => {
+			const coordinator = new TestTunnelProcessCoordinator();
+			coordinators.push(coordinator);
+			return new RemoteTunnelService(
+				NullTelemetryService,
+				{ tunnelApplicationName: 'code-tunnel' } as IProductService,
+				{ appRoot: 'installation', isBuilt: true, logsHome: URI.file('logs'), userDataPath: 'custom-user-data' } as INativeEnvironmentService,
+				loggerService,
+				{ _serviceBrand: undefined, onWillShutdown: Event.None } as ISharedProcessLifecycleService,
+				new TestConfigurationService(),
+				storageService,
+				coordinator,
+			);
+		};
+		const services: RemoteTunnelService[] = [];
+		store.add(toDisposable(() => {
+			services.forEach(service => service.dispose());
+			coordinators.forEach(coordinator => coordinator.dispose());
+			loggerService.dispose();
+			storageService.dispose();
+		}));
+		const session = { providerId: 'github', sessionId: 'session', accountLabel: 'Account' };
+		const first = createService();
+		services.push(first);
+		await first.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		const restored = createService();
+		services.push(restored);
+		const restoredMode = await restored.getMode();
+		await restored.startTunnel({ active: true, asService: false, session });
+		const promoted = createService();
+		services.push(promoted);
+
+		assert.deepStrictEqual({ restored: restoredMode, promoted: await promoted.getMode() }, {
+			restored: { active: true, asService: false, secondary: true, session },
+			promoted: { active: true, asService: false, session },
+		});
+	});
 });

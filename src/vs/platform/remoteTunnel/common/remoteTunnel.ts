@@ -37,6 +37,11 @@ export interface ActiveTunnelMode {
 	readonly active: true;
 	readonly session: IRemoteTunnelSession;
 	readonly asService: boolean;
+	/**
+	 * Shared next to this computer's GitHub environment, its primary sharing method, at the request of a client of
+	 * that environment. Turning the GitHub environment off turns this tunnel off too.
+	 */
+	readonly secondary?: boolean;
 }
 
 export interface InactiveTunnelMode {

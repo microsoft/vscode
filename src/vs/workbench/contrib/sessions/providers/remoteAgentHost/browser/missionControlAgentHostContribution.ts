@@ -19,7 +19,9 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { cloudSandboxAddress, cloudSandboxEnvironmentId } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { AGENT_HOST_SCHEME, agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService, IMissionControlSharingService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import type { IAgentHostDevTunnel } from '../../../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
+import { TUNNEL_ADDRESS_PREFIX } from '../../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, type IRemoteAgentHostEntry } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
@@ -96,6 +98,7 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 		@IStorageService private readonly _storageService: IStorageService,
 		@IAgentHostConnectionsService private readonly _agentHostConnectionsService: IAgentHostConnectionsService,
 		@IRemoteGitHubEnvironmentSharingService private readonly _remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly _devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 	) {
 		super(remoteAgentHostService, configurationService, instantiationService, sessionsProvidersService, notificationService);
 		const updateProjects = () => sharingService.setProjectFolders(recentWorkspacesService
@@ -124,6 +127,7 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 		}));
 		this._register(filterService.registerDiscoveryHandler(() => this._discover()));
 		this._register(this._remoteSharing.registerKeepSharingHandler((address, environmentId) => this._continueThroughEnvironment(address, environmentId)));
+		this._register(this._devTunnelSharing.registerKeepTunnelHandler((address, tunnel) => this._continueThroughTunnel(address, tunnel)));
 		void this._refreshInventory().catch(error => {
 			if (!isCancellationError(error)) {
 				this._logService.warn('Mission Control discovery failed; retaining known hosts', error);
@@ -274,6 +278,19 @@ export class MissionControlAgentHostContribution extends EntryDrivenProviderCont
 					}
 				}),
 			});
+	}
+
+	/**
+	 * Continues the sessions of a GitHub environment disconnected with Keep Dev Tunnel through the Dev Tunnel its computer
+	 * is shared through as well, once the tunnel's connection lists them. Runs before the environment is disconnected.
+	 */
+	private _continueThroughTunnel(address: string, tunnel: IAgentHostDevTunnel): void {
+		const environmentId = cloudSandboxEnvironmentId(address);
+		if (environmentId === undefined || !tunnel.tunnelId) {
+			return;
+		}
+		const tunnelAddress = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;
+		this._handOff(environmentId, this._captureSessions(this._providerInstances.get(address)), () => true, () => this._findDirectProvider(tunnelAddress));
 	}
 
 	/** Disconnects the GitHub environments of shared remotes that are connected directly again, and moves their sessions back to the direct connections. */

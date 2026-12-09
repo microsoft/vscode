@@ -164,6 +164,8 @@ Retained MC metadata is stored per host, with display names stored under indepen
 
 MC inventory name changes update the native provider in place without replacing its drafts and cached state. Other entry-driven remote kinds retain their existing recreation semantics so connection callbacks are rebuilt with current configuration. Connection defaults always use the discovered remote name; client-local aliases remain overrides rather than becoming remote defaults.
 
+Editor windows cannot connect through GitHub environments. When Open in Editor is used on a session of a connected environment whose host advertises `vscode.devTunnel`, it reuses the Dev Tunnel the host reports, or asks to share the computer through one as well, and opens the session's folders through `tunnel+<name>`; declining opens nothing. `IGitHubEnvironmentDevTunnelService` owns this pairing. A paired Dev Tunnel is listed by its environment rather than on its own: Remote Environments and the pickers hide it unless it is connected, it doesn't connect automatically, and the pairing is remembered across reloads while the environment stays in the inventory. Disconnecting the environment asks whether to keep the Dev Tunnel. Keeping it lists the tunnel on its own, connects it, and moves the open sessions to it once it lists them, as when a direct remote is kept shared as a GitHub environment; stopping it leaves the computer shared as a GitHub environment only.
+
 ## Session lifecycle
 
 Drafts expose the shared untitled `ISession` contract and use remote workspace metadata. First send commits through the shared Agent Host lifecycle. Existing sessions use the shared adapter and cache.

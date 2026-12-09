@@ -35,6 +35,10 @@ import { IRemoteAgentHostLocationPreferenceService, RemoteAgentHostLocationPrefe
 import { PathStyle } from '../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { ISSHAgentHostConnection, ISSHRemoteAgentHostService } from '../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ITunnelAgentHostService, TunnelGatewayServerType } from '../../../platform/agentHost/common/tunnelAgentHost.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
+import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+import { IProgressService } from '../../../platform/progress/common/progress.js';
 
 suite('VS Code Actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -54,6 +58,7 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(ISSHRemoteAgentHostService, upcastPartial<ISSHRemoteAgentHostService>({ connections: [] }));
 		instantiationService.stub(ITunnelAgentHostService, upcastPartial<ITunnelAgentHostService>({ getSelectedServerType: () => undefined }));
 		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => undefined }));
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
 	});
@@ -393,6 +398,51 @@ suite('VS Code Actions', () => {
 				session: 'test:/unsupported',
 				folders: folders.map(folder => folder.toString()),
 			});
+		});
+	}
+
+	for (const [name, existingTunnel, confirmed] of [
+		['shares the computer through a Dev Tunnel after asking', undefined, true],
+		['reuses the Dev Tunnel the computer is shared through', { name: 'laptop' }, true],
+		['opens nothing when the user declines', undefined, false],
+	] as const) {
+		test(`opens the folders of a GitHub environment's session through a Dev Tunnel: ${name}`, async () => {
+			const calls: string[] = [];
+			const folders = [toAgentHostUri(URI.file('/home/me/project'), agentHostAuthority('cloudsandbox:environment'))];
+			const provider: ISessionsProvider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-test', label: 'Laptop', remoteAddress: 'cloudsandbox:environment' });
+			instantiationService.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>() => provider as T });
+			instantiationService.stub(IRemoteAgentHostService, {
+				getEntryByAddress: () => ({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.CloudSandbox, address: 'cloudsandbox:environment', environmentId: 'environment', environmentKind: 'user-local' } }),
+			});
+			instantiationService.stub(IGitHubEnvironmentDevTunnelService, upcastPartial<IGitHubEnvironmentDevTunnelService>({
+				canShare: () => true,
+				getTunnel: () => existingTunnel,
+				share: async () => {
+					calls.push('share');
+					return { name: 'laptop', tunnelId: 'tunnel' };
+				},
+			}));
+			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
+				confirm: async confirmation => {
+					calls.push(`confirm: ${confirmation.message}`);
+					return { confirmed };
+				},
+			}));
+			instantiationService.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: (_options, task) => task({ report: () => { } }) }));
+			instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+				override async getWindows(): Promise<IOpenedMainWindow[]> {
+					return [];
+				}
+				override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]): Promise<void> {
+					calls.push(`open: ${Array.isArray(toOpen) ? toOpen.filter(isFolderToOpen).map(folder => folder.folderUri.toString()).join(', ') : 'empty'}`);
+				}
+			}());
+
+			await instantiationService.invokeFunction(openSessionInVSCode, createSession('environment-session', true, folders));
+
+			const opened = 'open: vscode-remote://tunnel%2Blaptop/home/me/project';
+			const asked = 'confirm: Share \'Laptop\' through a Dev Tunnel?';
+			assert.deepStrictEqual(calls, existingTunnel ? [opened] : confirmed ? [asked, 'share', opened] : [asked]);
 		});
 	}
 

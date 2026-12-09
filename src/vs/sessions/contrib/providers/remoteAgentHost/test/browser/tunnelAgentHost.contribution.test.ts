@@ -7,8 +7,10 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { Disposable, IDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import {
@@ -294,6 +296,7 @@ suite('TunnelAgentHostContribution', () => {
 			trackDiscovery: (_trigger, discover) => discover(() => { }),
 			recordHostAction: () => { },
 		});
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		return instantiationService;
 	}
 
@@ -740,6 +743,41 @@ suite('TunnelAgentHostContribution', () => {
 		assert.deepStrictEqual({ afterSharingStops, afterHostingAnotherTunnel: tunnelService.isAutoConnectSuppressed(tunnelId) }, {
 			afterSharingStops: true,
 			afterHostingAnotherTunnel: false,
+		});
+	});
+
+	test('clears a GitHub environment\'s Dev Tunnel suppression after a reload once they are no longer paired', () => {
+		const tunnelService = store.add(new StubTunnelService());
+		const storageService = store.add(new InMemoryStorageService());
+		const tunnelId = 'tunnel-paired';
+		const createContribution = (paired: boolean) => {
+			const instantiationService = createInstantiationService();
+			instantiationService.stub(IStorageService, storageService);
+			instantiationService.stub(ITunnelAgentHostService, tunnelService);
+			instantiationService.stub(IRemoteAgentHostService, store.add(new StubRemoteAgentHostService()) as unknown as IRemoteAgentHostService);
+			instantiationService.stub(ISessionsProvidersService, store.add(new StubSessionsProvidersService()) as unknown as ISessionsProvidersService);
+			instantiationService.stub(IConfigurationService, new TestConfigurationService({ [RemoteAgentHostsEnabledSettingId]: true }));
+			instantiationService.stub(INotificationService, { notify: () => ({ close() { } }) } as unknown as INotificationService);
+			instantiationService.stub(ILogService, new NullLogService());
+			instantiationService.stub(IAuthenticationService, { onDidChangeSessions: Event.None } as unknown as IAuthenticationService);
+			instantiationService.stub(ITelemetryService, { publicLog2: () => { } } as unknown as ITelemetryService);
+			instantiationService.stub(IHostService, new StubHostService());
+			instantiationService.stub(IRemoteTunnelService, store.add(new StubRemoteTunnelService()));
+			instantiationService.stub(IAgentHostFilterService, new StubFilterService() as unknown as IAgentHostFilterService);
+			instantiationService.stub(IGitHubEnvironmentDevTunnelService, new class extends NullGitHubEnvironmentDevTunnelService {
+				override readonly pairedTunnelIds = constObservable(new Set(paired ? [tunnelId] : []));
+			}());
+			return instantiationService.createInstance(TestTunnelContribution);
+		};
+
+		const beforeReload = createContribution(true);
+		const whilePaired = tunnelService.isAutoConnectSuppressed(tunnelId);
+		beforeReload.dispose();
+		store.add(createContribution(false));
+
+		assert.deepStrictEqual({ whilePaired, afterUnpairing: tunnelService.isAutoConnectSuppressed(tunnelId) }, {
+			whilePaired: true,
+			afterUnpairing: false,
 		});
 	});
 
