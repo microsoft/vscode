@@ -1386,9 +1386,12 @@ export class WorkspacePicker extends Disposable {
 		const isConsolidatedWorkspacePicker = this._directPickerAttachesContext !== true;
 		const showFilter = isConsolidatedWorkspacePicker
 			|| items.filter(i => i.kind === ActionListItemKind.Action).length > FILTER_THRESHOLD;
+		// Tab reaches the focused row's actions, such as Edit Workspace or Remove, as no row has a hover panel to tab through
+		const tabThroughItemActions = isConsolidatedWorkspacePicker || undefined;
 		return showFilter
 			? {
 				...options,
+				tabThroughItemActions,
 				showFilter: true,
 				focusFilterOnOpen: isConsolidatedWorkspacePicker,
 				filterPlaceholder: isConsolidatedWorkspacePicker ? localize('workspacePicker.filter', "Search") : undefined,
@@ -1401,7 +1404,7 @@ export class WorkspacePicker extends Disposable {
 					this._refreshPickerItems();
 				},
 			}
-			: { ...options, submenuHoverDelay: isConsolidatedWorkspacePicker ? 0 : undefined, minWidth: pickerWidth, maxWidth: pickerWidth };
+			: { ...options, tabThroughItemActions, submenuHoverDelay: isConsolidatedWorkspacePicker ? 0 : undefined, minWidth: pickerWidth, maxWidth: pickerWidth };
 	}
 
 	/**
@@ -3975,7 +3978,6 @@ export class WorkspacePicker extends Disposable {
 					description,
 					group: { title: '', icon: workspace.missing ? Codicon.warning : getSessionWorkspaceIcon(workspace.icon) },
 					disabled: !workspace.missing && this._isProviderUnavailable(providerId),
-					hover: { content: this._getSessionWorkspaceFoldersHover(workspace), tabThroughPanel: true },
 					// A missing workspace cannot be picked: it opens for editing, to repair or remove it
 					item: workspace.missing
 						? { id, ariaLabel, run: () => void this._runSessionWorkspaceCommand(EDIT_SESSION_WORKSPACE_COMMAND_ID, workspace.uri) }
@@ -4029,10 +4031,6 @@ export class WorkspacePicker extends Disposable {
 				? `${basename(dirname(folder))}/${names[index]}`
 				: names[index])
 			.join(', ');
-	}
-
-	private _getSessionWorkspaceFoldersHover(workspace: IRecentSessionWorkspace): string {
-		return workspace.folders.map(folder => this.labelService.getUriLabel(folder, { noPrefix: true })).join('\n');
 	}
 
 	private async _runSessionWorkspaceCommand(commandId: string, workspaceUri: URI): Promise<void> {

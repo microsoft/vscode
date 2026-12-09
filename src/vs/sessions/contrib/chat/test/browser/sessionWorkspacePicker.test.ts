@@ -671,6 +671,41 @@ suite('WorkspacePicker - Workspaces', () => {
 			});
 		});
 
+		test('shows no hover on workspace or folder rows, and Tab reaches the actions of either', async () => {
+			const { picker } = setupMixed({ web: 300, api: 100, product: 400, gone: 200 });
+			const items = picker.getItems();
+			const instantiationService = store.add(new TestInstantiationService());
+			instantiationService.set(IKeybindingService, new MockKeybindingService());
+			instantiationService.set(IHoverService, NullHoverService);
+			instantiationService.set(IOpenerService, NullOpenerService);
+			const widget = store.add(instantiationService.createInstance(ActionListWidget<IWorkspacePickerItem>, 'workspacePicker', false, items, { onHide: () => { }, onSelect: () => { } }, undefined, { ...picker.getListOptions(items), onDidChangeFilter: undefined }));
+			const wrapper = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+			wrapper.classList.add('action-widget');
+			wrapper.append(widget.filterContainer!, widget.domNode);
+			store.add({ dispose: () => wrapper.remove() });
+			widget.layout(400, 400);
+			widget.focus();
+			/** Focuses the row labelled `label` in the list, as Up and Down Arrow do, then presses Tab. */
+			const tabFrom = (label: string) => {
+				widget.domNode.querySelector<HTMLElement>('.monaco-list')?.focus();
+				for (let i = 0; i < items.length && widget.getFocusedElement()?.label !== label; i++) {
+					widget.focusNext();
+				}
+				const focused = widget.getFocusedElement()?.label;
+				mainWindow.document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+				return [focused, mainWindow.document.activeElement?.getAttribute('aria-label')];
+			};
+			assert.deepStrictEqual({
+				hovers: items.filter(item => item.item?.folderUri || item.item?.id?.startsWith('workspacePicker.sessionWorkspace.')).map(item => [item.label, item.hover]),
+				fromWorkspace: tabFrom('Product (Workspace)'),
+				fromFolder: tabFrom('agent-host/web'),
+			}, {
+				hovers: [['Product (Workspace)', undefined], ['agent-host/web', undefined], ['Gone (Workspace)', undefined], ['agent-host/api', undefined]],
+				fromWorkspace: ['Product (Workspace)', 'Open in Editor Window'],
+				fromFolder: ['agent-host/web', 'Remove'],
+			});
+		});
+
 		test('lists only the recent folders, in their order, while workspaces are off', () => {
 			assert.deepStrictEqual(labels(setupMixed({ web: 300, api: 100, product: 400, gone: 200 }, false).picker), ['agent-host/web', 'agent-host/api', '---', 'Open Folder...']);
 		});
