@@ -530,6 +530,31 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		]);
 	});
 
+	for (const [contextA, contextB] of [['ctx-a;', 'ctx-b;'], ['ctx;', 'ctx;']]) {
+		it(`does not report a snapshot taken for one account after switching to another when the assignment context ${contextA === contextB ? 'is the same' : 'changes'}`, () => {
+			const { service, tokens, config, read, sent } = exposingService(userToken('a'), 'signedIn');
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', contextA);
+			const reportForA = service.createExposureReporter();
+			reportForA('copilotchat.snapshot', 'treatment');
+			// After the delegate is replaced, before the telemetry senders have the new tracking ID.
+			store.add(tokens.onDidChangeTokenData(() => reportForA('copilotchat.switching', 'treatment')));
+
+			tokens.copilotToken = userToken('b');
+			reportForA('copilotchat.loading', 'treatment');
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', contextB);
+			reportForA('copilotchat.loaded', 'treatment');
+			reportForA('copilotchat.snapshot', 'treatment');
+			read('copilotchat.snapshot', 'treatment');
+
+			expect(sent.map(e => [e.properties.flag, e.properties['abexp.assignmentcontext'], e.destination.github ? 'github' : 'microsoft', e.senderTrackingId])).toEqual([
+				['copilotchat.snapshot', contextA, 'github', 'a'],
+				['copilotchat.snapshot', contextA, 'microsoft', 'a'],
+				['copilotchat.snapshot', contextB, 'github', 'b'],
+				['copilotchat.snapshot', contextB, 'microsoft', 'b'],
+			]);
+		});
+	}
+
 	it('does not load assignments cached for another account', () => {
 		const { tokens, config } = exposingService(userToken('a'), 'signedIn');
 		const cacheA = config().memento;

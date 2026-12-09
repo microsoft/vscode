@@ -215,6 +215,39 @@ describe('BaseExperimentationService exp_exposure', () => {
 		expect(sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties['abexp.assignmentcontext']])).toEqual([['a', '1', ContextA]]);
 	});
 
+	it('reports a snapshot only for the account it was taken for, even with the same assignment context', () => {
+		const sends: string[][] = [];
+		const { service, logger, state } = setup({ copilotexpexposureevents: true, 'a': 1, 'b': 2, 'c': 3, 'd': 4 }, (_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
+			const unwrap = (value: unknown) => value instanceof TelemetryTrustedValue ? String(value.value) : String(value);
+			sends.push([destination.github ? 'github' : 'microsoft', unwrap(properties?.flag), unwrap(properties?.['abexp.assignmentcontext']), state.account?.signedIn ? state.account.trackingId : 'signedOut']);
+		});
+		const reportForA = service.createExposureReporter();
+		const OtherAccount: ExposureAccount = { signedIn: true, trackingId: 'tid-2' };
+
+		state.account = undefined;
+		reportForA('a', 1);
+		state.account = OtherAccount;
+		logger.flushPending();
+		reportForA('b', 2);
+		service.getTreatmentVariable('a');
+		state.account = { signedIn: false };
+		reportForA('d', 4);
+		state.account = undefined;
+		reportForA('c', 3);
+		state.account = SignedIn;
+		logger.flushPending();
+		reportForA('a', 1);
+
+		expect(sends).toEqual([
+			['github', 'a', ContextA, 'tid-2'],
+			['microsoft', 'a', ContextA, 'tid-2'],
+			['github', 'c', ContextA, 'tid-1'],
+			['microsoft', 'c', ContextA, 'tid-1'],
+			['github', 'a', ContextA, 'tid-1'],
+			['microsoft', 'a', ContextA, 'tid-1'],
+		]);
+	});
+
 	it('keeps reads made before sign-in settles until the account\'s assignment context is known', () => {
 		const { service, logger, state, exposures } = setup({ copilotexpexposureevents: true, 'a': true, 'b': 2 });
 		state.account = undefined;

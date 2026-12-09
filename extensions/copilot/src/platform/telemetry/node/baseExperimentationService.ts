@@ -321,10 +321,7 @@ export class BaseExperimentationService extends Disposable implements IExposureR
 		if (!this._exposureLogger || this._readTreatmentVariable(ExposureGate) !== true) {
 			return undefined;
 		}
-		return {
-			assignmentContext: this._exposureLogger.assignmentContext,
-			includeUnset: this._readTreatmentVariable(NullExposureGate) === true,
-		};
+		return this._exposureLogger.createScope(this._readTreatmentVariable(NullExposureGate) === true);
 	}
 
 	/**

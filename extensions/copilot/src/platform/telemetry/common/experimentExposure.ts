@@ -40,19 +40,29 @@ export function toExposureValue(value: unknown): IExposureValue | undefined {
 	}
 }
 
-/** The exposure gates and assignment context of a read, or of a snapshot that is read later. */
+export type ExposureAccount = { readonly signedIn: true; readonly trackingId: string } | { readonly signedIn: false };
+
+/** The exposure gates, assignment context and account of a read, or of a snapshot that is read later. */
 export interface IExposureScope {
 	readonly assignmentContext: string;
 	readonly includeUnset: boolean;
+	/** Undefined when sign-in had not settled. */
+	readonly account: ExposureAccount | undefined;
 }
-
-export type ExposureAccount = { readonly signedIn: true; readonly trackingId: string } | { readonly signedIn: false };
 
 export interface IExperimentExposure {
 	readonly flag: string;
 	readonly exposure: IExposureValue;
 	readonly assignmentContext: string;
 	readonly account: ExposureAccount;
+}
+
+interface IExposureRead extends Omit<IExperimentExposure, 'account'> {
+	readonly scopeAccount: ExposureAccount | undefined;
+}
+
+function accountKey(account: ExposureAccount): string {
+	return account.signedIn ? `tid:${account.trackingId}` : 'signedOut';
 }
 
 const MaxAssignmentContexts = 8;
@@ -64,7 +74,7 @@ const MaxPendingExposures = 1024;
  */
 export class ExperimentExposureLogger {
 	private readonly _reported = new LRUCache<string, Set<string>>(MaxAssignmentContexts);
-	private readonly _pending = new Map<string, Omit<IExperimentExposure, 'account'>>();
+	private readonly _pending = new Map<string, IExposureRead>();
 	private _account: string | undefined;
 
 	/**
@@ -78,8 +88,8 @@ export class ExperimentExposureLogger {
 		private readonly _getAssignmentContext: () => string,
 	) { }
 
-	get assignmentContext(): string {
-		return this._getAssignmentContext();
+	createScope(includeUnset: boolean): IExposureScope {
+		return { assignmentContext: this._getAssignmentContext(), includeUnset, account: this._getAccount() };
 	}
 
 	report(scope: IExposureScope | undefined, flag: string, value: boolean | number | string | undefined): void {
@@ -94,16 +104,18 @@ export class ExperimentExposureLogger {
 				}
 				return;
 			}
+			const read: IExposureRead = { flag, exposure, assignmentContext: scope.assignmentContext, scopeAccount: scope.account };
 			const account = this._getAccount();
-			if (!account) {
-				// Flags are often read only once, before sign-in settles, so keep the read until it does.
-				if (this._pending.size < MaxPendingExposures) {
-					this._pending.set(`${flag}\0${exposure.valueType}:${exposure.value}`, { flag, exposure, assignmentContext: scope.assignmentContext });
-				}
-				return;
+			if (account) {
+				this._flushPending(account);
 			}
-			this._flushPending(account);
-			this._send({ flag, exposure, assignmentContext: scope.assignmentContext, account });
+			if (!account || !this._deliver(read, account)) {
+				// Flags are often read only once, before sign-in settles, so keep the read until it does.
+				const key = `${read.scopeAccount ? accountKey(read.scopeAccount) : ''}\0${read.assignmentContext}\0${flag}\0${exposure.valueType}:${exposure.value}`;
+				if (this._pending.size < MaxPendingExposures || this._pending.has(key)) {
+					this._pending.set(key, read);
+				}
+			}
 		} catch (error) {
 			this._logService.error(error, `Failed to report ${ExposureEventName} for "${flag}"`);
 		}
@@ -125,22 +137,40 @@ export class ExperimentExposureLogger {
 	}
 
 	private _flushPending(account: ExposureAccount): void {
-		const assignmentContext = this._getAssignmentContext();
-		if (this._pending.size === 0 || !assignmentContext) {
+		if (this._pending.size === 0) {
 			return;
 		}
-		const pending = [...this._pending.values()];
+		const pending = [...this._pending];
 		this._pending.clear();
-		for (const read of pending) {
-			// A read from another assignment (e.g. one cached for another account) can't be attributed to this account.
-			if (read.assignmentContext === assignmentContext) {
-				this._send({ ...read, account });
+		for (const [key, read] of pending) {
+			if (!this._deliver(read, account)) {
+				this._pending.set(key, read);
 			}
 		}
 	}
 
+	/** Sends the read for the account, or drops it if it can't be attributed to it. Returns false to keep it. */
+	private _deliver(read: IExposureRead, account: ExposureAccount): boolean {
+		if (read.scopeAccount) {
+			// A snapshot taken for another account (or before signing in or out) holds that account's assignment.
+			if (accountKey(read.scopeAccount) === accountKey(account)) {
+				this._send({ flag: read.flag, exposure: read.exposure, assignmentContext: read.assignmentContext, account });
+			}
+			return true;
+		}
+		const assignmentContext = this._getAssignmentContext();
+		if (!assignmentContext) {
+			return false;
+		}
+		// A read from another assignment (e.g. one cached for another account) can't be attributed to this account.
+		if (read.assignmentContext === assignmentContext) {
+			this._send({ flag: read.flag, exposure: read.exposure, assignmentContext: read.assignmentContext, account });
+		}
+		return true;
+	}
+
 	private _send(exposure: IExperimentExposure): void {
-		const account = exposure.account.signedIn ? `tid:${exposure.account.trackingId}` : 'signedOut';
+		const account = accountKey(exposure.account);
 		if (account !== this._account) {
 			this._account = account;
 			this._reported.clear();
