@@ -18,6 +18,7 @@ import { deepClone, equals } from '../../../../../../base/common/objects.js';
 import { constObservable, derived, derivedOpts, IObservable, IReader, IReaderWithStore, ISettableObservable, ITransaction, mapObservableArrayCached, observableFromEvent, observableSignal, observableSignalFromEvent, observableValueOpts, recomputeInitiallyAndOnChange, runOnChange, subtransaction, transaction, waitForState, autorun, observableValue } from '../../../../../../base/common/observable.js';
 import { basename, dirname, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
 import { themeColorFromId, ThemeIcon } from '../../../../../../base/common/themables.js';
+import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { findDevContainerSample } from '../../../../../../platform/agentHost/common/devContainerSamples.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
@@ -3067,9 +3068,9 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return didChange;
 	}
 
-	refreshWorkspace(): boolean {
+	refreshWorkspace(tx?: ITransaction): boolean {
 		let didChange = false;
-		transaction(tx => {
+		subtransaction(tx, tx => {
 			didChange = this._setWorkspace(this._computeWorkspace(), tx);
 		});
 		return didChange;
@@ -3708,6 +3709,8 @@ class NewSession extends Disposable {
 	private readonly _mode: ISettableObservable<{ readonly id: string; readonly kind: string } | undefined>;
 	private readonly _workspace: ISettableObservable<ISessionWorkspace | undefined>;
 	private readonly _changesets = observableValue<readonly ISessionChangeset[] | undefined>(this, undefined);
+	/** The changesets of the draft's repositories on their own, by backend session, changeset id and scope id: created when first asked for. */
+	private readonly _repositoryChangesets = new Map<string, ISessionChangeset>();
 	private readonly _isArchived = observableValue<boolean>(this, false);
 	private readonly _worktreePending = observableValue<boolean>(this, false);
 	private readonly _description: ISettableObservable<IMarkdownString | undefined>;
@@ -3947,6 +3950,7 @@ class NewSession extends Disposable {
 				supportsDelete: true,
 				...(ctx.supportsChatFolders.read(reader) ? { supportsChatFolders: true } : {}),
 			})),
+			getRepositoryChangeset: (repositoryRoot, changesetId) => this._getRepositoryChangeset(repositoryRoot, changesetId),
 		};
 		this.sessionId = this.session.sessionId;
 
@@ -3957,6 +3961,35 @@ class NewSession extends Disposable {
 			};
 		}
 		this._syncWorktreePending();
+	}
+
+	/**
+	 * The changeset `changesetId` of one repository of a draft of several folders or repositories, once the host created
+	 * the draft's backend session, as {@link AgentHostSessionAdapter.getRepositoryChangeset} has it for a created session:
+	 * its Uncommitted changeset offers the draft's Checkout of that repository.
+	 */
+	private _getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
+		const buildEntry = REPOSITORY_CHANGESET_ENTRIES.get(changesetId);
+		const backendUri = this._backendUri;
+		const workspace = this._workspace.get();
+		if (!buildEntry || !backendUri || !workspace) {
+			return undefined;
+		}
+		const scopes = workspace.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
+			?? workspace.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }));
+		const scope = scopes.length > 1 || workspace.folders.length > 1 ? scopes.find(candidate => isEqual(candidate.root, repositoryRoot))?.scope : undefined;
+		if (!scope) {
+			return undefined;
+		}
+		const scopeId = getWorkingDirectoryScopeId([(this._options.mapWorkingDirectoryToHost?.(scope) ?? scope).toString()]);
+		const key = `${backendUri.toString()}\0${changesetId}\0${scopeId}`;
+		let changeset = this._repositoryChangesets.get(key);
+		if (!changeset) {
+			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
+			changeset = createChangesets(backendUri, options, this._isActiveSessionObs, [buildEntry(buildFolderChangesetOwnerUri(backendUri.toString(), scopeId))])[0];
+			this._repositoryChangesets.set(key, changeset);
+		}
+		return changeset;
 	}
 
 	/** Re-reads the isolation pick from the cached config into {@link _worktreePending}. */
@@ -4402,10 +4435,10 @@ class NewSession extends Disposable {
 		}
 	}
 
-	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined) {
+	getConfigCompletions(connection: IAgentConnection, property: string, query: string | undefined, workingDirectory = this.workspaceUri) {
 		return connection.sessionConfigCompletions({
 			provider: this.agentProvider,
-			workingDirectory: this.workspaceUri,
+			workingDirectory,
 			config: this.getConfigValues(),
 			property,
 			query,
@@ -4967,7 +5000,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	protected readonly _onDidChangeCustomAgents = this._register(new Emitter<void>());
 	readonly onDidChangeCustomAgents = this._onDidChangeCustomAgents.event;
 
-	protected readonly _onDidChangeCustomizations = this._register(new Emitter<void>());
+	protected readonly _onDidChangeCustomizations = this._register(new Emitter<ISession | void>());
 	readonly onDidChangeCustomizations = this._onDidChangeCustomizations.event;
 	readonly onDidChangeModels: Event<void>;
 	protected readonly _onDidChangeProviderModels = this._register(new Emitter<void>());
@@ -4992,15 +5025,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];
-		for (const session of this._sessionCache.values()) {
-			try {
-				if (session.refreshWorkspace()) {
-					changed.push(session);
+		// One transaction, so that observers of every session, such as the sessions list, update once rather than once per session
+		transaction(tx => {
+			for (const session of this._sessionCache.values()) {
+				try {
+					if (session.refreshWorkspace(tx)) {
+						changed.push(session);
+					}
+				} catch (error) {
+					this._logService.error(`[${this.id}] Failed to refresh workspace for session '${session.sessionId}'.`, error);
 				}
-			} catch (error) {
-				this._logService.error(`[${this.id}] Failed to refresh workspace for session '${session.sessionId}'.`, error);
 			}
-		}
+		});
 		if (changed.length > 0) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed });
 		}
@@ -7697,8 +7733,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				}
 				folders.add(folder.folderKey);
 				const state = this._getAgentMergeSessionState(session.sessionId, folder);
+				// Most sessions never run Agent Merge, and this runs for every cached session: read the setting only for those that do
+				if (!state?.enabled) {
+					continue;
+				}
 				const readyIgnoredChecks = this._getAgentMergeReadyIgnoredChecks(session, chat, repository);
-				if (!state?.enabled || structuralEquals(state.readyIgnoredChecks, readyIgnoredChecks)
+				if (structuralEquals(state.readyIgnoredChecks, readyIgnoredChecks)
 					|| (fillOnly && (state.readyIgnoredChecks !== undefined || readyIgnoredChecks === undefined))) {
 					continue;
 				}
@@ -7793,7 +7833,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 	}
 
-	async getSessionConfigCompletions(sessionId: string, property: string, query?: string) {
+	async getSessionConfigCompletions(sessionId: string, property: string, query?: string, workingDirectory?: URI) {
 		const newSession = this._getNewSession(sessionId);
 		const connection = this.connection;
 		if (!newSession || !connection) {
@@ -7803,11 +7843,29 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (!config?.schema.properties[property]) {
 			throw new Error(`Session configuration '${property}' is not advertised.`);
 		}
+		if (property === getSessionWorkspaceProperties(config.schema).baseBranch?.key && workingDirectory) {
+			const result = await newSession.getConfigCompletions(connection, property, undefined, workingDirectory);
+			return result.items;
+		}
 		if (property === getSessionWorkspaceProperties(config.schema).baseBranch?.key && newSession.workspaceUri) {
 			return newSession.loadBranches(connection);
 		}
 		const result = await newSession.getConfigCompletions(connection, property, query);
 		return result.items;
+	}
+
+	getWorktreeFolderBranch(sessionId: string, folder: URI): string | undefined {
+		const branches = this._getNewSession(sessionId)?.getConfig()?.values[SessionConfigKey.WorktreeFolderBranches];
+		const branch = isObject(branches) ? (branches as Record<string, unknown>)[this.mapWorkingDirectoryToHost(folder).toString()] : undefined;
+		return typeof branch === 'string' ? branch : undefined;
+	}
+
+	async setWorktreeFolderBranch(sessionId: string, chat: URI, folder: URI, branch: string): Promise<void> {
+		const branches = this._getNewSession(sessionId)?.getConfig()?.values[SessionConfigKey.WorktreeFolderBranches];
+		await this.setSessionConfigValue(sessionId, chat, SessionConfigKey.WorktreeFolderBranches, {
+			...(isObject(branches) ? branches : {}),
+			[this.mapWorkingDirectoryToHost(folder).toString()]: branch,
+		});
 	}
 
 	getCreateSessionConfig(sessionId: string): Record<string, unknown> | undefined {
@@ -10894,7 +10952,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (!previous || customizationsChanged(previous, state)) {
 			this._reconcileAgentFromState(sessionId, state);
 			this._onDidChangeCustomAgents.fire();
-			this._onDidChangeCustomizations.fire();
+			const key = this._sessionKeyFromChatId(sessionId);
+			this._onDidChangeCustomizations.fire(key ? this._sessionCache.get(key) : undefined);
 		}
 		this._seedRunningConfigFromState(sessionId, state);
 		if (!structuralEquals(readSessionSandboxPolicy(previous), readSessionSandboxPolicy(state)) || !sandboxStateEquals(previous, state)) {
@@ -11003,7 +11062,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				this._reconcileNewSessionAgent(newSession);
 			}
 			this._onDidChangeCustomAgents.fire();
-			this._onDidChangeCustomizations.fire();
+			this._onDidChangeCustomizations.fire(newSession?.session);
 		}
 	}
 

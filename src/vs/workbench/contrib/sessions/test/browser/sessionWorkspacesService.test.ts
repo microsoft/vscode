@@ -680,11 +680,20 @@ suite('SessionWorkspacesService', () => {
 		const { service, fileService } = await createService();
 		const file = localFile('/work/tools.code-workspace');
 		await fileService.writeFile(file, VSBuffer.fromString('{ "folders": [{ "path": "vscode" }, { "path": "vscode-docs" }], "icon": "rocket" }'));
+		// A local file of a remote workspace, whose folder paths are on the remote and are not read
+		const mixed = localFile('/work/mixed.code-workspace');
+		await fileService.writeFile(mixed, VSBuffer.fromString(`{ "remoteAuthority": "ssh-remote+box", "folders": [{ "uri": "${vscode.toString(true)}" }, { "uri": "${docs.toString(true)}" }, { "path": "/home/me/docs" }] }`));
 
 		const resolved = await service.resolveWorkspaceFile(file);
+		const resolvedMixed = await service.resolveWorkspaceFile(mixed);
 
-		assert.deepStrictEqual({ resolved: { ...snapshot([resolved])[0], icon: resolved.icon }, workspaces: service.managedWorkspaces.get().length }, {
-			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket' },
+		assert.deepStrictEqual({
+			resolved: { ...snapshot([resolved])[0], icon: resolved.icon, skippedFolders: resolved.skippedFolders },
+			mixed: { folders: resolvedMixed.folders.map(pathOf), skippedFolders: resolvedMixed.skippedFolders },
+			workspaces: service.managedWorkspaces.get().length,
+		}, {
+			resolved: { name: 'tools', folders: ['/work/vscode', '/work/vscode-docs'], owned: false, missing: undefined, icon: 'rocket', skippedFolders: false },
+			mixed: { folders: ['/work/vscode', '/work/vscode-docs'], skippedFolders: true },
 			workspaces: 0,
 		});
 	});
@@ -1348,6 +1357,27 @@ suite('SessionWorkspacesService', () => {
 		assert.deepStrictEqual({ stable: await observe('stable'), insider: await observe('insider') }, {
 			stable: [{ contextKey: false, service: false }, { contextKey: true, service: true }, { contextKey: false, service: false }],
 			insider: [{ contextKey: true, service: true }, { contextKey: true, service: true }, { contextKey: false, service: false }],
+		});
+	});
+
+	test('drops a stored workspace whose folders are not all URIs and skips former files that are not, so the catalogue can be written again', async () => {
+		const storage = disposables.add(new TestStorageService());
+		const file = (name: string) => localFile(`/work/${name}.code-workspace`).toJSON();
+		storage.store('sessions.workspaces', JSON.stringify([
+			{ uri: file('null-folder'), name: 'Null Folder', folders: [vscode.toJSON(), null] },
+			{ uri: file('empty-folder'), name: 'Empty Folder', folders: [{}, chat.toJSON()] },
+			{ uri: file('agents'), name: 'Agents', folders: [vscode.toJSON(), chat.toJSON()], previousUris: [null, file('before'), {}, 'before'] },
+		]), StorageScope.APPLICATION, StorageTarget.MACHINE);
+		const { service } = await createService({ storage });
+		const loaded = service.managedWorkspaces.get().map(workspace => ({ name: workspace.name, folders: workspace.folders.map(pathOf), previousUris: workspace.previousUris?.map(pathOf) }));
+
+		const created = await refusal(service.createWorkspace('Docs', [docs]));
+		const stored: { name: string; previousUris?: unknown[] }[] = JSON.parse(storage.get('sessions.workspaces', StorageScope.APPLICATION)!);
+
+		assert.deepStrictEqual({ loaded, created, stored: stored.map(({ name, previousUris }) => ({ name, previousUris: previousUris?.length })) }, {
+			loaded: [{ name: 'Agents', folders: ['/work/vscode', '/work/vscode-copilot-chat'], previousUris: ['/work/before.code-workspace'] }],
+			created: undefined,
+			stored: [{ name: 'Docs', previousUris: undefined }, { name: 'Agents', previousUris: 1 }],
 		});
 	});
 });

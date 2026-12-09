@@ -1003,6 +1003,10 @@
 }
 
 .remotes-widget .remotes-sandbox-profile-sync {
+	box-sizing: border-box;
+	display: flex;
+	align-items: center;
+	justify-content: center;
 	flex-shrink: 0;
 	width: 22px;
 	height: 22px;

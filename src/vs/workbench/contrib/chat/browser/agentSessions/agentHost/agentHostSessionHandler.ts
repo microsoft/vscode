@@ -64,6 +64,11 @@ import {
 	toDebugSessionAttachmentMeta,
 	toDebugVariableAttachmentMeta,
 } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	toTestResultAttachmentMeta,
+} from '../../../../../../platform/agentHost/common/meta/testingAttachments.js';
 import { readToolCallMeta, readAgentToolOutputDelta } from '../../../../../../platform/agentHost/common/meta/agentToolCallMeta.js';
 import { readMcpRoutingServers, readMcpServerConnectorName } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { filterSessionConfigValues } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
@@ -109,7 +114,8 @@ import { IEditorService } from '../../../../../services/editor/common/editorServ
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { isVirtualResource } from '../../../../../../platform/workspace/common/virtualWorkspace.js';
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
-import { isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionFoldersTrustMessages, isSessionWorkspaceFileTrustRequired } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { IAgentsModeService } from '../../../../../services/agentsMode/common/agentsMode.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
 import { ITerminalChatService, type IChatTerminalOutputSource, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
@@ -119,6 +125,7 @@ import {
 	ChatTranscriptContextAttachmentDisplayKind,
 	formatDebugSessionSnapshot,
 	formatDebugVariableSnapshot,
+	formatTestResultSnapshot,
 	getAgentHostCompletionReferenceKind,
 	isAgentFeedbackVariableEntry,
 	isBrowserViewVariableEntry,
@@ -127,13 +134,16 @@ import {
 	isDebugSessionVariableEntry,
 	isDebugVariableEntry,
 	isImageVariableEntry,
+	isTestResultVariableEntry,
+	MAX_INLINE_TEST_RESULT_OUTPUT_CHARS,
 	toChatTranscriptContextAttachmentMeta,
 	type IAgentFeedbackVariableEntry,
 	type IChatRequestChatReferenceVariableEntry,
 	type IChatRequestVariableEntry,
 	type IDebugSessionVariableEntry,
 	type IElementVariableEntry,
-	type IImageVariableEntry
+	type IImageVariableEntry,
+	type ITestResultVariableEntry
 } from '../../../common/attachments/chatVariableEntries.js';
 import { toAttachedContextDynamicVariable, type IDynamicVariable } from '../../../common/attachments/chatVariables.js';
 import { coerceImageBuffer } from '../../../common/chatImageExtraction.js';
@@ -1618,6 +1628,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		@IChatEntitlementService private readonly _chatEntitlementService: IChatEntitlementService,
 		@IWorkspaceTrustRequestService private readonly _workspaceTrustRequestService: IWorkspaceTrustRequestService,
 		@IWorkspaceTrustManagementService private readonly _workspaceTrustManagementService: IWorkspaceTrustManagementService,
+		@IAgentsModeService private readonly _agentsModeService: IAgentsModeService,
 		@IModelService private readonly _modelService: IModelService,
 		@IWorkingCopyService private readonly _workingCopyService: IWorkingCopyService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -1790,13 +1801,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		} else {
 			backendSession = this._resolveSessionUri(sessionResource);
 		}
+		let chat = this._getChatURIOrDefault(sessionResource, backendSession);
+		if (!chat) {
+			const state = await this._readEagerlyCreatedSessionState(backendSession, token);
+			chat = state && this._getChatURIOrDefault(sessionResource, backendSession, state);
+		}
+		if (!chat || token.isCancellationRequested) {
+			return undefined;
+		}
 		// Note: we don't forward `token` across IPC \u2014 cancellation tokens
 		// don't round-trip through the proxy channel today. The post-await
 		// `isCancellationRequested` check below is enough to drop a stale
 		// result if the user kept typing while the request was in flight.
-		const result = await this._config.connection.completions({
+		const result = await this._config.connection.completions(URI.parse(chat), {
 			kind: AhpCompletionItemKind.UserMessage,
-			channel: backendSession.toString(),
 			text: params.text,
 			offset: params.offset,
 		});
@@ -2450,8 +2468,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...request.agentHostSessionConfig,
 				};
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
-				if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, SessionConfigKey.WorktreeFolders)) {
-					delete sessionConfig[SessionConfigKey.WorktreeFolders];
+				for (const key of [SessionConfigKey.WorktreeFolders, SessionConfigKey.WorktreeFolderBranches]) {
+					if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, key)) {
+						delete sessionConfig[key];
+					}
 				}
 				if (Object.keys(sessionConfig).length > 0) {
 					this._dispatchAction(resolvedSession, {
@@ -2613,8 +2633,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/**
-	 * Returns the {@link SessionState} for a session that was eagerly created
-	 * at folder-pick time, or `undefined` if no such session exists. Uses the
+	 * Returns the {@link SessionState} held by a session's creator (for
+	 * example, eagerly created at folder-pick time or via provisional draft
+	 * sync), or `undefined` if no such session exists. Uses the
 	 * unmanaged subscription accessor so we don't accidentally open a fresh
 	 * subscription (which would issue a duplicate snapshot fetch on the wire,
 	 * and in tests would synthesise placeholder state via the mock's auto-
@@ -5255,18 +5276,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			disposable: new MutableDisposable()
 		};
 		store.add(toDisposable(() => this._releaseOutputTerminal(outputTerminalAttachment, part$.get().toolCall, opts.sessionResource)));
-		store.add(this._config.connection.onDidAction(envelope => {
-			const action = envelope.action;
-			if (envelope.rejectionReason || envelope.channel !== opts.chatURI || action.type !== ActionType.ChatToolCallDelta
-				|| action.turnId !== opts.turnId || action.toolCallId !== toolCallId || IChatToolInvocation.isComplete(invocation)) {
+		store.add(autorun(reader => {
+			if (IChatToolInvocation.isComplete(invocation, reader)) {
 				return;
 			}
-			const call = part$.get().toolCall;
-			const chunk = readAgentToolOutputDelta(action, initial, call);
-			if (!chunk) {
-				return;
-			}
-			appendToolOutput(invocation, call, chunk);
+			reader.store.add(this._config.connection.onDidAction(envelope => {
+				const action = envelope.action;
+				if (envelope.rejectionReason || envelope.channel !== opts.chatURI || action.type !== ActionType.ChatToolCallDelta
+					|| action.turnId !== opts.turnId || action.toolCallId !== toolCallId || IChatToolInvocation.isComplete(invocation)) {
+					return;
+				}
+				const call = part$.read(undefined).toolCall;
+				const chunk = readAgentToolOutputDelta(action, initial, call);
+				if (!chunk) {
+					return;
+				}
+				appendToolOutput(invocation, call, chunk);
+			}));
 		}));
 
 		// Reuse the invocation whenever a tool enters confirmation to avoid duplicate cards.
@@ -8496,6 +8522,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			return true;
 		}
 
+		// In Agents mode the chat is an agent session: its folders are asked for by name, all in one dialog, as a new
+		// session asks for them, also those of the window's workspace. Those are trusted with the saved workspace file the
+		// window shows them in, as trusting the workspace would trust them.
+		if (this._agentsModeService.isActive) {
+			const shownWorkspaceFile = this._workspaceContextService.getWorkspace().configuration;
+			const sessionWorkspaceFile = localWorkspaceFile ?? (shownWorkspaceFile?.scheme === Schemas.file && isSessionWorkspaceFileTrustRequired(shownWorkspaceFile, this._environmentService)
+				&& untrustedFolders.some(folder => this._workspaceContextService.getWorkspaceFolder(folder)) ? shownWorkspaceFile : undefined);
+			const uri = untrustedFolders[0] ?? sessionWorkspaceFile;
+			if (uri) {
+				onInteractionRequired();
+				return !!await this._workspaceTrustRequestService.requestResourcesTrust({ uri, uris: untrustedFolders, workspaceFile: sessionWorkspaceFile, ...getSessionFoldersTrustMessages() });
+			}
+		}
+
 		// A folder in the open workspace is gated via whole-workspace trust (matching
 		// extension-host chat); the others are asked for together, in one request.
 		const workspaceFolders = untrustedFolders.filter(folder => this._workspaceContextService.getWorkspaceFolder(folder));
@@ -8826,6 +8866,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (isDebugSessionVariableEntry(v)) {
 			return this._toDebugSessionAttachments(v, sessionResource, referenceRange);
 		}
+		if (isTestResultVariableEntry(v)) {
+			return this._toTestResultAttachments(v, sessionResource, referenceRange);
+		}
 		if (v.kind === 'element') {
 			const correlationId = getElementAttachmentCorrelationId(v) ?? v.id;
 			const metadata = { ...v._meta, ...toElementAttachmentMeta(correlationId) };
@@ -8961,6 +9004,68 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		return sessionAttachment;
+	}
+
+	private _toTestResultAttachments(v: ITestResultVariableEntry, sessionResource: URI, range: MessageAttachment['range'] | undefined): MessageAttachment | MessageAttachment[] {
+		const formatUri = (uri: URI) => {
+			const hostUri = this._config.connection.resourceUris.toAgentHost(this._rebaseAttachmentUri(uri, sessionResource));
+			return hostUri.scheme === Schemas.file ? hostUri.fsPath : hostUri.toString();
+		};
+		const shouldMaterializeOutput = !!v.rawOutput && v.rawOutput.length > MAX_INLINE_TEST_RESULT_OUTPUT_CHARS;
+		const outputAttachmentLabel = shouldMaterializeOutput
+			? `${v.testLabel || v.name} test-output.log`
+			: undefined;
+		const hasStructuredSnapshot = !!(
+			v.uri
+			|| v.failures?.length
+			|| v.coverageSummary
+			|| v.rawOutput
+		);
+		const modelRepresentation = v.isRestoredAgentHostSnapshot
+			? v.value
+			: hasStructuredSnapshot
+				? formatTestResultSnapshot(v, {
+					formatUri,
+					outputAttachmentLabel,
+				})
+				: (v.modelDescription || v.value || formatTestResultSnapshot(v, { formatUri }));
+
+		const metadata = {
+			...v._meta,
+			...toTestResultAttachmentMeta({
+				id: v.id,
+				resultId: v.resultId,
+				...(v.testExtId !== undefined ? { testExtId: v.testExtId } : {}),
+				testLabel: v.testLabel,
+				...(v.passedCount !== undefined ? { passedCount: v.passedCount } : {}),
+				...(v.failedCount !== undefined ? { failedCount: v.failedCount } : {}),
+				...(v.skippedCount !== undefined ? { skippedCount: v.skippedCount } : {}),
+				...(v.state !== undefined ? { state: v.state } : {}),
+				...(shouldMaterializeOutput ? { hasOutput: true } : {}),
+			}),
+		};
+
+		const resultAttachment = this._toSimpleAttachment(
+			v.name,
+			modelRepresentation,
+			metadata,
+			TestResultAttachmentDisplayKind,
+			range,
+		);
+
+		if (shouldMaterializeOutput && v.rawOutput && outputAttachmentLabel) {
+			const outputAttachment: MessageEmbeddedResourceAttachment = {
+				type: MessageAttachmentKind.EmbeddedResource,
+				label: outputAttachmentLabel,
+				displayKind: TestResultOutputAttachmentDisplayKind,
+				data: encodeBase64(VSBuffer.fromString(v.rawOutput)),
+				contentType: 'text/plain',
+				_meta: metadata,
+			};
+			return [resultAttachment, outputAttachment];
+		}
+
+		return resultAttachment;
 	}
 
 	private _toChatReferenceAttachment(v: IChatRequestChatReferenceVariableEntry, range?: MessageAttachment['range']): MessageAttachment {
@@ -9261,7 +9366,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (ref?.object.value instanceof Error) {
 			this._sessionSubscriptions.delete(sessionUri);
 			ref.dispose();
-			this._workingDirectoryRegistrations.deleteAndDispose(sessionUri);
+			// The working-directory registration is replaced below, which disposes
+			// it only after its replacement has taken over its pending folder edits.
 			this._shellInitRegistrations.deleteAndDispose(sessionUri);
 			ref = undefined;
 		}

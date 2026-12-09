@@ -8,7 +8,7 @@
 	inset: 0;
 	overflow: auto;
 	outline: none;
-	/* Keep the layers of pdf.js below the find widget */
+	/* Keep the layers of pdf.js, such as links with their z-index, below the toolbar and the find widget */
 	isolation: isolate;
 	background-color: var(--vscode-editor-background);
 	/* Outline the pages instead of the wide transparent border of pdf.js, so that they stand out in light themes */
@@ -46,8 +46,52 @@ body:not(.vscode-high-contrast) .textLayer {
 	background-color: var(--vscode-editor-background);
 }
 
-#message:empty {
+#message:empty,
+#pageError:empty {
 	display: none;
+}
+
+#toolbar {
+	position: absolute;
+	inset: auto 8px 16px;
+	max-width: max-content;
+	margin: auto;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px;
+	white-space: nowrap;
+	border: 1px solid var(--vscode-editorWidget-border);
+	border-radius: var(--vscode-cornerRadius-medium);
+	color: var(--vscode-editorWidget-foreground);
+	background-color: var(--vscode-editorWidget-background);
+	box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+}
+
+/* Like in browsers, it shows for a while after the pointer moves or the document scrolls, and while it has the pointer or the focus */
+#toolbar:is([inert], :not(.visible, :hover, :focus-within)) {
+	opacity: 0;
+	pointer-events: none;
+}
+
+#toolbar :is(input, select) {
+	min-width: 2ch;
+	font: inherit;
+	color: var(--vscode-input-foreground);
+	background-color: var(--vscode-input-background);
+	border: 1px solid var(--vscode-input-border, transparent);
+}
+
+#toolbar button {
+	color: var(--vscode-icon-foreground);
+	background: none;
+	border: var(--vscode-strokeThickness) dashed transparent;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+#toolbar button:hover {
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-color: var(--vscode-contrastActiveBorder, transparent);
 }
 
 /* Like the find widget of the editor, and hidden by the hidden attribute otherwise */
@@ -119,9 +163,22 @@ body:not(.vscode-high-contrast) .textLayer {
 	outline: 1px dashed var(--vscode-toolbar-hoverOutline, transparent);
 }
 
+/* After the hover rules, which they override */
+#toolbar :focus-visible,
 #findWidget :is(input, button):focus-visible {
 	outline: 1px solid var(--vscode-focusBorder);
 	outline-offset: -1px;
+}
+
+#pageError {
+	position: absolute;
+	bottom: calc(100% + 6px);
+	padding: 4px 8px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	color: var(--vscode-inputValidation-errorForeground);
+	background-color: var(--vscode-inputValidation-errorBackground);
+	border: 1px solid var(--vscode-inputValidation-errorBorder);
 }
 
 /* Announces the count: screen readers miss a live region that shows already filled, as when Find Next shows Find */

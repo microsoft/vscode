@@ -498,6 +498,7 @@ import './contrib/chat/browser/sideChatProvider.contribution.js';
 import './contrib/chat/browser/sideChatPane.contribution.js';
 import './contrib/chat/browser/newSideChatAction.js';
 import './contrib/chat/browser/sideChatActivityBar.contribution.js';
+import './browser/notificationsActivityBar.contribution.js';
 import './contrib/chatWindow/browser/chatWindow.contribution.js';
 import './contrib/sessionComparison/browser/sessionComparison.contribution.js';
 import './contrib/providers/agentHost/browser/exportDebugLogsAction.js';

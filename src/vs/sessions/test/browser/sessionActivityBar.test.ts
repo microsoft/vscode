@@ -22,8 +22,10 @@ import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
-import { IMenu, IMenuActionOptions, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../platform/actions/common/actions.js';
-import { ICommandService } from '../../../platform/commands/common/commands.js';
+import { IActionViewItemFactory, IActionViewItemService, NullActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
+import { IMenu, IMenuActionOptions, IMenuChangeEvent, IMenuItem, IMenuService, isIMenuItem, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../platform/actions/common/actions.js';
+import { MenuService } from '../../../platform/actions/common/menuService.js';
+import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { ContextKeyService } from '../../../platform/contextkey/browser/contextKeyService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -31,13 +33,14 @@ import { TestConfigurationService } from '../../../platform/configuration/test/c
 import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../platform/hover/browser/hoverService.js';
+import { INotificationService, NotificationsFilter, Severity } from '../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { ILayoutService } from '../../../platform/layout/browser/layoutService.js';
 import { workbenchInstantiationService } from '../../../workbench/test/browser/workbenchTestServices.js';
 import { ChatViewSessionActivityBar, SessionActivityBar } from '../../../workbench/contrib/sessions/browser/parts/sessionActivityBar.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
-import { IStorageService } from '../../../platform/storage/common/storage.js';
+import { InMemoryStorageService, IStorageService } from '../../../platform/storage/common/storage.js';
 import { registerSessionActivityBarExternalHost, SESSION_ACTIVITY_BAR_COLUMN_WIDTH, setSessionActivityBarSize } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { Menus, SessionActivityBarGroup } from '../../../workbench/contrib/sessions/browser/menus.js';
 import { TogglePanelAction } from '../../../workbench/browser/parts/panel/panelActions.js';
@@ -55,11 +58,17 @@ import '../../../workbench/contrib/sessions/browser/parts/media/sessionView.css'
 import '../../../workbench/contrib/modernUI/browser/media/tabs.css';
 // eslint-disable-next-line local/code-import-patterns
 import '../../../workbench/contrib/modernUI/browser/media/connectedEditorTabs.css';
-import { LayoutModeContext } from '../../../workbench/common/contextkeys.js';
+import { IsSessionsWindowContext, LayoutModeContext, NotificationsCenterVisibleContext } from '../../../workbench/common/contextkeys.js';
 import { IWindowCommandContext } from '../../../workbench/common/windowCommandContext.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
 import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
+import { getNotificationsActivityBarFocusRestorer, NotificationsActivityBarContribution, NotificationsActivityBarStatus } from '../../browser/notificationsActivityBar.contribution.js';
+import { HIDE_NOTIFICATIONS_CENTER, INotificationsToastController, registerNotificationCommands, TOGGLE_NOTIFICATIONS_CENTER } from '../../../workbench/browser/parts/notifications/notificationsCommands.js';
+import { NotificationsCenter } from '../../../workbench/browser/parts/notifications/notificationsCenter.js';
+import { NotificationsStatus } from '../../../workbench/browser/parts/notifications/notificationsStatus.js';
+import { NotificationService } from '../../../workbench/services/notification/common/notificationService.js';
+import { IStatusbarService } from '../../../workbench/services/statusbar/browser/statusbar.js';
 
 interface ITestEntry {
 	readonly id: string;
@@ -70,6 +79,7 @@ interface ITestEntry {
 	readonly group?: string;
 	/** Whether the entry is checked, as when the side pane shows its editor. */
 	readonly checked?: boolean;
+	readonly hidden?: boolean;
 	readonly when?: ContextKeyExpression;
 }
 
@@ -81,7 +91,15 @@ suite('Sessions - Session Activity Bar', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => sinon.restore());
 
-	function createActivityBar(disposables: Pick<DisposableStore, 'add'>, initialEntries: readonly ITestEntry[], options?: { readonly realHovers?: boolean; readonly themeService?: TestThemeService }) {
+	function createActivityBar(disposables: Pick<DisposableStore, 'add'>, initialEntries: readonly ITestEntry[], options?: {
+		readonly realHovers?: boolean;
+		readonly themeService?: TestThemeService;
+		readonly observeContextChanges?: boolean;
+		readonly actionViewItemService?: IActionViewItemService;
+		readonly notificationService?: INotificationService;
+		readonly realMenu?: boolean;
+		readonly runCommand?: (id: string) => void;
+	}) {
 		const testStore = disposables.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, testStore);
 
@@ -92,6 +110,12 @@ suite('Sessions - Session Activity Bar', () => {
 		if (options?.themeService) {
 			instantiationService.stub(IThemeService, options.themeService);
 		}
+		if (options?.actionViewItemService) {
+			instantiationService.stub(IActionViewItemService, options.actionViewItemService);
+		}
+		if (options?.notificationService) {
+			instantiationService.stub(INotificationService, options.notificationService);
+		}
 
 		const ran: string[] = [];
 		const ranWith: { readonly id: string; readonly args: unknown[] }[] = [];
@@ -101,6 +125,7 @@ suite('Sessions - Session Activity Bar', () => {
 			override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
 				ran.push(id);
 				ranWith.push({ id, args });
+				options?.runCommand?.(id);
 				return undefined;
 			}
 		});
@@ -108,14 +133,15 @@ suite('Sessions - Session Activity Bar', () => {
 			override readonly onDidChangeScreenReaderOptimized = Event.None;
 			override readonly onDidChangeReducedMotion = Event.None;
 			override isScreenReaderOptimized(): boolean { return false; }
+			override isMotionReduced(): boolean { return false; }
 		});
 
 		// Entries can be shown and hidden from the context menu, as menu items are.
 		const hideActions = (entry: ITestEntry) => ({
-			isHidden: false,
-			isModifiedFromDefault: false,
+			isHidden: !!entry.hidden,
+			isModifiedFromDefault: !!entry.hidden,
 			hide: toAction({ id: `hide.${entry.id}`, label: `Hide '${entry.title}'`, run: () => { } }),
-			toggle: toAction({ id: `toggle.${entry.id}`, label: entry.title, checked: true, run: () => { } }),
+			toggle: toAction({ id: `toggle.${entry.id}`, label: entry.title, checked: !entry.hidden, run: () => { } }),
 		});
 		const createEntryAction = (entry: ITestEntry, options: IMenuActionOptions | undefined) => {
 			if (!entry.checked) {
@@ -131,30 +157,36 @@ suite('Sessions - Session Activity Bar', () => {
 		let entries = initialEntries;
 		let createdMenu: IMenu | undefined;
 		const onDidChangeMenu = testStore.add(new Emitter<IMenuChangeEvent>());
-		instantiationService.stub(IMenuService, new class extends mock<IMenuService>() {
-			override createMenu(_id: MenuId, contextKeyService: IContextKeyService): IMenu {
-				const menu: IMenu = {
-					onDidChange: onDidChangeMenu.event,
-					dispose: () => { },
-					getActions: options => {
-						const groups = new Map<string, (MenuItemAction | SubmenuItemAction)[]>();
-						for (const entry of entries) {
-							if (entry.when && !contextKeyService.contextMatchesRules(entry.when)) {
-								continue;
+		if (!options?.realMenu) {
+			instantiationService.stub(IMenuService, new class extends mock<IMenuService>() {
+				override createMenu(_id: MenuId, contextKeyService: IContextKeyService): IMenu {
+					const menu: IMenu = {
+						onDidChange: options?.observeContextChanges
+							? Event.any(onDidChangeMenu.event, Event.map(contextKeyService.onDidChangeContext, () => ({ menu, isStructuralChange: true, isToggleChange: false, isEnablementChange: false })))
+							: onDidChangeMenu.event,
+						dispose: () => { },
+						getActions: options => {
+							const groups = new Map<string, (MenuItemAction | SubmenuItemAction)[]>();
+							for (const entry of entries) {
+								if (entry.when && !contextKeyService.contextMatchesRules(entry.when)) {
+									continue;
+								}
+								const group = entry.group ?? 'navigation';
+								groups.set(group, [...groups.get(group) ?? [], entry.submenu
+									? new SubmenuItemAction({ submenu: MenuId.for(entry.id), title: entry.title, icon: entry.icon }, undefined, entry.submenu.map(item =>
+										instantiationService.createInstance(MenuItemAction, { id: item.id, title: item.title }, undefined, options, undefined, undefined)), entry.checked)
+									: createEntryAction(entry, options)]);
 							}
-							const group = entry.group ?? 'navigation';
-							groups.set(group, [...groups.get(group) ?? [], entry.submenu
-								? new SubmenuItemAction({ submenu: MenuId.for(entry.id), title: entry.title, icon: entry.icon }, undefined, entry.submenu.map(item =>
-									instantiationService.createInstance(MenuItemAction, { id: item.id, title: item.title }, undefined, options, undefined, undefined)), entry.checked)
-								: createEntryAction(entry, options)]);
-						}
-						return [...groups];
-					},
-				};
-				createdMenu = menu;
-				return menu;
-			}
-		});
+							return [...groups];
+						},
+					};
+					createdMenu = menu;
+					return menu;
+				}
+			});
+		} else {
+			instantiationService.stub(IMenuService, testStore.add(instantiationService.createInstance(MenuService)));
+		}
 
 		let agentWorkbenchLayout = AgentWorkbenchLayout.Desktop;
 		const onDidLayoutMainContainer = testStore.add(new Emitter<IDimension>());
@@ -183,6 +215,9 @@ suite('Sessions - Session Activity Bar', () => {
 		instantiationService.stub(IConfigurationService, configurationService);
 		const contextKeyService = testStore.add(instantiationService.createInstance(ContextKeyService));
 		instantiationService.stub(IContextKeyService, contextKeyService);
+		if (options?.realMenu) {
+			IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		}
 
 		if (options?.realHovers) {
 			instantiationService.stub(ILayoutService, upcastPartial<ILayoutService>({ activeContainer: root, mainContainer: root, getContainer: () => root, onDidLayoutContainer: Event.None }));
@@ -215,6 +250,7 @@ suite('Sessions - Session Activity Bar', () => {
 			ran,
 			ranWith,
 			contextKeyService,
+			instantiationService,
 			contextViewService,
 			contextMenus,
 			contextMenuActions,
@@ -233,6 +269,30 @@ suite('Sessions - Session Activity Bar', () => {
 
 	function key(target: Element, keyCode: number, key: string): void {
 		target.dispatchEvent(new KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true }));
+	}
+
+	function activateLastActivityBarEntry(entry: HTMLElement): void {
+		// Select the entry through the toolbar because inactive Electron windows can skip native focus events.
+		key(entry, 35, 'End');
+		key(entry, 13, 'Enter');
+		entry.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+	}
+
+	function registerNotificationsContribution(disposables: Pick<DisposableStore, 'add'>): IActionViewItemService {
+		let factory: IActionViewItemFactory | undefined;
+		const service = new class extends NullActionViewItemService {
+			override register(menu: MenuId, id: string | MenuId, provider: IActionViewItemFactory) {
+				assert.strictEqual(menu, Menus.SessionActivityBar);
+				assert.strictEqual(id, TOGGLE_NOTIFICATIONS_CENTER);
+				factory = provider;
+				return toDisposable(() => { factory = undefined; });
+			}
+			override lookUp(menu: MenuId, id: string | MenuId) {
+				return menu === Menus.SessionActivityBar && id === TOGGLE_NOTIFICATIONS_CENTER ? factory : undefined;
+			}
+		}();
+		disposables.add(new NotificationsActivityBarContribution(service));
+		return service;
 	}
 
 	test('preserves customized activity bar hover colors and restores the toolbar palette', () => {
@@ -551,6 +611,341 @@ suite('Sessions - Session Activity Bar', () => {
 		assert.deepStrictEqual({ items, ran }, {
 			items: ['Toggle Side Panel', 'Changes', 'Browser', '---', 'Terminal', 'Show Panel'],
 			ran: ['test.sidePanel'],
+		});
+	});
+
+	test('contributes Notifications after the Session Activity Bar entries', () => {
+		store.add(new NotificationsActivityBarContribution(new NullActionViewItemService()));
+
+		const item = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find((item): item is IMenuItem => isIMenuItem(item) && item.command.id === TOGGLE_NOTIFICATIONS_CENTER);
+
+		assert.ok(item);
+		assert.deepStrictEqual({ group: item.group, title: item.command.title, icon: item.command.icon }, {
+			group: SessionActivityBarGroup.Notifications,
+			title: 'Notifications',
+			icon: { id: 'sessions-notifications' },
+		});
+	});
+
+	for (const initialFilter of [NotificationsFilter.OFF, NotificationsFilter.ERROR]) {
+		test(`reflects Do Not Disturb in the Notifications entry, initially ${initialFilter === NotificationsFilter.ERROR ? 'on' : 'off'}`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const testStore = store.add(new DisposableStore());
+			try {
+				const actionViewItemService = registerNotificationsContribution(testStore);
+				const notificationService = testStore.add(new NotificationService(testStore.add(new InMemoryStorageService())));
+				notificationService.setFilter(initialFilter);
+
+				const item = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find((item): item is IMenuItem => isIMenuItem(item) && item.command.id === TOGGLE_NOTIFICATIONS_CENTER);
+				const icon = item?.command.icon;
+				assert.ok(ThemeIcon.isThemeIcon(icon));
+				const { root, activityBar, activityService, label, ran, contextKeyService } = createActivityBar(testStore, [{
+					id: TOGGLE_NOTIFICATIONS_CENTER, title: 'Notifications', icon, group: SessionActivityBarGroup.Notifications,
+				}], { actionViewItemService, notificationService, realHovers: true });
+				NotificationsCenterVisibleContext.bindTo(contextKeyService).set(true);
+				activityBar.setFloating(false);
+				testStore.add(activityService.showActivity(TOGGLE_NOTIFICATIONS_CENTER, { badge: new NumberBadge(2, count => `${count} notifications`) }));
+
+				const button = label('Notifications');
+				button.focus();
+				button.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+				button.dispatchEvent(new MouseEvent('mouseenter'));
+				await timeout(1000);
+				const state = () => ({
+					icon: [button.classList.contains('codicon'), button.classList.contains('codicon-sessions-notifications'), button.classList.contains('codicon-sessions-notifications-do-not-disturb')],
+					label: button.getAttribute('aria-label'),
+					pressed: button.getAttribute('aria-pressed'),
+					hover: [...root.querySelectorAll('.monaco-hover')].map(element => element.textContent?.trim()),
+					badge: activityBar.element.querySelector('.menu-activity-bar-badge')?.textContent,
+					sameElement: button === label('Notifications'),
+					focused: getActiveElement() === button,
+				});
+				const initial = state();
+				notificationService.setFilter({ id: 'test.source', label: 'Test source', filter: NotificationsFilter.ERROR });
+				notificationService.setFilter(NotificationsFilter.ERROR);
+				await timeout(0);
+				const muted = state();
+				notificationService.setFilter(NotificationsFilter.OFF);
+				await timeout(0);
+				const unmutedWithSourceMuted = state();
+				notificationService.setFilter(NotificationsFilter.ERROR);
+				await timeout(0);
+				const mutedAgain = state();
+				button.click();
+				activateLastActivityBarEntry(button);
+				await timeout(0);
+
+				const normal = {
+					icon: [true, true, false], label: 'Notifications - 2 notifications', pressed: 'true', hover: ['Notifications - 2 notifications'],
+					badge: '2', sameElement: true, focused: true,
+				};
+				const doNotDisturb = {
+					icon: [true, false, true], label: 'Notifications - 2 notifications - Do Not Disturb Mode is Enabled', pressed: 'true',
+					hover: ['Notifications - 2 notifications - Do Not Disturb Mode is Enabled'], badge: '2', sameElement: true, focused: true,
+				};
+				assert.deepStrictEqual({ initial, muted, unmutedWithSourceMuted, mutedAgain, ran }, {
+					initial: initialFilter === NotificationsFilter.ERROR ? doNotDisturb : normal,
+					muted: doNotDisturb,
+					unmutedWithSourceMuted: normal,
+					mutedAgain: doNotDisturb,
+					ran: [TOGGLE_NOTIFICATIONS_CENTER, TOGGLE_NOTIFICATIONS_CENTER],
+				});
+			} finally {
+				testStore.dispose();
+			}
+		}));
+	}
+
+	test('restores focus to the notification entry across real menu rebuilds', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const testStore = store.add(new DisposableStore());
+		try {
+			const actionViewItemService = registerNotificationsContribution(testStore);
+			const notificationService = testStore.add(new NotificationService(testStore.add(new InMemoryStorageService())));
+			const { root, activityBar, instantiationService, label } = createActivityBar(testStore, [], {
+				actionViewItemService, notificationService, realMenu: true,
+				runCommand: id => {
+					instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)?.handler(accessor));
+				},
+			});
+			root.classList.add('agent-sessions-workbench');
+			activityBar.setFloating(false);
+			const center = testStore.add(instantiationService.createInstance(NotificationsCenter, root, notificationService.model));
+			center.setFocusRestorerProvider(getNotificationsActivityBarFocusRestorer);
+			const toasts = new class extends mock<INotificationsToastController>() {
+				override hide(): void { }
+			}();
+			testStore.add(registerNotificationCommands(center, toasts, notificationService.model));
+			const notification = notificationService.notify({ severity: Severity.Info, message: 'Test notification' });
+			await timeout(250);
+			const button = label('Notifications');
+			button.focus();
+			activateLastActivityBarEntry(button);
+			await timeout(100);
+			const afterOpen = {
+				sameButton: button === label('Notifications'),
+				pressed: label('Notifications').getAttribute('aria-pressed'),
+				centerFocused: !!root.querySelector('.notifications-center')?.contains(getActiveElement()),
+			};
+
+			const menuItem = testStore.add(MenuRegistry.appendMenuItem(Menus.SessionActivityBar, {
+				command: { id: 'test.rebuildNotificationsMenu', title: 'Rebuild', icon: Codicon.add },
+				group: 'navigation',
+			}));
+			await timeout(250);
+			const rebuilt = button !== label('Notifications');
+			instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(HIDE_NOTIFICATIONS_CENTER)!.handler(accessor));
+			const afterClose = getActiveElement() === label('Notifications');
+			await timeout(100);
+			const afterCloseSettles = getActiveElement() === label('Notifications');
+
+			label('Notifications').focus();
+			center.show();
+			await timeout(100);
+			menuItem.dispose();
+			await timeout(250);
+			notification.close();
+			const afterLastRemoval = getActiveElement() === label('Notifications');
+
+			const second = notificationService.notify({ severity: Severity.Info, message: 'Another notification' });
+			label('Notifications').focus();
+			center.show();
+			const external = append(root, $('button'));
+			external.focus();
+			center.hide();
+			const preservedExternalFocus = getActiveElement() === external;
+			second.close();
+
+			assert.deepStrictEqual({ afterOpen, rebuilt, afterClose, afterCloseSettles, afterLastRemoval, preservedExternalFocus }, {
+				afterOpen: { sameButton: true, pressed: 'true', centerFocused: true },
+				rebuilt: true,
+				afterClose: true,
+				afterCloseSettles: true,
+				afterLastRemoval: true,
+				preservedExternalFocus: true,
+			});
+		} finally {
+			testStore.dispose();
+		}
+	}));
+
+	test('shows real unread and progress activity, including in Do Not Disturb mode', () => {
+		const actionViewItemService = registerNotificationsContribution(store);
+		const notificationService = store.add(new NotificationService(store.add(new InMemoryStorageService())));
+		const { activityBar, instantiationService, label } = createActivityBar(store, [], { actionViewItemService, notificationService, realMenu: true });
+		activityBar.setFloating(false);
+		instantiationService.stub(IStatusbarService, new class extends mock<IStatusbarService>() {
+			override addEntry() { return { dispose() { }, update() { } }; }
+		}());
+		const status = store.add(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		const activity = store.add(instantiationService.createInstance(NotificationsActivityBarStatus, status));
+		const state = () => ({
+			badge: !!activityBar.element.querySelector('.menu-activity-bar-badge.visible'),
+			label: label('Notifications').getAttribute('aria-label'),
+		});
+		const empty = state();
+		const notification = notificationService.notify({ severity: Severity.Info, message: 'Test notification' });
+		const unread = state();
+		notification.progress.infinite();
+		const unreadAndProgress = state();
+		status.update(false, true);
+		const toastVisible = state();
+		status.update(true, false);
+		const centerVisible = state();
+		status.update(false, false);
+		const inProgress = state();
+		notificationService.setFilter(NotificationsFilter.ERROR);
+		const doNotDisturb = state();
+		notification.progress.done();
+		const complete = state();
+		notification.close();
+		activity.dispose();
+
+		assert.deepStrictEqual({ empty, unread, unreadAndProgress, toastVisible, centerVisible, inProgress, doNotDisturb, complete }, {
+			empty: { badge: false, label: 'Notifications' },
+			unread: { badge: true, label: 'Notifications - 1 New Notification' },
+			unreadAndProgress: { badge: true, label: 'Notifications - 1 New Notification (1 in progress)' },
+			toastVisible: { badge: true, label: 'Notifications - 1 New Notification' },
+			centerVisible: { badge: false, label: 'Notifications' },
+			inProgress: { badge: true, label: 'Notifications - No New Notifications (1 in progress)' },
+			doNotDisturb: { badge: true, label: 'Notifications - No New Notifications (1 in progress) - Do Not Disturb Mode is Enabled' },
+			complete: { badge: false, label: 'Notifications - Do Not Disturb Mode is Enabled' },
+		});
+	});
+
+	test('keeps unread activity when a previously read notification closes', () => {
+		const actionViewItemService = registerNotificationsContribution(store);
+		const notificationService = store.add(new NotificationService(store.add(new InMemoryStorageService())));
+		const { activityBar, instantiationService, label } = createActivityBar(store, [], { actionViewItemService, notificationService, realMenu: true });
+		activityBar.setFloating(false);
+		instantiationService.stub(IStatusbarService, new class extends mock<IStatusbarService>() {
+			override addEntry() { return { dispose() { }, update() { } }; }
+		}());
+		const status = store.add(instantiationService.createInstance(NotificationsStatus, notificationService.model));
+		store.add(instantiationService.createInstance(NotificationsActivityBarStatus, status));
+		const state = () => ({
+			badge: !!activityBar.element.querySelector('.menu-activity-bar-badge.visible'),
+			label: label('Notifications').getAttribute('aria-label'),
+		});
+
+		const read = notificationService.notify({ severity: Severity.Info, message: 'Read' });
+		status.update(true, false);
+		status.update(false, false);
+		const unread = notificationService.notify({ severity: Severity.Info, message: 'Unread' });
+		const anotherUnread = notificationService.notify({ severity: Severity.Info, message: 'Another unread' });
+		read.close();
+		const afterReadClosed = state();
+		unread.close();
+		const afterUnreadClosed = state();
+		notificationService.notify({ severity: Severity.Info, message: 'Another unread' });
+		const afterDuplicate = state();
+		anotherUnread.close();
+		const afterAllClosed = state();
+		status.update(true, false);
+		const readWhileOpen = notificationService.notify({ severity: Severity.Info, message: 'Read while open' });
+		status.update(false, false);
+		const lastUnread = notificationService.notify({ severity: Severity.Info, message: 'Last unread' });
+		readWhileOpen.close();
+		const afterOpenNotificationClosed = state();
+		lastUnread.close();
+
+		assert.deepStrictEqual({ afterReadClosed, afterUnreadClosed, afterDuplicate, afterAllClosed, afterOpenNotificationClosed }, {
+			afterReadClosed: { badge: true, label: 'Notifications - 2 New Notifications' },
+			afterUnreadClosed: { badge: true, label: 'Notifications - 1 New Notification' },
+			afterDuplicate: { badge: true, label: 'Notifications - 1 New Notification' },
+			afterAllClosed: { badge: false, label: 'Notifications' },
+			afterOpenNotificationClosed: { badge: true, label: 'Notifications - 1 New Notification' },
+		});
+	});
+
+	test('shows Notifications only while the activity bar is docked', () => {
+		store.add(new NotificationsActivityBarContribution(new NullActionViewItemService()));
+		const item = MenuRegistry.getMenuItems(Menus.SessionActivityBar).find((item): item is IMenuItem => isIMenuItem(item) && item.command.id === TOGGLE_NOTIFICATIONS_CENTER);
+		assert.ok(item);
+		const sidePanel: ITestEntry = { id: 'test.sidePanel', title: 'Side Panel', icon: Codicon.globe, group: SessionActivityBarGroup.SidePanel };
+		const terminal: ITestEntry = { id: 'test.terminal', title: 'Terminal', icon: Codicon.terminal, group: SessionActivityBarGroup.Panel };
+		const notifications: ITestEntry = { id: TOGGLE_NOTIFICATIONS_CENTER, title: 'Notifications', icon: Codicon.bell, group: SessionActivityBarGroup.Notifications, when: item.when };
+		const { activityBar, contextKeyService, label, ran } = createActivityBar(store, [sidePanel, terminal, notifications], { observeContextChanges: true });
+		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		const items = () => [...activityBar.element.querySelectorAll<HTMLElement>('.actions-container > .action-item')]
+			.map(element => element.querySelector('.action-label.separator') ? '---' : element.querySelector('.action-label')?.getAttribute('aria-label'));
+
+		const floating = items();
+		activityBar.setFloating(false);
+		const docked = items();
+		label('Notifications').click();
+		activityBar.setFloating(true);
+		const floatingAgain = items();
+		activityBar.setFloating(false);
+		const dockedAgain = items();
+
+		assert.deepStrictEqual({ floating, docked, floatingAgain, dockedAgain, ran }, {
+			floating: ['Side Panel', '---', 'Terminal'],
+			docked: ['Side Panel', '---', 'Terminal', '---', 'Notifications'],
+			floatingAgain: ['Side Panel', '---', 'Terminal'],
+			dockedAgain: ['Side Panel', '---', 'Terminal', '---', 'Notifications'],
+			ran: [TOGGLE_NOTIFICATIONS_CENTER],
+		});
+	});
+
+	test('anchors the Notifications entry at the bottom of the docked activity bar', () => {
+		store.add(new NotificationsActivityBarContribution(new NullActionViewItemService()));
+		const otherBell: ITestEntry = { id: 'test.otherBell', title: 'Other Bell', icon: Codicon.bell, group: SessionActivityBarGroup.SidePanel };
+		const notifications: ITestEntry = { id: TOGGLE_NOTIFICATIONS_CENTER, title: 'Notifications', icon: Codicon.bell, group: SessionActivityBarGroup.Notifications };
+		const { activityBar, label } = createActivityBar(store, [otherBell, notifications]);
+		activityBar.element.classList.add('docked');
+		activityBar.element.style.height = '600px';
+
+		const notificationItem = label('Notifications').closest<HTMLElement>('.action-item')!;
+		const otherItem = label('Other Bell').closest<HTMLElement>('.action-item')!;
+		assert.deepStrictEqual({
+			notificationAtBottom: notificationItem.getBoundingClientRect().bottom > activityBar.element.getBoundingClientRect().bottom - 40,
+			notificationMargin: Number.parseFloat(mainWindow.getComputedStyle(notificationItem).marginBlockStart) > 0,
+			otherMargin: Number.parseFloat(mainWindow.getComputedStyle(otherItem).marginBlockStart),
+		}, { notificationAtBottom: true, notificationMargin: true, otherMargin: 0 });
+	});
+
+	test('omits the docked Notifications divider without changing other groups', () => {
+		store.add(new NotificationsActivityBarContribution(new NullActionViewItemService()));
+		const sidePanel: ITestEntry = { id: 'test.sidePanel', title: 'Side Panel', icon: Codicon.globe, group: SessionActivityBarGroup.SidePanel };
+		const terminal: ITestEntry = { id: 'test.terminal', title: 'Terminal', icon: Codicon.terminal, group: SessionActivityBarGroup.Panel };
+		const github: ITestEntry = { id: 'test.github', title: 'GitHub', icon: Codicon.github, group: SessionActivityBarGroup.GitHub };
+		const notifications: ITestEntry = { id: TOGGLE_NOTIFICATIONS_CENTER, title: 'Notifications', icon: Codicon.bell, group: SessionActivityBarGroup.Notifications, checked: true };
+		const { activityBar, setEntries, label, ran } = createActivityBar(store, [sidePanel, terminal, notifications]);
+		activityBar.element.classList.add('docked');
+		activityBar.setFloating(false);
+
+		const items = () => [...activityBar.element.querySelectorAll<HTMLElement>('.actions-container > .action-item')].flatMap(item => {
+			const action = item.querySelector<HTMLElement>('.action-label');
+			if (!action || mainWindow.getComputedStyle(action).display === 'none') {
+				return [];
+			}
+			return [action.classList.contains('separator') ? '---' : action.getAttribute('aria-label')];
+		});
+		const snapshot = () => ({
+			visibleItems: items(),
+			footerDividers: activityBar.element.querySelectorAll('.notifications-activity-separator').length,
+		});
+		const withoutGitHub = snapshot();
+		setEntries([sidePanel, terminal, github, notifications]);
+		const withGitHub = snapshot();
+		label('Notifications').click();
+		setEntries([sidePanel, terminal, { ...github, hidden: true }, notifications]);
+		const hiddenGitHub = snapshot();
+		setEntries([sidePanel, terminal, github, { ...notifications, hidden: true }]);
+		const withoutNotifications = snapshot();
+		setEntries([notifications]);
+		const onlyNotifications = snapshot();
+		setEntries([sidePanel, terminal, github, notifications]);
+		activityBar.setFloating(true);
+		const floating = items();
+
+		assert.deepStrictEqual({ withoutGitHub, withGitHub, hiddenGitHub, withoutNotifications, onlyNotifications, floating, ran }, {
+			withoutGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', 'Notifications'], footerDividers: 1 },
+			withGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', '---', 'GitHub', 'Notifications'], footerDividers: 1 },
+			hiddenGitHub: { visibleItems: ['Side Panel', '---', 'Terminal', 'Notifications'], footerDividers: 1 },
+			withoutNotifications: { visibleItems: ['Side Panel', '---', 'Terminal', '---', 'GitHub'], footerDividers: 0 },
+			onlyNotifications: { visibleItems: ['Notifications'], footerDividers: 0 },
+			floating: ['Side Panel', '---', 'Terminal', '---', 'GitHub', '---', 'Notifications'],
+			ran: [TOGGLE_NOTIFICATIONS_CENTER],
 		});
 	});
 

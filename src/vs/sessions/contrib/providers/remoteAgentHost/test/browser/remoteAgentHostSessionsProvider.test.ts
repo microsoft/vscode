@@ -2080,6 +2080,27 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('setLabel updates the workspaces of every session together', () => {
+		const provider = createProvider(disposables, connection, { noConnection: true, isWebPlatform: false });
+		provider.seedSessions(['api', 'web', 'docs'].map(name => createSession(name, {
+			project: { uri: URI.parse(`https://github.com/owner/${name}`), displayName: `owner/${name}` },
+		})));
+		const sessions = provider.getSessions();
+		let runs = 0;
+		disposables.add(autorun(reader => {
+			sessions.forEach(session => session.workspace.read(reader));
+			runs++;
+		}));
+
+		provider.setLabel('Renamed Host');
+
+		// Observers of all sessions, such as the sessions list, run once for the rename, not once per session
+		assert.deepStrictEqual({ runs, labels: sessions.map(session => session.workspace.get()?.label).sort() }, {
+			runs: 2,
+			labels: ['owner/api [Renamed Host]', 'owner/docs [Renamed Host]', 'owner/web [Renamed Host]'],
+		});
+	});
+
 	for (const noConnection of [false, true]) {
 		test(`client-local names update ${noConnection ? 'offline' : 'connected'} provider labels without replacing sessions`, () => {
 			const address = 'tunnel:my-host';

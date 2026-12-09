@@ -9,10 +9,10 @@ import { structuralEquals } from '../../../../base/common/equals.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../base/common/lifecycle.js';
 import { LRUCache, ResourceMap } from '../../../../base/common/map.js';
 import { derived, derivedObservableWithCache, derivedOpts, IObservable, IReader, ISettableObservable, ITransaction, observableSignal, observableSignalFromEvent, observableValue, transaction } from '../../../../base/common/observable.js';
-import { basename, isEqual, relativePath } from '../../../../base/common/resources.js';
+import { isEqual, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
-import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, AGENT_HOST_MERGE_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
+import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID } from '../../../../platform/agentHost/common/agentHostChangesetOperationService.js';
 import { bindContextKey } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
@@ -24,7 +24,7 @@ import { AgentFeedbackState } from '../../sessions/browser/agentFeedbackModel.js
 import { ICodeReviewService, PRReviewStateKind } from '../../sessions/browser/codeReviewService.js';
 import { ChangesViewMode, IsolationMode } from '../../sessions/common/changes.js';
 import { getChangesEditorFileResource } from './changesEditorLabels.js';
-import type { IChangesRepository, IChangesRepositoryGroup } from '../../sessions/common/changesRepositories.js';
+import { getSessionRepositoryName, type IChangesRepository, type IChangesRepositoryGroup } from '../../sessions/common/changesRepositories.js';
 import { ActiveSessionState, ChangesViewSection, findDefaultChangeset, IChangesDetailsViewState, IChangesDetailsViewStateTransfer, IChangesSessionObservables, IChangesViewSectionCollapseState, IChangesViewService, getActiveSessionChanges, getChangesOfSession, isChangesetOfOneRepository } from '../../sessions/common/changesViewService.js';
 
 export const ChangesetReviewSupportContext = new RawContextKey<boolean>('sessions.changesetReviewSupport', false);
@@ -524,11 +524,6 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		});
 		const operationsChangesetObs = derived(reader => repositoryChangesetObs.read(reader) ?? changesetObs.read(reader));
 
-		const baseBranchProtection = derived(reader => {
-			const repository = repositoryObs.read(reader);
-			return repository ? repository.gitRepository?.baseBranchProtected : chatOf(reader)?.workspace.read(reader)?.folders[0]?.gitRepository?.baseBranchProtected;
-		});
-
 		const changesetOperationsObs = derived(reader => {
 			const repository = repositoryObs.read(reader);
 			const repositoryChangeset = repositoryChangesetObs.read(reader);
@@ -539,9 +534,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				// The changeset's own operations act on every repository, so one repository on its own offers those on its files only
 				operations = operations.filter(operation => !operation.scopes.includes(SessionChangesetOperationScope.Changeset));
 			}
-			return baseBranchProtection.read(reader) === false
-				? operations
-				: operations.filter(operation => operation.id !== AGENT_HOST_MERGE_CHANGESET_OPERATION_ID);
+			return operations;
 		});
 
 		const changesObs = derivedOpts({
@@ -817,7 +810,6 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			const branchName = gitRepository?.branchName;
 			const baseBranchName = gitRepository?.baseBranchName;
 
-			const isMergeBaseBranchProtected = gitRepository?.baseBranchProtected;
 			const isolationMode = gitRepository?.workTreeUri === undefined
 				? IsolationMode.Workspace
 				: IsolationMode.Worktree;
@@ -853,7 +845,6 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				hasGitRepository,
 				branchName,
 				baseBranchName,
-				isMergeBaseBranchProtected,
 				upstreamBranchName,
 				incomingChanges,
 				outgoingChanges,
@@ -923,7 +914,7 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 	private _changesRepositoriesEqual(a: readonly IChangesRepository[], b: readonly IChangesRepository[]): boolean {
 		const gitStateEqual = (one: ISessionGitRepository | undefined, other: ISessionGitRepository | undefined) => one === other || !!one && !!other
 			&& isEqual(one.workTreeUri, other.workTreeUri) && one.branchName === other.branchName && one.baseBranchName === other.baseBranchName
-			&& one.baseBranchRef === other.baseBranchRef && one.baseBranchProtected === other.baseBranchProtected && one.upstreamBranchName === other.upstreamBranchName
+			&& one.baseBranchRef === other.baseBranchRef && one.upstreamBranchName === other.upstreamBranchName
 			&& one.defaultBranchName === other.defaultBranchName && one.defaultRemoteBranchName === other.defaultRemoteBranchName
 			&& one.hasGitRemote === other.hasGitRemote && one.hasGitHubRemote === other.hasGitHubRemote
 			&& one.incomingChanges === other.incomingChanges && one.outgoingChanges === other.outgoingChanges && one.uncommittedChanges === other.uncommittedChanges
@@ -956,13 +947,12 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 				return;
 			}
 			const isOwn = repository.kind === SessionRepositoryKind.Folder;
-			// A folder's own repository can have its root above the folder; it is named by its root then
-			const isFolder = isOwn && extUri.isEqual(repository.root, folder.workingDirectory);
 			repositories.push({
 				root: repository.root,
 				folder: folder.workingDirectory,
 				folders: [folder.workingDirectory],
-				name: isFolder ? folder.name : basename(repository.root),
+				// A folder's own repository can have its root above the folder; it is named by its root then
+				name: getSessionRepositoryName(repository, folder, extUri),
 				description: isOwn ? undefined : relativePath(repository.folder, repository.root),
 				kind: repository.kind,
 				gitRepository: repository.gitRepository ?? (isOwn ? folder.gitRepository : undefined),
