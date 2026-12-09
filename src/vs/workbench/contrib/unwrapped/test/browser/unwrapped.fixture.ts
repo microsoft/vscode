@@ -7,9 +7,11 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { constObservable } from '../../../../../base/common/observable.js';
 import { IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
+import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetColor } from '../../../../../workbench/contrib/chat/browser/chatPetColors.js';
 import { IChatPetWidgetService } from '../../../../../workbench/contrib/chat/browser/widget/chatPetWidgetService.js';
+import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, waitForFixtureDomCondition } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { configureChatPetFixtureFileRoot } from '../../../../test/browser/componentFixtures/chat/chatPetFixtureUtils.js';
 import { IUnwrappedHistoryService } from '../../browser/unwrappedHistory.js';
@@ -55,6 +57,7 @@ async function renderUnwrapped(context: ComponentFixtureContext, options: { empt
 			});
 		},
 	});
+	services.get(IContextKeyService).createKey(ChatContextKeys.enabled.key, true);
 	const view = disposableStore.add(services.createInstance(UnwrappedView));
 	view.render(container);
 	await waitForFixtureDomCondition(container, () => !!container.querySelector('h2'), disposableStore);
