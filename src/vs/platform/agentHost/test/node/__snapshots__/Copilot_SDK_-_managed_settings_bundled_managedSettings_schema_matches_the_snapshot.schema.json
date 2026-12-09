@@ -1193,6 +1193,155 @@
 									"x-composition": {
 										"strategy": "denylist-union"
 									}
+								},
+								"platforms": {
+									"description": "Optional per-execution-OS filesystem path branches (`windows`, `linux`, `macos`). Each source resolves its own common lists followed by the matching execution-OS branch before managed floor composition.",
+									"type": "object",
+									"x-mdm-delivery": false,
+									"additionalProperties": false,
+									"properties": {
+										"windows": {
+											"description": "Filesystem path lists appended on Windows execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Windows. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"linux": {
+											"description": "Filesystem path lists appended on Linux execution hosts (including native WSL runtimes).",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Linux (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Linux. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"macos": {
+											"description": "Filesystem path lists appended on macOS execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on macOS (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on macOS. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										}
+									}
 								}
 							}
 						},

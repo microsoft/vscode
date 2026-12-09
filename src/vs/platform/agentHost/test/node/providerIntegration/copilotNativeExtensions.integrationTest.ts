@@ -259,8 +259,8 @@ await joinSession({
 			},
 			afterFirstOpen: { result: 'opened', uri: 'http://127.0.0.1:43119/lazy', status: 'running', launches: 1 },
 			repeatedOpen: { result: 'opened', launches: 1 },
-			// The extension asks to start once; the approval covers the repeated open.
-			asked: ['launch'],
+			// Since runtime 1.0.124 a project extension in a trusted workspace starts without asking.
+			asked: [],
 			action: { results: [{ result: { instanceId: 'lazy', labels: ['from-model'] } }], launches: 1 },
 			unexpectedRequests: [],
 		});
