@@ -384,7 +384,8 @@
 	display: none;
 }
 
-.interactive-session .chat-plan-review-container .chat-plan-review-suggested-action {
+/* Keyboard focus keeps its own outline, also on a split button's wrapper. */
+.interactive-session .chat-plan-review-container .chat-plan-review-suggested-action:not(:focus-within) {
 	outline: 1px dashed var(--vscode-focusBorder);
 	outline-offset: 1px;
 }
