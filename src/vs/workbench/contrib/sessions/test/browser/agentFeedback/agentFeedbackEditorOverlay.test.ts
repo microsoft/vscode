@@ -16,6 +16,8 @@ import { EditorGroupView } from '../../../../../browser/parts/editor/editorGroup
 import { ViewEditorInput } from '../../../../../browser/parts/editor/viewEditorInput.js';
 import { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../../services/editor/common/editorGroupsService.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
+import { ITextModelService } from '../../../../../../editor/common/services/resolverService.js';
+import { ProcessExplorerEditorInput } from '../../../../processExplorer/browser/processExplorerEditorInput.js';
 import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { SyncDescriptor } from '../../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
@@ -139,14 +141,16 @@ suite('AgentFeedbackEditorOverlay', () => {
 		await chatPart.activeGroup.openEditor(chatView, { pinned: true });
 
 		const seen = (name: string) => [...new Set(lookups.filter(lookup => lookup.group === name).map(lookup => lookup.hostSession ?? 'none'))];
-		assert.deepStrictEqual({ mainWindow: seen('main window'), chatWindow: seen('chat window'), chatView: seen('chat view'), chatViewCandidates: getAgentFeedbackOverlayResourceCandidates(chatView) }, { mainWindow: ['none'], chatWindow: ['b'], chatView: [], chatViewCandidates: [] });
+		assert.deepStrictEqual({ mainWindow: seen('main window'), chatWindow: seen('chat window'), chatView: seen('chat view'), chatViewCandidates: getAgentFeedbackOverlayResourceCandidates(chatView, instantiationService.get(ITextModelService)) }, { mainWindow: ['none'], chatWindow: ['b'], chatView: [], chatViewCandidates: [] });
 	});
 
-	test('hides the overlay for the empty Files editor', () => {
+	test('hides the overlay for editors that show no file, such as the empty Files editor or the Process Explorer', () => {
 		const disposables = store.add(new DisposableStore());
+		const textModelService = workbenchInstantiationService(undefined, disposables).get(ITextModelService);
 		const workspaceFolder = URI.file('workspace');
 
 		const fileInput = disposables.add(new TestFileEditorInput(workspaceFolder, 'test.file'));
+		const processExplorerInput = disposables.add(new ProcessExplorerEditorInput());
 		const emptyFileInput = disposables.add(new EmptyFileEditorInput({
 			uri: workspaceFolder,
 			label: 'workspace',
@@ -165,11 +169,13 @@ suite('AgentFeedbackEditorOverlay', () => {
 		}, upcastPartial<IEditorGroupsService>({ parts: [] })));
 
 		assert.deepStrictEqual({
-			file: getAgentFeedbackOverlayResourceCandidates(fileInput),
-			emptyFiles: getAgentFeedbackOverlayResourceCandidates(emptyFileInput),
+			file: getAgentFeedbackOverlayResourceCandidates(fileInput, textModelService),
+			emptyFiles: getAgentFeedbackOverlayResourceCandidates(emptyFileInput, textModelService),
+			processExplorer: getAgentFeedbackOverlayResourceCandidates(processExplorerInput, textModelService),
 		}, {
 			file: [workspaceFolder],
 			emptyFiles: [],
+			processExplorer: [],
 		});
 	});
 

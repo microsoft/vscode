@@ -951,7 +951,7 @@ suite('RemoteConnectionsActionViewItem', () => {
 		]);
 	});
 
-	test('logs canceled, failed, and unavailable connection method choices from the chat input', async () => {
+	test('logs unsuccessful and unavailable connection method choices from the chat input', async () => {
 		const { openMenu, closeMenu, executeCommand, update, notifications, availability, selectMethodEvents } = fixture('githubEnvironment', { isChatInput: true });
 		stub(notifications, 'error');
 		executeCommand.resolves(undefined);
@@ -964,7 +964,8 @@ suite('RemoteConnectionsActionViewItem', () => {
 		availability.set(false, undefined);
 		await staleAction.run();
 		assert.deepStrictEqual(selectMethodEvents(), [
-			{ source: 'chatInput', method: 'devTunnel', previousMethod: 'off', activeMethod: 'off', result: 'applied', gitHubEnvironments: 'enabled' },
+			// The start completes without sharing.
+			{ source: 'chatInput', method: 'devTunnel', previousMethod: 'off', activeMethod: 'off', result: 'failed', gitHubEnvironments: 'enabled', failureReason: 'devTunnel' },
 			{ source: 'chatInput', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'failed', gitHubEnvironments: 'enabled', failureReason: 'settingsUpdate', errorCategory: 'unknown' },
 			{ source: 'chatInput', method: 'githubEnvironment', previousMethod: 'off', activeMethod: 'off', result: 'unavailable', gitHubEnvironments: 'unavailable' },
 		]);

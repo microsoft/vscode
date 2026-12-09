@@ -71,6 +71,7 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 	private readonly scopeOverridesIndicator: SettingIndicator;
 	private readonly syncIgnoredIndicator: SettingIndicator;
 	private readonly defaultOverrideIndicator: SettingIndicator;
+	private readonly managedDefaultIndicator: SettingIndicator;
 
 	/** Indicators that each have their own square container at the top-right of the setting */
 	private readonly isolatedIndicators: SettingIndicator[] = [];
@@ -79,6 +80,7 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 
 	private readonly keybindingListeners: DisposableStore = new DisposableStore();
 	private readonly previewHover = new MutableDisposable<IDisposable>();
+	private readonly managedDefaultHover = new MutableDisposable<IDisposable>();
 	private focusedIndex = 0;
 
 	constructor(
@@ -99,7 +101,8 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 		this.scopeOverridesIndicator = this.createScopeOverridesIndicator();
 		this.syncIgnoredIndicator = this.createSyncIgnoredIndicator();
 		this.defaultOverrideIndicator = this.createDefaultOverrideIndicator();
-		this.parenthesizedIndicators = [this.workspaceTrustIndicator, this.scopeOverridesIndicator, this.syncIgnoredIndicator, this.defaultOverrideIndicator];
+		this.managedDefaultIndicator = this.createManagedDefaultIndicator();
+		this.parenthesizedIndicators = [this.workspaceTrustIndicator, this.scopeOverridesIndicator, this.managedDefaultIndicator, this.syncIgnoredIndicator, this.defaultOverrideIndicator];
 	}
 
 	private defaultHoverOptions: Partial<IHoverOptions> = {
@@ -176,6 +179,19 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 		return {
 			element: defaultOverrideIndicator,
 			label: defaultOverrideLabel,
+			disposables
+		};
+	}
+
+	private createManagedDefaultIndicator(): SettingIndicator {
+		const disposables = new DisposableStore();
+		// Unlike the policy indicator, no briefcase: the setting stays editable.
+		const managedDefaultElement = $('span.setting-indicator.setting-item-managed-default');
+		const managedDefaultLabel = disposables.add(new SimpleIconLabel(managedDefaultElement));
+		managedDefaultLabel.text = localize('managedDefaultLabel', "Organization default");
+		return {
+			element: managedDefaultElement,
+			label: managedDefaultLabel,
 			disposables
 		};
 	}
@@ -326,6 +342,16 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 		this.render();
 	}
 
+	updateManagedDefaultIndicator(element: SettingsTreeSettingElement) {
+		const content = element.managedDefaultDescription;
+		this.managedDefaultIndicator.element.style.display = content ? 'inline' : 'none';
+		this.managedDefaultHover.value = content ? this.hoverService.setupDelayedHover(this.managedDefaultIndicator.element, {
+			...this.defaultHoverOptions,
+			content,
+		}, { setupKeyboardEvents: true }) : undefined;
+		this.render();
+	}
+
 	private getInlineScopeDisplayText(completeScope: string): string {
 		const [scope, language] = completeScope.split(':');
 		const localizedScope = scope === 'user' ?
@@ -340,6 +366,7 @@ export class SettingsTreeIndicatorsLabel implements IDisposable {
 	dispose() {
 		this.keybindingListeners.dispose();
 		this.previewHover.dispose();
+		this.managedDefaultHover.dispose();
 		for (const indicator of this.isolatedIndicators) {
 			indicator.disposables.dispose();
 		}
@@ -590,6 +617,10 @@ export function getIndicatorsLabelAriaLabel(element: SettingsTreeSettingElement,
 		if (element.overriddenScopeList.length) {
 			ariaLabelSections.push(`${otherOverridesStart} ${otherOverridesList}`);
 		}
+	}
+
+	if (element.managedDefaultDescription) {
+		ariaLabelSections.push(element.managedDefaultDescription);
 	}
 
 	// Add sync ignored text

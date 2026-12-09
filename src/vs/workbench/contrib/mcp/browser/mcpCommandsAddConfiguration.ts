@@ -37,7 +37,7 @@ import { IUserDataProfileService } from '../../../services/userDataProfile/commo
 import { IMcpWorkspaceInstallTargetService } from '../../../services/mcp/common/mcpWorkspaceInstallTargetService.js';
 import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatWidgetService } from '../../chat/browser/chat.js';
-import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
+import { ICustomizationHarnessService, type ICustomizationMcpConfigurationProvider } from '../../chat/common/customizationHarnessService.js';
 import { isAgentHostTarget } from '../../chat/common/chatSessionsService.js';
 import { getChatSessionType } from '../../chat/common/model/chatUri.js';
 import { McpCommandIds } from '../common/mcpCommandIds.js';
@@ -61,7 +61,7 @@ export const enum AddConfigurationType {
 
 type AssistedConfigurationType = AddConfigurationType.NpmPackage | AddConfigurationType.PipPackage | AddConfigurationType.NuGetPackage | AddConfigurationType.DockerImage;
 
-type McpInstallTarget = { kind: 'local'; target: ConfigurationTarget | IWorkspaceFolder } | { kind: 'agentHost'; session: URI };
+type McpInstallTarget = { kind: 'local'; target: ConfigurationTarget | IWorkspaceFolder } | { kind: 'agentHost'; session: URI } | { kind: 'harness'; provider: ICustomizationMcpConfigurationProvider; harnessId: string };
 
 export const AssistedTypes = {
 	[AddConfigurationType.NpmPackage]: {
@@ -294,6 +294,15 @@ export class McpAddConfigurationCommand {
 		}
 
 		const options: (IQuickPickItem & { target: McpInstallTarget })[] = [];
+		const harness = this._customizationHarnessService.getActiveDescriptor();
+		const provider = harness.mcpConfigurationProvider;
+		if (provider?.label) {
+			options.push({
+				target: { kind: 'harness', provider, harnessId: harness.id },
+				label: localize('mcp.target.harnessGlobal', "Global ({0})", provider.label),
+				description: localize('mcp.target.harnessGlobal.description', "Managed by the selected agent host"),
+			});
+		}
 		const session = this.getCurrentAgentHostSession();
 		if (session) {
 			options.push({
@@ -368,6 +377,9 @@ export class McpAddConfigurationCommand {
 		const installTarget = await this.getInstallTarget();
 		if (!installTarget) {
 			return undefined;
+		}
+		if (installTarget.kind === 'harness') {
+			return { installTarget, format: McpResourceFormat.CopilotGlobal };
 		}
 		if (installTarget.kind === 'local') {
 			if (installTarget.target === ConfigurationTarget.USER_LOCAL) {
@@ -605,8 +617,25 @@ export class McpAddConfigurationCommand {
 			return;
 		}
 
-		const { target } = installTarget;
 		const installable = { name, config, inputs };
+		if (installTarget.kind === 'harness') {
+			const current = this._customizationHarnessService.getActiveDescriptor();
+			if (current.id !== installTarget.harnessId || current.mcpConfigurationProvider !== installTarget.provider) {
+				throw new Error(localize('mcp.target.harnessChanged', "The selected agent host changed. Start adding the server again."));
+			}
+			const error = getCopilotGlobalMcpConfigurationError(installable);
+			if (error) {
+				throw new Error(error);
+			}
+			const allowed = this._allowedMcpServersService.isAllowed(installable);
+			if (allowed !== true) {
+				throw new Error(allowed.value);
+			}
+			await installTarget.provider.addGlobal(name, config);
+			this._notificationService.info(localize('mcp.harnessGlobal.added', "Added MCP server '{0}' to {1}.", name, installTarget.provider.label!));
+			return;
+		}
+		const { target } = installTarget;
 		if (destination.format === McpResourceFormat.CopilotGlobal && destination.resource) {
 			const resource = destination.resource;
 			const error = getCopilotGlobalMcpConfigurationError(installable);

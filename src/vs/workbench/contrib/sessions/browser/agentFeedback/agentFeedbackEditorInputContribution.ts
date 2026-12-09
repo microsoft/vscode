@@ -24,7 +24,7 @@ import { isIOS } from '../../../../../base/common/platform.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { Keybinding, KeyCodeChord, ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { IAgentFeedbackService } from '../agentFeedback.js';
-import { createAgentFeedbackContext, getPRCommentPullRequests } from './agentFeedbackEditorUtils.js';
+import { createAgentFeedbackContext, getAddFeedbackLabel, getPRCommentPullRequests, getSelectionOverlayWidgetPosition } from './agentFeedbackEditorUtils.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Event } from '../../../../../base/common/event.js';
@@ -47,7 +47,7 @@ const addFeedbackAtCurrentLineActionId = 'agentFeedbackEditor.action.addAtCurren
 const agentFeedbackHoverGlyphClassName = 'agent-feedback-glyph';
 const hasAgentFeedbackSessionForEditor = new RawContextKey<boolean>('agentFeedbackEditor.hasSession', false);
 // Editors embedded in the Customizations editor inherit its context key; feedback is not offered there.
-const agentFeedbackEnabledForEditor = ContextKeyExpr.and(ChatContextKeys.enabled, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR.negate());
+export const agentFeedbackEnabledForEditor = ContextKeyExpr.and(ChatContextKeys.enabled, CONTEXT_AI_CUSTOMIZATION_MANAGEMENT_EDITOR.negate());
 
 /**
  * The inline "Add Feedback" input shown in the editor when the user selects a
@@ -476,11 +476,7 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 
 	private _getPlaceholder(): string {
 		const model = this._editor.getModel();
-		const session = model ? this._agentFeedbackService.getSessionForFile(model.uri) : undefined;
-		const hasChanges = !!session && this._agentFeedbackService.getChatChanges(session.resource).length > 0;
-		return hasChanges
-			? localize('agentFeedback.addFeedback', "Add Feedback")
-			: localize('agentFeedback.addComment', "Add Comment");
+		return model ? getAddFeedbackLabel(this._agentFeedbackService, model.uri) : localize('agentFeedback.addComment', "Add Comment");
 	}
 
 	private _hide(): void {
@@ -888,57 +884,14 @@ export class AgentFeedbackEditorInputContribution extends Disposable implements 
 			return;
 		}
 
-		const lineHeight = this._editor.getOption(EditorOption.lineHeight);
-		const layoutInfo = this._editor.getLayoutInfo();
-		const widgetDom = this._widget.getDomNode();
-		const widgetHeight = widgetDom.offsetHeight || 30;
-		const widgetWidth = widgetDom.offsetWidth || 150;
-
 		const target = this._getPositioningTarget();
 		if (!target) {
 			this._autoHide();
 			return;
 		}
 
-		const scrolledPosition = this._editor.getScrolledVisiblePosition(target.anchorPosition);
-		if (!scrolledPosition) {
-			this._widget.setPosition(null);
-			return;
-		}
-
-		// Compute vertical position, flipping if out of bounds
-		let top: number;
-		if (target.preferBelow) {
-			// Cursor at end (bottom) of selection → prefer below the cursor line
-			top = scrolledPosition.top + lineHeight;
-			if (top + widgetHeight > layoutInfo.height) {
-				// Not enough space below → place above the cursor line
-				top = scrolledPosition.top - widgetHeight;
-			}
-		} else {
-			// Cursor at start (top) of selection → prefer above the cursor line
-			top = scrolledPosition.top - widgetHeight;
-			if (top < 0) {
-				// Not enough space above → place below the cursor line
-				top = scrolledPosition.top + lineHeight;
-			}
-		}
-
-		// Clamp vertical position within editor bounds
-		top = Math.max(0, Math.min(top, layoutInfo.height - widgetHeight));
-
-		// Clamp horizontal position so the widget stays within the editor and
-		// never renders on top of the line numbers/glyph margin (content left).
-		// When the editor is scrolled horizontally the cursor position can fall
-		// behind the content area, so stick the widget to the content left edge.
-		// Guard that the left edge (content left) never exceeds the right-most
-		// valid position, otherwise the widget would overflow the editor's right
-		// edge on very narrow editors or with a wide widget.
-		const minLeft = layoutInfo.contentLeft;
-		const maxLeft = Math.max(minLeft, layoutInfo.width - widgetWidth);
-		const left = Math.max(minLeft, Math.min(scrolledPosition.left, maxLeft));
-
-		this._widget.setPosition({ preference: { top, left } });
+		const widgetDom = this._widget.getDomNode();
+		this._widget.setPosition(getSelectionOverlayWidgetPosition(this._editor, target.anchorPosition, target.preferBelow, widgetDom.offsetWidth || 150, widgetDom.offsetHeight || 30));
 	}
 
 	private _getPositioningTarget(): { anchorPosition: Position; preferBelow: boolean } | undefined {

@@ -46,7 +46,7 @@ import { IChatModel, IChatRequestModel, IChatResponseModel } from '../../../../.
 import { IChatAgentData } from '../../../../../../workbench/contrib/chat/common/participants/chatAgents.js';
 import { IAutomationSessionConfiguration, ISendRequestOptions, ISessionChangeEvent, ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { ChatModelSource, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionChangesSummary, ISessionCreationReference, ISessionFileChange, ISessionWorkspace, SESSION_WORKSPACE_GROUP_GITHUB, SESSION_WORKSPACE_GROUP_LOCAL, SessionArtifactKind, SessionStatus } from '../../../../../../workbench/services/sessions/common/session.js';
-import { CloudSandboxEarlyPreparationSettingId, CloudSandboxEnabledSettingId, CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxDraftPreparationService, type ICloudSandboxCreateSessionRequest, type ICloudSandboxReserveSessionRequest } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
+import { CloudSandboxRequestError, ICloudSandboxApiService, ICloudSandboxDraftPreparationService, type ICloudSandboxCreateSessionRequest, type ICloudSandboxReserveSessionRequest } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { ConfigPropertySchema, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
@@ -57,6 +57,7 @@ import { ChatConfiguration, ChatDefaultPermissionLevel, ChatModeKind, ChatPermis
 import { CopilotChatSessionsProvider, CopilotCloudSessionType, CopilotSandboxSessionType, RemoteNewSession } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/copilotChatSessionsProvider.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgress } from '../../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -339,6 +340,7 @@ function createPullRequest(state: GitHubPullRequestState, isDraft = false): IGit
 		headRef: 'feature',
 		headSha: 'head',
 		baseRef: 'main',
+		baseSha: 'base',
 		isDraft,
 		createdAt: '',
 		updatedAt: '',
@@ -1403,7 +1405,6 @@ suite('CopilotChatSessionsProvider', () => {
 			}();
 			model.addSession(createMockAgentSession(URI.from({ scheme: AgentSessionProviders.Cloud, path: '/existing' })));
 			const { provider, configService } = createProviderWithConfig(disposables, model, { providerMode, defaultAccountService });
-			await configService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const existing = provider.getSessions();
 			let sessionTypeChanges = 0;
@@ -1483,7 +1484,6 @@ suite('CopilotChatSessionsProvider', () => {
 			const draftPreparation = createDraftPreparationStub();
 			const prepare = spy(draftPreparation, 'prepare');
 			const { provider, configService } = createProviderWithConfig(disposables, model, { providerMode, defaultAccountService, draftPreparation });
-			await configService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const workspace = URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/owner/repo/HEAD' });
 			const sessionType = providerMode === 'sandbox' ? CopilotSandboxSessionType.id : CopilotCloudSessionType.id;
@@ -3022,7 +3022,6 @@ suite('CopilotChatSessionsProvider', () => {
 		async function createAutomationProvider(chatSessionsService?: Partial<IChatSessionsService>) {
 			const configurationService = new TestConfigurationService({ chat: { automations: { enabled: true, cloud: { enabled: true } } } });
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const rawModel = 'claude-opus-5.5';
 			const sandboxModel: ILanguageModelChatMetadataAndIdentifier = {
@@ -3073,7 +3072,7 @@ suite('CopilotChatSessionsProvider', () => {
 			const ordinary = provider.createNewSession(workspace, CopilotCloudSessionType.id);
 			const quickChat = provider.createQuickChat(CopilotCloudSessionType.id);
 			for (const enabled of [true, false, true]) {
-				await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, enabled);
+				await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, enabled);
 				const fresh = provider.createNewSession(workspace, CopilotCloudSessionType.id, { isAutomationDraft: true });
 				assert.deepStrictEqual({
 					restoredModels: provider.getModelsSnapshot(restored.sessionId).models.map(model => model.identifier),
@@ -3111,7 +3110,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable(session)), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const selected = selection.selectModel(rawModel);
 			assert.deepStrictEqual({
@@ -3127,7 +3126,7 @@ suite('CopilotChatSessionsProvider', () => {
 				setSessionOption: () => assert.fail('Automation drafts must not write extension options'),
 				supportsAutoModelForSessionType: () => assert.fail('Automation drafts must not require extension contributions'),
 			});
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, false);
+			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, false);
 			const sessionTemplate = { modelId: 'unavailable-model', config: { tools: ['read', 'future-tool'], reasoningEffort: 'future-effort' } };
 			const draft = provider.createNewSession(workspace, CopilotCloudSessionType.id, { isAutomationDraft: true, automationConfiguration: { sessionTemplate } });
 			const providers = upcastPartial<ISessionsProvidersService>({
@@ -3136,7 +3135,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable<ITestShownChat>({ session: draft, chat: draft.mainChat.get() })), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const restored = await provider.getAutomationSessionConfiguration(draft.sessionId);
 			const selected = selection.selectModel(rawModel);
@@ -3169,7 +3168,6 @@ suite('CopilotChatSessionsProvider', () => {
 		test('sandbox-only providers reject fresh automation purpose without requiring configuration', async () => {
 			const configurationService = new TestConfigurationService();
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 			await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 			const provider = createProviderForSendTests(disposables, model, async () => { throw new Error('Must not send.'); }, {
 				configurationService, providerMode: 'sandbox',
@@ -3182,7 +3180,6 @@ suite('CopilotChatSessionsProvider', () => {
 			test(`${providerMode} restores ordinary draft configuration with Automations disabled`, async () => {
 				const configurationService = new TestConfigurationService();
 				disposables.add(configurationService.onDidChangeConfigurationEmitter);
-				await configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, true);
 				await configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, true);
 				const provider = createProviderForSendTests(disposables, model, async () => { throw new Error('Must not send.'); }, {
 					configurationService, providerMode,
@@ -3476,10 +3473,9 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 		});
 
-		function createSandboxProvider(opts: { enabled?: boolean; remoteHostsEnabled?: boolean; provision?: CloudSandboxAgentHostContribution['provisionSession']; prepare?: CloudSandboxAgentHostContribution['prepareSession']; trackProgress?: CloudSandboxAgentHostContribution['trackSessionCreationProgress']; getOptionGroups?: () => IChatSessionProviderOptionGroup[] | undefined; providerMode?: 'default' | 'sandbox'; onGetChatSession?: () => void; updateChatSessionMetadata?: IChatSessionsService['updateChatSessionMetadata']; sandboxModels?: readonly ILanguageModelChatMetadataAndIdentifier[]; storageService?: IStorageService; draftPreparation?: ICloudSandboxDraftPreparationService } = {}) {
+		function createSandboxProvider(opts: { remoteHostsEnabled?: boolean; provision?: CloudSandboxAgentHostContribution['provisionSession']; prepare?: CloudSandboxAgentHostContribution['prepareSession']; trackProgress?: CloudSandboxAgentHostContribution['trackSessionCreationProgress']; getOptionGroups?: () => IChatSessionProviderOptionGroup[] | undefined; providerMode?: 'default' | 'sandbox'; onGetChatSession?: () => void; updateChatSessionMetadata?: IChatSessionsService['updateChatSessionMetadata']; sandboxModels?: readonly ILanguageModelChatMetadataAndIdentifier[]; storageService?: IStorageService; draftPreparation?: ICloudSandboxDraftPreparationService } = {}) {
 			const configurationService = new TestConfigurationService();
 			disposables.add(configurationService.onDidChangeConfigurationEmitter);
-			configurationService.setUserConfiguration(CloudSandboxEnabledSettingId, opts.enabled ?? true);
 			configurationService.setUserConfiguration(RemoteAgentHostsEnabledSettingId, opts.remoteHostsEnabled ?? true);
 
 			const cloudSends: string[] = [];
@@ -3517,9 +3513,7 @@ suite('CopilotChatSessionsProvider', () => {
 			let allocationToken: CancellationToken | undefined;
 			const instantiationService = disposables.add(new TestInstantiationService());
 			const configuration = new TestConfigurationService({
-				[CloudSandboxEnabledSettingId]: true,
 				[RemoteAgentHostsEnabledSettingId]: true,
-				[CloudSandboxEarlyPreparationSettingId]: true,
 				[ChatAIDisabledSettingId]: false,
 			});
 			disposables.add(configuration.onDidChangeConfigurationEmitter);
@@ -3804,7 +3798,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const preparation = createDraftPreparationStub();
 				preparation.prepare = resource => { prepared.push(resource); };
 				const { provider } = createSandboxProvider({
-					enabled: context !== 'legacy backend', draftPreparation: preparation,
+					remoteHostsEnabled: context !== 'legacy backend', draftPreparation: preparation,
 				});
 				const draft = provider.createNewSession(
 					context === 'missing repository' ? repoWorkspace.with({ path: '/' }) : repoWorkspace,
@@ -4433,7 +4427,7 @@ suite('CopilotChatSessionsProvider', () => {
 				});
 			});
 
-			for (const [setting, disabledValue] of [[CloudSandboxEnabledSettingId, false], [RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
+			for (const [setting, disabledValue] of [[RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
 				test(`${providerMode} withdraws quick chats and never falls back to legacy Cloud when ${setting} changes`, async () => {
 					const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider({
 						providerMode,
@@ -4692,7 +4686,7 @@ suite('CopilotChatSessionsProvider', () => {
 		}
 
 		test('before-send preparation leaves the legacy cloud backend unchanged', async () => {
-			const { provider, provisionRequests } = createSandboxProvider({ enabled: false });
+			const { provider, provisionRequests } = createSandboxProvider({ remoteHostsEnabled: false });
 			const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
 
 			const prepared = await provider.prepareNewSession(draft.sessionId, CancellationToken.None, 'Review this file');
@@ -4705,18 +4699,14 @@ suite('CopilotChatSessionsProvider', () => {
 			}, { sameDraft: true, provisionRequests: [], status: SessionStatus.Untitled, active: false });
 		});
 
-		test('does not start sandbox preparation when either required setting is disabled', () => {
-			const results = [];
-			for (const [enabled, remoteHostsEnabled] of [[false, true], [true, false]] as const) {
-				const { provider } = createSandboxProvider({ enabled, remoteHostsEnabled });
-				const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
-				results.push({
-					activity: provider.startNewSessionRequest(draft.sessionId),
-					progress: draft.preparationProgress?.get(),
-					active: draft.isNewSessionRequestInProgress?.get(),
-				});
-			}
-			assert.deepStrictEqual(results, [{ activity: undefined, progress: undefined, active: false }, { activity: undefined, progress: undefined, active: false }]);
+		test('does not start sandbox preparation when remote hosts are disabled', () => {
+			const { provider } = createSandboxProvider({ remoteHostsEnabled: false });
+			const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);
+			assert.deepStrictEqual({
+				activity: provider.startNewSessionRequest(draft.sessionId),
+				progress: draft.preparationProgress?.get(),
+				active: draft.isNewSessionRequestInProgress?.get(),
+			}, { activity: undefined, progress: undefined, active: false });
 		});
 
 		for (const enabled of [false, true]) {
@@ -4726,7 +4716,7 @@ suite('CopilotChatSessionsProvider', () => {
 					storageService.store('sessions.cloudSandboxPicker.useSandbox', rememberedChoice, StorageScope.PROFILE, StorageTarget.MACHINE);
 					let extensionChatLoaded = false;
 					const { provider, provisionRequests, cloudSends } = createSandboxProvider({
-						enabled,
+						remoteHostsEnabled: enabled,
 						storageService,
 						provision: async () => provisionedSession(),
 						onGetChatSession: () => { extensionChatLoaded = true; },
@@ -4749,7 +4739,7 @@ suite('CopilotChatSessionsProvider', () => {
 			}
 		}
 
-		for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+		for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 			test(`updates Cloud draft models and controls when ${setting} changes`, async () => {
 				const cloudModel = sandboxModel('github-cloud');
 				const { provider, configurationService } = createSandboxProvider({
@@ -5075,7 +5065,7 @@ suite('CopilotChatSessionsProvider', () => {
 				}, { initial: 'Setting up cloud container', progress: undefined, active: false, contentProviders: 0 });
 			});
 
-			for (const [setting, disabledValue] of [[CloudSandboxEnabledSettingId, false], [RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
+			for (const [setting, disabledValue] of [[RemoteAgentHostsEnabledSettingId, false], [ChatAIDisabledSettingId, true]] as const) {
 				test(`does not fall back to Cloud when ${setting} disables a draft`, async () => {
 					const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider({ providerMode: 'sandbox' });
 					const draft = provider.createNewSession(repoWorkspace, CopilotSandboxSessionType.id);
@@ -5087,7 +5077,7 @@ suite('CopilotChatSessionsProvider', () => {
 			}
 
 			test('rejects new drafts when sandbox creation is disabled', () => {
-				const { provider } = createSandboxProvider({ providerMode: 'sandbox', enabled: false });
+				const { provider } = createSandboxProvider({ providerMode: 'sandbox', remoteHostsEnabled: false });
 				assert.throws(() => provider.createNewSession(repoWorkspace, CopilotSandboxSessionType.id), /not enabled/);
 			});
 
@@ -5246,7 +5236,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 		});
 
-		for (const setting of [CloudSandboxEnabledSettingId, RemoteAgentHostsEnabledSettingId]) {
+		for (const setting of [RemoteAgentHostsEnabledSettingId]) {
 			test(`uses the legacy backend when ${setting} is disabled after draft creation`, async () => {
 				const { provider, provisionRequests, cloudSends, configurationService } = createSandboxProvider();
 				const draft = provider.createNewSession(repoWorkspace, CopilotCloudSessionType.id);

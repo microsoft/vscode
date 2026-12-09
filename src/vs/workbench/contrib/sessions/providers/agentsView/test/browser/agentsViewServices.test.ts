@@ -65,6 +65,7 @@ import { AgentFeedbackWorkbenchCommentsContribution } from '../../../../browser/
 import { AgentFeedbackEditorWidgetContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorWidgetContribution.js';
 import { AgentFeedbackEditorWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorWidget.js';
 import { AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget } from '../../../../browser/agentFeedback/agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorCommentButtonContribution } from '../../../../browser/agentFeedback/agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackContextView } from '../../../../browser/agentFeedback/agentFeedbackContextView.js';
 import { EditorWindowAgentFeedbackShownChat } from '../../../../browser/agentFeedback/editorWindowAgentFeedbackShownChat.js';
 import { AgentFeedbackOverviewRulerContribution } from '../../../../browser/agentFeedback/agentFeedbackOverviewRulerContribution.js';
@@ -95,8 +96,8 @@ const CORE_SERVICES = new Set([
  * of core features, such as chat, MCP and extensions. Each is an inert stub; the sessions services only need them to exist.
  */
 const STUBBED_CORE_SERVICES = [
-	'IChatService', 'IChatWidgetHistoryService', 'IMcpService', 'IUserDataProfileStorageService', 'agentHostCustomizationService', 'chatSessionsService', 'chatViewHostService',
-	'commandService', 'customizationHarnessService', 'extensionManifestPropertiesService', 'extensionsWorkbenchService', 'gitHubService', 'onboardingScenarioService',
+	'IChatService', 'IChatWidgetHistoryService', 'IMcpService', 'IUserDataProfileStorageService', 'agentHostCustomizationService', 'agentHostService', 'chatSessionsService', 'chatViewHostService',
+	'commandService', 'copilotHomeService', 'customizationHarnessService', 'extensionManifestPropertiesService', 'extensionsWorkbenchService', 'gitHubService', 'onboardingScenarioService',
 	'remoteAgentHostService', 'viewsService',
 ];
 
@@ -131,7 +132,7 @@ const SESSIONS_UI = [
 const AGENT_FEEDBACK = [
 	AgentFeedbackService, AnnotationsAgentFeedbackItemsBackend, ActiveSessionFeedbackContextContribution, AgentFeedbackEditorOverlay, AgentFeedbackOverlayController,
 	AgentFeedbackAttachmentContribution, AgentFeedbackAttachmentWidgetContribution, AgentFeedbackAttachmentWidget, AgentFeedbackContextView, AgentFeedbackWorkbenchCommentsContribution,
-	AgentFeedbackEditorWidgetContribution, AgentFeedbackEditorWidget, AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget, AgentFeedbackOverviewRulerContribution, EditorWindowAgentFeedbackShownChat,
+	AgentFeedbackEditorWidgetContribution, AgentFeedbackEditorWidget, AgentFeedbackEditorInputContribution, AgentFeedbackInputWidget, AgentFeedbackEditorCommentButtonContribution, AgentFeedbackOverviewRulerContribution, EditorWindowAgentFeedbackShownChat,
 ];
 
 /**

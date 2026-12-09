@@ -299,11 +299,12 @@ function init() {
 
 /**
  * Find the deepest element that contains every element in `candidates`.
- * Walks up `parentElement` from each candidate to build chains, then
+ * Walks up the composed tree from each candidate to build chains, then
  * returns the last shared element. Returns `undefined` if the chains
  * don't overlap (shouldn't happen for elements in the same document).
  */
 function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined)[]): Element | undefined {
+	const composedParent = (el: Element): Element | null => el.assignedSlot ?? el.parentElement ?? (el.parentNode instanceof ShadowRoot ? el.parentNode.host : null);
 	const filteredNodes = candidates.filter(c => !!c) as Node[];
 	const unique = [...new Set(filteredNodes.map(node => node instanceof Element ? node : node.parentElement).filter(e => !!e))] as Element[];
 	if (unique.length === 0) {
@@ -312,7 +313,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 
 	// Find the nearest visible ancestor of a single element.
 	const findVisible = (el: Element): Element => {
-		for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+		for (let cur: Element | null = el; cur; cur = composedParent(cur)) {
 			const width = cur instanceof HTMLElement ? cur.offsetWidth : cur.clientWidth;
 			const height = cur instanceof HTMLElement ? cur.offsetHeight : cur.clientHeight;
 			if (width > 0 && height > 0) {
@@ -328,7 +329,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 
 	// Build the ancestor chain for the first candidate (root → element).
 	const firstChain: Element[] = [];
-	for (let cur: Element | null = unique[0]; cur; cur = cur.parentElement) {
+	for (let cur: Element | null = unique[0]; cur; cur = composedParent(cur)) {
 		firstChain.unshift(cur);
 	}
 
@@ -336,7 +337,7 @@ function findCommonVisibleAncestor(candidates: readonly (Node | null | undefined
 	let common = firstChain;
 	for (let i = 1; i < unique.length; i++) {
 		const otherChain: Element[] = [];
-		for (let cur: Element | null = unique[i]; cur; cur = cur.parentElement) {
+		for (let cur: Element | null = unique[i]; cur; cur = composedParent(cur)) {
 			otherChain.unshift(cur);
 		}
 		let j = 0;
@@ -748,7 +749,7 @@ class ElementPicker {
 			this._hideActiveCommentPreview();
 			return this._pickElementAt(event.clientX, event.clientY);
 		}
-		return event.target instanceof Element ? event.target : undefined;
+		return event.composedPath().find((target): target is Element => target instanceof Element);
 	}
 
 	/**
@@ -1079,9 +1080,16 @@ class ElementPicker {
 	/** Return the page element under a viewport point, skipping our own overlay host. */
 	private _pickElementAt(x: number, y: number): Element | undefined {
 		const candidates = document.elementsFromPoint(x, y);
-		for (const el of candidates) {
+		for (let el of candidates) {
 			if (el === this._shadowHost || this._shadowHost.contains(el)) {
 				continue;
+			}
+			while (el.shadowRoot) {
+				const inner = el.shadowRoot.elementsFromPoint(x, y).find(e => e !== this._shadowHost);
+				if (!inner || inner === el) {
+					break;
+				}
+				el = inner;
 			}
 			return el;
 		}

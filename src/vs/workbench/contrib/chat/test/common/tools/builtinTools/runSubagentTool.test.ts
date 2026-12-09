@@ -1071,7 +1071,7 @@ suite('RunSubagentTool', () => {
 
 		function createAllowlistTool(opts: {
 			customAgents: ICustomAgent[];
-			currentModeInstructions: IChatRequestModeInstructions;
+			currentModeInstructions?: IChatRequestModeInstructions;
 			capturedRequests?: IChatAgentRequest[];
 			/** Runs while the requested subagent is running, e.g. to simulate it calling the tool itself. */
 			onInvokeAgent?: (request: IChatAgentRequest) => Promise<void>;
@@ -1182,6 +1182,92 @@ suite('RunSubagentTool', () => {
 			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
 			return { caller: parent.subAgentName, agentName, prepare, invoke: getResultText(result) };
 		}
+
+		for (const { label, allowedSubagents, agentInvocable, error } of [
+			{ label: 'default agent', allowedSubagents: undefined, agentInvocable: false, error: 'not available for model invocation' },
+			{ label: 'wildcard', allowedSubagents: ['*'], agentInvocable: false, error: 'not available for model invocation' },
+			{ label: 'wildcard and explicit name', allowedSubagents: ['*', 'Hidden'], agentInvocable: false, error: 'not available for model invocation' },
+			{ label: 'explicit name', allowedSubagents: ['Hidden'], agentInvocable: false, error: undefined },
+			{ label: 'different explicit name', allowedSubagents: ['Other'], agentInvocable: false, error: 'not allowed by the current agent' },
+			{ label: 'normally invocable', allowedSubagents: undefined, agentInvocable: true, error: undefined },
+		]) {
+			test(`enforces model invocation visibility for ${label}`, async () => {
+				const capturedRequests: IChatAgentRequest[] = [];
+				const agent = { ...createAgent('Hidden'), visibility: { userInvocable: true, agentInvocable } };
+				const tool = createAllowlistTool({
+					customAgents: [agent],
+					currentModeInstructions: allowedSubagents ? { name: 'Coordinator', content: '', toolReferences: [], allowedSubagents } : undefined,
+					capturedRequests,
+				});
+				const invocation = createInvocation('Hidden');
+				let prepare = 'ok';
+				try {
+					await prepareInvocation(tool, invocation);
+				} catch (err) {
+					prepare = err instanceof Error ? err.message : String(err);
+				}
+				const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+				const message = error && `Requested agent 'Hidden' is ${error}.`;
+				assert.deepStrictEqual({
+					prepare,
+					invoke: getResultText(result),
+					invoked: capturedRequests.map(request => request.subAgentName),
+				}, {
+					prepare: message ?? 'ok',
+					invoke: message ? `Error invoking subagent: ${message}` : completed,
+					invoked: message ? [] : ['Hidden'],
+				});
+			});
+		}
+
+		test('rechecks model invocation visibility after preparation', async () => {
+			const agents = [createAgent('Hidden')];
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({ customAgents: agents, capturedRequests });
+			const invocation = createInvocation('Hidden');
+			await prepareInvocation(tool, invocation);
+			agents[0] = { ...agents[0], visibility: { userInvocable: true, agentInvocable: false } };
+
+			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual({ result: getResultText(result), invoked: capturedRequests.length }, {
+				result: 'Error invoking subagent: Requested agent \'Hidden\' is not available for model invocation.',
+				invoked: 0,
+			});
+		});
+
+		test('still copies the current user-invoked agent when no name is supplied', async () => {
+			const capturedRequests: IChatAgentRequest[] = [];
+			const tool = createAllowlistTool({
+				customAgents: [{ ...createAgent('Hidden'), visibility: { userInvocable: true, agentInvocable: false } }],
+				currentModeInstructions: { name: 'Hidden', content: 'Hidden instructions', toolReferences: [] },
+				capturedRequests,
+			});
+			const invocation = createInvocation(undefined);
+			await prepareInvocation(tool, invocation);
+			const result = await tool.invoke(invocation, countTokens, noProgress, CancellationToken.None);
+			assert.deepStrictEqual({ result: getResultText(result), instructions: capturedRequests[0]?.modeInstructions?.content }, {
+				result: completed,
+				instructions: 'Hidden instructions',
+			});
+		});
+
+		test('checks model invocation visibility against the calling subagent', async () => {
+			const outcomes: INestedCallOutcome[] = [];
+			const hidden = { ...createAgent('Hidden'), visibility: { userInvocable: true, agentInvocable: false } };
+			const tool = createAllowlistTool({
+				customAgents: [createAgent('B'), hidden],
+				currentModeInstructions: { name: 'A', content: '', toolReferences: [], allowedSubagents: ['B', 'Hidden'] },
+				onInvokeAgent: async request => {
+					if (request.subAgentName === 'B') {
+						outcomes.push(await callFromSubagent(tool, request, 'Hidden'));
+					}
+				},
+			});
+
+			await tool.invoke(createInvocation('B'), countTokens, noProgress, CancellationToken.None);
+			const message = 'Requested agent \'Hidden\' is not available for model invocation.';
+			assert.deepStrictEqual(outcomes, [{ caller: 'B', agentName: 'Hidden', prepare: message, invoke: `Error invoking subagent: ${message}` }]);
+		});
 
 		test('prepareToolInvocation rejects a requested agent outside the current allowlist', async () => {
 			const tool = createAllowlistTool({

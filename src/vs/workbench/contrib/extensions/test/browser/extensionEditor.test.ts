@@ -5,13 +5,14 @@
 
 import assert from 'assert';
 import { $, Dimension } from '../../../../../base/browser/dom.js';
+import { IMouseWheelEvent } from '../../../../../base/browser/mouseEvent.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
-import { mock } from '../../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
 import { IExtensionGalleryManifestService } from '../../../../../platform/extensionManagement/common/extensionGalleryManifest.js';
@@ -29,6 +30,7 @@ import { IExtensionManagementServerService, IWorkbenchExtensionEnablementService
 import { IExtensionIgnoredRecommendationsService, IExtensionRecommendationsService } from '../../../../services/extensionRecommendations/common/extensionRecommendations.js';
 import { IWorkbenchThemeService } from '../../../../services/themes/common/workbenchThemeService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+import { IOverlayWebview, IWebviewService } from '../../../webview/browser/webview.js';
 import { ExtensionEditor } from '../../browser/extensionEditor.js';
 import { ExtensionEditorTab, ExtensionState, IExtension, IExtensionsWorkbenchService } from '../../common/extensions.js';
 import { ExtensionsInput } from '../../common/extensionsInput.js';
@@ -41,11 +43,15 @@ suite('ExtensionEditor', () => {
 
 	/**
 	 * Creates an editor, with what its actions and widgets use to show extensions that aren't installed, which shows the
-	 * actions that `getMenuActions` returns for the context menu of extensions in its Manage action, and which learns from
-	 * `extensionUsesAuth` whether extensions use authentication.
+	 * actions that `getMenuActions` returns for the context menu of extensions in its Manage action, which learns from
+	 * `extensionUsesAuth` whether extensions use authentication, and which shows READMEs and changelogs with
+	 * `webviewService`.
 	 */
-	function createEditor(getMenuActions: () => [string, MenuItemAction[]][] = () => [], extensionUsesAuth: () => Promise<boolean> = async () => false) {
+	function createEditor(getMenuActions: () => [string, MenuItemAction[]][] = () => [], extensionUsesAuth: () => Promise<boolean> = async () => false, webviewService?: IWebviewService) {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		if (webviewService) {
+			instantiationService.stub(IWebviewService, webviewService);
+		}
 		instantiationService.stub(IExtensionsWorkbenchService, new class extends mock<IExtensionsWorkbenchService>() {
 			override readonly onChange = Event.None;
 			override readonly local = [];
@@ -103,10 +109,10 @@ suite('ExtensionEditor', () => {
 
 	/**
 	 * An extension that isn't installed, which records in `readmes` that the editor requested its README, as it does once it
-	 * shows its details. The editor shows a Changelog tab for extensions that have a changelog, and their description in
-	 * its header.
+	 * shows its details, and which has `readme` as its README, if any. The editor shows a Changelog tab for extensions that
+	 * have a changelog, and their description in its header.
 	 */
-	function anExtension(id: string, displayName: string, manifest: Promise<IExtensionManifest>, changelog: boolean, readmes: string[] = [], description = ''): IExtension {
+	function anExtension(id: string, displayName: string, manifest: Promise<IExtensionManifest>, changelog: boolean, readmes: string[] = [], description = '', readme?: string): IExtension {
 		return new class extends mock<IExtension>() {
 			override readonly identifier = { id };
 			override readonly displayName = displayName;
@@ -118,7 +124,7 @@ suite('ExtensionEditor', () => {
 			override getManifest() { return manifest; }
 			override getReadme() {
 				readmes.push(id);
-				return Promise.reject(new Error('No README'));
+				return readme === undefined ? Promise.reject(new Error('No README')) : Promise.resolve(readme);
 			}
 			override hasChangelog() { return changelog; }
 		}();
@@ -358,6 +364,39 @@ suite('ExtensionEditor', () => {
 			narrow: { leavesHorizontalScrolling: true, scrolls: true, showsTabsInWholePage: true },
 			wide: { leavesHorizontalScrolling: true, scrolls: false, showsTabsInWholePage: false },
 		});
+	});
+
+	test('leaves scrolling down over the webview of a README to the README, rather than also scrolling its header out of view, as it can\'t keep the README from scrolling', async () => {
+		const showsReadme = new DeferredPromise<void>();
+		const onDidWheel = disposables.add(new Emitter<IMouseWheelEvent>());
+		const { editor, container } = createEditor(undefined, undefined, new class extends mock<IWebviewService>() {
+			override createWebviewOverlay(): IOverlayWebview {
+				return upcastPartial<IOverlayWebview>({
+					container: $('div'),
+					initialScrollProgress: 0,
+					claim: () => { },
+					setAnchorElement: () => { },
+					setHtml: () => showsReadme.complete(),
+					onDidFocus: Event.None,
+					onDidScroll: Event.None,
+					onDidClickLink: Event.None,
+					onDidWheel: onDidWheel.event,
+					dispose: () => { },
+				});
+			}
+		});
+		// Narrow enough that the header takes more than half of the editor, which then scrolls.
+		container.style.width = '400px';
+		container.style.height = '600px';
+		editor.layout(new Dimension(400, 600));
+		const extension = anExtension('pub.readme', 'Extension', Promise.resolve(manifest), false, [], 'Describes at length what the extension does and how it does it. '.repeat(10), '# Readme\n\nWhat the extension does.');
+		await editor.setInput(disposables.add(new ExtensionsInput(extension)), { preserveFocus: true }, {}, CancellationToken.None);
+		await showsReadme.p;
+		const page = container.querySelector<HTMLElement>('.extension-editor')!;
+
+		onDidWheel.fire(upcastPartial<IMouseWheelEvent>({ type: 'wheel', deltaMode: 0, deltaX: 0, deltaY: 10000 }));
+
+		assert.deepStrictEqual({ scrolls: page.scrollHeight > page.clientHeight, scrollTop: page.scrollTop }, { scrolls: true, scrollTop: 0 });
 	});
 
 	test('hides its Manage action while the context menu of extensions has no actions for the extension that it shows, such as in windows that register none', async () => {

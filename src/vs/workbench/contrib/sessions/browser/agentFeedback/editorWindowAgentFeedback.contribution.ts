@@ -23,6 +23,7 @@ import { EditorWindowAgentFeedbackShownChat } from './editorWindowAgentFeedbackS
 import { AgentFeedbackAttachmentContribution } from './agentFeedbackAttachment.js';
 import { AgentFeedbackAttachmentWidgetContribution } from './agentFeedbackAttachmentWidget.js';
 import { ActiveSessionFeedbackContextContribution, registerAgentFeedbackEditorActions } from './agentFeedbackEditorActions.js';
+import { AgentFeedbackEditorCommentButtonContribution } from './agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackEditorInputContribution } from './agentFeedbackEditorInputContribution.js';
 import { AgentFeedbackEditorOverlay } from './agentFeedbackEditorOverlay.js';
 import { EDITOR_WINDOW_AGENT_FEEDBACK_SETTING } from './agentFeedbackEditorUtils.js';
@@ -45,7 +46,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 });
 
 /** The editor contributions of agent feedback, which editor windows create only while it is on. */
-const editorContributionIds = [AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorInputContribution.ID, AgentFeedbackOverviewRulerContribution.ID];
+const editorContributionIds = [AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackOverviewRulerContribution.ID];
 
 /**
  * Offers agent feedback in an editor window while {@link EDITOR_WINDOW_AGENT_FEEDBACK_SETTING} is on and AI features are
@@ -102,5 +103,6 @@ export class EditorWindowAgentFeedbackContribution extends Disposable implements
 // Created only on request: every code editor of every editor window would otherwise create them, while the setting is off by default
 registerEditorContribution(AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorWidgetContribution, EditorContributionInstantiation.Lazy);
 registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Lazy);
+registerEditorContribution(AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackEditorCommentButtonContribution, EditorContributionInstantiation.Lazy);
 registerEditorContribution(AgentFeedbackOverviewRulerContribution.ID, AgentFeedbackOverviewRulerContribution, EditorContributionInstantiation.Lazy);
 registerWorkbenchContribution2(EditorWindowAgentFeedbackContribution.ID, EditorWindowAgentFeedbackContribution, WorkbenchPhase.AfterRestored);

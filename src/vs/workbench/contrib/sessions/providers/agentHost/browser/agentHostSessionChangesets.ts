@@ -539,6 +539,7 @@ abstract class AbstractAgentHostChangeset implements ISessionChangeset {
 			() => this.channelUriObs.get(),
 			(operationId, metadata) => this._invokeOperation(operationId, undefined, metadata),
 			chat => this._options.getBackendChatResource?.(chat),
+			this._options.signIn,
 		);
 		const baseBranchSelection = new AgentHostBaseBranchSelection(
 			() => this._options.getConnection(),

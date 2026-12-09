@@ -514,7 +514,7 @@ export function getRgArgs(query: TextSearchQuery2, options: RipgrepTextSearchOpt
 
 	if (excludeExceptions) {
 		// Includes are applied to the results instead, because ripgrep cannot intersect them with the globs of the exceptions
-		getExcludeExceptionGlobs(excludeExceptions).forEach(globArg => args.push('-g', globArg));
+		getExcludeExceptionGlobs(excludeExceptions, options.folderOptions.ignoreGlobCase).forEach(globArg => args.push('-g', globArg));
 	} else {
 		pushIncludeAndExcludeGlobs(args, options);
 	}
@@ -644,7 +644,7 @@ function pushIncludeAndExcludeGlobs(args: string[], options: RipgrepTextSearchOp
  * Returns the ripgrep globs of a run that lists only the paths that `!`-prefixed exclude exceptions re-include,
  * because ripgrep does not descend into excluded folders. The run skips the folders of {@link getFoldersSkippedByExcludeExceptions}.
  */
-export function getExcludeExceptionGlobs(excludeExceptions: readonly string[]): string[] {
+export function getExcludeExceptionGlobs(excludeExceptions: readonly string[], ignoreCase = false): string[] {
 	const exceptions = excludeExceptions.flatMap(performBraceExpansionForRipgrep);
 	const globs = new Set<string>();
 
@@ -666,7 +666,7 @@ export function getExcludeExceptionGlobs(excludeExceptions: readonly string[]): 
 	}
 
 	// Later globs take precedence
-	for (const folder of getFoldersSkippedByExcludeExceptions(excludeExceptions)) {
+	for (const folder of getFoldersSkippedByExcludeExceptions(excludeExceptions, ignoreCase)) {
 		globs.add(`!**/${folder}`);
 	}
 

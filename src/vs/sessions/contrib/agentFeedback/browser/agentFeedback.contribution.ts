@@ -5,6 +5,7 @@
 
 import { AGENTS_WINDOW_PR_COMMENTS_SETTING } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorUtils.js';
 import { AgentFeedbackEditorInputContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorInputContribution.js';
+import { AgentFeedbackEditorCommentButtonContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorCommentButton.js';
 import { AgentFeedbackEditorWidgetContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackEditorWidgetContribution.js';
 import { AgentFeedbackOverviewRulerContribution } from '../../../../workbench/contrib/sessions/browser/agentFeedback/agentFeedbackOverviewRulerContribution.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
@@ -29,6 +30,7 @@ import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../../../workbench/con
 registerEditorContribution(AgentFeedbackEditorWidgetContribution.ID, AgentFeedbackEditorWidgetContribution, EditorContributionInstantiation.Eventually);
 // Registered here rather than next to the class, so that a test can load the class without adding it to every editor.
 registerEditorContribution(AgentFeedbackEditorInputContribution.ID, AgentFeedbackEditorInputContribution, EditorContributionInstantiation.Eventually);
+registerEditorContribution(AgentFeedbackEditorCommentButtonContribution.ID, AgentFeedbackEditorCommentButtonContribution, EditorContributionInstantiation.Eventually);
 registerEditorContribution(AgentFeedbackOverviewRulerContribution.ID, AgentFeedbackOverviewRulerContribution, EditorContributionInstantiation.Eventually);
 
 registerWorkbenchContribution2(ActiveSessionFeedbackContextContribution.ID, ActiveSessionFeedbackContextContribution, WorkbenchPhase.AfterRestored);
