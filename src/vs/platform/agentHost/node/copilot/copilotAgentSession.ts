@@ -206,6 +206,13 @@ const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new 
 	[CopilotConnectorToolName.Suggest, { skipPermission: true }],
 ]);
 
+/**
+ * Runtime built-in tools that a client tool of the same name must not shadow. The session never forwards a client's
+ * tool under one of these names (such as the GitHub Pull Requests extension's `create_pull_request`), nor routes the
+ * runtime's calls of it to a client, so only the runtime's tool runs.
+ */
+const RUNTIME_OWNED_TOOL_NAMES: ReadonlySet<string> = new Set([CopilotToolName.CreatePullRequest]);
+
 function readSubagentTaskModelSource(data: object): AgentSubagentTaskModelSource | undefined {
 	// Runtime 1.0.84-2 emits taskModelSource before SDK 1.0.13 declares it; remove this cast once the generated SDK type includes it.
 	const source = (data as { taskModelSource?: unknown }).taskModelSource;
@@ -2799,7 +2806,7 @@ export class CopilotAgentSession extends Disposable {
 		// Routing keeps the unfiltered set — the runtime is the enforcement point.
 		const serverToolNames = new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		this._clientToolNames = new Set([...clientToolNamesFromSnapshot(this._appliedSnapshot)]
-			.filter(name => !serverToolNames.has(name)));
+			.filter(name => !serverToolNames.has(name) && !RUNTIME_OWNED_TOOL_NAMES.has(name)));
 		// Share the agent's live ActiveClientToolSet when provided so client
 		// contributions (and owner identity) are observed at stamp time.
 		// Standalone / test construction uses a fresh empty registry, which
@@ -4860,7 +4867,7 @@ export class CopilotAgentSession extends Disposable {
 		const mcpRoutingProxies = new Map<string, IMcpRoutingProxy>();
 		const proxyTools = toolSearchActive ? this._createMcpRoutingProxyTools(mcpRoutingProxies) : [];
 		const tools = definitions.filter(tool =>
-			!reservedHostToolNames.has(tool.name) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
+			!reservedHostToolNames.has(tool.name) && !RUNTIME_OWNED_TOOL_NAMES.has(tool.name) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
 		const sessionTools = toolSearchActive
 			? tools
 			: tools.filter(def => def.name !== CLIENT_TOOL_SEARCH_REFERENCE_NAME || readAgentToolOrigin(def) === 'mcpApp');

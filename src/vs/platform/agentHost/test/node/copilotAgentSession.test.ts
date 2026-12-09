@@ -32411,6 +32411,25 @@ Use the attached image as context.
 			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
 		});
 
+		test('the runtime owns create_pull_request: a client tool of that name is neither forwarded nor routed', async () => {
+			const tools = [{ ...snapshot.tools[0], name: 'create_pull_request' }, snapshot.tools[0]];
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', tools);
+			const { runtime, mockSession, signals } = await createAgentSession(disposables, {
+				clientSnapshot: { ...snapshot, tools },
+				activeClientToolSet,
+			});
+			const sdkTools = runtime.createClientSdkTools(false).map(tool => tool.name);
+			mockSession.fire('tool.execution_start', { toolCallId: 'runtime-pr', toolName: 'create_pull_request', arguments: { title: 'Fix' } } as SessionEventPayload<'tool.execution_start'>['data']);
+			assert.deepStrictEqual({
+				sdkTools,
+				contributors: signals.flatMap(s => s.kind === 'action' && s.action.type === ActionType.ChatToolCallStart && s.action.toolCallId === 'runtime-pr' ? [s.action.contributor?.kind] : []),
+			}, {
+				sdkTools: [snapshot.tools[0].name],
+				contributors: [undefined],
+			});
+		});
+
 		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
 			const name = 'runPlaywrightCode';
 			const toolCallId = 'playwright-mid-turn';
