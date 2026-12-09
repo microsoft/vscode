@@ -423,9 +423,10 @@ window.addEventListener('message', ({ data }: MessageEvent<ExtensionMessage>) =>
 	}
 });
 
-// Zoom with Ctrl or Cmd and the mouse wheel, which is also what pinching on a trackpad sends
+// Like the PDF viewer of Chrome, zoom with Ctrl and the mouse wheel, which is also what pinching on a
+// trackpad sends
 window.addEventListener('wheel', event => {
-	if (event.ctrlKey || event.metaKey) {
+	if (event.ctrlKey) {
 		event.preventDefault();
 		// Horizontal scrolling would leave Fit Width or Fit Page without zooming
 		if (event.deltaY) {
