@@ -16521,7 +16521,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				unconfirmedPeer: provider.getSessionSandboxEnabled(session.sessionId, peer.resource),
 				requests: agentHost.createdChats.map(call => call.options?.config),
 				rootWrites: agentHost.dispatchedActions.filter(({ action }) => action.type === ActionType.RootConfigChanged),
-			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxPreferences: { userSettings: [{ source: sourceId, rules: { enabled: 'on' } }] } }], rootWrites: [] });
+			}, { onOpen: false, afterCreate: false, unconfirmedPeer: undefined, requests: [{ sandboxPreferences: { userSettings: [{ source: sourceId, rules: { enabled: 'on', allowLocalNetwork: false } }] } }], rootWrites: [] });
 		});
 
 		test('an older sandbox host gives an additional chat its own settings instead of refusing it', async () => {

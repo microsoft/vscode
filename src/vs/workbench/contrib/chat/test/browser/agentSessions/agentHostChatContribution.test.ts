@@ -1907,7 +1907,7 @@ suite('AgentHostChatContribution', () => {
 		test('opening history is passive; a user turn and a live Settings save target only the locally used chat', async () => {
 			const { sessionHandler, agentHostService, chatWidgetService, chatAgentService, instantiationService, userSettingSaves } = createContribution(disposables, { provider: 'copilotcli' });
 			const key = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
-			const settings = new TestConfigurationService({ [key]: true, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off' });
+			const settings = new TestConfigurationService({ [key]: false, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off' });
 			sinon.stub(instantiationService.invokeFunction(accessor => accessor.get(IConfigurationService)), 'inspect').callsFake(id => settings.inspect(id));
 			agentHostService.setRootState({ agents: [] });
 			const backend = AgentSession.uri('copilotcli', 'sandbox-resume');
@@ -1946,8 +1946,7 @@ suite('AgentHostChatContribution', () => {
 			agentHostService.fireAction({ channel: main, action: started.action, serverSeq: 3, origin: { clientId: started.clientId, clientSeq: started.clientSeq } });
 			agentHostService.fireAction({ channel: main, action: chatTurnComplete(started.action.turnId, 1), serverSeq: 4, origin: undefined });
 			await turn;
-			// Back to the host baseline: this profile no longer contributes the rule.
-			await settings.setUserConfiguration(key, false);
+			await settings.setUserConfiguration(key, true);
 			save(); // Focus is still on the passive peer.
 			focus(resource);
 			const pending = new DeferredPromise<void>();
@@ -1958,12 +1957,12 @@ suite('AgentHostChatContribution', () => {
 			focus(resource);
 			const switching = new DeferredPromise<void>();
 			save(switching.p);
-			await settings.setUserConfiguration(key, true);
+			await settings.setUserConfiguration(key, false);
 			const profiles = instantiationService.get(IUserDataProfileService);
 			sinon.stub(profiles, 'currentProfile').value({ ...profiles.currentProfile, settingsResource: URI.file('/other-profile/settings.json') });
 			await switching.complete();
 			await timeout(0);
-			assert.deepStrictEqual(writes, [[main, { allowLocalNetwork: true }], [main, undefined]]);
+			assert.deepStrictEqual(writes, [[main, { enabled: 'off', allowLocalNetwork: false }], [main, { allowLocalNetwork: true }]]);
 		});
 
 		test('projects and removes the exact peer chat policy without using another chat report', async () => {

@@ -57,8 +57,8 @@ const sandboxSettingIds = [...Object.keys(sandboxSettingIdToAgentHostKey), Agent
 const pendingSource = 'pending';
 
 /**
- * Snapshot the creating profile's effective values, including registered and experiment defaults, that differ from
- * the host's baseline. Never workspace values; VS Code policy goes in its own part.
+ * Snapshot the creating profile's explicit values and its registered and experiment defaults that differ from the
+ * host's baseline. Never workspace values; VS Code policy goes in its own part.
  */
 export function getInitialSandboxConfig(configuration: IConfigurationService, provider: string, connectionKind: AgentHostClientConnectionKind | undefined, rootConfig: AgentHostRootConfig): Record<string, unknown> {
 	if (provider !== COPILOT_CLI_AGENT_PROVIDER_ID) {
@@ -115,8 +115,9 @@ function normalizeLayerValue(key: keyof SandboxLayerRules, value: unknown): unkn
 }
 
 /**
- * The value this client contributes for one setting, or `undefined` when the host's baseline already has it. A
- * baseline without the key keeps registered defaults on the host, so only an explicit value is sent.
+ * The value this client contributes for one setting, or `undefined` when it has none. A value set explicitly is always
+ * sent, so a different host baseline never overrides it; a registered or experiment default only when it differs from
+ * the baseline. A baseline without the key keeps registered defaults on the host.
  */
 function readLayerValue(configuration: IConfigurationService, id: string, connectionKind: AgentHostClientConnectionKind | undefined, baseline: ISandboxConfigValue): unknown {
 	const key = getSandboxRuleKey(id);
@@ -143,7 +144,7 @@ function readLayerValue(configuration: IConfigurationService, id: string, connec
 	}
 	const normalized = normalizeLayerValue(key, value);
 	const base = baseline[key];
-	return (base === undefined ? explicit : !equals(normalized, base)) ? normalized : undefined;
+	return explicit || (base !== undefined && !equals(normalized, base)) ? normalized : undefined;
 }
 
 function readLayerRules(configuration: IConfigurationService, connectionKind: AgentHostClientConnectionKind | undefined, baseline: ISandboxConfigValue, settingId?: string): SandboxLayerRules {

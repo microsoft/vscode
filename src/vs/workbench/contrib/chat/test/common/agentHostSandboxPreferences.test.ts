@@ -32,7 +32,7 @@ suite('Initial chat sandbox preferences', () => {
 		assert.deepStrictEqual([first === second, first === other, isUUID(first), isUUID(other)], [true, false, true, true]);
 	});
 
-	test('captures effective values that differ from the host baseline, preserves empty lists, and never forwards local paths to another machine', async () => {
+	test('captures explicit values and defaults that differ from the host baseline, preserves empty lists, and never forwards local paths to another machine', async () => {
 		const paths = { deniedPaths: ['/private'] };
 		const settings = new class extends TestConfigurationService {
 			override inspect<T>(key: string) {
@@ -56,10 +56,10 @@ suite('Initial chat sandbox preferences', () => {
 		assert.deepStrictEqual([
 			await capture(AgentHostClientConnectionKind.Local),
 			await capture(AgentHostClientConnectionKind.SSH),
-			await capture(AgentHostClientConnectionKind.SSH, { sandboxDefaults: { enabled: 'on' } }),
+			await capture(AgentHostClientConnectionKind.SSH, { sandboxDefaults: { enabled: 'on', allowLocalNetwork: false } }),
 		], [
-			[undefined, [{ enabled: 'on', allowedNetworkDomains: [], 'fileSystem.userConfiguredPaths': paths }], { allowNetwork: true }],
-			[undefined, [{ enabled: 'on', allowedNetworkDomains: [] }], { allowNetwork: true }],
+			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [], 'fileSystem.userConfiguredPaths': paths }], { allowNetwork: true }],
+			[undefined, [{ enabled: 'on', allowLocalNetwork: false, allowedNetworkDomains: [] }], { allowNetwork: true }],
 			[undefined, [{ allowedNetworkDomains: [], allowLocalNetwork: false }], { allowNetwork: true }],
 		]);
 	});
@@ -90,7 +90,7 @@ suite('Initial chat sandbox preferences', () => {
 		const source = new AgentHostSandboxSettingsSource(store.add(new InMemoryStorageService()), new TestUserDataProfileService());
 		const sourceId = await source.resolve(source.resource, AgentHostClientConnectionKind.Local);
 		const localNetwork = AgentSandboxSettingId.AgentSandboxAllowLocalNetwork;
-		const settings = new TestConfigurationService({ [localNetwork]: true, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off', [AgentNetworkDomainSettingId.AllowedNetworkDomains]: [] });
+		const settings = new TestConfigurationService({ [localNetwork]: false, [AgentSandboxSettingId.AgentSandboxEnabled]: 'off', [AgentNetworkDomainSettingId.AllowedNetworkDomains]: [] });
 		const saved = { sandboxEnabled: 'on', sandboxPreferences: { allowLocalNetwork: true, userSettings: [{ source: 'b:local', rules: { allowDevToolAccess: false } }] } };
 		const apply = async (current: Record<string, unknown>, id?: string) => {
 			const update = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, current, undefined, id);
@@ -99,10 +99,12 @@ suite('Initial chat sandbox preferences', () => {
 		const edited = (await apply(saved, localNetwork))!;
 		await settings.setUserConfiguration(localNetwork, undefined);
 		const resumed = (await apply(edited))!;
+		// Explicit values are sent even where they match the host baseline, including enablement, which the chat's own selection overrides.
 		assert.deepStrictEqual([edited, resumed, await apply(resumed), await apply(saved, AgentSandboxSettingId.AgentSandboxEnabled)], [
-			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowLocalNetwork: true } }] } },
-			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowedNetworkDomains: [] } }] } },
-			undefined, undefined,
+			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { allowLocalNetwork: false } }] } },
+			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { enabled: 'off', allowedNetworkDomains: [] } }] } },
+			undefined,
+			{ ...saved, sandboxPreferences: { ...saved.sandboxPreferences, userSettings: [...saved.sandboxPreferences.userSettings, { source: sourceId, rules: { enabled: 'off' } }] } },
 		]);
 	});
 
@@ -128,14 +130,14 @@ suite('Initial chat sandbox preferences', () => {
 		policy = {};
 		const unchangedPolicy = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, { ...edited, sandboxPreferences: { ...edited.sandboxPreferences, policy: {} } }, undefined, SANDBOX_POLICY_REFRESH);
 		const policyRemoved = await getSandboxSettingsUpdate(settings, source, AgentHostClientConnectionKind.Local, edited, undefined, SANDBOX_POLICY_REFRESH);
-		const layer = { source: sourceId, rules: { allowLocalNetwork: true } };
-		assert.deepStrictEqual([initial, created, edited, unchangedPolicy, policyRemoved, { ...edited, sandboxPreferences: applySandboxSettingsUpdate(policyRemoved!, edited) }], [
-			{ sandboxPreferences: { policy: { enabled: 'on', allowNetwork: false } } },
-			{ sandboxEnabled: 'default', sandboxPreferences: { policy: { enabled: 'on', allowNetwork: false } } },
-			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: [layer], policy: { enabled: 'on', allowNetwork: false } } },
+		// A single-setting edit moves that rule into its own layer from the same source.
+		const layers = [{ source: sourceId, rules: { enabled: 'off' } }, { source: sourceId, rules: { allowLocalNetwork: true } }];
+		assert.deepStrictEqual([created, edited, unchangedPolicy, policyRemoved, { ...edited, sandboxPreferences: applySandboxSettingsUpdate(policyRemoved!, edited) }], [
+			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: [{ source: sourceId, rules: { enabled: 'off', allowLocalNetwork: false } }], policy: { enabled: 'on', allowNetwork: false } } },
+			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: layers, policy: { enabled: 'on', allowNetwork: false } } },
 			undefined,
 			{ sandboxPreferences: { update: { policy: {} } } },
-			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: [layer] } },
+			{ sandboxEnabled: 'default', sandboxPreferences: { userSettings: layers } },
 		]);
 	});
 
