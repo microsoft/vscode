@@ -58,7 +58,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, SessionWorkspaceErr
 import { observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { DEFAULT_SESSION_WORKSPACE_ICON, getSessionWorkspaceIcon } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
-import { EDIT_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { EDIT_SESSION_WORKSPACE_COMMAND_ID, INewSessionWorkspaceOptions, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SESSION_WORKSPACE_EDITOR_WHEN } from '../workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput } from '../workspaceEditor/sessionWorkspaceEditorInput.js';
 // eslint-disable-next-line local/code-import-patterns -- TODO: move remote host options out of providers
 import { getStatusHover, getStatusLabel, removeRemoteHost, showRemoteHostOptions } from '../../providers/remoteAgentHost/browser/remoteHostOptions.js';
@@ -158,10 +158,12 @@ export interface IWorkspacePickerItem {
 	readonly sessionWorkspaceUri?: URI;
 	/** Whether this item asks for a `.code-workspace` file, adds it to the Workspaces group and selects it. */
 	readonly opensWorkspaceFile?: boolean;
+	/** Whether this item opens the Workspace editor on a new workspace, and selects the workspace once created. */
+	readonly createsWorkspace?: boolean;
 }
 
 /** A bounded category of a picked {@link IWorkspacePickerItem}, safe to send in telemetry. */
-type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'openWorkspaceFile' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
+type WorkspacePickerSelectionKind = 'noWorkspace' | 'newWorktree' | 'workspace' | 'missingWorkspace' | 'openWorkspaceFile' | 'newWorkspace' | 'browse' | 'browseAsContext' | 'devContainer' | 'folder' | 'repository' | 'remote' | 'command' | 'action' | 'other';
 
 /**
  * The {@link WorkspacePickerSelectionKind} of `item`, whose folder, if any, resolves to a workspace of `group`, and whose
@@ -183,6 +185,9 @@ function getWorkspacePickerSelectionKind(item: IWorkspacePickerItem, group: stri
 	}
 	if (item.opensWorkspaceFile) {
 		return 'openWorkspaceFile';
+	}
+	if (item.createsWorkspace) {
+		return 'newWorkspace';
 	}
 	if (item.browseActionIndex !== undefined || item.browseAction) {
 		return item.attachAsContext || browseActionAttachesContext ? 'browseAsContext' : 'browse';
@@ -1444,8 +1449,8 @@ export class WorkspacePicker extends Disposable {
 			void this.commandService.executeCommand(item.commandId);
 			return true;
 		}
-		if (item.opensWorkspaceFile) {
-			const workspaceItem = await this._openWorkspaceFile(generation);
+		if (item.opensWorkspaceFile || item.createsWorkspace) {
+			const workspaceItem = item.opensWorkspaceFile ? await this._openWorkspaceFile(generation) : await this._createWorkspace(generation);
 			if (!workspaceItem) {
 				return false;
 			}
@@ -1602,7 +1607,31 @@ export class WorkspacePicker extends Disposable {
 		if (generation !== this._selectionGeneration) {
 			return undefined;
 		}
-		// The provider its row in the Workspaces group selects it with
+		return this._getSessionWorkspaceItem(workspace);
+	}
+
+	/**
+	 * Opens the Workspace editor on a new workspace. Returns the item that selects the workspace created as its row in the
+	 * Workspaces group does, in its default folder; nothing when the user cancels or another selection was made meanwhile.
+	 */
+	private async _createWorkspace(generation: number): Promise<IWorkspacePickerItem | undefined> {
+		let workspace: IRecentSessionWorkspace | undefined;
+		try {
+			// The picker selects it, rather than a new session starting in it elsewhere
+			const options: INewSessionWorkspaceOptions = { source: 'picker', openNewSession: false };
+			workspace = await this.commandService.executeCommand<IRecentSessionWorkspace | undefined>(NEW_SESSION_WORKSPACE_COMMAND_ID, options);
+		} catch (error) {
+			onUnexpectedError(error);
+			return undefined;
+		}
+		if (!workspace?.folders.length || generation !== this._selectionGeneration) {
+			return undefined;
+		}
+		return this._getSessionWorkspaceItem(workspace);
+	}
+
+	/** The item that selects `workspace` as its row in the Workspaces group does, in its default folder, with that row's provider. */
+	private _getSessionWorkspaceItem(workspace: IRecentSessionWorkspace): IWorkspacePickerItem {
 		const folderUri = workspace.folders[0];
 		const providerId = this._resolveFolder(folderUri)?.providerId
 			?? this.sessionsProvidersService.getProviders().find(provider => provider.supportsLocalWorkspaces && this._isWorkspaceProviderVisible(provider.id))?.id;
@@ -2799,6 +2828,16 @@ export class WorkspacePicker extends Disposable {
 					disabled: isUnavailable,
 					item: { opensWorkspaceFile: true },
 				});
+				// Where the window has the Workspace editor
+				if (this.contextKeyService.contextMatchesRules(SESSION_WORKSPACE_EDITOR_WHEN)) {
+					browseItems.push({
+						kind: ActionListItemKind.Action,
+						label: localize('workspacePicker.newWorkspace', "New Workspace..."),
+						group: { title: '', icon: Codicon.emptyWindow },
+						disabled: isUnavailable,
+						item: { createsWorkspace: true },
+					});
+				}
 			}
 			const canAttachFolder = action === this._localBrowseAction
 				&& !!this._selectedFolderUri

@@ -54,10 +54,12 @@ import { IEditorGroup, IEditorGroupsService } from '../../../../../services/edit
 import { EditorService } from '../../../../../services/editor/browser/editorService.js';
 import { CloseAllEditorsAction } from '../../../../../browser/parts/editor/editorActions.js';
 import '../../../browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
-import { NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
+import { INewSessionWorkspaceOptions, NEW_SESSION_GROUP_COMMAND_ID, NEW_SESSION_WORKSPACE_COMMAND_ID, OPEN_SESSION_WORKSPACE_IN_EDITOR_COMMAND_ID, REMOVE_SESSION_WORKSPACE_COMMAND_ID, SessionWorkspaceEditorAvailableContext } from '../../../browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { isWindows } from '../../../../../../base/common/platform.js';
-import { EditorWindowSessionsContext } from '../../../browser/views/sessionsView.js';
+import { EditorWindowSessionsContext, ISessionsViewLocator, SessionsView } from '../../../browser/views/sessionsView.js';
+import { SessionsList } from '../../../browser/views/sessionsList.js';
+import { IViewsService } from '../../../../../services/views/common/viewsService.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 
@@ -239,7 +241,7 @@ suite('SessionWorkspaceEditor', () => {
 			input.dispatchEvent(new Event('input'));
 		};
 		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
-		/** Chooses Add Folder, the action at the end of the Folders label's line. */
+		/** Chooses Add Folder, the action under the folders table. */
 		const addFolder = () => container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 		/** Saves what the user changed, as Save does, and waits for it. */
 		const save = async () => {
@@ -300,7 +302,7 @@ suite('SessionWorkspaceEditor', () => {
 		assert.deepStrictEqual({ initial, withFolder, callsBeforeCreate, calls, closes }, {
 			initial: { folders: [], create: 'disabled', reason: 'A workspace needs a name. Add a folder: a workspace needs at least one.' },
 			// Adding a folder names the workspace after it
-			withFolder: { folders: [`${home}/work/vscode`], create: 'enabled', reason: '' },
+			withFolder: { folders: [`${home}/work/vscode (default)`], create: 'enabled', reason: '' },
 			callsBeforeCreate: [],
 			calls: ['create {"name":"Agents","folders":["/work/vscode"]}'],
 			closes: 1,
@@ -359,6 +361,53 @@ suite('SessionWorkspaceEditor', () => {
 
 		// As the simple file dialog shows the label; the system's dialog takes the label with its mnemonic
 		assert.deepStrictEqual(dialogs.map(options => typeof options.openLabel === 'string' ? options.openLabel : options.openLabel?.withoutMnemonic), ['Select']);
+	});
+
+	test('a new workspace\'s empty Name says it is named after its first folder until the user types a name, Add Folder follows the folders, and the Folders field always says what the default folder is for, a sentence on each line', async () => {
+		const run = async (target: SessionWorkspaceEditorTarget, picked: URI[], typed: string[] = []) => {
+			const { container, widget, addFolder, typeName } = createWidget(target, picked);
+			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const table = container.querySelector('.session-workspace-editor-folders-table')!;
+			const view = () => {
+				const description = container.querySelector<HTMLElement>('.session-workspace-editor-description')!;
+				return { name: input.value, placeholder: input.placeholder, description: description.hidden ? undefined : Array.from(description.children, line => line.textContent) };
+			};
+			const before = view();
+			typed.forEach(typeName);
+			addFolder();
+			await widget.flush();
+			const addFolderAfterFolders = !!(table.compareDocumentPosition(container.querySelector('.session-workspace-editor-add-folder')!) & Node.DOCUMENT_POSITION_FOLLOWING);
+			return { before, after: view(), addFolderAfterFolders };
+		};
+		const defaultFolder = [
+			'Sessions start in the default folder and use its customizations.',
+			'The first folder is the default. Use Set as Default to change it.',
+		];
+
+		assert.deepStrictEqual({
+			// From no folder to one
+			oneFolder: await run({ kind: 'new' }, [vscode]),
+			// A name typed and cleared no longer follows the folders
+			typedAndCleared: await run({ kind: 'new' }, [vscode], ['Release', '']),
+			// Several folders
+			existing: await run({ kind: 'edit', workspace: agents }, []),
+		}, {
+			oneFolder: {
+				before: { name: '', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				after: { name: 'vscode', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+			typedAndCleared: {
+				before: { name: '', placeholder: 'Named after the first folder you add', description: defaultFolder },
+				after: { name: '', placeholder: 'Workspace name', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+			existing: {
+				before: { name: 'Agents', placeholder: 'Workspace name', description: defaultFolder },
+				after: { name: 'Agents', placeholder: 'Workspace name', description: defaultFolder },
+				addFolderAfterFolders: true,
+			},
+		});
 	});
 
 	test('adding folders tells screen readers which were added and which the workspace already has', async () => {
@@ -425,7 +474,7 @@ suite('SessionWorkspaceEditor', () => {
 		}, {
 			initial: { folders: [`${home}/work/vscode (default)`, `${home}/work/vscode-docs`] },
 			defaultSet: { folders: [`${home}/work/vscode-docs (default)`, `${home}/work/vscode`] },
-			lastFolder: { folders: [`${home}/work/vscode`], remove: 'Remove Folder' },
+			lastFolder: { folders: [`${home}/work/vscode (default)`], remove: 'Remove Folder' },
 			noFolder: { folders: [], save: 'Save (disabled)', reason: 'Add a folder: a workspace needs at least one.' },
 			closesWithoutFolder: 0,
 			buttons: ['Cancel', 'Save'],
@@ -2118,19 +2167,26 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, and nothing when cancelled', async () => {
+	test('New Workspace... opens a new session in the workspace it created, as a workspace\'s New Session does, whatever the window showed, unless the workspace picker selects it itself, reveals it in the sessions list, and does nothing when cancelled', async () => {
 		const run = async (created: IRecentSessionWorkspace | undefined, arg?: unknown) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const opened: string[] = [];
+			const revealed: string[] = [];
+			let source: string | undefined;
 			// Where the window opens it: the Agents window in its new-session view, an editor window in its composer
 			instantiationService.stub(ISessionsNavigationService, upcastPartial<ISessionsNavigationService>({
 				openNewSessionInWorkspace: async (workspace, like) => {
 					opened.push(`${workspace.uri.path} ${workspace.name} ${workspace.folders.map(folder => folder.path).join(',')} like ${like?.sessionId}`);
 				},
 			}));
+			// The sessions list of the window, which shows the workspace among the others
+			const sessionsView = upcastPartial<SessionsView>({ sessionsControl: upcastPartial<SessionsList>({ revealWorkspace: uri => { revealed.push(uri.path); return true; } }) });
+			instantiationService.stub(IViewsService, upcastPartial<IViewsService>({ getViewWithId: <T>() => sessionsView as T }));
+			instantiationService.stub(ISessionsViewLocator, upcastPartial<ISessionsViewLocator>({ getEmbeddedView: () => undefined }));
 			// The editor creates the workspace, or is closed without, and closes
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({
 				openEditor: async input => {
+					source = (input as SessionWorkspaceEditorInput).target.source;
 					if (created) {
 						(input as SessionWorkspaceEditorInput).didApply(created);
 					}
@@ -2139,22 +2195,25 @@ suite('SessionWorkspaceEditor', () => {
 				},
 			}));
 			const workspace = await instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(NEW_SESSION_WORKSPACE_COMMAND_ID)!.handler(accessor, arg));
-			return { opened, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
+			return { source, opened, revealed, returned: (workspace as IRecentSessionWorkspace | undefined)?.name };
 		};
 		// A workspace of one folder has no workspace file: it is the folder
 		const notes = URI.file('/work/notes');
+		const openedAgents = `${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`;
 
 		assert.deepStrictEqual({
 			severalFolders: await run(agents),
 			oneFolder: await run({ uri: notes, name: 'Notes', folders: [notes], owned: true }),
 			// The Workspaces header's +, which passes its section
 			workspacesHeader: await run(agents, { id: WORKSPACES_SECTION_ID, sessions: [] }),
+			picker: await run(agents, { source: 'picker', openNewSession: false } satisfies INewSessionWorkspaceOptions),
 			cancelled: await run(undefined),
 		}, {
-			severalFolders: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
-			oneFolder: { opened: ['/work/notes Notes /work/notes like undefined'], returned: 'Notes' },
-			workspacesHeader: { opened: [`${agents.uri.path} Agents ${agents.folders.map(folder => folder.path).join(',')} like undefined`], returned: 'Agents' },
-			cancelled: { opened: [], returned: undefined },
+			severalFolders: { source: 'newMenuOrCommandPalette', opened: [openedAgents], revealed: [agents.uri.path], returned: 'Agents' },
+			oneFolder: { source: 'newMenuOrCommandPalette', opened: ['/work/notes Notes /work/notes like undefined'], revealed: ['/work/notes'], returned: 'Notes' },
+			workspacesHeader: { source: 'sessionsList', opened: [openedAgents], revealed: [agents.uri.path], returned: 'Agents' },
+			picker: { source: 'picker', opened: [], revealed: [agents.uri.path], returned: 'Agents' },
+			cancelled: { source: 'newMenuOrCommandPalette', opened: [], revealed: [], returned: undefined },
 		});
 	});
 
