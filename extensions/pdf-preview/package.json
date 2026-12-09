@@ -9,7 +9,8 @@
 		"vscode": "^1.70.0"
 	},
 	"enabledApiProposals": [
-		"contribAccessibilityHelpContent"
+		"contribAccessibilityHelpContent",
+		"customEditorOutline"
 	],
 	"activationEvents": [],
 	"main": "./out/extension",
@@ -163,12 +164,6 @@
 			{
 				"command": "pdfPreview.goToPage",
 				"key": "ctrl+g",
-				"when": "activeCustomEditorId == 'vscode.pdfPreview' && editorAreaFocus"
-			},
-			{
-				"command": "pdfPreview.goToSection",
-				"key": "ctrl+shift+o",
-				"mac": "cmd+shift+o",
 				"when": "activeCustomEditorId == 'vscode.pdfPreview' && editorAreaFocus"
 			}
 		]
