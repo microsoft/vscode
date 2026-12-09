@@ -5099,20 +5099,6 @@
           "group": "4_recommendations@0"
         }
       ],
-      "testing/item/result": [
-        {
-          "command": "github.copilot.tests.fixTestFailure.fromInline",
-          "when": "testResultState == failed && !testResultOutdated",
-          "group": "inline@2"
-        }
-      ],
-      "testing/item/context": [
-        {
-          "command": "github.copilot.tests.fixTestFailure.fromInline",
-          "when": "testResultState == failed && !testResultOutdated",
-          "group": "inline@2"
-        }
-      ],
       "commandPalette": [
         {
           "command": "github.copilot.open.walkthrough",
@@ -5590,13 +5576,6 @@
         {
           "command": "github.copilot.git.generateCommitMessage",
           "when": "scmProvider == git && chatSetupCompleted"
-        }
-      ],
-      "testing/message/context": [
-        {
-          "command": "github.copilot.tests.fixTestFailure",
-          "when": "testing.testItemHasUri",
-          "group": "inline@1"
         }
       ],
       "issue/reporter": [
