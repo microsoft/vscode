@@ -1764,9 +1764,8 @@ export class NewChatWidget extends Disposable {
 				isolationMode: target.configuration?.isolationMode,
 				branch: target.configuration?.branch,
 			};
-			// The workspace and folders of the draft's session, as the picker restored them
-			const workspaceConfig = target.folderUri ? this._workspacePicker.selectedWorkspaceConfig : undefined;
-			const folders = target.folderUri ? this._workspacePicker.sessionFolderUris : undefined;
+			// The workspace and folders of the draft's session, as the picker restored them for its folder
+			const { workspaceConfig, folders } = target.folderUri ? getSessionWorkspaceFor(this._workspacePicker, this.uriIdentityService, target.folderUri) : {};
 			const extUri = this.uriIdentityService.extUri;
 			const workspaceUnavailable = () => new Error(localize('draft.workspaceUnavailable', "The saved draft's workspace is unavailable. Its content has been kept."));
 			// A saved workspace the picker no longer resolves, also by a former name, or saved folders it does not select,

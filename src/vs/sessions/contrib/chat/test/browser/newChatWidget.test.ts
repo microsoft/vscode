@@ -1287,6 +1287,32 @@ suite('NewChatWidget', () => {
 			});
 		}
 
+		test('restores a draft of a folder the picker does not select, such as one outside a composer\'s folders, without the workspace and folders of the folder it selects', async () => {
+			const windowFolder = URI.file('/window');
+			const session = upcastPartial<ISession>({
+				sessionId: 'restored', providerId: 'provider', sessionType: 'agent',
+				isQuickChat: constObservable(false),
+				workspace: constObservable(upcastPartial<ISessionWorkspace>({ folders: [{ root: requested, workingDirectory: requested, name: 'requested', description: undefined }] })),
+			});
+			const fixture = createHarness(session);
+			const opened: IOpenNewSessionOptions[] = [];
+			// As a picker restricted to the window's folders, which keeps its selection of the window's workspace
+			Reflect.set(fixture.harness, '_workspacePicker', {
+				...workspaceIdentity(),
+				setSelectedWorkspace: () => { },
+				selectedSessionWorkspace: { uri: URI.file('/window.code-workspace'), name: 'Window', folders: [windowFolder, URI.file('/docs')] },
+				selectedWorkspaceConfig: { uri: URI.file('/window.code-workspace'), name: 'Window', folders: [windowFolder, URI.file('/docs')] },
+				sessionFolderUris: [windowFolder, URI.file('/docs'), URI.file('/lib')],
+			});
+			Reflect.set(fixture.harness.sessionsService, 'openNewSession', async (options: IOpenNewSessionOptions) => { opened.push(options); return { session, created: true }; });
+
+			await fixture.restore(draft);
+
+			assert.deepStrictEqual(opened.map(options => ({ folderUri: options.folderUri?.path, workspaceConfig: options.workspaceConfig, folders: options.folders })), [
+				{ folderUri: '/requested', workspaceConfig: undefined, folders: undefined },
+			]);
+		});
+
 		test('cancelling before target restoration preserves the previous input and Send availability', async () => {
 			const fixture = createHarness(upcastPartial<ISession>({}));
 			const pending = new DeferredPromise<void>();
