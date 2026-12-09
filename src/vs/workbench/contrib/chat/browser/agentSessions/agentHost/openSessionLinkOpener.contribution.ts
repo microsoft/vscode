@@ -138,7 +138,7 @@ export class AgentHostOpenSessionLinkOpenerContribution extends Disposable imple
 		if (openInModal) {
 			const widget = await this._chatWidgetService.openSession(clientResource, MODAL_GROUP, {
 				...options?.editorOptions,
-				revealIfOpened: false,
+				revealIfOpened: shouldRevealSessionEditor(this._chatWidgetService, clientResource),
 			});
 			return !!widget;
 		}
