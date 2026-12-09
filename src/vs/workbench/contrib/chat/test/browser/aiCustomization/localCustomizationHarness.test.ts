@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -312,19 +312,20 @@ suite('LocalCustomizationHarness', () => {
 		});
 	});
 
-	test('marks the marketplace plugins the workspace recommends, and lists the marketplaces again when the recommendations change', async () => {
+	test('marks the marketplace plugins the workspace recommends by the label they were fetched with, and reports a new inventory when the recommendations change', async () => {
 		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		// The workspace's `extraKnownMarketplaces` also lists the configured marketplace, as `team`.
 		const createMarketplacePlugin = (name: string): IMarketplacePlugin => ({
 			name,
 			description: '',
 			version: '1.0.0',
 			source: name,
 			sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
-			marketplace: marketplaceReference.displayLabel,
+			marketplace: 'team',
 			marketplaceReference,
 			marketplaceType: MarketplaceType.Copilot,
 		});
-		const recommendedPlugins = observableValue<ReadonlySet<string>>('recommendedPlugins', new Set([`tools@${marketplaceReference.displayLabel}`, `tools@other/marketplace`]));
+		const recommendedPlugins = observableValue<ReadonlySet<string>>('recommendedPlugins', new Set(['tools@team', 'docs@other']));
 		const reference = createHarness({
 			configurationService: new TestConfigurationService({ [ChatConfiguration.PluginMarketplaces]: ['owner/marketplace'] }),
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
@@ -337,17 +338,21 @@ suite('LocalCustomizationHarness', () => {
 		}).acquire(URI.parse('vscode-chat-session://local/session'));
 		const marketplaces = reference.object.marketplaces.get()!;
 		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${!!item.recommended}`);
+		let reportedInventories = 0;
+		const observer = autorun(reader => {
+			marketplaces.marketplaces.read(reader);
+			reportedInventories++;
+		});
 
 		const before = await queryRecommended();
-		const inventory = marketplaces.marketplaces.get();
-		recommendedPlugins.set(new Set([`docs@${marketplaceReference.displayLabel}`]), undefined);
-		const listedAgain = marketplaces.marketplaces.get() !== inventory;
+		recommendedPlugins.set(new Set(['docs@team']), undefined);
 		const after = await queryRecommended();
+		observer.dispose();
 		reference.dispose();
 
-		assert.deepStrictEqual({ before, listedAgain, after }, {
+		assert.deepStrictEqual({ before, reportedInventories, after }, {
 			before: ['tools: true', 'docs: false'],
-			listedAgain: true,
+			reportedInventories: 2,
 			after: ['tools: false', 'docs: true'],
 		});
 	});

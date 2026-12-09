@@ -188,10 +188,11 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		if (!recommended.size) {
 			return page;
 		}
-		// Recommendations name a plugin by its name and its marketplace's label.
+		// Recommendations name a plugin by its name and the label its marketplace was fetched with, which is the
+		// alias when the workspace's `extraKnownMarketplaces` also lists the marketplace.
 		return {
 			...page,
-			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${entry.marketplace.label}`) ? { ...item, recommended: true } : item),
+			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommended: true } : item),
 		};
 	}
 
