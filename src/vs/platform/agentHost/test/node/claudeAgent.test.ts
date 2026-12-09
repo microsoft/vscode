@@ -3453,7 +3453,7 @@ suite('ClaudeAgent', () => {
 		);
 		assert.deepStrictEqual({
 			startups: sdk.startupCallCount,
-			roots: agent.getSessionForTesting(created.session)?.workingDirectories.map(directory => directory.toString()),
+			roots: agent.getSessionForTesting(created.session)?.workingDirectories?.map(directory => directory.toString()),
 		}, { startups: 1, roots: [primary.toString(), secondary.toString()] });
 	});
 
