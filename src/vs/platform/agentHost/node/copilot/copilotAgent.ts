@@ -18,7 +18,7 @@ import { combinedDisposable, Disposable, DisposableMap, DisposableResourceMap, D
 import { LinkedMap, LRUCache, ResourceMap, ResourceSet, Touch } from '../../../../base/common/map.js';
 import { FileAccess, Schemas } from '../../../../base/common/network.js';
 import { equals } from '../../../../base/common/objects.js';
-import { autorun, derived, observableValue, observableValueOpts, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, observableValue, observableValueOpts, runOnChange, type IObservable, type IReader, type ISettableObservable } from '../../../../base/common/observable.js';
 import { delimiter, dirname, isAbsolute, join } from '../../../../base/common/path.js';
 import { basename as resourceBasename, extUriBiasedIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath as resourceJoinPath, relativePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -26,6 +26,7 @@ import { hasKey, isDefined } from '../../../../base/common/types.js';
 import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
 import { parseFrontMatter, parse as parseYaml, type YamlParseError } from '../../../../base/common/yaml.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
+import { isManagedGovernanceActiveInLayers, isThirdPartyHarnessDeniedByManagedSettings, normalizeManagedSettings } from '../../../policy/common/copilotManagedSettings.js';
 import { CopilotForkTiming } from './copilotForkTiming.js';
 import { isCopilotJournalCorruptionError, recoverCopilotSessionHistory } from './copilotSessionHistoryRecovery.js';
 import { readCopilotRepositoryPluginEnablement, setCopilotRepositoryPluginEnabled } from './copilotRepositoryPluginSettings.js';
@@ -78,7 +79,7 @@ import { AGENT_HOST_FILE_SCHEME, IAgentPluginManager, ISyncedCustomization } fro
 import { withCustomizationSourceUri } from '../../common/meta/agentCustomizationMeta.js';
 import type { IAgentChatInputResponseMeta } from '../../common/meta/agentChatInputResponseMeta.js';
 import { decodeProviderData, encodeProviderData, type IPersistedChat } from '../agentChatBackings.js';
-import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
+import { type IAgentPluginInstallation, type IAgentTelemetryContext, type AgentCanvasDefinitionSnapshot, AgentChatOperationContext, type AgentProvider, AgentSession, fixedChatOwnerRef, getChatSurfaceOptions, type IAgentChatOwnerRef, isAgentChatDefaultChat, resolveSessionBackedStorage, AgentSignal, AuthenticateParams, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, IActiveClient, IAgent, IAgentChatAdoptionResult, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentExtensionConsentRequest, type IAgentChatCanvasWatchHost, IAgentChatConfigCompletionsParams, IAgentChatContext, type IAgentChatMetadataOptions, type IAgentChatWorkingDirectoryOptions, type IAgentChatReleaseOptions, IAgentChatSessionSettings, IAgentChatDataChange, IAgentChatMetadata, IAgentChats, IAgentLegacyChat, IAgentCreateChatOptions, IAgentCreateChatResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDescriptor, IAgentDiscoveredChat, type IAgentExtensionInfo, type IAgentExtensionInventory, IAgentListedChat, IAgentHostManagedSettingsSnapshot, IAgentHostNetworkEndpoint, IAgentKnownSessionsFilter, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPrepareChatResult, IAgentResolveChatConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentSessionProjectInfo, IAgentSpawnChatEvent, IMcpNotification, isAgentExtensionEnabledAndSettled, SubagentChatSignal, resolveAgentChatContext, resolveAgentHostCustomizations, resolveAgentHostInstructions, resolveSubagentChatParent, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage, type IAgentChatSessionEvent, type IAgentImportChatOptions, type IAgentImportedChat, type IAgentTurnModelRequest, type IAgentTurnModelResolution, type IAgentChatHistoryChange, type IAgentPrewarmClaim, type IAgentWarmChatSelection, type IAgentModelSource, type IAgentModelSourceDescription, AgentModelSourceUnavailableError, type IAgentCompletionRequest, type IAgentCompletionResult, type IAgentUtilityModelCompletionResult } from '../../common/agent.js';
 import { createModelRouterModelMeta, DecisionsApiFeatureFlag, MODEL_ROUTER_FOLDER, MODEL_ROUTER_MAX_FILE_BYTES, MODEL_ROUTER_MODEL_SOURCE_FORMAT, resolveModelRouter, summarizeModelRouterRoutes, userModelRouterFolder } from '../../common/modelRouter.js';
 import { UserModelRouterSource } from '../../common/modelRouterFiles.js';
 import { resolveModelRouterGuidance } from '../../common/modelRouterGuidance.js';
@@ -1363,6 +1364,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 	readonly onDidChangeChatHistory = this._onDidChangeChatHistory.event;
 
 	private readonly _managedSettingsResolver: CopilotManagedSettingsResolver;
+	/** Bumped by every credential, account, endpoint or client change so a harness policy result from before it is not published. */
+	private _managedSettingsGeneration = 0;
+	/** Whether harness policy has been resolved, so a new client keeps the advertised agents current. */
+	private _harnessPolicyRequested = false;
 	private readonly _authenticationRequired = observableValueOpts<Omit<AuthRequiredParams, 'channel'> | undefined>(
 		{ owner: this, equalsFn: structuralEquals },
 		undefined,
@@ -1729,6 +1734,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		super();
 		this._sessionSync = new CopilotSessionSync(this._configurationService, this._sessionDataService, this._gitService, this._logService, this._fileService, requireSessionSyncWorkspace);
 		this._managedSettingsResolver = this._register(new CopilotManagedSettingsResolver(this._logService));
+		this._register(this._managedSettingsService.setSource(() => this._resolveHarnessPolicy()));
 		this._entraAuthentication = this._accountService.authentication;
 		if (this._entraAuthentication) {
 			this._register(autorun(reader => this._onDidChangeAccountContext(this._accountService.state.read(reader))));
@@ -1895,7 +1901,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				this._logService.error('[Copilot] Failed to revoke session telemetry', err)
 			);
 		}));
-		this._register(this._managedSettingsService.onDidChange(() => {
+		const managedPermissions = derivedOpts({ owner: this, equalsFn: equals }, reader => this._managedSettingsService.policy.read(reader).permissions);
+		this._register(runOnChange(managedPermissions, () => {
 			this._restartClientIfStartupConfigChanged().catch(err =>
 				this._logService.error('[Copilot] Failed to apply managed settings change', err)
 			);
@@ -1940,7 +1947,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// rather than the raw config event, so `getEnterpriseHost()` is current here.
 		this._register(this._gitHubEndpointService.onDidChange(() => {
 			this._gitHubEndpointGeneration++;
-			this._managedSettingsResolver.invalidate();
+			this._invalidateManagedSettings();
 			this._telemetryAuthenticationGeneration++;
 			Promise.all([
 				this._applyGitHubToken(undefined, undefined),
@@ -2347,7 +2354,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._getEnterpriseHost(),
 			this._isSystemProxyEnabled(),
 			this._isGitHubMcpServerEnabled(),
-			this._managedSettingsService.permissions,
+			this._managedSettingsService.policy.get().permissions,
 			this._isLocalIndexEnabled(),
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
 			this._getSearchSubagentModel(),
@@ -4089,6 +4096,42 @@ export class CopilotAgent extends Disposable implements IAgent {
 		});
 	}
 
+	private _invalidateManagedSettings(): void {
+		this._managedSettingsGeneration++;
+		this._managedSettingsResolver.invalidate();
+	}
+
+	/** Re-resolves harness policy for advertising while the client is in use; creation still waits for its own result. */
+	private _refreshHarnessPolicy(): void {
+		if (!this._isShuttingDown) {
+			this._managedSettingsService.resolve().catch(() => { /* Keep the last known policy; creation retries. */ });
+		}
+	}
+
+	private async _resolveHarnessPolicy(): Promise<{ deniedHarnesses: ReadonlySet<AgentProvider>; isCurrent: () => boolean }> {
+		if (this._isShuttingDown) {
+			throw new CancellationError();
+		}
+		this._harnessPolicyRequested = true;
+		// Query the runtime for every request so policy that tightens without a credential change still applies; the resolver
+		// shares in-flight queries. Client startup itself invalidates policy, so capture the generation once the client is ready.
+		const client = await this._ensureClient();
+		const generation = this._managedSettingsGeneration;
+		const deniedHarnesses = await this._queryHarnessDenials(client);
+		return { deniedHarnesses, isCurrent: () => generation === this._managedSettingsGeneration };
+	}
+
+	private async _queryHarnessDenials(client: CopilotClient): Promise<ReadonlySet<AgentProvider>> {
+		const { resolved, layers } = await this._managedSettingsResolver.resolve(client.rpc.managedSettings, this._githubCredentials.token);
+		const raw = resolved.settings ?? {};
+		if (resolved.failClosed || typeof raw !== 'object' || Array.isArray(raw)) {
+			throw new Error('Unable to determine harness policy from managed settings');
+		}
+		const settings = normalizeManagedSettings(raw);
+		const active = isManagedGovernanceActiveInLayers(layers);
+		return new Set([CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID].filter(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, settings, active)));
+	}
+
 	/**
 	 * The runtime applies managed settings per SDK session, so its sessionless marketplace inventory does not mark
 	 * policy-delivered marketplaces as managed. Derive them from the resolved account and device policy instead.
@@ -4325,8 +4368,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	isReadyForAutomation(model: ModelSelection | undefined, reader?: IReader): boolean {
-		if (isMicrosoftCopilotAccountContext(this._accountService.state.read(reader))) {
-			return false;
+		const account = this._accountService.state.read(reader);
+		if (isMicrosoftCopilotAccountContext(account)) {
+			// A Microsoft account runs unattended like a GitHub one: once it is signed in to a service and no client is being asked for that service's credential.
+			return account.kind === 'ready' && !this._entraAuthentication?.getProtectedResources(reader).some(resource => resource.resource === account.choice.resource);
 		}
 		const authenticated = this._automationAuthenticationReady.read(reader) && this._authenticationRequired.read(reader) === undefined;
 		if (authenticated) {
@@ -4430,7 +4475,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		this._logService.info(`[Copilot] Auth token ${token ? 'updated' : 'cleared'}`);
 		this._forgetAdvertisedAutoTiers();
-		this._managedSettingsResolver.invalidate();
+		this._invalidateManagedSettings();
 		void this._computerUseAvailability.refresh({ policy: true });
 		const policySessionRelease = this._customizationInstallations.releasePolicySession();
 		if (policySessionRelease) {
@@ -4498,6 +4543,9 @@ export class CopilotAgent extends Disposable implements IAgent {
 			&& await this._requestClientRestart(clientAuthenticationReason ?? (tokenProviderModeChanged ? 'GitHub credential mode changed' : 'GitHub credential update failed'));
 		if (endpointGeneration !== this._gitHubEndpointGeneration || this._githubCredentials.token !== token) {
 			return;
+		}
+		if (tokenChanged) {
+			this._refreshHarnessPolicy();
 		}
 		await this._resolveCopilotSku(token);
 		await this._updateLocalModelAccount(token);
@@ -5188,6 +5236,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/** Another account's catalog and policy never carry over to the context that replaced it. */
 	private _onDidChangeAccountContext(context: CopilotAccountContext): void {
+		this._invalidateManagedSettings();
 		this._capiModels = [];
 		this._managedModelPolicy = undefined;
 		this._setAutoTierMetadata(undefined);
@@ -5519,7 +5568,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private _stopClient(): Promise<void> {
 		const accountRelease = this._entraAuthentication ? this._accountService.releaseSession() : undefined;
-		this._managedSettingsResolver.invalidate();
+		this._invalidateManagedSettings();
 		this._prewarmedSessionMetadata = undefined;
 		// Any parked restart is satisfied by this stop: the next `_ensureClient`
 		// starts from the current config, so nothing is left to re-apply. Cleared
@@ -5895,11 +5944,15 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._client = client;
 			this._builtinPluginDirectories = builtinPluginDirectories.map(directory => URI.file(directory));
 			this._clientGeneration++;
-			this._managedSettingsResolver.invalidate();
+			this._invalidateManagedSettings();
 			this._clientStartupAuthentication = { enterpriseHost: startupConfig.enterpriseHost, token: gitHubToken };
 			this._clientStarting = undefined;
 			void this._refreshDisconnectedApprovalModes(client, this._clientGeneration);
 			void this._computerUseAvailability.refresh({ policy: true });
+			// Starting the client cleared the cached harness policy; keep the advertised agents current once policy is in use.
+			if (this._harnessPolicyRequested) {
+				this._refreshHarnessPolicy();
+			}
 			// Lets sessions that have not started yet tell the runtime's GitHub MCP server from a user-configured one.
 			this._readUserMcpServers(client).catch(error => this._logService.trace('[Copilot] Failed to read the user MCP configuration', error));
 			return client;
@@ -9303,7 +9356,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const resolved = await this._resolveChatConfigManagedSettings(params.workingDirectory?.scheme === Schemas.file ? params.workingDirectory.fsPath : undefined);
 		const policy = getCopilotApprovalPolicy(resolved.resolved,
 			this._configurationService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey) === true,
-			this._managedSettingsService.permissions);
+			this._managedSettingsService.policy.get().permissions);
 		const result = getCopilotApprovalConfig(values, policy,
 			this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) === true);
 		result.schema.properties[agentModelConfigurationReportKey] = {
@@ -11589,7 +11642,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	async shutdown(): Promise<void> {
 		if (!this._shutdownPromise) {
 			this._isShuttingDown = true;
-			this._managedSettingsResolver.invalidate();
+			this._invalidateManagedSettings();
 			this._pendingSteeringMessages.clear();
 			this._copilotChatDiscovery.dispose();
 			for (const pendingTurns of this._pendingChatTurns.values()) {

@@ -301,7 +301,8 @@ export class AccountPolicyService extends AbstractPolicyService implements IPoli
 		const managedSettingsData = projectManagedSettings(
 			pick.values,
 			declaredManagedSettings,
-			msg => this.logService.warn(`[AccountPolicy] ${msg}`)
+			msg => this.logService.warn(`[AccountPolicy] ${msg}`),
+			pick.resolutions
 		);
 		if (!accountPolicyData && activeManagedSettingsSources.length === 0 && Object.keys(managedSettingsData).length === 0) {
 			return undefined;

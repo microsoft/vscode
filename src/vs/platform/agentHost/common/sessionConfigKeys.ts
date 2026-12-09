@@ -46,6 +46,13 @@ export const enum SessionConfigKey {
 	 * of its own.
 	 */
 	WorktreeFolders = 'worktreeFolders',
+	/**
+	 * `'worktreeFolderBranches'` — host-owned base branches of the worktrees that `'all'` {@link WorktreeFolders} creates
+	 * for the folders after the first: a record from a folder's working directory URI to the branch its worktree starts
+	 * from. A folder not listed starts from its repository's default branch, as the first folder's worktree does by
+	 * default. Offered with {@link WorktreeFolders}, and never shown as a picker of its own.
+	 */
+	WorktreeFolderBranches = 'worktreeFolderBranches',
 	/** `'pullRequestUrl'` — host-owned pull request the session is created from; implies worktree isolation. */
 	PullRequestUrl = 'pullRequestUrl',
 	/** `'agentMerge'` — client-owned Agent Merge enablement and session overrides. */

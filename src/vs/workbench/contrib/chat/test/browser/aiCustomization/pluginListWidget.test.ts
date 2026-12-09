@@ -10,7 +10,7 @@ import { mainWindow } from '../../../../../../base/browser/window.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
 import { type Action } from '../../../../../../base/common/actions.js';
 import { DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../../base/common/observable.js';
+import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -19,10 +19,9 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
-import { getHarnessPluginEnablementActions, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
-import { AgentPluginItemKind, IMarketplacePluginItem } from '../../../browser/agentPluginEditor/agentPluginItems.js';
-import { ICustomizationEnablement } from '../../../common/customizationHarness/customizationHarnessTypes.js';
-import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { getHarnessPluginEnablementActions, IHarnessMarketplacePluginItem, installHarnessMarketplacePlugin, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
+import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IWorkspaceContextService, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
 import { AICustomizationScope, AICustomizationScopes, AICustomizationSources } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService, ICustomizationItem } from '../../../common/customizationHarnessService.js';
@@ -31,9 +30,10 @@ import { IHoverService } from '../../../../../../platform/hover/browser/hover.js
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 import { IContextMenuService } from '../../../../../../platform/contextview/browser/contextView.js';
-import { IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IMarketplacePlugin, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
-import { parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
+import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceSourceQuery } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 
 suite('pluginListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -55,6 +55,21 @@ suite('pluginListWidget', () => {
 				...(options.teamProvided !== undefined ? { teamProvided: options.teamProvided } : {}),
 			},
 			name, description: '', location: '/plugins',
+		};
+	}
+
+	const teamMarketplace: ICustomizationMarketplace = { id: 'team', label: 'Team', source: 'owner/team', isDefault: false, managed: false, available: true };
+
+	/** A plugin of the Team marketplace named `plugin` there, which the marketplace lists as `displayName`. */
+	function createMarketplacePluginItem(displayName: string, plugin = displayName): IHarnessMarketplacePluginItem {
+		return {
+			marketplace: teamMarketplace,
+			entry: {
+				identifier: displayName, displayName, description: '', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, tags: [], capabilities: [], representativeQueries: [],
+				installation: { kind: 'providerPlugin', name: plugin, marketplace: teamMarketplace.id },
+			},
+			pluginName: plugin,
+			harnessOperations: new class extends mock<ICustomizationHarnessOperations>() { }(),
 		};
 	}
 
@@ -180,22 +195,60 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('available marketplace plugins leave out those the harness reports installed at their install location', () => {
-		const installUri = (name: string) => URI.file(`/home/dev/.vscode/agent-plugins/${name}`);
-		const marketplaceItem = (name: string): IMarketplacePluginItem => ({
-			kind: AgentPluginItemKind.Marketplace, name, description: '', source: name, sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
-			marketplace: 'owner/repo', marketplaceReference: parseMarketplaceReference('owner/repo')!, marketplaceType: MarketplaceType.Copilot,
-		});
-		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
-			pluginOperations: constObservable(new class extends mock<ICustomizationPluginOperations>() {
-				override readonly plugins = constObservable({ resolved: true, items: [createHarnessItem('installed', { contentUri: installUri('installed') }).plugin] });
-			}()),
-			pluginInstallService: new class extends mock<IPluginInstallService>() {
-				override getPluginInstallUri(plugin: IMarketplacePlugin) { return installUri(plugin.name); }
-			}(),
-		});
+	test('available marketplace plugins leave out those the harness lists as installed from them', () => {
+		const operations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = constObservable({
+				resolved: true, items: [
+					{ ...createHarnessItem('installed').plugin, marketplaceId: 'team', marketplacePlugin: 'installed' },
+					{ ...createHarnessItem('other-marketplace').plugin, marketplaceId: 'other', marketplacePlugin: 'available' },
+				]
+			});
+		}();
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), { pluginOperations: constObservable(operations) });
 
-		assert.deepStrictEqual(widget.getUninstalledMarketplaceItems([marketplaceItem('installed'), marketplaceItem('available')]).map((item: IMarketplacePluginItem) => item.name), ['available']);
+		assert.deepStrictEqual(widget.getUninstalledMarketplaceItems([createMarketplacePluginItem('installed'), createMarketplacePluginItem('available')]).map((item: IHarnessMarketplacePluginItem) => item.pluginName), ['available']);
+	});
+
+	test('Browse lists the plugins of the harness\'s available marketplaces through its query and installs them through its plugin operations', async () => {
+		const queries: unknown[][] = [];
+		const installs: unknown[] = [];
+		const marketplaces = new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = constObservable({ resolved: true, items: [teamMarketplace, { ...teamMarketplace, id: 'offline', available: false }, { ...teamMarketplace, id: 'second' }] });
+			override async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery) {
+				queries.push([marketplaceId, query.query, query.pageSize, query.cursor]);
+				if (marketplaceId === 'second') {
+					throw new Error('Cannot read the marketplace');
+				}
+				return query.cursor
+					? { items: [createMarketplacePluginItem('linter', 'lint').entry], nextCursor: undefined }
+					: { items: [createMarketplacePluginItem('reviewer').entry], nextCursor: 'next' };
+			}
+		}();
+		const plugins = new class extends mock<ICustomizationPluginOperations>() {
+			override async install(source: CustomizationPluginInstallSource) {
+				installs.push(source);
+				return undefined;
+			}
+		}();
+		const harnessOperations: ICustomizationHarnessOperations = { sessionResource: URI.parse('test-session:/active'), marketplaces: constObservable(marketplaces), plugins: constObservable(plugins), mcpServers: constObservable(undefined), catalog: constObservable(undefined) };
+		const widget = Object.assign(Object.create(PluginListWidget.prototype), { harnessOperations: constObservable(harnessOperations) });
+
+		const items: IHarnessMarketplacePluginItem[] = await widget.getMarketplacePlugins('re', CancellationToken.None);
+		await installHarnessMarketplacePlugin(items[1]);
+
+		assert.deepStrictEqual({
+			queries,
+			items: items.map(item => ({ marketplace: item.marketplace.id, plugin: item.pluginName, name: item.entry.displayName, sameOperations: item.harnessOperations === harnessOperations })),
+			installs,
+		}, {
+			// The harness chooses the page size.
+			queries: [['team', 're', undefined, undefined], ['second', 're', undefined, undefined], ['team', 're', undefined, 'next']],
+			items: [
+				{ marketplace: 'team', plugin: 'reviewer', name: 'reviewer', sameOperations: true },
+				{ marketplace: 'team', plugin: 'lint', name: 'linter', sameOperations: true },
+			],
+			installs: [{ kind: 'marketplace', marketplaceId: 'team', plugin: 'lint' }],
+		});
 	});
 
 	test('installed rows show the harness\'s activation, organization, and team state', () => {
@@ -551,8 +604,21 @@ suite('pluginListWidget', () => {
 		});
 	});
 
-	test('updates Browse results without showing them as loading again when the installed plugins change', async () => {
+	test('updates Browse results without querying the marketplaces or showing them as loading again when the installed plugins change, but not across harnesses', async () => {
 		const shown: string[] = [];
+		const queries: string[] = [];
+		const createMarketplaceOperations = (id: string, plugins: readonly string[]) => new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = constObservable<ICustomizationInventory<ICustomizationMarketplace>>({ resolved: true, items: [{ id, label: id, source: `${id}/plugins`, isDefault: false, managed: false, available: true }] });
+			override async query(marketplaceId: string) {
+				queries.push(marketplaceId);
+				return { items: plugins.map(name => ({ identifier: name, displayName: name, description: '', mediaType: CustomizationMarketplaceMediaType.CopilotPlugin, tags: [], capabilities: [], representativeQueries: [] })) };
+			}
+		}();
+		const marketplaceOperations = createMarketplaceOperations('team', ['docs', 'lint']);
+		const installed = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [] });
+		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = installed;
+		}();
 		const widget = Object.assign(Object.create(PluginListWidget.prototype), {
 			configurationService: new TestConfigurationService({ [CustomizationMarketplaceConfiguration.MarketplaceEnabled]: false }),
 			searchQuery: '',
@@ -560,16 +626,21 @@ suite('pluginListWidget', () => {
 			emptyText: { textContent: '' },
 			emptySubtext: { textContent: '' },
 			showEmptySurface: () => shown.push('loading'),
-			pluginMarketplaceService: { fetchMarketplacePlugins: async () => [] },
-			updateMarketplaceList: () => shown.push('results'),
+			harnessOperations: observableValue('harnessOperations', { marketplaces: constObservable(marketplaceOperations), plugins: constObservable(pluginOperations) }),
+			pluginOperations: constObservable(pluginOperations),
+			updateMarketplaceList: () => shown.push(`results ${widget.marketplaceItems.map((item: IHarnessMarketplacePluginItem) => item.pluginName).join(', ')}`),
 		});
 		const queryMarketplace = Reflect.get(PluginListWidget.prototype, 'queryMarketplace') as (this: object, options?: { readonly quiet?: boolean }) => Promise<void>;
 
 		await queryMarketplace.call(widget);
+		installed.set({ resolved: true, items: [{ id: 'docs@team', label: 'docs', scope: AICustomizationScopes.user, marketplaceId: 'team', marketplacePlugin: 'docs', enablement: { effective: true, global: true }, removable: true }] }, undefined);
+		await queryMarketplace.call(widget, { quiet: true });
+		// Another session's harness lists other marketplaces.
+		widget.harnessOperations.set({ marketplaces: constObservable(createMarketplaceOperations('other', ['format'])), plugins: constObservable(pluginOperations) }, undefined);
 		await queryMarketplace.call(widget, { quiet: true });
 		widget.marketplaceCts?.dispose();
 
-		assert.deepStrictEqual(shown, ['loading', 'results', 'results']);
+		assert.deepStrictEqual({ shown, queries }, { shown: ['loading', 'results docs, lint', 'results lint', 'results format'], queries: ['team', 'other'] });
 	});
 
 	test('keeps collapsed groups collapsed when the plugin list changes', () => {

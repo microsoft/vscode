@@ -691,7 +691,7 @@ suite('Sessions - SessionsList', () => {
 				}));
 				list.layout(500, 400);
 				list.collapseAllSections();
-				return [name, telemetryService.triggers];
+				return [name, telemetryService.triggers.filter(treatment => trigger.includes(treatment))];
 			}));
 
 			// Default View conveys the aggregate only through the hover and, for screen readers, the accessible name.
@@ -5616,6 +5616,31 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('reveals a workspace just created where it sorts out of view, expanding the Workspaces section the user collapsed, which stays expanded, in both layouts, also under the label of a folder of the same name', () => {
+			const zeta: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/Zeta.code-workspace'), name: 'Zeta', folders: [URI.file('/work/zeta')], owned: true };
+			// Named as the folder that the session 'in a folder' is in, /work/tools: together, it lists in that folder's section
+			const tools: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/tools.code-workspace'), name: 'tools', folders: [URI.file('/other/tools')], owned: true };
+			const run = (created: IRecentSessionWorkspace, separate: boolean) => {
+				const { list, container, harness } = render(harness => {
+					void (harness.instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+					harness.instantiationService.get(IStorageService).store('sessionsListControl.sectionCollapseState', JSON.stringify({ workspaces: true }), StorageScope.PROFILE, StorageTarget.USER);
+				}, undefined, () => separate);
+				list.layout(120, 400);
+				const shown = () => [...container.querySelectorAll('.monaco-list-row .session-section-label')].some(label => label.textContent === created.name);
+				// Created, as the Workspace editor creates it
+				const workspacesService = harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService;
+				workspacesService.managedWorkspaces.set([...workspacesService.managedWorkspaces.get(), created], undefined);
+				const before = shown();
+				const revealed = list.revealWorkspace(created.uri);
+				const after = shown();
+				list.update();
+				return { before, revealed, after, afterUpdate: shown(), unknown: list.revealWorkspace(URI.file('/user/AgentsWorkspaces/Gone.code-workspace')) };
+			};
+
+			const expected = { before: false, revealed: true, after: true, afterUpdate: true, unknown: false };
+			assert.deepStrictEqual({ separate: run(zeta, true), together: run(zeta, false), sameNameAsFolderTogether: run(tools, false) }, { separate: expected, together: expected, sameNameAsFolderTogether: expected });
+		});
+
 		test('a workspace row or group row pinned while groups and workspaces are separate, or before, shows once, in Pinned, and returns to its section when unpinned, in both sidebar layouts', () => {
 			const rows = (list: SessionsList) => list.getTreeSnapshot().flatMap(node => node.type !== 'session' && (node.id === 'pinned' || node.id === 'groups' || node.id === 'workspaces')
 				? [{ [node.label]: node.children.flatMap(child => child.type !== 'session' ? [child.label] : []) }]
@@ -9571,8 +9596,8 @@ suite('Sessions - SessionsList', () => {
 			assert.deepStrictEqual({ before, scopePreserved: list.filters.hasInboxScope }, { before: [], scopePreserved: true });
 		});
 
-		for (const separateNavigation of [false, true]) {
-			test(`Inbox priorities notification reflows and preserves keyboard actions (separate navigation: ${separateNavigation})`, async () => {
+		for (const { separateNavigation, indentItems } of [false, true].flatMap(separateNavigation => [false, true].map(indentItems => ({ separateNavigation, indentItems })))) {
+			test(`Inbox priorities notification reflows and preserves keyboard actions (separate navigation: ${separateNavigation}, indent items: ${indentItems})`, async () => {
 				const hasPriorities = observableValue<boolean | undefined>('hasPriorities', false);
 				const dismissed = observableValue('dismissed', false);
 				const session = createTestSession('ready').session;
@@ -9580,6 +9605,8 @@ suite('Sessions - SessionsList', () => {
 					const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_SETTING, true);
 					configuration.setUserConfiguration(SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, true);
+					configuration.setUserConfiguration(SESSIONS_LIST_INDENT_ITEMS_SETTING, indentItems);
+					configuration.setUserConfiguration('workbench.tree.renderIndentGuides', 'always');
 					instantiationService.stub(ISessionInboxDecisionsService, new class extends mock<ISessionInboxDecisionsService>() {
 						override readonly decisions = constObservable(new Map());
 						override readonly hasPriorities = hasPriorities;
@@ -9590,8 +9617,12 @@ suite('Sessions - SessionsList', () => {
 				const container = harness.createContainer(400, 600);
 				container.classList.add('monaco-workbench', 'vs-dark');
 				for (const [name, value] of Object.entries({
+					'--vscode-spacing-size20': '2px',
 					'--vscode-spacing-size40': '4px',
+					'--vscode-spacing-size60': '6px',
 					'--vscode-spacing-size80': '8px',
+					'--vscode-spacing-size100': '10px',
+					'--vscode-spacing-size160': '16px',
 					'--vscode-codiconFontSize': '16px',
 				})) {
 					container.style.setProperty(name, value);
@@ -9605,7 +9636,7 @@ suite('Sessions - SessionsList', () => {
 					showNavigationShortcuts: () => separateNavigation,
 					onSessionOpen: () => { },
 				}));
-				const layouts: Array<{ fits: boolean; messageFits: boolean; actionFits: boolean; noOverlap: boolean; height: number }> = [];
+				const layouts: Array<{ fits: boolean; messageFits: boolean; actionFits: boolean; noOverlap: boolean; iconAligned: boolean; guideClear: boolean; height: number }> = [];
 				for (const width of [180, 400, 180]) {
 					container.style.width = `${width}px`;
 					list.layout(600, width);
@@ -9615,12 +9646,17 @@ suite('Sessions - SessionsList', () => {
 					const message = row.querySelector<HTMLElement>('.message-text')!;
 					const action = row.querySelector<HTMLElement>('.message-action-button')!;
 					const nextRow = list.getItemRow({ session: session.resource })!;
+					const icon = row.querySelector<HTMLElement>('.message-container > .codicon')!.getBoundingClientRect();
+					const sessionIcon = nextRow.querySelector<HTMLElement>('.session-icon')!.getBoundingClientRect();
+					const guide = row.querySelector<HTMLElement>('.monaco-tl-indent > .indent-guide')!;
 					layouts.push({
 						fits: notification.scrollWidth <= notification.clientWidth,
 						messageFits: message.scrollWidth <= message.clientWidth,
 						actionFits: action.scrollWidth <= action.clientWidth,
 						noOverlap: notification.getBoundingClientRect().bottom <= row.getBoundingClientRect().bottom + 1
 							&& row.getBoundingClientRect().bottom <= nextRow.getBoundingClientRect().top + 1,
+						iconAligned: icon.left === sessionIcon.left,
+						guideClear: !indentItems || icon.left >= guide.getBoundingClientRect().left + parseFloat(mainWindow.getComputedStyle(guide).borderLeftWidth),
 						height: row.getBoundingClientRect().height,
 					});
 				}
@@ -9662,6 +9698,8 @@ suite('Sessions - SessionsList', () => {
 
 				assert.deepStrictEqual({
 					layoutsFit: layouts.every(layout => layout.fits && layout.messageFits && layout.actionFits && layout.noOverlap),
+					iconsAligned: layouts.every(layout => layout.iconAligned),
+					guidesClear: layouts.every(layout => layout.guideClear),
 					narrowIsTaller: layouts[0].height > layouts[1].height,
 					narrowRestored: layouts[2].height === layouts[0].height,
 					accessibility,
@@ -9674,6 +9712,8 @@ suite('Sessions - SessionsList', () => {
 					externalFocusPreserved: mainWindow.document.activeElement === outside,
 				}, {
 					layoutsFit: true,
+					iconsAligned: true,
+					guidesClear: true,
 					narrowIsTaller: true,
 					narrowRestored: true,
 					accessibility: {
