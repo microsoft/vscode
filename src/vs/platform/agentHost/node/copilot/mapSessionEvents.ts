@@ -561,7 +561,7 @@ export async function mapSessionEvents(
 			const phaseToolCallId = resolveFusionPhaseToolCallId(event.agentId, event.data.fusion);
 			if (phaseToolCallId !== undefined && !isProvisionalFusionConversationEvent(event)) {
 				const call = fusionMessageChunks.accept(event, phaseToolCallId);
-				if (call?.hasToolRequests) {
+				if (call?.hasToolWork) {
 					for (const message of call.messages) {
 						fusionToolRoundMessages.add(message);
 					}
@@ -959,8 +959,11 @@ export async function mapSessionEvents(
 				const content = d.content ?? '';
 				const reasoningText = d.reasoningText;
 				const hasToolRequests = !!d.toolRequests && d.toolRequests.length > 0;
-				const isPhaseWork = hasToolRequests || fusionToolRoundMessages.has(e);
-				const parentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId')) ?? (isPhaseWork ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined);
+				// A chunk with real tool work is phase work even when replay ends before its call's last chunk.
+				const isPhaseWork = fusionToolRoundMessages.has(e) || !!d.toolRequests?.some(request => !isTaskCompleteTool(request.name));
+				const explicitParentToolCallId = resolveParentToolCallId(e.agentId, readStringProperty(d, 'parentToolCallId'));
+				const fusionPhaseToolCallId = explicitParentToolCallId === undefined ? resolveFusionPhaseToolCallId(e.agentId, d.fusion) : undefined;
+				const parentToolCallId = explicitParentToolCallId ?? (isPhaseWork ? fusionPhaseToolCallId : undefined);
 				if ((!parentToolCallId && parentTurnTerminated && parentTurnState === TurnState.Error)
 					|| (parentToolCallId && terminatedSubagentTurns.has(parentToolCallId) && subagentTurnStates.get(parentToolCallId) === TurnState.Error)) {
 					break;
@@ -1015,7 +1018,8 @@ export async function mapSessionEvents(
 					if (!parentToolCallId && d.turnId && d.toolRequests.some(request => request.name === CopilotToolName.ImageGeneration)) {
 						builder.imageGenerationSdkTurnId = d.turnId;
 					}
-					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId);
+					// A phase answer shows in the main chat, but its task_complete still belongs to the phase.
+					appendFallbackToolRequests(builder, d.toolRequests, parentToolCallId ?? fusionPhaseToolCallId);
 				}
 				break;
 			}
