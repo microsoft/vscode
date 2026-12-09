@@ -55,7 +55,8 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		const trigger = super.render(container);
 		const slot = trigger.parentElement;
 		this._slotPresentation.value = slot ? autorun(reader => {
-			slot.classList.toggle(CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, this._phonePresenter.enabled.read(reader));
+			this._phonePresenter.enabled.read(reader);
+			slot.classList.toggle(CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, this._phonePresenter.supportsUnifiedConfiguration);
 		}) : undefined;
 		return trigger;
 	}
@@ -64,16 +65,18 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		if (!anchor || this._phoneSheetOpen) {
 			return false;
 		}
-		// The phone sheet opens even while the session's settings are still
-		// loading: it shows them as unavailable until they arrive, rather than
-		// leaving a tap on the chip without any response.
 		if (this._phonePresenter.enabled.get()) {
+			// Only the unified sheet disables its mode choices while settings load.
+			const unified = this._phonePresenter.supportsUnifiedConfiguration;
+			if (!unified && this._isCurrentlyResolvingConfig()) {
+				return false;
+			}
 			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',
 				initialSection: 'mode',
 				getSessionContext: () => createChatPhoneInputSessionContext(this._session.get(), this._chat.get()),
-				selectModel: this._phonePresenter.supportsUnifiedConfiguration ? undefined : modelIdentifier => {
+				selectModel: unified ? undefined : modelIdentifier => {
 					const chatResource = this._chat.get()?.resource;
 					const inputPart = chatResource ? this._chatWidgetService.getWidgetBySessionResource(chatResource)?.inputPart : undefined;
 					const previousModelIdentifier = inputPart?.selectedLanguageModel.get()?.identifier;

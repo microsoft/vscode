@@ -92,6 +92,7 @@ import { IFocusedSessionHostService, ISessionHost, SessionHostKind, ISessionHost
 import { stubSessionHosts } from '../../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { MobilePermissionPicker } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/mobilePermissionPicker.js';
 import { MobileAgentHostModePicker } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileAgentHostModePicker.js';
+import { MobileChatPhoneInputPresenterContribution as FullSessionsPhonePresenterContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatPhoneInputPresenter.js';
 import { AgentHostPermissionPickerDelegate } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostPermissionPickerDelegate.js';
 import { AgentHostSessionConfigPickerContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionConfigPicker.js';
 import { IChatViewFactory } from '../../../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
@@ -663,6 +664,30 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			});
 		});
 	}
+
+	test('the full Sessions phone mode picker waits for settings before accepting a selection', async () => {
+		await runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const harness = createHarness(2, { approvals: true });
+			harness.contribution.dispose();
+			harness.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(harness.instantiationService.get(ISessionHost)) });
+			store.add(harness.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+			harness.resolving.set(true, undefined);
+			const picker = store.add(harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource));
+			const trigger = picker.render(dom.append(harness.container, dom.$('div')));
+			const pressEnter = () => trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+			pressEnter();
+			const whileLoading = { open: !!harness.currentSheet(), pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents };
+
+			harness.resolving.set(false, undefined);
+			pressEnter();
+			harness.row('Plan').click();
+			harness.close();
+			await timeout(500);
+			assert.deepStrictEqual({ whileLoading, writes: harness.configWrites }, {
+				whileLoading: { open: false, pointerEvents: 'none' }, writes: [{ key: 'mode', value: 'plan' }],
+			});
+		});
+	});
 
 	test('finds the originating input by provider, session and chat, and removes disposed registrations', () => {
 		const { presenter } = createHarness();
