@@ -3963,7 +3963,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		const base = this.viewOptions.inputPlaceholder ?? placeholder;
 		const key = base && isCopilotAgentHostProvider(this._lockedAgent?.agentHostProviderId) && this.configurationService.getValue<boolean>(NextActionPredictionEnabledSettingId) === true
 			&& this._sessionIsEmptyContextKey.get() === false ? this.keybindingService.lookupKeybinding(NextActionPredictionSuggestCommandId)?.getLabel() : undefined;
-		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} for a suggestion)", base, key) : base;
+		const hinted = base && key ? localize('chat.input.placeholder.suggestHint', "{0} ({1} to suggest)", base, key) : base;
 		this.inputEditor?.updateOptions({ placeholder: hinted && getSandboxPlaceholder(hinted, this.input.sandboxToggleChecked.get()) });
 	}
 

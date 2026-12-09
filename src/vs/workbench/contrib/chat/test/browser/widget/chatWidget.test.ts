@@ -333,7 +333,7 @@ suite('ChatWidget', () => {
 
 	test('in a Copilot chat with a session and Next Action Prediction on, the empty input names the key that asks for a suggestion, as it is bound now', () => {
 		const { widget, editorPlaceholders } = createRespondentWidget(true);
-		let key = "Ctrl+'";
+		let key = 'Ctrl+\'';
 		let empty = true;
 		const configurationService = new TestConfigurationService({ [NextActionPredictionEnabledSettingId]: true });
 		Object.assign(widget, {
@@ -348,11 +348,11 @@ suite('ChatWidget', () => {
 		const reapply = () => (widget as unknown as { _applyInputPlaceholder(): void })._applyInputPlaceholder();
 		empty = false;
 		reapply();
-		key = "Ctrl+Alt+'";
+		key = 'Ctrl+Alt+\'';
 		reapply();
 		configurationService.setUserConfiguration(NextActionPredictionEnabledSettingId, false);
 		reapply();
-		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', "Chat with Copilot (Ctrl+' for a suggestion)", "Chat with Copilot (Ctrl+Alt+' for a suggestion)", 'Chat with Copilot']);
+		assert.deepStrictEqual(editorPlaceholders, ['Chat with Copilot', 'Chat with Copilot (Ctrl+\' to suggest)', 'Chat with Copilot (Ctrl+Alt+\' to suggest)', 'Chat with Copilot']);
 	});
 
 	test('unbinding clears running-request controls before refreshing the toolbars', () => {
