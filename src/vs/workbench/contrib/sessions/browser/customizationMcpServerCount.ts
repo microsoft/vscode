@@ -4,7 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable } from '../../../../base/common/lifecycle.js';
-import { derived, IObservable, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { derived, IObservable, observableSignalFromEvent, waitForState } from '../../../../base/common/observable.js';
+import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { getEffectiveMcpServerCount } from '../../chat/browser/aiCustomization/mcpServerCount.js';
@@ -16,6 +18,7 @@ export const IAICustomizationMcpServerCountService = createDecorator<IAICustomiz
 export interface IAICustomizationMcpServerCountService {
 	readonly _serviceBrand: undefined;
 	readonly count: IObservable<number>;
+	whenSessionLoaded(sessionResource: URI, token: CancellationToken): Promise<void>;
 }
 
 export class AICustomizationMcpServerCountService extends Disposable implements IAICustomizationMcpServerCountService {
@@ -43,5 +46,14 @@ export class AICustomizationMcpServerCountService extends Disposable implements 
 				this.customizationHarnessService.getActiveDescriptor().hiddenMcpServerCollectionIds,
 			);
 		});
+	}
+
+	async whenSessionLoaded(sessionResource: URI, token: CancellationToken): Promise<void> {
+		const snapshot = this.agentHostCustomizationService.observeCustomizationSnapshot?.(sessionResource);
+		if (snapshot) {
+			await waitForState(snapshot, Boolean, undefined, token);
+		} else {
+			await this.agentHostCustomizationService.whenCustomizationsReady(sessionResource, token);
+		}
 	}
 }

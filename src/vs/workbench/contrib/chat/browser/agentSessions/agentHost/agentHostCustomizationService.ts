@@ -6,7 +6,7 @@
 import { URI } from '../../../../../../base/common/uri.js';
 import { equals } from '../../../../../../base/common/arrays.js';
 import { UriTemplate } from '../../../../../../base/common/uriTemplate.js';
-import { autorun } from '../../../../../../base/common/observable.js';
+import { autorun, IObservable } from '../../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
@@ -94,6 +94,9 @@ export interface IAgentHostCustomizationService {
 	 * Returns whether a session-state snapshot is available.
 	 */
 	whenCustomizationsReady(sessionResource: URI, token?: CancellationToken): Promise<boolean>;
+
+	/** Observes first-snapshot readiness when the window already owns the session state. */
+	observeCustomizationSnapshot?(sessionResource: URI): IObservable<boolean> | undefined;
 
 	/** The host's Folder picker decision, with its primary root in client URI space. Changes fire {@link onDidChangeCustomizations}. */
 	getFolderPickerDecision(sessionResource: URI): ISessionFolderPickerDecision | undefined;

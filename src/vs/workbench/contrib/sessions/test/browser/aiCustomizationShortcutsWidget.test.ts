@@ -11,6 +11,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenu, IMenuChangeEvent, IMenuService, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
@@ -31,8 +32,9 @@ function createInstantiationService(disposables: Pick<DisposableStore, 'add'>): 
 	instantiationService.stub(IAICustomizationItemsModel, {
 		getCount: () => constObservable(1),
 		getPluginCount: () => constObservable(1),
+		whenSectionLoaded: async () => { },
 	});
-	instantiationService.stub(IAICustomizationMcpServerCountService, { count: constObservable(1) });
+	instantiationService.stub(IAICustomizationMcpServerCountService, { count: constObservable(1), whenSessionLoaded: async () => { } });
 	instantiationService.stub(ILanguageModelToolsService, { toolSets: constObservable<readonly IToolSet[]>([]) });
 	instantiationService.stub(IAgentHostToolSetEnablementService, {
 		observe: () => constObservable({ toolSets: new Map<string, boolean>(), tools: new Map<string, boolean>() }),
@@ -40,6 +42,7 @@ function createInstantiationService(disposables: Pick<DisposableStore, 'add'>): 
 	const descriptor = upcastPartial<IHarnessDescriptor>({ id: 'test', label: 'Test', icon: Codicon.extensions });
 	instantiationService.stub(ICustomizationHarnessService, {
 		activeHarness: constObservable('test'),
+		activeSessionResource: constObservable(URI.parse('test:/session')),
 		availableHarnesses: constObservable([descriptor]),
 		getActiveDescriptor: () => descriptor,
 	});

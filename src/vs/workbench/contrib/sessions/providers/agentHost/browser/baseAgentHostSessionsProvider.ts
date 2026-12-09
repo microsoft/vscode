@@ -8376,6 +8376,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return sessionState?.customizations ?? [];
 	}
 
+	observeCustomizationSnapshot(sessionId: string): IObservable<boolean> {
+		return derived(this, reader => {
+			this._backendSessionsChanged.read(reader);
+			return this._lastSessionStates.has(sessionId);
+		});
+	}
+
 	getWorkingDirectory(sessionId: string, reader?: IReader): string | undefined {
 		this._backendSessionsChanged.read(reader);
 		const sessionState = this._lastSessionStates.get(sessionId);

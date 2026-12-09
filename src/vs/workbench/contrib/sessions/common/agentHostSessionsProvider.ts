@@ -489,6 +489,9 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 */
 	getCustomizations(sessionId: string): readonly Customization[];
 
+	/** Whether the session has published its first customization snapshot, even if it was empty. */
+	observeCustomizationSnapshot?(sessionId: string): IObservable<boolean>;
+
 	/**
 	 * Returns the host-provided working directory, tracking updates when a reader is supplied.
 	 */

@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { URI } from '../../../../base/common/uri.js';
+import { IObservable } from '../../../../base/common/observable.js';
 import { fromAgentHostUri } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { combinedDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
@@ -75,6 +76,11 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			return provider;
 		}
 		return undefined;
+	}
+
+	observeCustomizationSnapshot(sessionResource: URI): IObservable<boolean> | undefined {
+		const session = this._getSession(sessionResource);
+		return session && this._getAHSProvider(session)?.observeCustomizationSnapshot?.(session.sessionId);
 	}
 
 	protected override _getMcpLogSessionResource(resource: URI): URI {
