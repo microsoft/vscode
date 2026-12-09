@@ -12,6 +12,7 @@ permissions: {}
 concurrency:
   group: component-fixtures-publish-${{ github.event.workflow_run.pull_requests[0].number != null && github.event.workflow_run.pull_requests[1].number == null && github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
   cancel-in-progress: false
+  queue: max
 
 # This workflow runs from the default branch. Downloaded pull request artifacts are
 # untrusted data and must never be executed or used to select the target pull request.
@@ -101,26 +102,23 @@ jobs:
         if: ${{ !cancelled() && steps.latest.outputs.current == 'true' && steps.publication.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.association.outputs.pr_number }}
         run: |
           TESTED_SHA=$(tr -d '[:space:]' < publication/tested-sha.txt)
           if [[ ! "$TESTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Invalid tested commit metadata."
             exit 1
           fi
-          MERGE_SHA=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/pull/$PR_NUMBER/merge" --jq '.object.sha')
-          if [ "$TESTED_SHA" != "$MERGE_SHA" ]; then
-            echo "::warning::Skipping stale source run: tested merge commit $TESTED_SHA is no longer $MERGE_SHA."
-            exit 1
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/git/commits/$MERGE_SHA" > "$RUNNER_TEMP/tested-commit.json"
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$TESTED_SHA" > "$RUNNER_TEMP/tested-commit.json"
+          PARENT_COUNT=$(jq '.parents | length' "$RUNNER_TEMP/tested-commit.json")
           HEAD_SHA=$(jq -r '.parents[1].sha // empty' "$RUNNER_TEMP/tested-commit.json")
           BASE_SHA=$(jq -r '.parents[0].sha // empty' "$RUNNER_TEMP/tested-commit.json")
-          if [ "$HEAD_SHA" != "${{ github.event.workflow_run.head_sha }}" ] || [ -z "$BASE_SHA" ]; then
-            echo "::error::Tested merge commit does not match the source run head."
+          if [ "$PARENT_COUNT" -ne 2 ] ||
+             [ "$HEAD_SHA" != "${{ github.event.workflow_run.head_sha }}" ] ||
+             [ "$BASE_SHA" != "${{ github.event.workflow_run.pull_requests[0].base.sha }}" ]; then
+            echo "::error::Tested merge commit does not match the source run base and head."
             exit 1
           fi
-          echo "tested_sha=$MERGE_SHA" >> "$GITHUB_OUTPUT"
+          echo "tested_sha=$TESTED_SHA" >> "$GITHUB_OUTPUT"
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Bind manifest to source run
