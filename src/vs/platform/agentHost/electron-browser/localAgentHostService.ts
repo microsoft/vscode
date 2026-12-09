@@ -836,8 +836,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().sessionConfigCompletions(params);
 	}
 
-	completions(params: CompletionsParams): Promise<CompletionsResult> {
-		return this._requireClient().completions(params);
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		return this._requireClient().completions(chat, params);
 	}
 
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {

@@ -117,7 +117,7 @@ import { AgentHostAutoTierScope } from '../../agentSessions/agentHost/agentHostA
 import { ChatModelSelectionDiagnostics } from './chatModelSelectionDiagnostics.js';
 import { deserializeUntitledInputAttachments, deserializeUntitledInputState, serializeUntitledInputAttachments, serializeUntitledInputState } from './chatInputStatePersistence.js';
 import { ChatInputStateOrigin, IChatModel, IChatModelInputState, IChatRequestModeInfo, IChatRequestModel, IInputModel, IIntendedModelHolder, IntendedModelSlot, logChangesToStateModel } from '../../../common/model/chatModel.js';
-import { getRegisteredLanguageModels, isInConversationModelChoice, ModelSelectionReason, resolveConfiguredModel, resolveModelIdentifierFromLanguageModels, RestoredModelReason } from '../../../common/modelSelection.js';
+import { getDefaultModelPreference, getRegisteredLanguageModels, IDefaultModelPreference, isInConversationModelChoice, ModelSelectionReason, resolveConfiguredModel, resolveModelIdentifierFromLanguageModels, RestoredModelReason } from '../../../common/modelSelection.js';
 import { filterModelsForSession, getNextModelInCycle, hasModelsTargetingSession, isModelHiddenInPicker, isModelSupportedForInlineChat, isModelSupportedForMode, isNewConversation, isSessionStarted, mergeModelsWithCache, shouldDropAgnosticDraftModel, shouldResetOnModelListChange, shouldRestorePerTypeModelOnSessionSwitch } from './chatInputModelUtils.js';
 import { getChatSessionType, isUntitledChatSession, LocalChatSessionUri } from '../../../common/model/chatUri.js';
 import { IChatResponseViewModel, isResponseVM } from '../../../common/model/chatViewModel.js';
@@ -1198,7 +1198,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@ILanguageModelsService private readonly languageModelsService: ILanguageModelsService,
 		@ILogService private readonly logService: ILogService,
-		@IManagedSettingsService managedSettingsService: IManagedSettingsService,
+		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
 		@IFileService private readonly fileService: IFileService,
 		@IEditorService private readonly editorService: IEditorService,
 		@IThemeService private readonly themeService: IThemeService,
@@ -1276,7 +1276,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				const liveModels = getRegisteredLanguageModels(this.languageModelsService);
 				return resolveModelIdentifierFromLanguageModels(liveModels, modelId, this.languageModelsService, liveModels).kind === 'unavailable';
 			},
-			getConfiguredModelValue: () => this.getConfiguredModelValue(),
+			getConfiguredModelValue: () => this.getDefaultModelPreference().configured,
+			getPersonalDefaultModelValue: () => this.getDefaultModelPreference().personal,
+			getOrganizationFallbackModelValue: () => this.getDefaultModelPreference().organizationFallback,
 			// Workbench chat runs a mode, and can be shown inline, so both bear on what it can run.
 			isModelSupportedHere: model => isModelSupportedForMode(model, this.currentModeKind) && isModelSupportedForInlineChat(model, this.location),
 			getDeclaredDefaultModel: models => models.find(model => model.metadata.isDefaultForLocation[this.location]),
@@ -1448,7 +1450,9 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				// constructed — desktop policy values are delivered asynchronously
 				// from the main process, so `initSelectedModel` may have read an empty
 				// value at startup. Re-apply it to a fresh empty session when it lands.
-				this._modelSelectionController.applyConfiguredDefault();
+				// A policy is also removed after managed settings report the organization's
+				// new default mode, so the defaults are reconciled here too.
+				this._modelSelectionController.reconcileDefaults();
 			}
 			if (e.affectsConfiguration(AccessibilityVerbositySettingId.Chat)) {
 				newOptions.ariaLabel = this._getAriaLabel();
@@ -1467,6 +1471,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			}
 
 			this.inputEditor.updateOptions(newOptions);
+		}));
+		this._register(this.managedSettingsService.onDidChangeManagedSettings(() => {
+			// Unless the organization's model is enforced, it arrives through managed settings rather
+			// than `chat.defaultModel`, without a configuration change.
+			this._modelSelectionController.reconcileDefaults();
 		}));
 
 		this._chatEditsListPool = this._register(this.instantiationService.createInstance(CollapsibleListPool, this._onDidChangeVisibility.event, MenuId.ChatEditingWidgetModifiedFilesToolbar, { verticalScrollMode: ScrollbarVisibility.Visible }));
@@ -2638,14 +2647,12 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 	}
 
 	/**
-	 * The raw configured default-model value from the
-	 * {@link ChatConfiguration.DefaultModel} setting (which may
-	 * be forced by enterprise policy). Returns `undefined` when nothing is
-	 * configured.
+	 * Where a new conversation's default model comes from: `chat.defaultModel` (which may be forced
+	 * by enterprise policy), or, when the organization lets them, the user's saved value and last
+	 * pick ahead of the organization's model.
 	 */
-	private getConfiguredModelValue(): string | undefined {
-		const model = this.configurationService.getValue<string>(ChatConfiguration.DefaultModel)?.trim();
-		return model ? model : undefined;
+	private getDefaultModelPreference(): IDefaultModelPreference {
+		return getDefaultModelPreference(this.configurationService, this.managedSettingsService.getManagedSettings());
 	}
 
 	/**
@@ -2661,9 +2668,10 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 		if (validatePool && shouldDropAgnosticDraftModel(model, this.getAllMergedModels(), sessionTypeForValidation)) {
 			model = undefined;
 		}
-		const configuredValue = this.getConfiguredModelValue();
-		if (configuredValue) {
-			model = resolveConfiguredModel(configuredValue, this.getModelsForSessionType(this._currentSessionType ?? this.getCurrentSessionType()));
+		const { personal, configured } = this.getDefaultModelPreference();
+		if (personal || configured) {
+			const pool = this.getModelsForSessionType(this._currentSessionType ?? this.getCurrentSessionType());
+			model = resolveConfiguredModel(personal, pool) ?? resolveConfiguredModel(configured, pool);
 		}
 		return { model, changed: model?.identifier !== draftModel?.identifier };
 	}
@@ -6049,11 +6057,11 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 					}
 
 					const entry = chatEditingSession?.getEntry(modifiedFileUri);
+					const input = this.configurationService.getValue<boolean>(ChatConfiguration.ReviewInDiffEditor) && entry?.state.get() === ModifiedFileEntryState.Modified
+						? { original: { resource: entry.originalURI }, modified: { resource: entry.modifiedURI }, options: e.editorOptions }
+						: { resource: modifiedFileUri, options: e.editorOptions };
 
-					const pane = await this.editorService.openEditor({
-						resource: modifiedFileUri,
-						options: e.editorOptions
-					}, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
+					const pane = await this.editorService.openEditor(input, e.sideBySide ? SIDE_GROUP : ACTIVE_GROUP);
 
 					if (pane) {
 						entry?.getEditorIntegration(pane).reveal(true, e.editorOptions.preserveFocus);

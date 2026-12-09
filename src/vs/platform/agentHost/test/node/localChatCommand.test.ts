@@ -156,7 +156,7 @@ suite('AgentHostLocalCommands', () => {
 			const complete = async (provider: string, text: string) => {
 				const { stateManager, session } = setup(provider);
 				const items = await new AgentCommandCompletionProvider(channel => stateManager.getSessionState(channel)).provideCompletionItems(
-					{ kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length }, { chat: undefined }, CancellationToken.None);
+					{ kind: CompletionItemKind.UserMessage, channel: session, text, offset: text.length }, { session, chat: undefined }, CancellationToken.None);
 				return items.map(item => ({ insertText: item.insertText, range: [item.rangeStart, item.rangeEnd], meta: item.attachment._meta }));
 			};
 

@@ -57,6 +57,7 @@ import { ChatConfiguration, ChatDefaultPermissionLevel, ChatModeKind, ChatPermis
 import { CopilotChatSessionsProvider, CopilotCloudSessionType, CopilotSandboxSessionType, RemoteNewSession } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/copilotChatSessionsProvider.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgress } from '../../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -3109,7 +3110,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable(session)), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const selected = selection.selectModel(rawModel);
 			assert.deepStrictEqual({
@@ -3134,7 +3135,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable<ITestShownChat>({ session: draft, chat: draft.mainChat.get() })), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const restored = await provider.getAutomationSessionConfiguration(draft.sessionId);
 			const selected = selection.selectModel(rawModel);

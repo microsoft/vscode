@@ -3951,6 +3951,112 @@ suite('CopilotAgent', () => {
 		].sort());
 	});
 
+	test('host harness policy resolves device settings on demand and refreshes only for changed GitHub credentials', async () => {
+		const client = new TestCopilotClient([], [{ id: 'gpt-4o', name: 'GPT-4o' }]);
+		const accountPolicy = new DeferredPromise<void>();
+		client.resolveManagedSettings = async ({ gitHubToken }) => {
+			if (gitHubToken) {
+				await accountPolicy.p;
+			}
+			return {
+				...client.managedSettingsResolution,
+				resolved: {
+					...client.managedSettingsResolution.resolved,
+					settings: { vscode: { allowedHarnesses: gitHubToken ? ['claude'] : ['codex'] } },
+				},
+			};
+		};
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(async () => {
+			await accountPolicy.complete();
+			await disposeAgent(agent);
+		});
+		const beforeCreation = { starts: client.startCallCount, requests: client.managedSettingsRequests.length };
+		const { deniedHarnesses: device } = await managedSettingsService.resolve();
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const { deniedHarnesses: refreshing } = managedSettingsService.policy.get();
+		await accountPolicy.complete();
+		const { deniedHarnesses: account } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		await waitForState(agent.models, models => models.length > 0);
+		const requestsBeforeReapplyingToken = client.managedSettingsRequests.length;
+		await agent.authenticate('https://api.github.com', 'new-token');
+		const requestsAfterReapplyingToken = client.managedSettingsRequests.length - requestsBeforeReapplyingToken;
+		const { deniedHarnesses: current } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({
+			beforeCreation,
+			device: [...device],
+			refreshing: [...refreshing],
+			account: [...account],
+			current: [...current],
+			stops: client.stopCallCount,
+			tokens: [...new Set(client.managedSettingsRequests.map(request => request.gitHubToken))],
+			requestsAfterReapplyingToken,
+		}, {
+			beforeCreation: { starts: 0, requests: 0 },
+			device: ['claude'],
+			refreshing: ['claude'],
+			account: ['codex'],
+			current: ['codex'],
+			stops: 0,
+			tokens: [undefined, 'new-token'],
+			requestsAfterReapplyingToken: 0,
+		});
+	});
+
+	test('host harness policy re-queries the runtime so tightened policy applies without a credential change', async () => {
+		const client = new TestCopilotClient([]);
+		const policy: { settings: ManagedSettingsResolveResult['layers'][number]['settings'] } = { settings: {} };
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: policy.settings },
+			layers: [{ source: 'device', settings: policy.settings }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		policy.settings = { vscode: { allowedHarnesses: ['claude'] } };
+		const { deniedHarnesses: after } = await managedSettingsService.resolve();
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: [], after: ['codex'] });
+	});
+
+	test('host harness policy follows a restarted client once policy is in use', async () => {
+		const client = new TestCopilotClient([]);
+		let allowedHarnesses = ['codex'];
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: { vscode: { allowedHarnesses } } },
+		});
+		const { agent, configurationService, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: before } = await managedSettingsService.resolve();
+		allowedHarnesses = ['claude'];
+		configurationService.updateRootConfig({ [CopilotCliConfigKey.RuntimePath]: process.execPath });
+		await client.waitForCalls(() => client.stopCallCount === 1);
+		// Start the replacement client for an unrelated reason; the advertised policy must follow it.
+		await agent.getManagedSettingsDiagnostics();
+		const { deniedHarnesses: after } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.has('codex'));
+		assert.deepStrictEqual({ before: [...before], after: [...after] }, { before: ['claude'], after: ['codex'] });
+	});
+
+	test('host harness governance ignores device keys VS Code does not read', async () => {
+		const client = new TestCopilotClient([]);
+		const device = { remoteControl: { mode: 'requireSSO' } };
+		const server = { permissions: { deny: ['shell(rm)'] } };
+		let governed = false;
+		client.resolveManagedSettings = async () => ({
+			...client.managedSettingsResolution,
+			resolved: { ...client.managedSettingsResolution.resolved, settings: governed ? { ...device, ...server } : device },
+			layers: governed ? [{ source: 'device', settings: device }, { source: 'server', settings: server }] : [{ source: 'device', settings: device }],
+		});
+		const { agent, managedSettingsService } = createTestAgentContext(disposables, { copilotClient: client });
+		afterTest(() => disposeAgent(agent));
+		const { deniedHarnesses: deviceOnly } = await managedSettingsService.resolve();
+		governed = true;
+		await agent.authenticate('https://api.github.com', 'governed-token');
+		const { deniedHarnesses: withServer } = await waitForState(managedSettingsService.policy, policy => policy.deniedHarnesses.size > 0);
+		assert.deepStrictEqual({ deviceOnly: [...deviceOnly], withServer: [...withServer] }, { deviceOnly: [], withServer: ['claude', 'codex'] });
+	});
+
 	test('managed settings keep eager config resolution pending and apply restrictive approval modes', async () => {
 		const client = new TestCopilotClient([]);
 		const gate = new DeferredPromise<ManagedSettingsResolveResult>();
@@ -6573,11 +6679,13 @@ suite('CopilotAgent', () => {
 		assert.deepStrictEqual(published, [copilotEntraDiscoveryResource, GITHUB_COPILOT_PROTECTED_RESOURCE.resource, copilotEntraDiscoveryResource]);
 	});
 
-	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean } = {}) {
+	async function useMicrosoftAccount(options: { githubToken?: string; microsoft?: boolean; deferMicrosoft?: boolean; failDiscovery?: boolean; service?: 'github' | 'm365' } = {}) {
 		const client = new TestCopilotClient([], []);
 		if (!options.failDiscovery) {
 			// The runtime's login completes with one service, so the account context reaches 'ready'.
-			const service = { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
+			const service = options.service === 'm365'
+				? { kind: 'microsoft365Copilot' as const, host: 'https://m365.example', login: 'Microsoft name', accountId: 'opaque-m365' }
+				: { kind: 'entraEmu' as const, host: 'https://github.com', login: 'emu-login', accountId: 'opaque-emu' };
 			client.createSession = async () => upcastPartial<CopilotSession>({
 				sessionId: 'setup-session',
 				rpc: upcastPartial<CopilotSession['rpc']>({
@@ -6619,14 +6727,17 @@ suite('CopilotAgent', () => {
 			assert.ok(provider);
 			await provider({ kind: 'identity', clientId: copilotEntraClientId, reason: 'signIn' }, { isCancellationRequested: false, onCancellationRequested: Event.None });
 			await authenticationService.authenticate({ resource: copilotEntraDiscoveryResource, scopes: ['User.Read'], token: 'synthetic-identity', accountId: 'selected' }, [agent]);
+			const audience = options.service === 'm365' ? copilotEntraM365Audience : copilotEntraEmuAudience;
 			const request = {
 				kind: 'token' as const, clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' as const,
-				audience: copilotEntraEmuAudience, scopes: [`${copilotEntraEmuAudience}/.default`], skipCachedAccessToken: false,
+				audience, scopes: [`${audience}/.default`], skipCachedAccessToken: false,
 			};
-			await provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
+			// A ready account waits for a client to supply its service's credential, so the request is answered once it arrives.
+			const requested = provider(request, { isCancellationRequested: false, onCancellationRequested: Event.None });
 			await authenticationService.authenticate({
-				resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: request.scopes, token: 'synthetic-resource', expiresIn: 3600, accountId: 'selected',
+				resource: copilotEntraResources.get(audience)!, scopes: request.scopes, token: 'synthetic-resource', expiresIn: 3600, accountId: 'selected',
 			}, [agent]);
+			await requested;
 			assert.strictEqual(accountKind(), options.failDiscovery ? 'error' : 'ready');
 		};
 		if ((options.microsoft ?? true) && !options.deferMicrosoft) {
@@ -12127,20 +12238,72 @@ suite('CopilotAgent', () => {
 		});
 	});
 
-	test('Microsoft discovery readiness does not enable automation execution', () => {
-		const { agent, instantiationService } = createTestAgentContext(disposables, {
-			copilotClient: new TestCopilotClient([], []),
-			rootConfig: { [CopilotCliConfigKey.M365Enabled]: true },
-		});
-		afterTest(() => disposeAgent(agent));
-		const accountService = instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
-		const context = upcastPartial<ReturnType<ICopilotAccountService['requireReady']>>({ kind: 'ready' });
-		const read = stub(accountService.state, 'read').returns(context);
-		try {
-			assert.strictEqual(agent.isReadyForAutomation(undefined), false);
-		} finally {
-			read.restore();
+	test('a Microsoft account is ready for automation once a service is ready and its credential is not being asked for', async () => {
+		const signedOut = await useMicrosoftAccount({ deferMicrosoft: true });
+		const gitHubAccount = await useMicrosoftAccount({ deferMicrosoft: true, githubToken: 'automation-token' });
+		const discoveryFailed = await useMicrosoftAccount({ failDiscovery: true });
+		const m365 = await useMicrosoftAccount({ service: 'm365' });
+		const gitHub = await useMicrosoftAccount({ service: 'github' });
+
+		// A model the person brought themselves needs no Copilot account, but no session opens while a Microsoft account is selected and not ready.
+		const byokBridgeRegistry = new ByokLmBridgeRegistry();
+		const ownModel = createTestAgentContext(disposables, { copilotClient: new TestCopilotClient([], []), byokBridgeRegistry, rootConfig: { [CopilotCliConfigKey.M365Enabled]: true } });
+		afterTest(() => disposeAgent(ownModel.agent));
+		const modelSnapshots = disposables.add(new Emitter<IByokLmModelInfo[]>());
+		disposables.add(byokBridgeRegistry.register('renderer', { chat: async () => ({ output: [] }), onDidChangeModels: modelSnapshots.event, onDidDelta: Event.None }));
+		modelSnapshots.fire([{ vendor: 'openai', id: 'gpt-5', modelIdentifier: 'openai/OpenAI/gpt-5' }]);
+		await waitForState(ownModel.agent.models, models => models.length === 1);
+		const model = { id: ownModel.agent.models.get()[0].id };
+		const ownModelSignedOut = ownModel.agent.isReadyForAutomation(model);
+		const accountService = ownModel.instantiationService.invokeFunction(accessor => accessor.get(ICopilotAccountService));
+		const ownModelWhile: Record<string, boolean> = {};
+		for (const kind of ['discovering', 'choiceRequired', 'activating'] as const) {
+			const read = stub(accountService.state, 'read').returns(upcastPartial<ReturnType<ICopilotAccountService['state']['get']>>({ kind }));
+			try {
+				ownModelWhile[kind] = ownModel.agent.isReadyForAutomation(model);
+			} finally {
+				read.restore();
+			}
 		}
+
+		const token = { isCancellationRequested: false, onCancellationRequested: Event.None };
+		const request = (audience: string, skipCachedAccessToken: boolean) => ({
+			kind: 'token' as const, clientId: copilotEntraClientId, accountId: 'selected', reason: 'renewal' as const, audience, scopes: [`${audience}/.default`], skipCachedAccessToken,
+		});
+		const provider = getCreatedClientOptions(gitHub.agent).at(-1)?.entra?.tokenProvider;
+		assert.ok(provider);
+		const readyOnGitHubCopilot = gitHub.agent.isReadyForAutomation(undefined);
+		// The runtime asks for the other service's credential at every sign-in; a conversation on the chosen service does not need it.
+		await provider(request(copilotEntraM365Audience, false), token);
+		const otherServiceAskedFor = gitHub.agent.authenticationRequired.get()?.resource.resource;
+		const readyWhileOtherServiceAskedFor = gitHub.agent.isReadyForAutomation(undefined);
+		// The runtime rejects the chosen service's credential, so the host asks a client for a new one and answers with it.
+		const challenging = provider(request(copilotEntraEmuAudience, true), token);
+		const credentialAskedFor = gitHub.agent.isReadyForAutomation(undefined);
+		await gitHub.authenticationService.authenticate({
+			resource: copilotEntraResources.get(copilotEntraEmuAudience)!, scopes: request(copilotEntraEmuAudience, true).scopes, token: 'replacement-resource', expiresIn: 3600, accountId: 'selected',
+		}, [gitHub.agent]);
+		const challenged = await challenging;
+
+		assert.deepStrictEqual({
+			signedOut: signedOut.agent.isReadyForAutomation(undefined),
+			gitHubAccount: gitHubAccount.agent.isReadyForAutomation(undefined),
+			ownModelSignedOut, ownModelWhile,
+			discoveryFailed: discoveryFailed.agent.isReadyForAutomation(undefined),
+			readyOnMicrosoft365: m365.agent.isReadyForAutomation(undefined),
+			readyOnGitHubCopilot, otherServiceAskedFor, readyWhileOtherServiceAskedFor,
+			challenged, credentialAskedFor,
+			credentialSupplied: gitHub.agent.isReadyForAutomation(undefined),
+		}, {
+			signedOut: false,
+			gitHubAccount: true,
+			ownModelSignedOut: true, ownModelWhile: { discovering: false, choiceRequired: false, activating: false },
+			discoveryFailed: false,
+			readyOnMicrosoft365: true,
+			readyOnGitHubCopilot: true, otherServiceAskedFor: copilotEntraResources.get(copilotEntraM365Audience), readyWhileOtherServiceAskedFor: true,
+			challenged: { kind: 'token', accountId: 'selected', accessToken: 'replacement-resource' }, credentialAskedFor: false,
+			credentialSupplied: true,
+		});
 	});
 
 	test('keeps the requirement raised when a second revocation arrives while tokenless', async () => {

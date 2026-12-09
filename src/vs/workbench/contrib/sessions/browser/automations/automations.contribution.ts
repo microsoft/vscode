@@ -5,7 +5,7 @@
 
 import { observableFromPromise } from '../../../../../base/common/observable.js';
 import { localize } from '../../../../../nls.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, automationBackgroundConfigurationProperties } from '../../../../../platform/agentHost/common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../../../../../platform/agentHost/common/automationConfig.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { InstantiationType, registerSingleton } from '../../../../../platform/instantiation/common/extensions.js';
@@ -28,7 +28,6 @@ registerSingleton(IAutomationRunner, AutomationRunner, InstantiationType.Delayed
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfigurations([{
 	id: 'chat',
 	properties: {
-		...automationBackgroundConfigurationProperties,
 		[CHAT_CLOUD_AUTOMATIONS_CORE_HISTORY_SETTING]: {
 			type: 'boolean',
 			default: false,

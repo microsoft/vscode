@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { CODEX_AGENT_PROVIDER_ID } from '../../../common/agent.js';
 import { CompletionItemKind } from '../../../common/state/protocol/commands.js';
 import { MessageAttachmentKind } from '../../../common/state/protocol/state.js';
+import { buildDefaultChatUri } from '../../../common/state/sessionState.js';
 import { CODEX_COMPACT_SLASH_COMMAND, CodexCompactCompletionProvider } from '../../../node/codexCompactCommand.js';
 
 suite('CodexCompactCompletionProvider', () => {
@@ -19,7 +20,7 @@ suite('CodexCompactCompletionProvider', () => {
 
 	function run(text: string, channel = codexSession, hasHistory = true) {
 		const provider = new CodexCompactCompletionProvider(() => hasHistory);
-		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel, text, offset: text.length }, { chat: undefined }, CancellationToken.None);
+		return provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel, text, offset: text.length }, { session: channel, chat: undefined }, CancellationToken.None);
 	}
 
 	test('offers /compact with command metadata for Codex sessions with history', async () => {
@@ -45,5 +46,27 @@ suite('CodexCompactCompletionProvider', () => {
 			other: await run('/', 'copilotcli:/abc'),
 			unrelated: await run('/rename'),
 		}, { empty: [], other: [], unrelated: [] });
+	});
+
+	test('offers /compact for a chat channel whose owning session is Codex', async () => {
+		const chat = buildDefaultChatUri(codexSession);
+		const historyChannels: string[] = [];
+		const provider = new CodexCompactCompletionProvider(channel => {
+			historyChannels.push(channel);
+			return true;
+		});
+		const [withSession, withoutSession] = await Promise.all([
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/com', offset: 4 }, { session: codexSession, chat }, CancellationToken.None),
+			provider.provideCompletionItems({ kind: CompletionItemKind.UserMessage, channel: chat, text: '/com', offset: 4 }, { session: undefined, chat: undefined }, CancellationToken.None),
+		]);
+		assert.deepStrictEqual({
+			withSession: withSession.map(item => item.insertText),
+			withoutSession,
+			historyChannels,
+		}, {
+			withSession: ['/compact '],
+			withoutSession: [],
+			historyChannels: [chat],
+		});
 	});
 });
