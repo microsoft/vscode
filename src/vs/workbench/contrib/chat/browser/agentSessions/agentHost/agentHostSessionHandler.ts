@@ -1792,13 +1792,20 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		} else {
 			backendSession = this._resolveSessionUri(sessionResource);
 		}
+		let chat = this._getChatURIOrDefault(sessionResource, backendSession);
+		if (!chat) {
+			const state = await this._readEagerlyCreatedSessionState(backendSession, token);
+			chat = state && this._getChatURIOrDefault(sessionResource, backendSession, state);
+		}
+		if (!chat || token.isCancellationRequested) {
+			return undefined;
+		}
 		// Note: we don't forward `token` across IPC \u2014 cancellation tokens
 		// don't round-trip through the proxy channel today. The post-await
 		// `isCancellationRequested` check below is enough to drop a stale
 		// result if the user kept typing while the request was in flight.
-		const result = await this._config.connection.completions({
+		const result = await this._config.connection.completions(URI.parse(chat), {
 			kind: AhpCompletionItemKind.UserMessage,
-			channel: backendSession.toString(),
 			text: params.text,
 			offset: params.offset,
 		});
@@ -2617,8 +2624,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	}
 
 	/**
-	 * Returns the {@link SessionState} for a session that was eagerly created
-	 * at folder-pick time, or `undefined` if no such session exists. Uses the
+	 * Returns the {@link SessionState} held by a session's creator (for
+	 * example, eagerly created at folder-pick time or via provisional draft
+	 * sync), or `undefined` if no such session exists. Uses the
 	 * unmanaged subscription accessor so we don't accidentally open a fresh
 	 * subscription (which would issue a duplicate snapshot fetch on the wire,
 	 * and in tests would synthesise placeholder state via the mock's auto-

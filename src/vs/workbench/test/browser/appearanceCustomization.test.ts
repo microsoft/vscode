@@ -1134,6 +1134,48 @@ suite('AppearanceCustomization', () => {
 		});
 	});
 
+	test('refreshes exact search and the current alias when the product icon theme changes', () => {
+		const current = 'terminal-decoration-mark';
+		const searched = 'debug-stackframe-dot';
+		const { openMenu, query, theme, patches } = setup({ appearance: { icon: current, color: undefined } });
+		const switchTheme = (productIconTheme: ReturnType<IThemeService['getProductIconTheme']>) => {
+			theme._productIconTheme = productIconTheme;
+			theme._onProductIconThemeChange.fire(productIconTheme);
+		};
+		const defaultTheme = theme.getProductIconTheme();
+		const customTheme = {
+			getIcon: (icon: { id: string }) => [current, searched].includes(icon.id) ? { fontCharacter: '\\ea60' } : undefined,
+		};
+		switchTheme(customTheme);
+		openMenu().trigger(1);
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		const currentId = () => query('[role="option"][aria-current="true"]')?.ariaLabel;
+		const hasSearched = () => !!query(`[role="option"][aria-label="${searched}"]`);
+		const initialCurrent = currentId();
+		type(input, searched);
+		const initialMatch = hasSearched();
+		switchTheme(defaultTheme);
+		const afterSwitch = { match: hasSearched(), value: input.value };
+		type(input, '');
+		const afterClear = currentId();
+		switchTheme(customTheme);
+		assert.deepStrictEqual({ initialCurrent, initialMatch, afterSwitch, afterClear, restoredCurrent: currentId(), patches }, {
+			initialCurrent: current, initialMatch: true, afterSwitch: { match: false, value: searched }, afterClear: undefined, restoredCurrent: current, patches: [],
+		});
+	});
+
+	test('does not offer excluded codicon glyphs through exact icon search', () => {
+		const { openMenu, query, queryAll } = setup({ appearance: { icon: 'add-compact', color: undefined } });
+		openMenu().trigger(1);
+		const input = query<HTMLInputElement>('.icon-select-input-container input')!;
+		const excluded = ['add-compact', 'add-small', 'terminal-decoration-mark'];
+		const results = ['', ...excluded].map(value => {
+			type(input, value);
+			return queryAll('[role="option"]').map(option => option.ariaLabel).filter(id => id !== null && excluded.includes(id));
+		});
+		assert.deepStrictEqual(results, [[], [], [], []]);
+	});
+
 	test('the accessible view keeps the session open and returns to the same swatch with a single close', async () => {
 		const { controller, openMenu, panel, swatches, providers, summaries, view } = setup({ appearance: { icon: 'rocket', color: 'terminal.ansiRed' } });
 		const menu = openMenu();
