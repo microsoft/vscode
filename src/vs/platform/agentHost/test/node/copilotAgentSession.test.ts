@@ -20546,22 +20546,23 @@ Use the attached image as context.
 			assert.deepStrictEqual(published.map(change => change.suggestions.map(s => s.id)), [['restored']]);
 		});
 
-		test('a message sent from a suggestion the user took reaches the runtime right after its take, and carries no id', async () => {
+		test('a message sent from a suggestion the user took reaches the runtime right after its take, without waiting for the report, and carries no id', async () => {
 			const hub = disposables.add(new CopilotNextActionPredictionHub());
 			const order: string[] = [];
 			const { session } = await createAgentSession(disposables, {
 				nextActionPrediction: hub,
 				configureMockSession: value => {
+					// The runtime has not answered the reports yet.
 					(value.rpc as unknown as Record<string, unknown>).nextActionPrediction = {
-						reportInteraction: async (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); },
+						reportInteraction: (r: { action: string; suggestionId: string }) => { order.push(`${r.action} ${r.suggestionId}`); return new Promise(() => { }); },
 					};
 					const send = value.send.bind(value);
 					value.send = async request => { order.push(`send ${Object.keys(request as object).filter(k => k.startsWith('nextAction')).join()}`); return send(request); };
 				},
 			});
 			hub.attribute('turn-1', { id: 'r' });
-			await session.send('Run the tests', undefined, 'turn-1');
-			await session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } });
+			await raceTimeout(session.send('Run the tests', undefined, 'turn-1'), 500);
+			await raceTimeout(session.sendSteering({ id: 'steer-1', message: { text: 'Only the parser', origin: { kind: MessageKind.User }, _meta: { 'copilot.nextActionSuggestionId': 's' } } }), 500);
 			// The runtime doesn't count a message a person didn't send, so it neither reports nor ends a take.
 			hub.attribute('turn-2', { id: 'r2' });
 			await session.send('Continue', undefined, 'turn-2', undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'system');

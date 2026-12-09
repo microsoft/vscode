@@ -8440,9 +8440,8 @@ export class CopilotAgentSession extends Disposable {
 					const sdkPrompt = this._withPromptContextFallback(prompt);
 					const sent = sdkPrompt !== prompt ? { prompt: sdkPrompt, displayPrompt: displayPrompt ?? prompt } : { prompt, ...(displayPrompt ? { displayPrompt } : {}) };
 					// Next Action Prediction counts only a person's messages.
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(nextActionSuggestion) : undefined;
-					if (reported) {
-						await reported;
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(nextActionSuggestion);
 					}
 					return await this._wrapper.session.send({ ...sent, attachments: sdkAttachments?.length ? sdkAttachments : undefined, ...toCopilotMessageSourceOptions(messageSource, sendingTurn?.id) });
 				}
@@ -9198,12 +9197,8 @@ export class CopilotAgentSession extends Disposable {
 						this._logService.info(`[Copilot:${this.sessionId}] Steering message was withdrawn or cleared before it was sent: id=${steeringMessage.id}`);
 						return undefined;
 					}
-					const reported = messageSource === undefined ? this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta)) : undefined;
-					if (reported) {
-						await reported;
-						if (this._pendingSteeringFlips.get(steeringMessage.id) !== pending) {
-							return undefined;
-						}
+					if (messageSource === undefined) {
+						this._nextActionPrediction?.beforeSend(readNextActionSuggestion(steeringMessage.message._meta));
 					}
 					const messageId = this._otelService.withTraceContext(traceContext, () => this._wrapper.session.send({
 						prompt: steeringPrompt,

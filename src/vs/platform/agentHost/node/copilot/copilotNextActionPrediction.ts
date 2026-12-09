@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { CopilotSession, NextActionPredictionOptions, NextActionPredictionReportInteractionRequest, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion, SessionEventPayload } from '@microsoft/copilot-sdk';
-import { raceTimeout } from '../../../../base/common/async.js';
 import { Emitter, type Event } from '../../../../base/common/event.js';
 import { Disposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
@@ -72,8 +71,6 @@ export class AutomaticAnswers {
 		} : undefined;
 	}
 }
-
-export const ATTRIBUTION_REPORT_TIMEOUT_MS = 1000;
 
 const nextActionPredictionOptionSettings = [
 	{ key: AgentHostNextActionPredictionEnabledConfigKey, option: 'enabled', default: false },
@@ -370,20 +367,19 @@ export class CopilotNextActionPredictionBridge extends Disposable {
 			.catch(error => this._logService.trace(`[NAP] report ${request.action} dropped`, error));
 	}
 
-	beforeSend(take: INextActionSuggestionTake | undefined): Promise<void> | undefined {
+	/** Reports a take before its send, which doesn't wait for it: the runtime credits an accept that comes after the send. */
+	beforeSend(take: INextActionSuggestionTake | undefined): void {
 		const taken = this._taken;
 		this._taken = undefined;
 		if (take && take.id === taken?.id) {
-			return undefined;
+			return;
 		}
-		const reports: Promise<unknown>[] = [];
 		if (taken?.steer) {
-			reports.push(this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' }));
+			void this._reportInteraction({ suggestionId: taken.id, action: 'dismissed' });
 		}
 		if (take) {
-			reports.push(this._reportInteraction({ suggestionId: take.id, action: 'accepted' }));
+			void this._reportInteraction({ suggestionId: take.id, action: 'accepted' });
 		}
-		return reports.length ? raceTimeout(Promise.all(reports), ATTRIBUTION_REPORT_TIMEOUT_MS).then(() => undefined) : undefined;
 	}
 
 	sent(take: INextActionSuggestionTake | undefined, messageId: string): void {

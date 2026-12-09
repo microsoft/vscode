@@ -5,7 +5,6 @@
 
 import type { CopilotSession, NextActionPredictionReportInteractionRequest, NextActionPredictionSuggestResult, NextActionPredictionSnapshot as NextActionPredictionChangedData, NextActionPredictionUpdateInputRequest, NextActionSuggestion } from '@microsoft/copilot-sdk';
 import assert from 'assert';
-import { useFakeTimers } from 'sinon';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -29,7 +28,7 @@ import { IAgentHostProviderService } from '../../node/agentHostProviderService.j
 import type { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentServiceNextActionPrediction, NextActionPredictionChannelProvider, type IAgentServiceNextActionPredictionSessions } from '../../node/agentServiceNextActionPrediction.js';
 import { answerText, NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
-import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot, ATTRIBUTION_REPORT_TIMEOUT_MS } from '../../node/copilot/copilotNextActionPrediction.js';
+import { CopilotNextActionPredictionBridge, CopilotNextActionPredictionHub, nextActionPredictionOptions, nextActionPredictionOptionsUpdate, NextActionPredictionSnapshot } from '../../node/copilot/copilotNextActionPrediction.js';
 
 const CHAT = URI.parse('agent-host-chat:/chat-1');
 /** A contribution's other services, for tests that keep no reply. */
@@ -474,7 +473,8 @@ suite('CopilotNextActionPrediction', () => {
 
 		const second = resume();
 		second.changed.fire({ epoch: 5, revision: 0, suggestions: [] });
-		assert.deepStrictEqual([second.ids(), second.session.reports, second.bridge.beforeSend({ id: 'r' })], [['r'], [{ suggestionId: 'r', action: 'shown' }], undefined]);
+		second.bridge.beforeSend({ id: 'r' });
+		assert.deepStrictEqual([second.ids(), second.session.reports], [['r'], [{ suggestionId: 'r', action: 'shown' }]]);
 		second.bridge.messageRecorded('m1');
 		assert.deepStrictEqual([second.ids(), second.published.at(-1)?.suggestions], [[], []]);
 
@@ -621,44 +621,30 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual(session.inputs.at(-1), { inputId: 'ahp-answer:client-a:rt-1:color', version: session.inputs.at(-1)!.version, requestId: 'rt-1', questionId: 'color', length: 3, focused: false }, 'an unfocused box keeps its text local');
 	});
 
-	test('a send from a suggestion reports its take first, once, and waits for it a second at most; it is applied once recorded', async () => {
-		const clock = useFakeTimers();
-		try {
-			const session = new FakeSession();
-			const { bridge } = createBridge(session);
-			assert.strictEqual(bridge.beforeSend(undefined), undefined);
-			const report = new DeferredPromise<void>();
-			session.reportResult = report.p;
-			let sent = false;
-			const sending = bridge.beforeSend({ id: 'r' })!.then(() => { sent = true; });
-			assert.deepStrictEqual(session.reports, [{ suggestionId: 'r', action: 'accepted' }]);
-			await clock.tickAsync(ATTRIBUTION_REPORT_TIMEOUT_MS - 1);
-			assert.strictEqual(sent, false);
-			await clock.tickAsync(1);
-			await sending;
-			session.reportResult = Promise.resolve();
-			bridge.report({ suggestionId: 's', action: 'accepted' });
-			assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
-			// The runtime gives the next message the take, so a send in between uses it up.
-			bridge.report({ suggestionId: 's2', action: 'accepted' });
-			assert.strictEqual(bridge.beforeSend(undefined), undefined);
-			await bridge.beforeSend({ id: 's2' });
-			assert.deepStrictEqual(session.reports.map(r => r.suggestionId), ['r', 's', 's2', 's2']);
-			const count = session.reports.length;
-			bridge.sent({ id: 'r' }, 'm1');
-			bridge.messageRecorded('m0');
-			bridge.messageRecorded('m1');
-			bridge.messageRecorded('m2');
-			bridge.sent({ id: 's' }, 'm2');
-			bridge.sent(undefined, 'm3');
-			bridge.messageRecorded('m3');
-			assert.deepStrictEqual(session.reports.slice(count), [
-				{ suggestionId: 'r', action: 'applied', messageId: 'm1' },
-				{ suggestionId: 's', action: 'applied', messageId: 'm2' },
-			]);
-		} finally {
-			clock.restore();
-		}
+	test('a send from a suggestion reports its take first, once; it is applied once recorded', () => {
+		const session = new FakeSession();
+		const { bridge } = createBridge(session);
+		bridge.beforeSend(undefined);
+		bridge.beforeSend({ id: 'r' });
+		bridge.report({ suggestionId: 's', action: 'accepted' });
+		bridge.beforeSend({ id: 's' });
+		// The runtime gives the next message the take, so a send in between uses it up.
+		bridge.report({ suggestionId: 's2', action: 'accepted' });
+		bridge.beforeSend(undefined);
+		bridge.beforeSend({ id: 's2' });
+		assert.deepStrictEqual(session.reports.map(r => r.suggestionId), ['r', 's', 's2', 's2']);
+		const count = session.reports.length;
+		bridge.sent({ id: 'r' }, 'm1');
+		bridge.messageRecorded('m0');
+		bridge.messageRecorded('m1');
+		bridge.messageRecorded('m2');
+		bridge.sent({ id: 's' }, 'm2');
+		bridge.sent(undefined, 'm3');
+		bridge.messageRecorded('m3');
+		assert.deepStrictEqual(session.reports.slice(count), [
+			{ suggestionId: 'r', action: 'applied', messageId: 'm1' },
+			{ suggestionId: 's', action: 'applied', messageId: 'm2' },
+		]);
 	});
 
 	test('a kept reply the user dismisses is no longer offered, whether its session is released or resumed', () => {
@@ -738,8 +724,8 @@ suite('CopilotNextActionPrediction', () => {
 		set('q1', PendingMessageKind.Queued, withNextActionSuggestion(undefined, { id: 's' }));
 		set('q2', PendingMessageKind.Steering, withNextActionSuggestion(undefined, { id: 's' }));
 		set('q3', PendingMessageKind.Queued, undefined);
+		bridge.beforeSend({ id: 's' });
 		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted']]);
-		assert.strictEqual(bridge.beforeSend({ id: 's' }), undefined);
 	});
 
 	test('a turn the host sends from a take attributes the take to the turn, through the coordinator', async () => {
@@ -779,17 +765,17 @@ suite('CopilotNextActionPrediction', () => {
 		steer('s', 1);
 		bridge.report({ suggestionId: 's', action: 'accepted' });
 		// A message queued before the edit goes when the turn ends.
-		await bridge.beforeSend(undefined);
+		bridge.beforeSend(undefined);
 		assert.deepStrictEqual(session.reports.map(r => [r.suggestionId, r.action]), [['s', 'accepted'], ['s', 'dismissed']]);
-		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		bridge.beforeSend(undefined);
 		// The edited steer's own send keeps it, and an edit the window cleared itself isn't ended again.
 		steer('s2', 2);
 		bridge.report({ suggestionId: 's2', action: 'accepted' });
-		assert.strictEqual(bridge.beforeSend({ id: 's2' }), undefined);
+		bridge.beforeSend({ id: 's2' });
 		steer('s3', 3);
 		bridge.report({ suggestionId: 's3', action: 'accepted' });
 		bridge.report({ suggestionId: 's3', action: 'dismissed' });
-		assert.strictEqual(bridge.beforeSend(undefined), undefined);
+		bridge.beforeSend(undefined);
 		assert.deepStrictEqual(session.reports.slice(2).map(r => [r.suggestionId, r.action]), [['s2', 'accepted'], ['s3', 'accepted'], ['s3', 'dismissed']]);
 	});
 
