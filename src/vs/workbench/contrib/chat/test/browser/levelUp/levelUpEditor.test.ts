@@ -12,6 +12,7 @@ import { CancellationToken } from '../../../../../../base/common/cancellation.js
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../../../base/common/network.js';
+import { isWeb } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -167,6 +168,8 @@ suite('Level Up editor', () => {
 
 	test('lists the topics that apply by level, and runs the actions of the selected topic', async () => {
 		const { commands, illustrations, click, snapshot } = await createEditor(1000);
+		// The integrated browser is only on desktop
+		const browser = isWeb ? [] : ['Browser'];
 
 		const before = snapshot();
 		click('.level-up-topic-button', 'Instructions');
@@ -176,7 +179,7 @@ suite('Level Up editor', () => {
 			before: {
 				levels: [
 					{ level: 'Beginner', topics: ['Checkpoints (selected)', 'Queue and Steer', 'Chat Editors'] },
-					{ level: 'Intermediate', topics: ['Instructions', 'Skills', 'Browser'] },
+					{ level: 'Intermediate', topics: ['Instructions', 'Skills', ...browser] },
 				],
 				title: 'Undo agent changes with checkpoints',
 				actions: [],
@@ -185,7 +188,7 @@ suite('Level Up editor', () => {
 			after: {
 				levels: [
 					{ level: 'Beginner', topics: ['Checkpoints', 'Queue and Steer', 'Chat Editors'] },
-					{ level: 'Intermediate', topics: ['Instructions (selected)', 'Skills', 'Browser'] },
+					{ level: 'Intermediate', topics: ['Instructions (selected)', 'Skills', ...browser] },
 				],
 				title: 'Teach the agent your project\'s rules',
 				actions: ['Create Instructions', 'Show my instructions'],
