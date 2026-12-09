@@ -29,6 +29,7 @@ import { autorun } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
+import Severity from '../../../../../base/common/severity.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -36,7 +37,7 @@ import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
-import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -230,8 +231,8 @@ class AddFolderActionViewItem extends ActionViewItem {
 /**
  * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
  * at the start of the Name field, and Folders. Nothing is saved until the user chooses Create, for a new workspace, or
- * Save, for an existing one, once it is valid: it has a name and a folder. Cancel discards the changes; closing the editor
- * any other way, such as with Close or Escape, first asks whether to save them.
+ * Save, for an existing one, once it is valid: it has a name and a folder. Closing the editor, such as with Cancel, Close
+ * or Escape, first asks whether to save unsaved changes.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -256,8 +257,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly initial: ISessionWorkspaceDraft;
 	/** Whether the name was the user's when the editor opened, rather than following a new workspace's default folder. */
 	private readonly initialNameEdited: boolean;
-	/** Whether the user chose Cancel, which discards their changes without asking. */
-	private discarding = false;
 	/** The custom color that the system's color panel previews until the user picks it. */
 	private previewColor: string | undefined;
 	/** The workspace as last saved, `undefined` until a new workspace is created. */
@@ -333,6 +332,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		target: SessionWorkspaceEditorTarget,
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 		@ISessionGroupsService private readonly groupsService: ISessionGroupsService,
+		@IDialogService private readonly dialogService: IDialogService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IHoverService private readonly hoverService: IHoverService,
@@ -548,7 +548,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		cancel.label = localize('workspaceEditor.cancel', "Cancel");
 		this._register(cancel.onDidClick(() => {
 			if (!this.submitting) {
-				this.discarding = true;
 				this._onDidRequestClose.fire();
 			}
 		}));
@@ -619,21 +618,37 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 	/**
 	 * Whether the user changed what the editor edits since it opened, or since they saved it last, which closing the editor
-	 * asks about first; not once they chose Cancel, nor while Create or Save writes, which closing waits for.
+	 * asks about first; not while Create or Save writes, which closing waits for.
 	 */
 	get hasUnsavedChanges(): boolean {
-		return !this.discarding && !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
+		return !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
 	}
 
 	/**
 	 * Asks whether to save the changes before the editor closes, as any editor with unsaved changes asks. Save creates or
 	 * saves them, as Create and Save do, and the editor closes once saved; without what it needs, a name or a folder, the
 	 * editor stays open with the keyboard on that field. Don't Save discards the changes, and Cancel keeps the editor open.
-	 * @param untitledName what the question calls a new workspace or group, which has no name of its own until created
 	 */
-	async confirmClose(untitledName: string): Promise<ConfirmResult> {
+	async confirmClose(): Promise<ConfirmResult> {
 		this.hideColors();
-		const result = await this.fileDialogService.showSaveConfirm([this.applied?.name ?? untitledName]);
+		const { result } = await this.dialogService.prompt<ConfirmResult>({
+			type: Severity.Warning,
+			message: localize('workspaceEditor.saveChangesMessage', "Do you want to save the changes you made?"),
+			detail: localize('workspaceEditor.saveChangesDetail', "Your changes will be lost if you don't save them."),
+			buttons: [
+				{
+					label: localize({ key: 'workspaceEditor.saveChanges', comment: ['&& denotes a mnemonic'] }, "&&Save"),
+					run: () => ConfirmResult.SAVE,
+				},
+				{
+					label: localize({ key: 'workspaceEditor.dontSaveChanges', comment: ['&& denotes a mnemonic'] }, "Do&&n't Save"),
+					run: () => ConfirmResult.DONT_SAVE,
+				},
+			],
+			cancelButton: {
+				run: () => ConfirmResult.CANCEL,
+			},
+		});
 		if (result !== ConfirmResult.SAVE) {
 			return result;
 		}
@@ -1477,10 +1492,10 @@ export class SessionWorkspaceEditor extends EditorPane {
 		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
-		// Closing the editor, other than with its Cancel, first asks whether to save the changes the user made
+		// Closing the editor first asks whether to save the changes the user made
 		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
 			showConfirm: () => widget.hasUnsavedChanges,
-			confirm: () => widget.confirmClose(input.getName()),
+			confirm: () => widget.confirmClose(),
 			revert: () => widget.revert(),
 		};
 		input.changesCloseHandler = changesCloseHandler;

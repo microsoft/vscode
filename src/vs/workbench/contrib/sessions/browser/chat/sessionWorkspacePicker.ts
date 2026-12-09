@@ -4006,7 +4006,7 @@ export class WorkspacePicker extends Disposable {
 						toAction({
 							id: 'workspacePicker.sessionWorkspace.remove',
 							label: localize('workspacePicker.sessionWorkspace.remove', "Remove Workspace"),
-							class: ThemeIcon.asClassName(Codicon.close),
+							class: ThemeIcon.asClassName(Codicon.closeSmall),
 							run: () => this._runSessionWorkspaceCommand(REMOVE_SESSION_WORKSPACE_COMMAND_ID, workspace.uri),
 						}),
 					],
