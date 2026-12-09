@@ -1,4 +1,5 @@
 # GitHub actions required reviewers
+.github/workflows/build-fix* @lszomoru @alexdima @sandy081 @TylerLeonhardt @rzhao271 @Yoyokrazy @lramos15 @connor4312
 .github/workflows/monaco-editor.yml @hediet @alexdima @lszomoru @connor4312
 .github/workflows/pr-darwin-test.yml @lszomoru @alexdima @sandy081 @TylerLeonhardt @rzhao271 @Yoyokrazy @lramos15 @connor4312
 .github/workflows/pr-linux-cli-test.yml @lszomoru @alexdima @sandy081 @TylerLeonhardt @rzhao271 @Yoyokrazy @lramos15 @connor4312
