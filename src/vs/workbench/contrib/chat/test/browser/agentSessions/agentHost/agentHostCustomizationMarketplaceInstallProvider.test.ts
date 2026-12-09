@@ -505,6 +505,48 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		assert.deepStrictEqual(results, queries.map(() => ['handy-commands']));
 	});
 
+	test('reports what the organization\'s managed settings say about marketplace plugins, and ignores assignments it does not know', async () => {
+		const backendSession = URI.parse('agent-host-copilotcli:/backend-session');
+		const provider = store.add(createTestProvider(
+			'copilotcli',
+			async () => true,
+			new class extends mock<IAgentHostService>() {
+				override readonly onAgentHostStart = Event.None;
+				override readonly onAgentHostExit = Event.None;
+				override async browsePluginMarketplace() {
+					return [
+						{ name: 'plain' },
+						{ name: 'recommended', assignment: { state: 'defaultEnabled', reason: 'Used by the team' } },
+						{ name: 'required', managedDesiredEnabled: true },
+						{ name: 'blocked', managedDesiredEnabled: false },
+						{ name: 'future', assignment: { state: 'futureState' } },
+					];
+				}
+			}(),
+			new class extends mock<IAgentHostConnectionsService>() {
+				override resolveSessionResourceIdentity() {
+					return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession };
+				}
+			}(),
+			new class extends mock<IAgentHostCustomizationService>() {
+				override readonly onDidChangeCustomizations = Event.None;
+			}(),
+			new class extends mock<IDialogService>() { }(),
+			new NullLogService(),
+		));
+		const marketplace = { name: 'marketplace', source: 'GitHub: owner/repository', isDefault: false, managed: false, available: true };
+
+		const page = await provider.queryMarketplace(URI.parse('agent-host-copilotcli:/frontend-session'), marketplace, {}, CancellationToken.None);
+
+		assert.deepStrictEqual(page.items.map(({ displayName, recommendation, organizationRequiredEnabled }) => ({ displayName, recommendation, organizationRequiredEnabled })), [
+			{ displayName: 'plain', recommendation: undefined, organizationRequiredEnabled: undefined },
+			{ displayName: 'recommended', recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: undefined },
+			{ displayName: 'required', recommendation: undefined, organizationRequiredEnabled: true },
+			{ displayName: 'blocked', recommendation: undefined, organizationRequiredEnabled: false },
+			{ displayName: 'future', recommendation: undefined, organizationRequiredEnabled: undefined },
+		]);
+	});
+
 	test('projects SDK catalog searches and featured plugin browse results', async () => {
 		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
 		const backendSession = URI.parse('ahp-session:/backend-session');

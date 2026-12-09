@@ -192,7 +192,7 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		// alias when the workspace's `extraKnownMarketplaces` also lists the marketplace.
 		return {
 			...page,
-			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommended: true } : item),
+			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommendation: { source: 'workspace' } } : item),
 		};
 	}
 

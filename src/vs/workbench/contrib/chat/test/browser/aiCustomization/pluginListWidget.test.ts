@@ -18,7 +18,7 @@ import { TestConfigurationService } from '../../../../../../platform/configurati
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { CustomizationEnablementKind } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
-import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
+import { getHarnessPluginMetadata, getRemotePluginDisabledLabel, harnessPluginMatchesQuery, harnessPluginToItem, IHarnessPluginItem, isCurrentPluginMarketplaceRequest, partitionHarnessPluginItemsByScope, PluginInstalledItemRenderer, PluginListWidget, PluginMarketplaceItemRenderer, PluginMarketplaceSnapshotModel, PluginRemoteItemRenderer, shouldLoadPluginMarketplaceSnapshot, shouldShowLegacyPluginMarketplace, shouldShowPluginTree } from '../../../browser/aiCustomization/pluginListWidget.js';
 import { getHarnessPluginEnablementActions, IHarnessMarketplacePluginItem, installHarnessMarketplacePlugin, PluginDetailInput } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
@@ -33,13 +33,14 @@ import { IContextMenuService } from '../../../../../../platform/contextview/brow
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceSourceQuery } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 
 suite('pluginListWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const harnessService = { activeSessionResource: constObservable(URI.parse('test-session:/active')) };
 	const hoverService = new class extends mock<IHoverService>() {
 		override setupDelayedHover() { return toDisposable(() => { }); }
+		override setupDelayedHoverAtMouse() { return toDisposable(() => { }); }
 		override setupManagedHover() {
 			return { show() { }, hide() { }, update() { }, dispose() { } };
 		}
@@ -276,6 +277,35 @@ suite('pluginListWidget', () => {
 			{ disabled: true, managed: false, team: false },
 			{ disabled: false, managed: false, team: true },
 			{ disabled: false, managed: true, team: false },
+		]);
+	});
+
+	test('marketplace rows show who recommends a plugin and the organization\'s control, and the organization can block installing it', () => {
+		const renderer = new PluginMarketplaceItemRenderer(() => false, async () => { }, new TestNotificationService(), hoverService);
+		const row = $('div');
+		const template = renderer.renderTemplate(row);
+		store.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const render = (entry: Partial<ICustomizationMarketplacePluginEntry>) => {
+			const item = createMarketplacePluginItem('plugin');
+			renderer.renderElement({ type: 'marketplace-item', item: { ...item, entry: { ...item.entry, ...entry } } }, 0, template);
+			return {
+				recommended: row.querySelector<HTMLElement>('.plugin-recommended-badge')!.style.display !== 'none',
+				managed: row.querySelector<HTMLElement>('.organization-managed-tag')!.style.display !== 'none',
+				installable: template.installButton.enabled,
+			};
+		};
+
+		// The rows reuse one template, so each one must reset what the previous one showed.
+		assert.deepStrictEqual([
+			render({ recommendation: { source: 'workspace' } }),
+			render({ recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: true }),
+			render({ organizationRequiredEnabled: false }),
+			render({}),
+		], [
+			{ recommended: true, managed: false, installable: true },
+			{ recommended: true, managed: true, installable: true },
+			{ recommended: false, managed: true, installable: false },
+			{ recommended: false, managed: false, installable: true },
 		]);
 	});
 

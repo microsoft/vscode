@@ -30,7 +30,7 @@ import { CustomizationHarnessBase } from '../../../common/customizationHarness/c
 import { ICustomizationCatalogOperations, ICustomizationCatalogSearch } from '../../../common/customizationHarness/customizationCatalogOperations.js';
 import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
 import { CustomizationInventoryLoader } from '../../../common/customizationHarness/customizationInventoryLoader.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginPage, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../../common/customizationHarness/customizationMcpServerOperations.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations, toCustomizationPluginContent } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
@@ -55,7 +55,7 @@ export interface IAgentHostCustomizationManagement {
 	add(sessionResource: URI | undefined, source: string): Promise<IAgentPluginMarketplace>;
 	remove(sessionResource: URI, name: string, force?: boolean): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refresh(sessionResource: URI, name?: string): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
-	queryMarketplace(sessionResource: URI, marketplace: IAgentPluginMarketplace, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
+	queryMarketplace(sessionResource: URI, marketplace: IAgentPluginMarketplace, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage>;
 
 	listPluginInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IAgentPluginInstallation[]>;
 	installFromSource(sessionResource: URI, source: string): Promise<void>;
@@ -222,7 +222,7 @@ class AgentHostMarketplaceOperations extends Disposable implements ICustomizatio
 		}
 	}
 
-	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
+	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage> {
 		const marketplace = this._loader.inventory.get().items.find(candidate => candidate.id === marketplaceId)
 			?? (await this._management.list(this._sessionResource)).map(toMarketplace).find(candidate => candidate.id === marketplaceId);
 		if (!marketplace) {

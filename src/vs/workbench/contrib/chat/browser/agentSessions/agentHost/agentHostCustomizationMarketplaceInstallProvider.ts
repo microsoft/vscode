@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
+import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginMarketplaceItem, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationMarketplaceMediaType, CustomizationMarketplaceRecoveryGroup, ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -25,6 +25,7 @@ import { IMcpGalleryService, McpGalleryResolveStatus } from '../../../../../../p
 import type { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { ICustomizationMarketplaceInfo } from '../../../common/customizationHarnessService.js';
+import { ICustomizationMarketplacePluginEntry, ICustomizationMarketplacePluginPage } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
@@ -178,7 +179,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return result;
 	}
 
-	async queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
+	async queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage> {
 		this.throwIfCancelled(token);
 		if (options.mediaType && options.mediaType !== CustomizationMarketplaceMediaType.CopilotPlugin) {
 			return { items: [], total: 0 };
@@ -212,6 +213,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 					marketplaceSource: marketplace.source,
 					providerManaged: true,
 				},
+				...toOrganizationPluginInfo(plugin),
 			})),
 			total: matching.length,
 			nextCursor: end < matching.length ? String(end) : undefined,
@@ -916,6 +918,17 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 
 function getAppliedPluginSourceId(identity: AppliedPluginIdentity): Promise<string> {
 	return getCopilotCliPluginSourceId({ kind: 'github', repository: identity.repository, sha: identity.ref, path: identity.path });
+}
+
+/**
+ * What the organization's managed settings say about a marketplace plugin: a `defaultEnabled` assignment is a
+ * recommendation, and a required enabled state controls whether it can be installed. Other assignments are ignored.
+ */
+function toOrganizationPluginInfo(plugin: IAgentPluginMarketplaceItem): Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'> {
+	return {
+		...(plugin.assignment?.state === 'defaultEnabled' ? { recommendation: { source: 'organization', ...(plugin.assignment.reason ? { reason: plugin.assignment.reason } : {}) } } : {}),
+		...(plugin.managedDesiredEnabled !== undefined ? { organizationRequiredEnabled: plugin.managedDesiredEnabled } : {}),
+	};
 }
 
 function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService): ICustomizationMarketplaceResource {

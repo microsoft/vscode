@@ -46,11 +46,25 @@ export interface ICustomizationMarketplaceRefreshResult {
 }
 
 /**
+ * Who recommends a marketplace plugin.
+ */
+export interface ICustomizationMarketplacePluginRecommendation {
+	/** `workspace`: the session's workspace, for example its settings. `organization`: the organization's managed settings. */
+	readonly source: 'workspace' | 'organization';
+	/** Why it is recommended, as the recommender explained it. */
+	readonly reason?: string;
+}
+
+/**
  * A plugin of a marketplace that {@link ICustomizationMarketplaceOperations.query} listed.
  */
 export interface ICustomizationMarketplacePluginEntry extends ICustomizationMarketplaceSourceEntry {
-	/** Recommended for the session's workspace, for example by the workspace's settings. */
-	readonly recommended?: boolean;
+	readonly recommendation?: ICustomizationMarketplacePluginRecommendation;
+	/**
+	 * The enabled state the organization requires for the plugin. `false` means the organization doesn't allow
+	 * installing or enabling it.
+	 */
+	readonly organizationRequiredEnabled?: boolean;
 }
 
 export interface ICustomizationMarketplacePluginPage extends ICustomizationMarketplaceSourcePage {

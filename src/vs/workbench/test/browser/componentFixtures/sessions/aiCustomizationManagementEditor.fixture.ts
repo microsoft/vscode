@@ -633,6 +633,12 @@ const fixtureCopilotMarketplace: ICustomizationMarketplace = { id: 'copilot', la
 /** The plugins of {@link fixtureCopilotMarketplace} that fixtures show as recommended for the workspace. */
 const fixtureRecommendedPlugins = new Set(['Figma', 'Stripe']);
 
+/** What the organization's managed settings say about some plugins of {@link fixtureCopilotMarketplace} in fixtures. */
+const fixtureOrganizationPlugins = new Map<string, Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'>>([
+	['Twilio', { recommendation: { source: 'organization', reason: 'Used for customer notifications' } }],
+	['Auth0', { organizationRequiredEnabled: false }],
+]);
+
 /** The marketplace operations of a harness that has configured the Copilot fixture marketplace. */
 function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceOperations {
 	return createFixtureMarketplaceOperations([fixtureCopilotMarketplace], marketplacePlugins.map(plugin => ({
@@ -645,7 +651,8 @@ function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceO
 		representativeQueries: [],
 		version: plugin.version,
 		installation: { kind: 'configuredPlugin', name: plugin.name, marketplace: fixtureCopilotMarketplace.label, marketplaceId: fixtureCopilotMarketplace.id },
-		...(fixtureRecommendedPlugins.has(plugin.name) ? { recommended: true } : {}),
+		...(fixtureRecommendedPlugins.has(plugin.name) ? { recommendation: { source: 'workspace' } } : {}),
+		...fixtureOrganizationPlugins.get(plugin.name),
 	})));
 }
 

@@ -9,7 +9,7 @@ import { derived, IObservable, waitForState } from '../../../../../base/common/o
 import { localize } from '../../../../../nls.js';
 import { ICustomizationItemAction, ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry, ICustomizationMarketplacePluginRecommendation } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationPlugin, ICustomizationPluginContent, ICustomizationPluginContents, ICustomizationPluginHook, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 
@@ -67,10 +67,39 @@ export function getPluginInstallUnavailableMessage(): string {
 }
 
 /**
+ * The message shown when the organization doesn't allow installing a marketplace plugin.
+ */
+export function getPluginInstallBlockedByOrganizationMessage(): string {
+	return localize('pluginInstallBlockedByOrganization', "Your organization doesn't allow installing this plugin.");
+}
+
+/**
+ * Explains who recommends a marketplace plugin and why.
+ */
+export function getMarketplacePluginRecommendationTooltip(recommendation: ICustomizationMarketplacePluginRecommendation): string {
+	if (recommendation.source === 'workspace') {
+		return localize('pluginRecommendedForWorkspace', "Recommended for this workspace");
+	}
+	return recommendation.reason
+		? localize('pluginRecommendedByOrganizationWithReason', "Recommended by your organization: {0}", recommendation.reason)
+		: localize('pluginRecommendedByOrganization', "Recommended by your organization");
+}
+
+/**
+ * The organization's control of a marketplace plugin, when the organization requires an enabled state for it.
+ */
+export function getMarketplacePluginOrganizationControl(entry: ICustomizationMarketplacePluginEntry): ICustomizationOrganizationControl | undefined {
+	return entry.organizationRequiredEnabled !== undefined ? { requiredEnabled: entry.organizationRequiredEnabled } : undefined;
+}
+
+/**
  * Installs the marketplace plugin `item` with the plugin operations of the harness whose marketplace listed it.
  * Resolves with the installed plugin's ID when the harness knows it.
  */
 export async function installHarnessMarketplacePlugin(item: IHarnessMarketplacePluginItem): Promise<string | undefined> {
+	if (item.entry.organizationRequiredEnabled === false) {
+		throw new Error(getPluginInstallBlockedByOrganizationMessage());
+	}
 	const operations = item.harnessOperations.plugins.get();
 	if (!operations) {
 		throw new Error(getPluginInstallUnavailableMessage());

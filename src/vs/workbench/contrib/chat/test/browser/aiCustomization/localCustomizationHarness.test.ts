@@ -337,7 +337,7 @@ suite('LocalCustomizationHarness', () => {
 			}(),
 		}).acquire(URI.parse('vscode-chat-session://local/session'));
 		const marketplaces = reference.object.marketplaces.get()!;
-		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${!!item.recommended}`);
+		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${item.recommendation?.source ?? 'none'}`);
 		let reportedInventories = 0;
 		const observer = autorun(reader => {
 			marketplaces.marketplaces.read(reader);
@@ -351,9 +351,9 @@ suite('LocalCustomizationHarness', () => {
 		reference.dispose();
 
 		assert.deepStrictEqual({ before, reportedInventories, after }, {
-			before: ['tools: true', 'docs: false'],
+			before: ['tools: workspace', 'docs: none'],
 			reportedInventories: 2,
-			after: ['tools: false', 'docs: true'],
+			after: ['tools: none', 'docs: workspace'],
 		});
 	});
 
