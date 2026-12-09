@@ -2349,7 +2349,19 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		if (!cells) {
 			cells = this.viewModel.viewCells;
 		}
-		return this.notebookExecutionService.executeNotebookCells(this.textModel, Array.from(cells).map(c => c.model), this.scopedContextKeyService);
+		const cellsToExecute = Array.from(cells);
+		const textModel = this.textModel;
+		await Promise.all(cellsToExecute
+			.filter((cell): cell is MarkupCellViewModel => cell.cellKind === CellKind.Markup)
+			.map(cell => {
+				cell.updateEditState(CellEditState.Preview, 'executeNotebookCells');
+				// External resources can change even when the markdown source is unchanged.
+				return this.createMarkupPreview(cell, true);
+			}));
+		if (this.textModel !== textModel) {
+			return;
+		}
+		return this.notebookExecutionService.executeNotebookCells(textModel, cellsToExecute.map(c => c.model), this.scopedContextKeyService);
 	}
 
 	//#endregion
@@ -2761,7 +2773,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		};
 	}
 
-	async createMarkupPreview(cell: MarkupCellViewModel) {
+	async createMarkupPreview(cell: MarkupCellViewModel, forceRender = false) {
 		if (!this._webview) {
 			return;
 		}
@@ -2798,7 +2810,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			offset: cellTop + top,
 			visible: true,
 			metadata: cell.metadata,
-		});
+		}, forceRender);
 	}
 
 	private cellIsHidden(cell: ICellViewModel): boolean {

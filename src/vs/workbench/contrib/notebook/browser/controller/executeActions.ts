@@ -14,15 +14,16 @@ import { localize, localize2 } from '../../../../../nls.js';
 import { MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
+import { InputFocusedContext } from '../../../../../platform/contextkey/common/contextkeys.js';
 import { ServicesAccessor } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IDebugService } from '../../../debug/common/debug.js';
 import { CTX_INLINE_CHAT_FOCUSED } from '../../../inlineChat/common/inlineChat.js';
 import { insertCell } from './cellOperations.js';
 import { CELL_TITLE_CELL_GROUP_ID, CellToolbarOrder, INotebookActionContext, INotebookCellActionContext, INotebookCellToolbarActionContext, INotebookCommandContext, NOTEBOOK_EDITOR_WIDGET_ACTION_WEIGHT, NotebookAction, NotebookCellAction, NotebookMultiCellAction, cellExecutionArgs, getContextFromActiveEditor, getContextFromUri, parseMultiCellExecutionArgs } from './coreActions.js';
-import { CellEditState, CellFocusMode, EXECUTE_CELL_COMMAND_ID, IActiveNotebookEditor, ICellViewModel, IFocusNotebookCellOptions, ScrollToRevealBehavior } from '../notebookBrowser.js';
+import { CellFocusMode, EXECUTE_CELL_COMMAND_ID, IActiveNotebookEditor, ICellViewModel, IFocusNotebookCellOptions, ScrollToRevealBehavior } from '../notebookBrowser.js';
 import * as icons from '../notebookIcons.js';
 import { CellKind, CellUri, NotebookSetting } from '../../common/notebookCommon.js';
-import { NOTEBOOK_CELL_EXECUTING, NOTEBOOK_CELL_EXECUTION_STATE, NOTEBOOK_CELL_LIST_FOCUSED, NOTEBOOK_CELL_TYPE, NOTEBOOK_HAS_RUNNING_CELL, NOTEBOOK_HAS_SOMETHING_RUNNING, NOTEBOOK_INTERRUPTIBLE_KERNEL, NOTEBOOK_IS_ACTIVE_EDITOR, NOTEBOOK_KERNEL_COUNT, NOTEBOOK_KERNEL_SOURCE_COUNT, NOTEBOOK_LAST_CELL_FAILED, NOTEBOOK_MISSING_KERNEL_EXTENSION } from '../../common/notebookContextKeys.js';
+import { NOTEBOOK_CELL_EDITABLE, NOTEBOOK_CELL_EXECUTING, NOTEBOOK_CELL_EXECUTION_STATE, NOTEBOOK_CELL_LIST_FOCUSED, NOTEBOOK_CELL_MARKDOWN_EDIT_MODE, NOTEBOOK_CELL_TYPE, NOTEBOOK_EDITOR_FOCUSED, NOTEBOOK_HAS_RUNNING_CELL, NOTEBOOK_HAS_SOMETHING_RUNNING, NOTEBOOK_INTERRUPTIBLE_KERNEL, NOTEBOOK_IS_ACTIVE_EDITOR, NOTEBOOK_KERNEL_COUNT, NOTEBOOK_KERNEL_SOURCE_COUNT, NOTEBOOK_LAST_CELL_FAILED, NOTEBOOK_MISSING_KERNEL_EXTENSION } from '../../common/notebookContextKeys.js';
 import { NotebookEditorInput } from '../../common/notebookEditorInput.js';
 import { INotebookExecutionStateService } from '../../common/notebookExecutionStateService.js';
 import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
@@ -59,14 +60,16 @@ export const executeSectionCondition = ContextKeyExpr.and(
 	NOTEBOOK_CELL_TYPE.isEqualTo('markup'),
 );
 
-function renderAllMarkdownCells(context: INotebookActionContext): void {
+function renderAllMarkdownCells(context: INotebookActionContext): Promise<void> {
+	const cells: ICellViewModel[] = [];
 	for (let i = 0; i < context.notebookEditor.getLength(); i++) {
 		const cell = context.notebookEditor.cellAt(i);
 
 		if (cell.cellKind === CellKind.Markup) {
-			cell.updateEditState(CellEditState.Preview, 'renderAllMarkdownCells');
+			cells.push(cell);
 		}
 	}
+	return context.notebookEditor.executeNotebookCells(cells);
 }
 
 async function runCell(editorGroupsService: IEditorGroupsService, context: INotebookActionContext, editorService?: IEditorService): Promise<void> {
@@ -177,6 +180,46 @@ function handleAutoReveal(cell: ICellViewModel, notebookEditor: IActiveNotebookE
 	}
 }
 
+registerAction2(class RenderMarkdownCellAction extends NotebookCellAction {
+	constructor() {
+		super({
+			id: 'notebook.cell.renderMarkdown',
+			title: localize('notebookActions.renderMarkdownCell', "Render Markdown Cell"),
+			precondition: NOTEBOOK_CELL_TYPE.isEqualTo('markup'),
+			menu: {
+				id: MenuId.NotebookCellTitle,
+				when: ContextKeyExpr.and(
+					NOTEBOOK_CELL_TYPE.isEqualTo('markup'),
+					NOTEBOOK_CELL_MARKDOWN_EDIT_MODE,
+					NOTEBOOK_CELL_EDITABLE),
+				order: CellToolbarOrder.SaveCell,
+				group: CELL_TITLE_CELL_GROUP_ID
+			},
+			icon: icons.stopEditIcon,
+			keybinding: {
+				when: ContextKeyExpr.and(
+					NOTEBOOK_EDITOR_FOCUSED,
+					InputFocusedContext,
+					CTX_INLINE_CHAT_FOCUSED.toNegated(),
+					NOTEBOOK_CELL_TYPE.isEqualTo('markup')),
+				primary: KeyMod.WinCtrl | KeyCode.Enter,
+				win: {
+					primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.Enter
+				},
+				weight: NOTEBOOK_EDITOR_WIDGET_ACTION_WEIGHT - 5
+			}
+		});
+	}
+
+	async runWithContext(accessor: ServicesAccessor, context: INotebookCellActionContext): Promise<void> {
+		if (context.cell.cellKind !== CellKind.Markup) {
+			return;
+		}
+		await context.notebookEditor.executeNotebookCells([context.cell]);
+		await context.notebookEditor.focusNotebookCell(context.cell, 'container', { skipReveal: true });
+	}
+});
+
 registerAction2(class RenderAllMarkdownCellsAction extends NotebookAction {
 	constructor() {
 		super({
@@ -186,7 +229,7 @@ registerAction2(class RenderAllMarkdownCellsAction extends NotebookAction {
 	}
 
 	async runWithContext(accessor: ServicesAccessor, context: INotebookActionContext): Promise<void> {
-		renderAllMarkdownCells(context);
+		return renderAllMarkdownCells(context);
 	}
 });
 
@@ -238,8 +281,6 @@ registerAction2(class ExecuteNotebookAction extends NotebookAction {
 	}
 
 	async runWithContext(accessor: ServicesAccessor, context: INotebookActionContext): Promise<void> {
-		renderAllMarkdownCells(context);
-
 		const editorService = accessor.get(IEditorService);
 		const editor = editorService.findEditors({
 			resource: context.notebookEditor.textModel.uri,
@@ -539,7 +580,7 @@ registerAction2(class ExecuteCellSelectBelow extends NotebookCellAction {
 
 		if (context.cell.cellKind === CellKind.Markup) {
 			const nextCell = context.notebookEditor.cellAt(idx + 1);
-			context.cell.updateEditState(CellEditState.Preview, EXECUTE_CELL_SELECT_BELOW);
+			await context.notebookEditor.executeNotebookCells([context.cell]);
 			if (nextCell) {
 				await context.notebookEditor.focusNotebookCell(nextCell, 'container', focusOptions);
 			} else {
@@ -594,7 +635,7 @@ registerAction2(class ExecuteCellInsertBelow extends NotebookCellAction {
 		}
 
 		if (context.cell.cellKind === CellKind.Markup) {
-			context.cell.updateEditState(CellEditState.Preview, EXECUTE_CELL_INSERT_BELOW);
+			await context.notebookEditor.executeNotebookCells([context.cell]);
 		} else {
 			runCell(editorGroupsService, context, editorService);
 		}
