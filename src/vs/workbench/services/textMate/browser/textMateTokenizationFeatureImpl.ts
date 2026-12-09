@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { canASAR, importAMDNodeModule, resolveAmdNodeModulePath } from '../../../../amdX.js';
+import { importAMDNodeModule, resolveAmdNodeModulePath } from '../../../../amdX.js';
 import * as domStylesheets from '../../../../base/browser/domStylesheets.js';
 import { equals as equalArray } from '../../../../base/common/arrays.js';
 import { Color } from '../../../../base/common/color.js';
@@ -33,6 +33,7 @@ import { ITextMateTokenizationService } from './textMateTokenizationFeature.js';
 import { TextMateTokenizationSupport } from './tokenizationSupport/textMateTokenizationSupport.js';
 import { TokenizationSupportWithLineLimit } from './tokenizationSupport/tokenizationSupportWithLineLimit.js';
 import { ThreadedBackgroundTokenizerFactory } from './backgroundTokenization/threadedBackgroundTokenizerFactory.js';
+import { createTextMateWasmOnigLib, getTextMateWasm } from './textMateWasm.js';
 import { TMGrammarFactory, missingTMGrammarErrorMessage } from '../common/TMGrammarFactory.js';
 import { ITMSyntaxExtensionPoint, grammarsExtPoint } from '../common/TMGrammars.js';
 import { IValidEmbeddedLanguagesMap, IValidGrammarDefinition, IValidTokenTypeMap } from '../common/TMScopeRegistry.js';
@@ -58,6 +59,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 	private _currentTokenColorMap: string[] | null;
 	private _currentTokenFontMap: IFontTokenOptions[] | null;
 	private readonly _threadedBackgroundTokenizerFactory;
+	private readonly _useTextMateWasm: boolean;
 
 	constructor(
 		@ILanguageService private readonly _languageService: ILanguageService,
@@ -82,10 +84,12 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 		this._currentTheme = null;
 		this._currentTokenColorMap = null;
 		this._currentTokenFontMap = null;
+		this._useTextMateWasm = this._configurationService.getValue<boolean>('editor.textMateWebAssembly') === true;
 		this._threadedBackgroundTokenizerFactory = this._instantiationService.createInstance(
 			ThreadedBackgroundTokenizerFactory,
 			(timeMs, languageId, sourceExtensionId, lineLength, isRandomSample) => this._reportTokenizationTime(timeMs, languageId, sourceExtensionId, lineLength, true, isRandomSample),
 			() => this.getAsyncTokenizationEnabled(),
+			this._useTextMateWasm,
 		);
 		this._vscodeOniguruma = null;
 
@@ -181,6 +185,9 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 					case 'comment':
 						tokenTypes[scope] = StandardTokenType.Comment;
 						break;
+					case 'regex':
+						tokenTypes[scope] = StandardTokenType.RegEx;
+						break;
 				}
 			}
 		}
@@ -259,11 +266,20 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 			return this._grammarFactory;
 		}
 
-		const [vscodeTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);
-		const onigLib: Promise<IOnigLib> = Promise.resolve({
-			createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
-			createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
-		});
+		let vscodeTextmate: typeof import('vscode-textmate');
+		let onigLib: Promise<IOnigLib>;
+		if (this._useTextMateWasm) {
+			this._logService.info('[TextMate] using the WebAssembly build of vscode-textmate');
+			vscodeTextmate = await getTextMateWasm(this._environmentService.isBuilt);
+			onigLib = createTextMateWasmOnigLib();
+		} else {
+			const [jsTextmate, vscodeOniguruma] = await Promise.all([importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js'), this._getVSCodeOniguruma()]);
+			vscodeTextmate = jsTextmate;
+			onigLib = Promise.resolve({
+				createOnigScanner: (sources: string[]) => vscodeOniguruma.createOnigScanner(sources),
+				createOnigString: (str: string) => vscodeOniguruma.createOnigString(str)
+			});
+		}
 
 		// Avoid duplicate instantiations
 		if (this._grammarFactory) {
@@ -375,14 +391,23 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 	private _getVSCodeOniguruma(): Promise<typeof import('vscode-oniguruma')> {
 		if (!this._vscodeOniguruma) {
 			this._vscodeOniguruma = (async () => {
-				const [vscodeOniguruma, wasm] = await Promise.all([importAMDNodeModule<typeof import('vscode-oniguruma')>('vscode-oniguruma', 'release/main.js'), this._loadVSCodeOnigurumaWASM()]);
-				await vscodeOniguruma.loadWASM({
-					data: wasm,
-					print: (str: string) => {
-						this._debugModePrintFunc(str);
-					}
-				});
-				return vscodeOniguruma;
+				try {
+					const [vscodeOniguruma, wasm] = await Promise.all([importAMDNodeModule<typeof import('vscode-oniguruma')>('vscode-oniguruma', 'release/main.js'), this._loadVSCodeOnigurumaWASM()]);
+					await vscodeOniguruma.loadWASM({
+						data: wasm,
+						print: (str: string) => {
+							this._debugModePrintFunc(str);
+						}
+					});
+					return vscodeOniguruma;
+				} catch (err) {
+					// Do not cache a rejected promise: loading the WASM can fail with a transient
+					// error (e.g. "Failed to fetch" while the window is being torn down). Caching
+					// the rejection would permanently break tokenization for the rest of the
+					// session and cause the same error to be re-reported for every language.
+					this._vscodeOniguruma = null;
+					throw err;
+				}
 			})();
 		}
 		return this._vscodeOniguruma;
@@ -396,7 +421,7 @@ export class TextMateTokenizationFeature extends Disposable implements ITextMate
 			// We therefore use the non-streaming compiler :(.
 			return await response.arrayBuffer();
 		} else {
-			const response = await fetch(canASAR && this._environmentService.isBuilt
+			const response = await fetch(this._environmentService.isBuilt
 				? FileAccess.asBrowserUri(`${nodeModulesAsarUnpackedPath}/vscode-oniguruma/release/onig.wasm`).toString(true)
 				: FileAccess.asBrowserUri(`${nodeModulesPath}/vscode-oniguruma/release/onig.wasm`).toString(true));
 			return response;
@@ -471,7 +496,7 @@ function equalsTokenRules(a: ITextMateThemingRule[] | null, b: ITextMateThemingR
 		const s1 = r1.settings;
 		const s2 = r2.settings;
 		if (s1 && s2) {
-			if (s1.fontStyle !== s2.fontStyle || s1.foreground !== s2.foreground || s1.background !== s2.background) {
+			if (s1.fontStyle !== s2.fontStyle || s1.foreground !== s2.foreground || s1.background !== s2.background || s1.lineHeight !== s2.lineHeight || s1.fontSize !== s2.fontSize || s1.fontFamily !== s2.fontFamily) {
 				return false;
 			}
 		} else if (!s1 || !s2) {

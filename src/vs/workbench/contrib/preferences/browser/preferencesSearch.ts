@@ -242,10 +242,13 @@ export class SettingMatches {
 		// Search the description if we found non-contiguous key matches at best.
 		const hasContiguousKeyMatchTypes = this.matchType >= SettingMatchType.ContiguousWordsInSettingsLabel;
 		if (this.searchDescription && !hasContiguousKeyMatchTypes) {
+			// Search the description lines and any additional keywords.
+			const searchableLines = setting.keywords?.length
+				? [...setting.description, setting.keywords.join(' ')]
+				: setting.description;
 			for (const word of queryWords) {
-				// Search the description lines.
-				for (let lineIndex = 0; lineIndex < setting.description.length; lineIndex++) {
-					const descriptionMatches = matchesBaseContiguousSubString(word, setting.description[lineIndex]);
+				for (let lineIndex = 0; lineIndex < searchableLines.length; lineIndex++) {
+					const descriptionMatches = matchesBaseContiguousSubString(word, searchableLines[lineIndex]);
 					if (descriptionMatches?.length) {
 						descriptionMatchingWords.set(word, descriptionMatches.map(match => this.toDescriptionRange(setting, match, lineIndex)));
 					}
@@ -450,7 +453,7 @@ class TfIdfSearchProvider implements IRemoteSearchProvider {
 
 	private _currentPreferencesModel: ISettingsEditorModel | undefined;
 	private _filter: string = '';
-	private _documents: TfIdfDocument[] = [];
+	private _tfIdfCalculator = new TfIdfCalculator();
 	private _settingsRecord: IStringDictionary<ISetting> = {};
 
 	constructor() {
@@ -483,9 +486,9 @@ class TfIdfSearchProvider implements IRemoteSearchProvider {
 		}
 
 		if (this._currentPreferencesModel !== preferencesModel) {
-			// Refresh the documents and settings record
+			// Rebuild the index and settings record only when the model changes, not on every query
 			this._currentPreferencesModel = preferencesModel;
-			this._documents = [];
+			const documents: TfIdfDocument[] = [];
 			this._settingsRecord = {};
 			for (const group of preferencesModel.settingsGroups) {
 				if (group.id === 'mostCommonlyUsed') {
@@ -493,7 +496,7 @@ class TfIdfSearchProvider implements IRemoteSearchProvider {
 				}
 				for (const section of group.sections) {
 					for (const setting of section.settings) {
-						this._documents.push({
+						documents.push({
 							key: setting.key,
 							textChunks: [this.settingItemToEmbeddingString(setting)]
 						});
@@ -501,6 +504,7 @@ class TfIdfSearchProvider implements IRemoteSearchProvider {
 					}
 				}
 			}
+			this._tfIdfCalculator = new TfIdfCalculator().updateDocuments(documents);
 		}
 
 		return {
@@ -511,9 +515,7 @@ class TfIdfSearchProvider implements IRemoteSearchProvider {
 
 	private async getTfIdfItems(token: CancellationToken): Promise<ISettingMatch[]> {
 		const filterMatches: ISettingMatch[] = [];
-		const tfIdfCalculator = new TfIdfCalculator();
-		tfIdfCalculator.updateDocuments(this._documents);
-		const tfIdfRankings = tfIdfCalculator.calculateScores(this._filter, token);
+		const tfIdfRankings = this._tfIdfCalculator.calculateScores(this._filter, token);
 		tfIdfRankings.sort((a, b) => b.score - a.score);
 		const maxScore = tfIdfRankings[0].score;
 

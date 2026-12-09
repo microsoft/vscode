@@ -8,9 +8,10 @@ import { toDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
 import * as languages from '../../../editor/common/languages.js';
+import { ViewColumn } from '../../../platform/editor/common/editor.js';
 import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import type * as vscode from 'vscode';
-import { ExtHostUriOpenersShape, IMainContext, MainContext, MainThreadUriOpenersShape } from './extHost.protocol.js';
+import { ExtHostUriOpenersShape, IExternalUriOpenerCanOpenResultDto, IMainContext, MainContext, MainThreadUriOpenersShape } from './extHost.protocol.js';
 
 
 export class ExtHostUriOpeners implements ExtHostUriOpenersShape {
@@ -51,24 +52,35 @@ export class ExtHostUriOpeners implements ExtHostUriOpenersShape {
 		});
 	}
 
-	async $canOpenUri(id: string, uriComponents: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority> {
+	async $canOpenUri(id: string, uriComponents: UriComponents, token: CancellationToken): Promise<languages.ExternalUriOpenerPriority | IExternalUriOpenerCanOpenResultDto> {
 		const opener = this._openers.get(id);
 		if (!opener) {
 			throw new Error(`Unknown opener with id: ${id}`);
 		}
 
 		const uri = URI.revive(uriComponents);
-		return opener.canOpenExternalUri(uri, token);
+		const result = await opener.canOpenExternalUri(uri, token);
+		if (typeof result === 'number') {
+			return result;
+		}
+		return {
+			priority: result.priority,
+			targetUri: result.targetUri,
+		};
 	}
 
-	async $openUri(id: string, context: { resolvedUri: UriComponents; sourceUri: UriComponents }, token: CancellationToken): Promise<void> {
+	async $openUri(id: string, context: { resolvedUri: UriComponents; sourceUri: UriComponents; viewColumn?: ViewColumn }, token: CancellationToken): Promise<void> {
 		const opener = this._openers.get(id);
 		if (!opener) {
 			throw new Error(`Unknown opener id: '${id}'`);
 		}
+		if (!opener.openExternalUri) {
+			throw new Error(`Opener '${id}' does not implement openExternalUri`);
+		}
 
 		return opener.openExternalUri(URI.revive(context.resolvedUri), {
-			sourceUri: URI.revive(context.sourceUri)
+			sourceUri: URI.revive(context.sourceUri),
+			viewColumn: context.viewColumn
 		}, token);
 	}
 }

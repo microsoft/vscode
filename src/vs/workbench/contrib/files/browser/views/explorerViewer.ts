@@ -8,25 +8,22 @@ import * as DOM from '../../../../../base/browser/dom.js';
 import * as glob from '../../../../../base/common/glob.js';
 import { IListVirtualDelegate, ListDragOverEffectPosition, ListDragOverEffectType } from '../../../../../base/browser/ui/list/list.js';
 import { IProgressService, ProgressLocation, } from '../../../../../platform/progress/common/progress.js';
-import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
-import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangeType } from '../../../../../platform/files/common/files.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IFileService, FileKind, FileOperationError, FileOperationResult, FileChangesEvent, FileChangeType, FileSystemProviderCapabilities } from '../../../../../platform/files/common/files.js';
 import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { isTemporaryWorkspace, IWorkspaceContextService, WorkbenchState } from '../../../../../platform/workspace/common/workspace.js';
 import { IDisposable, Disposable, dispose, toDisposable, DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { KeyCode } from '../../../../../base/common/keyCodes.js';
 import { IFileLabelOptions, IResourceLabel, ResourceLabels } from '../../../../browser/labels.js';
 import { ITreeNode, ITreeFilter, TreeVisibility, IAsyncDataSource, ITreeSorter, ITreeDragAndDrop, ITreeDragOverReaction, TreeDragOverBubble } from '../../../../../base/browser/ui/tree/tree.js';
-import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ExplorerFindProviderActive, IFilesConfiguration, UndoConfirmLevel } from '../../common/files.js';
 import { dirname, joinPath, distinctParents, relativePath } from '../../../../../base/common/resources.js';
-import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { localize } from '../../../../../nls.js';
-import { createSingleCallFunction } from '../../../../../base/common/functional.js';
 import { IKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { equals, deepClone } from '../../../../../base/common/objects.js';
-import * as path from '../../../../../base/common/path.js';
+import { posix, relative, sep } from '../../../../../base/common/path.js';
 import { ExplorerItem, NewExplorerItem } from '../../common/explorerModel.js';
 import { compareFileExtensionsDefault, compareFileNamesDefault, compareFileNamesUpper, compareFileExtensionsUpper, compareFileNamesLower, compareFileExtensionsLower, compareFileNamesUnicode, compareFileExtensionsUnicode } from '../../../../../base/common/comparers.js';
 import { CodeDataTransfers, containsDragType } from '../../../../../platform/dnd/browser/dnd.js';
@@ -50,18 +47,18 @@ import { ICompressedTreeNode } from '../../../../../base/browser/ui/tree/compres
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { isNumber } from '../../../../../base/common/types.js';
 import { IEditableData } from '../../../../common/views.js';
+import { InlineEditInputBox } from '../../../../browser/parts/views/inlineEditInputBox.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ResourceFileEdit } from '../../../../../editor/browser/services/bulkEditService.js';
 import { IExplorerService } from '../files.js';
-import { BrowserFileUpload, ExternalFileImport, getMultipleFilesOverwriteConfirm } from '../fileImportExport.js';
+import { BrowserFileUpload, canMergeFolders, confirmMergeOrReplace, ExternalFileImport, FolderConflictChoice, getMergeFileEdits, getMultipleFilesOverwriteConfirm } from '../fileImportExport.js';
 import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { WebFileSystemAccess } from '../../../../../platform/files/browser/webFileSystemAccess.js';
 import { IgnoreFile } from '../../../../services/search/common/ignoreFile.js';
-import { ResourceSet } from '../../../../../base/common/map.js';
+import { ResourceMap, ResourceSet } from '../../../../../base/common/map.js';
 import { TernarySearchTree } from '../../../../../base/common/ternarySearchTree.js';
-import { defaultCountBadgeStyles, defaultInputBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { timeout } from '../../../../../base/common/async.js';
+import { defaultCountBadgeStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IFilesConfigurationService } from '../../../../services/filesConfiguration/common/filesConfigurationService.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { IExplorerFileContribution, explorerFileContribRegistry } from '../explorerFileContrib.js';
@@ -69,7 +66,7 @@ import { WorkbenchCompressibleAsyncDataTree } from '../../../../../platform/list
 import { ISearchService, QueryType, getExcludes, ISearchConfiguration, ISearchComplete, IFileQuery } from '../../../../services/search/common/search.js';
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { TreeFindMatchType, TreeFindMode } from '../../../../../base/browser/ui/tree/abstractTree.js';
-import { isCancellationError } from '../../../../../base/common/errors.js';
+import { isCancellationError, onUnexpectedError } from '../../../../../base/common/errors.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { CountBadge } from '../../../../../base/browser/ui/countBadge/countBadge.js';
 import { listFilterMatchHighlight, listFilterMatchHighlightBorder } from '../../../../../platform/theme/common/colorRegistry.js';
@@ -591,7 +588,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 	}
 
 	private async searchInWorkspace(patternLowercase: string, root: ExplorerItem, rootIndex: number, isFuzzyMatch: boolean, token: CancellationToken): Promise<{ explorerRoot: ExplorerItem; files: URI[]; directories: URI[]; hitMaxResults: boolean }> {
-		const segmentMatchPattern = caseInsensitiveGlobPattern(isFuzzyMatch ? fuzzyMatchingGlobPattern(patternLowercase) : continousMatchingGlobPattern(patternLowercase));
+		const segmentMatchPattern = isFuzzyMatch ? fuzzyMatchingGlobPattern(patternLowercase) : continousMatchingGlobPattern(patternLowercase);
 
 		const searchExcludePattern = getExcludes(this.configurationService.getValue<ISearchConfiguration>({ resource: root.resource })) || {};
 		const searchOptions: IFileQuery = {
@@ -603,6 +600,7 @@ export class ExplorerFindProvider implements IAsyncFindProvider<ExplorerItem> {
 			shouldGlobMatchFilePattern: true,
 			cacheKey: `explorerfindprovider:${root.name}:${rootIndex}:${this.sessionId}`,
 			excludePattern: searchExcludePattern,
+			ignoreGlobCase: true,
 		};
 
 		let fileResults: ISearchComplete | undefined;
@@ -652,7 +650,7 @@ function getMatchingDirectoriesFromFiles(resources: URI[], root: ExplorerItem, s
 	for (const dirResource of uniqueDirectories) {
 		const stats = dirResource.path.split('/');
 		const dirStat = stats[stats.length - 1];
-		if (!dirStat || !glob.match(segmentMatchPattern, dirStat)) {
+		if (!dirStat || !glob.match(segmentMatchPattern, dirStat, { ignoreCase: true })) {
 			continue;
 		}
 
@@ -698,19 +696,6 @@ function continousMatchingGlobPattern(pattern: string): string {
 	return '*' + pattern + '*';
 }
 
-function caseInsensitiveGlobPattern(pattern: string): string {
-	let caseInsensitiveFilePattern = '';
-	for (let i = 0; i < pattern.length; i++) {
-		const char = pattern[i];
-		if (/[a-zA-Z]/.test(char)) {
-			caseInsensitiveFilePattern += `[${char.toLowerCase()}${char.toUpperCase()}]`;
-		} else {
-			caseInsensitiveFilePattern += char;
-		}
-	}
-	return caseInsensitiveFilePattern;
-}
-
 export interface ICompressedNavigationController {
 	readonly current: ExplorerItem;
 	readonly currentId: string;
@@ -752,7 +737,7 @@ export class CompressedNavigationController implements ICompressedNavigationCont
 	}
 
 	private updateLabels(templateData: IFileTemplateData): void {
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		this._labels = Array.from(templateData.container.querySelectorAll('.label-name'));
 		let parents = '';
 		for (let i = 0; i < this.labels.length; i++) {
@@ -849,13 +834,11 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		private labels: ResourceLabels,
 		private highlightTree: IExplorerFindHighlightTree,
 		private updateWidth: (stat: ExplorerItem) => void,
-		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IThemeService private readonly themeService: IThemeService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IExplorerService private readonly explorerService: IExplorerService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
-		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService
 	) {
 		this.config = this.configurationService.getValue<IFilesConfiguration>();
@@ -924,7 +907,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		// File Label
 		if (!editableData) {
 			templateData.label.element.style.display = 'flex';
-			this.renderStat(stat, stat.name, undefined, node.filterData, templateData);
+			this.renderStat(stat, stat.isRoot ? this.getRootLabel(stat) : stat.name, undefined, node.filterData, templateData);
 		}
 
 		// Input Box
@@ -1013,7 +996,7 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 		const theme = this.themeService.getFileIconTheme();
 
 		// Hack to always render chevrons for file nests, or else may not be able to identify them.
-		// eslint-disable-next-line no-restricted-syntax
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
 		const twistieContainer = templateData.container.parentElement?.parentElement?.querySelector('.monaco-tl-twistie');
 		twistieContainer?.classList.toggle('force-twistie', stat.hasNests && theme.hidesExplorerArrows);
 
@@ -1042,9 +1025,11 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 	}
 
 	private renderInputBox(container: HTMLElement, stat: ExplorerItem, editableData: IEditableData): IDisposable {
+		const disposables = new DisposableStore();
 
 		// Use a file label only for the icon next to the input box
-		const label = this.labels.create(container);
+		const label = disposables.add(this.labels.create(container));
+		disposables.add(toDisposable(() => label.element.remove()));
 		const extraClasses = ['explorer-item', 'explorer-item-edited'];
 		const fileKind = stat.isRoot ? FileKind.ROOT_FOLDER : stat.isDirectory ? FileKind.FOLDER : FileKind.FILE;
 
@@ -1065,118 +1050,49 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 		label.setFile(joinPath(parent, value || ' '), labelOptions); // Use icon for ' ' if name is empty.
 
-		// hack: hide label
-		(label.element.firstElementChild as HTMLElement).style.display = 'none';
+		// eslint-disable-next-line eslint-js/no-restricted-syntax
+		label.element.querySelector<HTMLElement>('.monaco-icon-label-container')!.style.display = 'none';
 
 		// Input field for name
-		const inputBox = new InputBox(label.element, this.contextViewService, {
-			validationOptions: {
-				validation: (value) => {
-					const message = editableData.validationMessage(value);
-					if (!message || message.severity !== Severity.Error) {
-						return null;
-					}
-
-					return {
-						content: message.content,
-						formatContent: true,
-						type: MessageType.ERROR
-					};
-				}
-			},
-			ariaLabel: localize('fileInputAriaLabel', "Type file name. Press Enter to confirm or Escape to cancel."),
-			inputBoxStyles: defaultInputBoxStyles,
-		});
-
 		const lastDot = value.lastIndexOf('.');
+		const inputBox = disposables.add(this.instantiationService.createInstance(InlineEditInputBox, label.element, {
+			...editableData,
+			onFinish: (value, success) => {
+				// Remove the file icon together with the input box
+				disposables.dispose();
+				return editableData.onFinish(value, success);
+			}
+		}, {
+			value,
+			ariaLabel: localize('fileInputAriaLabel', "Type file name. Press Enter to confirm or Escape to cancel."),
+			selection: { start: 0, end: lastDot > 0 && !stat.isDirectory ? lastDot : value.length }
+		})).inputBox;
+
 		let currentSelectionState = 'prefix';
 
-		inputBox.value = value;
-		inputBox.focus();
-		inputBox.select({ start: 0, end: lastDot > 0 && !stat.isDirectory ? lastDot : value.length });
-
-		const done = createSingleCallFunction((success: boolean, finishEditing: boolean) => {
-			label.element.style.display = 'none';
-			const value = inputBox.value;
-			dispose(toDispose);
-			label.element.remove();
-			if (finishEditing) {
-				editableData.onFinish(value, success);
-			}
-		});
-
-		const showInputBoxNotification = () => {
-			if (inputBox.isInputValid()) {
-				const message = editableData.validationMessage(inputBox.value);
-				if (message) {
-					inputBox.showMessage({
-						content: message.content,
-						formatContent: true,
-						type: message.severity === Severity.Info ? MessageType.INFO : message.severity === Severity.Warning ? MessageType.WARNING : MessageType.ERROR
-					});
+		disposables.add(inputBox.onDidChange(value => {
+			label.setFile(joinPath(parent, value || ' '), labelOptions); // update label icon while typing!
+		}));
+		disposables.add(DOM.addStandardDisposableListener(inputBox.inputElement, DOM.EventType.KEY_DOWN, (e: IKeyboardEvent) => {
+			if (e.equals(KeyCode.F2)) {
+				const dotIndex = inputBox.value.lastIndexOf('.');
+				if (stat.isDirectory || dotIndex === -1) {
+					return;
+				}
+				if (currentSelectionState === 'prefix') {
+					currentSelectionState = 'all';
+					inputBox.select({ start: 0, end: inputBox.value.length });
+				} else if (currentSelectionState === 'all') {
+					currentSelectionState = 'suffix';
+					inputBox.select({ start: dotIndex + 1, end: inputBox.value.length });
 				} else {
-					inputBox.hideMessage();
+					currentSelectionState = 'prefix';
+					inputBox.select({ start: 0, end: dotIndex });
 				}
 			}
-		};
-		showInputBoxNotification();
+		}));
 
-		const toDispose = [
-			inputBox,
-			inputBox.onDidChange(value => {
-				label.setFile(joinPath(parent, value || ' '), labelOptions); // update label icon while typing!
-			}),
-			DOM.addStandardDisposableListener(inputBox.inputElement, DOM.EventType.KEY_DOWN, (e: IKeyboardEvent) => {
-				if (e.equals(KeyCode.F2)) {
-					const dotIndex = inputBox.value.lastIndexOf('.');
-					if (stat.isDirectory || dotIndex === -1) {
-						return;
-					}
-					if (currentSelectionState === 'prefix') {
-						currentSelectionState = 'all';
-						inputBox.select({ start: 0, end: inputBox.value.length });
-					} else if (currentSelectionState === 'all') {
-						currentSelectionState = 'suffix';
-						inputBox.select({ start: dotIndex + 1, end: inputBox.value.length });
-					} else {
-						currentSelectionState = 'prefix';
-						inputBox.select({ start: 0, end: dotIndex });
-					}
-				} else if (e.equals(KeyCode.Enter)) {
-					if (!inputBox.validate()) {
-						done(true, true);
-					}
-				} else if (e.equals(KeyCode.Escape)) {
-					done(false, true);
-				}
-			}),
-			DOM.addStandardDisposableListener(inputBox.inputElement, DOM.EventType.KEY_UP, (e: IKeyboardEvent) => {
-				showInputBoxNotification();
-			}),
-			DOM.addDisposableListener(inputBox.inputElement, DOM.EventType.BLUR, async () => {
-				while (true) {
-					await timeout(0);
-
-					const ownerDocument = inputBox.inputElement.ownerDocument;
-					if (!ownerDocument.hasFocus()) {
-						break;
-					} if (DOM.isActiveElement(inputBox.inputElement)) {
-						return;
-					} else if (DOM.isHTMLElement(ownerDocument.activeElement) && DOM.hasParentWithClass(ownerDocument.activeElement, 'context-view')) {
-						await Event.toPromise(this.contextMenuService.onDidHideContextMenu);
-					} else {
-						break;
-					}
-				}
-
-				done(inputBox.isInputValid(), true);
-			}),
-			label
-		];
-
-		return toDisposable(() => {
-			done(false, false);
-		});
+		return disposables;
 	}
 
 	disposeElement(element: ITreeNode<ExplorerItem, FuzzyScore>, index: number, templateData: IFileTemplateData): void {
@@ -1200,7 +1116,12 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 	// IAccessibilityProvider
 
 	getAriaLabel(element: ExplorerItem): string {
-		return element.name;
+		return element.isRoot ? this.getRootLabel(element) : element.name;
+	}
+
+	private getRootLabel(stat: ExplorerItem): string {
+		const location = stat.isRoot ? this.labelService.getFolderLocationLabel(stat.resource) : undefined;
+		return location ? localize('explorerRootAtLocation', "{0} ({1})", stat.name, location) : stat.name;
 	}
 
 	getAriaLevel(element: ExplorerItem): number {
@@ -1230,7 +1151,29 @@ export class FilesRenderer implements ICompressibleTreeRenderer<ExplorerItem, Fu
 
 interface CachedParsedExpression {
 	original: glob.IExpression;
-	parsed: glob.ParsedExpression;
+	ignoreCase: boolean;
+	parsed: glob.IParsedExcludeExpression;
+}
+
+const NO_EXCLUDES = glob.parseExcludeExpression(glob.getEmptyExpression());
+
+/**
+ * Returns the path of a resource relative to its explorer root, with the separator of the platform path module.
+ */
+function getRootRelativePath(rootResource: URI, resource: URI): string {
+	// URI paths always use `/`. On Windows, the platform path module resolves them against the current working
+	// directory, which is expensive for every item of a large folder. Only fall back to it when it could produce a
+	// different result: it compares paths ignoring case, and normalizes backslashes in names from remote file systems.
+	const relativePath = posix.relative(rootResource.path, resource.path);
+	if (sep === posix.sep) {
+		return relativePath;
+	}
+
+	if (relativePath === '..' || relativePath.startsWith('../') || rootResource.path.includes('\\') || resource.path.includes('\\')) {
+		return relative(rootResource.path, resource.path);
+	}
+
+	return relativePath.replace(/\//g, sep);
 }
 
 /**
@@ -1239,11 +1182,13 @@ interface CachedParsedExpression {
  */
 export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 	private hiddenExpressionPerRoot = new Map<string, CachedParsedExpression>();
+	// Excluded folders that are shown because an exclude exception could match beneath them
+	private readonly foldersLeadingToExceptions = new WeakSet<ExplorerItem>();
 	private editorsAffectingFilter = new Set<EditorInput>();
 	private _onDidChange = new Emitter<void>();
 	private toDispose: IDisposable[] = [];
-	// List of ignoreFile resources. Used to detect changes to the ignoreFiles.
-	private ignoreFileResourcesPerRoot = new Map<string, ResourceSet>();
+	// Track discovered files and identify their latest read, including while discovery is still in flight.
+	private readonly ignoreFileReadsPerRoot = new Map<string, ResourceMap<symbol>>();
 	// Ignore tree per root. Similar to `hiddenExpressionPerRoot`
 	// Note: URI in the ternary search tree is the URI of the folder containing the ignore file
 	// It is not the ignore file itself. This is because of the way the IgnoreFile works and nested paths
@@ -1257,27 +1202,16 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IFileService private readonly fileService: IFileService
 	) {
+		this.toDispose.push(this._onDidChange);
 		this.toDispose.push(this.contextService.onDidChangeWorkspaceFolders(() => this.updateConfiguration()));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderRegistrations(e => this.updateConfiguration(e.scheme, !e.added)));
+		this.toDispose.push(this.fileService.onDidChangeFileSystemProviderCapabilities(e => this.updateConfiguration(e.scheme)));
 		this.toDispose.push(this.configurationService.onDidChangeConfiguration((e) => {
 			if (e.affectsConfiguration('files.exclude') || e.affectsConfiguration('explorer.excludeGitIgnore')) {
 				this.updateConfiguration();
 			}
 		}));
-		this.toDispose.push(this.fileService.onDidFilesChange(e => {
-			// Check to see if the update contains any of the ignoreFileResources
-			for (const [root, ignoreFileResourceSet] of this.ignoreFileResourcesPerRoot.entries()) {
-				ignoreFileResourceSet.forEach(async ignoreResource => {
-					if (e.contains(ignoreResource, FileChangeType.UPDATED)) {
-						await this.processIgnoreFile(root, ignoreResource, true);
-					}
-					if (e.contains(ignoreResource, FileChangeType.DELETED)) {
-						this.ignoreTreesPerRoot.get(root)?.delete(dirname(ignoreResource));
-						ignoreFileResourceSet.delete(ignoreResource);
-						this._onDidChange.fire();
-					}
-				});
-			}
-		}));
+		this.toDispose.push(this.fileService.onDidFilesChange(e => this.onDidFilesChange(e)));
 		this.toDispose.push(this.editorService.onDidVisibleEditorsChange(() => {
 			const editors = this.editorService.visibleEditors;
 			let shouldFire = false;
@@ -1315,10 +1249,51 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		return this._onDidChange.event;
 	}
 
-	private updateConfiguration(): void {
+	private onDidFilesChange(e: FileChangesEvent): void {
+		let didRemove = false;
+		for (const [root, reads] of this.ignoreFileReadsPerRoot) {
+			const tree = this.ignoreTreesPerRoot.get(root)!;
+			let removedParents: Set<IgnoreFile> | undefined;
+			for (const ignoreResource of reads.keys()) {
+				if (e.contains(ignoreResource, FileChangeType.DELETED)) {
+					reads.delete(ignoreResource);
+					const dir = dirname(ignoreResource);
+					// When the directory itself is deleted, none of its nested matchers survive.
+					if (!e.contains(dir, FileChangeType.DELETED)) {
+						const file = tree.get(dir);
+						if (file) {
+							(removedParents ??= new Set()).add(file);
+						}
+					}
+					tree.delete(dir);
+					didRemove = true;
+				} else if (e.contains(ignoreResource, FileChangeType.ADDED, FileChangeType.UPDATED)) {
+					this.processIgnoreFile(root, ignoreResource, true).catch(onUnexpectedError);
+				}
+			}
+
+			if (removedParents) {
+				for (const [dir, file] of tree) {
+					if (file.parent && removedParents.has(file.parent)) {
+						file.parent = tree.findSubstr(dirname(dir));
+					}
+				}
+			}
+		}
+
+		if (didRemove) {
+			this._onDidChange.fire();
+		}
+	}
+
+	private updateConfiguration(scheme?: string, providerRemoved = false): void {
 		let shouldFire = false;
 		let updatedGitIgnoreSetting = false;
 		this.contextService.getWorkspace().folders.forEach(folder => {
+			if (scheme && folder.uri.scheme !== scheme) {
+				return;
+			}
+
 			const configuration = this.configurationService.getValue<IFilesConfiguration>({ resource: folder.uri });
 			const excludesConfig: glob.IExpression = configuration?.files?.exclude || Object.create(null);
 			const parseIgnoreFile: boolean = configuration.explorer.excludeGitIgnore;
@@ -1326,25 +1301,25 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 			// If we should be parsing ignoreFiles for this workspace and don't have an ignore tree initialize one
 			if (parseIgnoreFile && !this.ignoreTreesPerRoot.has(folder.uri.toString())) {
 				updatedGitIgnoreSetting = true;
-				this.ignoreFileResourcesPerRoot.set(folder.uri.toString(), new ResourceSet());
+				this.ignoreFileReadsPerRoot.set(folder.uri.toString(), new ResourceMap(uri => this.uriIdentityService.extUri.getComparisonKey(uri)));
 				this.ignoreTreesPerRoot.set(folder.uri.toString(), TernarySearchTree.forUris((uri) => this.uriIdentityService.extUri.ignorePathCasing(uri)));
 			}
 
 			// If we shouldn't be parsing ignore files but have an ignore tree, clear the ignore tree
 			if (!parseIgnoreFile && this.ignoreTreesPerRoot.has(folder.uri.toString())) {
 				updatedGitIgnoreSetting = true;
-				this.ignoreFileResourcesPerRoot.delete(folder.uri.toString());
+				this.ignoreFileReadsPerRoot.delete(folder.uri.toString());
 				this.ignoreTreesPerRoot.delete(folder.uri.toString());
 			}
 
-			if (!shouldFire) {
-				const cached = this.hiddenExpressionPerRoot.get(folder.uri.toString());
-				shouldFire = !cached || !equals(cached.original, excludesConfig);
+			// The removal event fires before the file service drops the provider.
+			const ignoreCase = !providerRemoved && this.fileService.hasProvider(folder.uri) && !this.fileService.hasCapability(folder.uri, FileSystemProviderCapabilities.PathCaseSensitive);
+			const cached = this.hiddenExpressionPerRoot.get(folder.uri.toString());
+			if (!cached || cached.ignoreCase !== ignoreCase || !equals(cached.original, excludesConfig)) {
+				const original = deepClone(excludesConfig); // do not keep the config, as it gets mutated under our hoods
+				this.hiddenExpressionPerRoot.set(folder.uri.toString(), { original, ignoreCase, parsed: glob.parseExcludeExpression(original, { ignoreCase }) });
+				shouldFire = true;
 			}
-
-			const excludesConfigCopy = deepClone(excludesConfig); // do not keep the config, as it gets mutated under our hoods
-
-			this.hiddenExpressionPerRoot.set(folder.uri.toString(), { original: excludesConfigCopy, parsed: glob.parse(excludesConfigCopy) });
 		});
 
 		if (shouldFire || updatedGitIgnoreSetting) {
@@ -1353,50 +1328,50 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 		}
 	}
 
-	/**
-	 * Given a .gitignore file resource, processes the resource and adds it to the ignore tree which hides explorer items
-	 * @param root The root folder of the workspace as a string. Used for lookup key for ignore tree and resource list
-	 * @param ignoreFileResource The resource of the .gitignore file
-	 * @param update Whether or not we're updating an existing ignore file. If true it deletes the old entry
-	 */
-	private async processIgnoreFile(root: string, ignoreFileResource: URI, update?: boolean) {
-		// Get the name of the directory which the ignore file is in
-		const dirUri = dirname(ignoreFileResource);
+	private async processIgnoreFile(root: string, ignoreFileResource: URI, update = false): Promise<void> {
 		const ignoreTree = this.ignoreTreesPerRoot.get(root);
-		if (!ignoreTree) {
+		const reads = this.ignoreFileReadsPerRoot.get(root);
+		if (!ignoreTree || !reads || (!update && reads.has(ignoreFileResource))) {
 			return;
 		}
 
-		// Don't process a directory if we already have it in the tree
-		if (!update && ignoreTree.has(dirUri)) {
-			return;
-		}
-		// Maybe we need a cancellation token here in case it's super long?
-		const content = await this.fileService.readFile(ignoreFileResource);
-
-		// If it's just an update we update the contents keeping all references the same
-		if (update) {
-			const ignoreFile = ignoreTree.get(dirUri);
-			ignoreFile?.updateContents(content.value.toString());
-		} else {
-			// Otherwise we create a new ignorefile and add it to the tree
-			const ignoreParent = ignoreTree.findSubstr(dirUri);
-			const ignoreFile = new IgnoreFile(content.value.toString(), dirUri.path, ignoreParent);
-			ignoreTree.set(dirUri, ignoreFile);
-			// If we haven't seen this resource before then we need to add it to the list of resources we're tracking
-			if (!this.ignoreFileResourcesPerRoot.get(root)?.has(ignoreFileResource)) {
-				this.ignoreFileResourcesPerRoot.get(root)?.add(ignoreFileResource);
+		const read = Symbol();
+		reads.set(ignoreFileResource, read);
+		const dirUri = dirname(ignoreFileResource);
+		let contents: string;
+		try {
+			contents = (await this.fileService.readFile(ignoreFileResource)).value.toString();
+		} catch (error) {
+			if (reads.get(ignoreFileResource) === read && !ignoreTree.get(dirUri)) {
+				reads.delete(ignoreFileResource);
 			}
+			throw error;
+		}
+		if (reads !== this.ignoreFileReadsPerRoot.get(root) || reads.get(ignoreFileResource) !== read) {
+			return;
 		}
 
-		// Notify the explorer of the change so we may ignore these files
+		const existing = ignoreTree.get(dirUri);
+		if (existing) {
+			existing.updateContents(contents);
+		} else {
+			const ignoreCase = !this.fileService.hasCapability(ignoreFileResource, FileSystemProviderCapabilities.PathCaseSensitive);
+			ignoreTree.set(dirUri, new IgnoreFile(contents, dirUri.path, ignoreTree.findSubstr(dirUri), ignoreCase));
+			this.updateNestedIgnoreParents(ignoreTree, dirUri);
+		}
 		this._onDidChange.fire();
+	}
+
+	private updateNestedIgnoreParents(tree: TernarySearchTree<URI, IgnoreFile>, dir: URI): void {
+		for (const [nestedDir, file] of tree.findSuperstr(dir) ?? []) {
+			file.parent = tree.findSubstr(dirname(nestedDir));
+		}
 	}
 
 	filter(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
 		// Add newly visited .gitignore files to the ignore tree
 		if (stat.name === '.gitignore' && this.ignoreTreesPerRoot.has(stat.root.resource.toString())) {
-			this.processIgnoreFile(stat.root.resource.toString(), stat.resource, false);
+			this.processIgnoreFile(stat.root.resource.toString(), stat.resource).catch(onUnexpectedError);
 			return true;
 		}
 
@@ -1405,6 +1380,7 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 
 	private isVisible(stat: ExplorerItem, parentVisibility: TreeVisibility): boolean {
 		stat.isExcluded = false;
+		this.foldersLeadingToExceptions.delete(stat);
 		if (parentVisibility === TreeVisibility.Hidden) {
 			stat.isExcluded = true;
 			return false;
@@ -1413,27 +1389,50 @@ export class FilesFilter implements ITreeFilter<ExplorerItem, FuzzyScore> {
 			return true; // always visible
 		}
 
-		// Hide those that match Hidden Patterns
-		const cached = this.hiddenExpressionPerRoot.get(stat.root.resource.toString());
-		const globMatch = cached?.parsed(path.relative(stat.root.resource.path, stat.resource.path), stat.name, name => !!(stat.parent?.getChild(name)));
-		// Small optimization to only run isHiddenResource (traverse gitIgnore) if the globMatch from fileExclude returned nothing
-		const isHiddenResource = globMatch ? true : this.isIgnored(stat.resource, stat.root.resource, stat.isDirectory);
-		if (isHiddenResource || stat.parent?.isExcluded) {
-			stat.isExcluded = true;
-			const editors = this.editorService.visibleEditors;
-			const editor = editors.find(e => e.resource && this.uriIdentityService.extUri.isEqualOrParent(e.resource, stat.resource));
-			if (editor && stat.root === this.explorerService.findClosestRoot(stat.resource)) {
-				this.editorsAffectingFilter.add(editor);
-				return true; // Show all opened files and their parents
-			}
-
-			return false; // hidden through pattern
+		const parent = stat.parent;
+		const { isExcluded, isVisited } = glob.evaluateExcludeTreeEntry(this.hiddenExpressionPerRoot.get(stat.root.resource.toString())?.parsed ?? NO_EXCLUDES, {
+			path: getRootRelativePath(stat.root.resource, stat.resource),
+			basename: stat.name,
+			isDirectory: stat.isDirectory,
+			isParentExcluded: !!parent && (parent.isExcluded || this.foldersLeadingToExceptions.has(parent)),
+			isHidden: () => this.isGitIgnored(stat.resource, stat.root.resource, stat.isDirectory),
+			hasSibling: name => !!parent?.getChild(name),
+		});
+		if (!isExcluded) {
+			return true;
 		}
 
-		return true;
+		if (isVisited) {
+			this.foldersLeadingToExceptions.add(stat);
+			return true;
+		}
+
+		stat.isExcluded = true;
+		const editors = this.editorService.visibleEditors;
+		const editor = editors.find(e => e.resource && this.uriIdentityService.extUri.isEqualOrParent(e.resource, stat.resource));
+		if (editor && stat.root === this.explorerService.findClosestRoot(stat.resource)) {
+			this.editorsAffectingFilter.add(editor);
+			return true; // Show all opened files and their parents
+		}
+
+		return false; // hidden through pattern
 	}
 
+	/**
+	 * Whether the resource is hidden by `.gitignore` and not shown again by an exclude exception,
+	 * either because an exception matches it or, for a folder, because it leads to an exception.
+	 */
 	isIgnored(resource: URI, rootResource: URI, isDirectory: boolean): boolean {
+		if (!this.isGitIgnored(resource, rootResource, isDirectory)) {
+			return false;
+		}
+
+		const relativePath = getRootRelativePath(rootResource, resource);
+		const parsed = this.hiddenExpressionPerRoot.get(rootResource.toString())?.parsed;
+		return !parsed?.isExcepted(relativePath) && !(isDirectory && parsed?.couldExceptionMatchBeneath(relativePath));
+	}
+
+	private isGitIgnored(resource: URI, rootResource: URI, isDirectory: boolean): boolean {
 		const ignoreFile = this.ignoreTreesPerRoot.get(rootResource.toString())?.findSubstr(resource);
 		const isIncludedInTraversal = ignoreFile?.isPathIncludedInTraversal(resource.path, isDirectory);
 
@@ -1998,7 +1997,8 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 	private async doHandleExplorerDropOnMove(sources: ExplorerItem[], target: ExplorerItem): Promise<void> {
 
 		// Do not allow moving readonly items
-		const resourceFileEdits = sources.filter(source => !source.isReadonly).map(source => new ResourceFileEdit(source.resource, joinPath(target.resource, source.name)));
+		const movableSources = sources.filter(source => !source.isReadonly);
+		const resourceFileEdits = movableSources.map(source => new ResourceFileEdit(source.resource, joinPath(target.resource, source.name)));
 		const labelSuffix = getFileOrFolderLabelSuffix(sources);
 		const options = {
 			confirmBeforeUndo: this.configurationService.getValue<IFilesConfiguration>().explorer.confirmUndo === UndoConfirmLevel.Verbose,
@@ -2014,16 +2014,27 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 			if ((<FileOperationError>error).fileOperationResult === FileOperationResult.FILE_MOVE_CONFLICT) {
 
 				const overwrites: URI[] = [];
+				let canMerge = false;
 				for (const edit of resourceFileEdits) {
-					if (edit.newResource && await this.fileService.exists(edit.newResource)) {
+					if (edit.oldResource && edit.newResource && await this.fileService.exists(edit.newResource)) {
 						overwrites.push(edit.newResource);
+						canMerge ||= await canMergeFolders(this.fileService, edit.oldResource, edit.newResource);
 					}
 				}
 
-				// Move with overwrite if the user confirms
-				const confirm = getMultipleFilesOverwriteConfirm(overwrites);
-				const { confirmed } = await this.dialogService.confirm(confirm);
-				if (confirmed) {
+				// Ask to merge folders that already exist or to replace them
+				let choice: FolderConflictChoice;
+				if (canMerge) {
+					choice = await confirmMergeOrReplace(this.dialogService, overwrites);
+				} else {
+					const { confirmed } = await this.dialogService.confirm(getMultipleFilesOverwriteConfirm(overwrites));
+					choice = confirmed ? FolderConflictChoice.Replace : FolderConflictChoice.Cancel;
+				}
+
+				if (choice === FolderConflictChoice.Merge) {
+					const mergeFileEdits = await getMergeFileEdits(this.fileService, movableSources.map(source => source.resource), target.resource, false);
+					await this.explorerService.applyBulkEdit(mergeFileEdits, options);
+				} else if (choice === FolderConflictChoice.Replace) {
 					await this.explorerService.applyBulkEdit(resourceFileEdits.map(re => new ResourceFileEdit(re.oldResource, re.newResource, { overwrite: true })), options);
 				}
 			}
@@ -2074,6 +2085,7 @@ export class FileDragAndDrop implements ITreeDragAndDrop<ExplorerItem> {
 
 	dispose(): void {
 		this.compressedDropTargetDisposable.dispose();
+		this.disposables.dispose();
 	}
 }
 

@@ -129,7 +129,7 @@ suite('Strings', () => {
 			let actual = strings.compareSubstringIgnoreCase(a, b, aStart, aEnd, bStart, bEnd);
 			actual = actual > 0 ? 1 : actual < 0 ? -1 : actual;
 
-			let expected = strings.compare(a.toLowerCase().substring(aStart, aEnd), b.toLowerCase().substring(bStart, bEnd));
+			let expected = strings.compare(a.substring(aStart, aEnd).toLowerCase(), b.substring(bStart, bEnd).toLowerCase());
 			expected = expected > 0 ? 1 : expected < 0 ? -1 : expected;
 			assert.strictEqual(actual, expected, `${a} <> ${b}`);
 
@@ -142,6 +142,7 @@ suite('Strings', () => {
 		assertCompareIgnoreCase('abc', 'ABC', 0, 1, 0, 1);
 		assertCompareIgnoreCase('abc', 'Aabc', 0, 3, 1, 4);
 		assertCompareIgnoreCase('abcABc', 'ABcd', 3, 6, 0, 4);
+		assertCompareIgnoreCase('fluentui', 'fluentu\u0130', 0, 8, 0, 8);
 	});
 
 	test('format', () => {
@@ -196,12 +197,58 @@ suite('Strings', () => {
 		assert.strictEqual(strings.lcut('............a', 10, '…'), '............a');
 	});
 
+	test('rcut', () => {
+		assert.strictEqual(strings.rcut('foo bar', 0), '');
+		assert.strictEqual(strings.rcut('foo bar', 1), '');
+		assert.strictEqual(strings.rcut('foo bar', 3), 'foo');
+		assert.strictEqual(strings.rcut('foo bar', 4), 'foo'); // Trailing whitespace trimmed
+		assert.strictEqual(strings.rcut('foo bar', 5), 'foo');
+		assert.strictEqual(strings.rcut('foo bar', 7), 'foo bar');
+		assert.strictEqual(strings.rcut('foo bar', 10), 'foo bar');
+		assert.strictEqual(strings.rcut('test string 0.1.2.3', 6), 'test');
+
+		assert.strictEqual(strings.rcut('foo bar', 0, '…'), '…');
+		assert.strictEqual(strings.rcut('foo bar', 1, '…'), '…');
+		assert.strictEqual(strings.rcut('foo bar', 3, '…'), 'foo…');
+		assert.strictEqual(strings.rcut('foo bar', 4, '…'), 'foo…'); // Trailing whitespace trimmed
+		assert.strictEqual(strings.rcut('foo bar', 5, '…'), 'foo…');
+		assert.strictEqual(strings.rcut('foo bar', 7, '…'), 'foo bar');
+		assert.strictEqual(strings.rcut('foo bar', 10, '…'), 'foo bar');
+		assert.strictEqual(strings.rcut('test string 0.1.2.3', 6, '…'), 'test…');
+
+		assert.strictEqual(strings.rcut('', 10), '');
+		assert.strictEqual(strings.rcut('a', 10), 'a');
+		assert.strictEqual(strings.rcut('a ', 10), 'a');
+		assert.strictEqual(strings.rcut('a            ', 10), 'a');
+		assert.strictEqual(strings.rcut('a       bbbb ', 10), 'a       bbbb');
+		assert.strictEqual(strings.rcut('a............', 10), 'a............');
+
+		assert.strictEqual(strings.rcut('', 10, '…'), '');
+		assert.strictEqual(strings.rcut('a', 10, '…'), 'a');
+		assert.strictEqual(strings.rcut('a ', 10, '…'), 'a');
+		assert.strictEqual(strings.rcut('a            ', 10, '…'), 'a');
+		assert.strictEqual(strings.rcut('a       bbbb ', 10, '…'), 'a       bbbb');
+		assert.strictEqual(strings.rcut('a............', 10, '…'), 'a............');
+	});
+
 	test('escape', () => {
 		assert.strictEqual(strings.escape(''), '');
 		assert.strictEqual(strings.escape('foo'), 'foo');
 		assert.strictEqual(strings.escape('foo bar'), 'foo bar');
 		assert.strictEqual(strings.escape('<foo bar>'), '&lt;foo bar&gt;');
 		assert.strictEqual(strings.escape('<foo>Hello</foo>'), '&lt;foo&gt;Hello&lt;/foo&gt;');
+	});
+
+	test('escapeControlAndFormatCharacters', () => {
+		assert.deepStrictEqual([
+			'C:\\Users\\me\\My Project',
+			'/work/api\n\nWorking directory: /work/web',
+			'root-\u202ea-toor\u200b\t\u2028end\u{e0001}',
+		].map(strings.escapeControlAndFormatCharacters), [
+			'C:\\Users\\me\\My Project',
+			'/work/api\\u{a}\\u{a}Working directory: /work/web',
+			'root-\\u{202e}a-toor\\u{200b}\\u{9}\\u{2028}end\\u{e0001}',
+		]);
 	});
 
 	test('ltrim', () => {
@@ -376,6 +423,12 @@ suite('Strings', () => {
 		assert.ok(strings.fuzzyContains('hello world', 'd'));
 		assert.ok(!strings.fuzzyContains('hello world', 'wh'));
 		assert.ok(!strings.fuzzyContains('d', 'dd'));
+		assert.ok(strings.fuzzyContains('hello world', 'H'));
+		assert.ok(strings.fuzzyContains('Explorer', 'E'));
+		assert.ok(strings.fuzzyContains('hello world', 'HW'));
+		// toLowerCase() can lengthen the query (İ -> i̇); every lowered code unit must still be matched
+		assert.ok(strings.fuzzyContains('\u0130ab', '\u0130b'));
+		assert.ok(!strings.fuzzyContains('\u0130ab', '\u0130x'));
 	});
 
 	test('startsWithUTF8BOM', () => {
@@ -459,11 +512,42 @@ suite('Strings', () => {
 	test('truncate', () => {
 		assert.strictEqual('hello world', strings.truncate('hello world', 100));
 		assert.strictEqual('hello…', strings.truncate('hello world', 5));
+		assert.strictEqual('…', strings.truncate('😀'.repeat(10), 1));
+		assert.strictEqual('😀…', strings.truncate('😀'.repeat(10), 2));
+		assert.strictEqual('😀…', strings.truncate('😀'.repeat(10), 3));
+		assert.strictEqual('a…', strings.truncate('a😀b', 2));
 	});
 
 	test('truncateMiddle', () => {
 		assert.strictEqual('hello world', strings.truncateMiddle('hello world', 100));
 		assert.strictEqual('he…ld', strings.truncateMiddle('hello world', 5));
+		assert.strictEqual('a…de', strings.truncateMiddle('a😀bcde', 5));
+		assert.strictEqual('ab…f', strings.truncateMiddle('abcde😀f', 5));
+	});
+
+	test('truncateLongLines', () => {
+		const long = 'x'.repeat(20);
+		assert.deepStrictEqual([
+			strings.truncateLongLines('short', 10),
+			strings.truncateLongLines(long, 10),
+			strings.truncateLongLines(`ab\n${long}\ncd`, 10),
+			strings.truncateLongLines(`${long}\n${long}`, 10),
+			strings.truncateLongLines('aaaaa\nbbbbb\nccccc', 10),
+			strings.truncateLongLines(`${'x'.repeat(10)}\r\n${'y'.repeat(10)}`, 10),
+			strings.truncateLongLines(`${long}\r\ncd`, 10),
+			strings.truncateLongLines('ab😀cd\nef', 3),
+			strings.truncateLongLines(long, 5, '...'),
+		], [
+			'short',
+			'xxxxxxxxxx\u2026',
+			'ab\nxxxxxxxxxx\u2026\ncd',
+			'xxxxxxxxxx\u2026\nxxxxxxxxxx\u2026',
+			'aaaaa\nbbbbb\nccccc',
+			'xxxxxxxxxx\r\nyyyyyyyyyy',
+			'xxxxxxxxxx\u2026\r\ncd',
+			'ab\u2026\nef',
+			'xxxxx...',
+		]);
 	});
 
 	test('replaceAsync', async () => {

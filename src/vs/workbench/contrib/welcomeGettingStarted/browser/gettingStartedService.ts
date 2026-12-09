@@ -38,6 +38,8 @@ import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser
 import { extensionDefaultIcon } from '../../../services/extensionManagement/common/extensionsIcons.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { GettingStartedInput } from './gettingStartedInput.js';
+import { resetAgentsWindowGraphicHidden } from '../../chat/browser/agentSessions/agentsWindowGraphic.js';
+import { resetWelcomeSignInCardHidden } from '../../chat/browser/agentSessions/welcomeSignInCard.js';
 
 export const HasMultipleNewFileEntries = new RawContextKey<boolean>('hasMultipleNewFileEntries', false);
 
@@ -121,13 +123,13 @@ const NEW_WALKTHROUGH_TIME = 7 * DAYS;
 export class WalkthroughsService extends Disposable implements IWalkthroughsService {
 	declare readonly _serviceBrand: undefined;
 
-	private readonly _onDidAddWalkthrough = new Emitter<IResolvedWalkthrough>();
+	private readonly _onDidAddWalkthrough = this._register(new Emitter<IResolvedWalkthrough>());
 	readonly onDidAddWalkthrough: Event<IResolvedWalkthrough> = this._onDidAddWalkthrough.event;
-	private readonly _onDidRemoveWalkthrough = new Emitter<string>();
+	private readonly _onDidRemoveWalkthrough = this._register(new Emitter<string>());
 	readonly onDidRemoveWalkthrough: Event<string> = this._onDidRemoveWalkthrough.event;
-	private readonly _onDidChangeWalkthrough = new Emitter<IResolvedWalkthrough>();
+	private readonly _onDidChangeWalkthrough = this._register(new Emitter<IResolvedWalkthrough>());
 	readonly onDidChangeWalkthrough: Event<IResolvedWalkthrough> = this._onDidChangeWalkthrough.event;
-	private readonly _onDidProgressStep = new Emitter<IResolvedWalkthroughStep>();
+	private readonly _onDidProgressStep = this._register(new Emitter<IResolvedWalkthroughStep>());
 	readonly onDidProgressStep: Event<IResolvedWalkthroughStep> = this._onDidProgressStep.event;
 
 	private memento: Memento<Record<string, StepProgress | undefined>>;
@@ -746,6 +748,8 @@ registerAction2(class extends Action2 {
 			JSON.stringify([]),
 			StorageScope.PROFILE,
 			StorageTarget.USER);
+		resetAgentsWindowGraphicHidden(storageService);
+		resetWelcomeSignInCardHidden(storageService);
 
 		storageService.store(
 			walkthroughMetadataConfigurationKey,

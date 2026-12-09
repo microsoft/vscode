@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { setTimeout0 } from '../../../../../../base/common/platform.js';
@@ -29,6 +28,7 @@ export interface TextMateModelTokenizerHost {
 	getOrCreateGrammar(languageId: string, encodedLanguageId: LanguageId): Promise<ICreateGrammarResult | null>;
 	setTokensAndStates(versionId: number, tokens: Uint8Array, fontTokens: ISerializedAnnotation<IFontTokenOption>[], stateDeltas: StateDeltas[]): void;
 	reportTokenizationTime(timeMs: number, languageId: string, sourceExtensionId: string | undefined, lineLength: number, isRandomSample: boolean): void;
+	getTextMateLib(): Promise<typeof import('vscode-textmate')>;
 }
 
 export class TextMateWorkerTokenizer extends MirrorTextModel {
@@ -55,6 +55,7 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 
 	public override dispose(): void {
 		this._isDisposed = true;
+		this._tokenizeDebouncer.dispose();
 		super.dispose();
 	}
 
@@ -119,7 +120,7 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 		}
 
 		if (!this._diffStateStacksRefEqFn) {
-			const { diffStateStacksRefEq } = await importAMDNodeModule<typeof import('vscode-textmate')>('vscode-textmate', 'release/main.js');
+			const { diffStateStacksRefEq } = await this._host.getTextMateLib();
 			this._diffStateStacksRefEqFn = diffStateStacksRefEq;
 		}
 
@@ -198,8 +199,8 @@ export class TextMateWorkerTokenizer extends MirrorTextModel {
 					range: new OffsetRange(offsetAtLineStart + fontInfo.startIndex, offsetAtLineStart + fontInfo.endIndex),
 					annotation: {
 						fontFamily: fontInfo.fontFamily ?? undefined,
-						fontSize: fontInfo.fontSize ?? undefined,
-						lineHeight: fontInfo.lineHeight ?? undefined
+						fontSizeMultiplier: fontInfo.fontSizeMultiplier ?? undefined,
+						lineHeightMultiplier: fontInfo.lineHeightMultiplier ?? undefined
 					}
 				});
 			}

@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as vscode from 'vscode';
-import { API as GitAPI, RefType, Repository } from './typings/git.js';
+import { RefType } from './typings/git.constants.js';
+import type { API as GitAPI, Repository } from './typings/git.d.ts';
 import { publishRepository } from './publish.js';
 import { DisposableStore, getRepositoryFromUrl } from './util.js';
 import { LinkContext, getCommitLink, getLink, getVscodeDevHost } from './links.js';
+import { GitHubService } from './auth.js';
 
 async function copyVscodeDevLink(gitAPI: GitAPI, useSelection: boolean, context: LinkContext, includeRange = true) {
 	try {
@@ -34,6 +36,121 @@ async function openVscodeDevLink(gitAPI: GitAPI): Promise<vscode.Uri | undefined
 	}
 }
 
+interface ResolvedSessionRepo {
+	repository: Repository;
+	remoteInfo: { owner: string; repo: string };
+	gitRemote: { name: string; fetchUrl: string };
+	head: { name: string; upstream?: { name: string; remote: string; commit: string } };
+}
+
+function resolveSessionRepo(gitAPI: GitAPI, sessionMetadata: { worktreePath?: string } | undefined, showErrors: boolean): ResolvedSessionRepo | undefined {
+	if (!sessionMetadata?.worktreePath) {
+		return undefined;
+	}
+
+	const worktreeUri = vscode.Uri.file(sessionMetadata.worktreePath);
+	const repository = gitAPI.getRepository(worktreeUri);
+
+	if (!repository) {
+		if (showErrors) {
+			vscode.window.showErrorMessage(vscode.l10n.t('Could not find a git repository for the session worktree.'));
+		}
+		return undefined;
+	}
+
+	const remotes = repository.state.remotes
+		.filter(remote => remote.fetchUrl && getRepositoryFromUrl(remote.fetchUrl));
+
+	if (remotes.length === 0) {
+		if (showErrors) {
+			vscode.window.showErrorMessage(vscode.l10n.t('Could not find a GitHub remote for this repository.'));
+		}
+		return undefined;
+	}
+
+	const gitRemote = remotes.find(r => r.name === 'upstream')
+		?? remotes.find(r => r.name === 'origin')
+		?? remotes[0];
+
+	const remoteInfo = getRepositoryFromUrl(gitRemote.fetchUrl!);
+	if (!remoteInfo) {
+		if (showErrors) {
+			vscode.window.showErrorMessage(vscode.l10n.t('Could not parse GitHub remote URL.'));
+		}
+		return undefined;
+	}
+
+	const head = repository.state.HEAD;
+	if (!head?.name) {
+		if (showErrors) {
+			vscode.window.showErrorMessage(vscode.l10n.t('Could not determine the current branch.'));
+		}
+		return undefined;
+	}
+
+	return { repository, remoteInfo, gitRemote: { name: gitRemote.name, fetchUrl: gitRemote.fetchUrl! }, head: head as ResolvedSessionRepo['head'] };
+}
+
+async function createPullRequest(gitAPI: GitAPI, sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined): Promise<void> {
+	if (!sessionResource) {
+		return;
+	}
+
+	const resolved = resolveSessionRepo(gitAPI, sessionMetadata, true);
+	if (!resolved) {
+		return;
+	}
+
+	const { repository, remoteInfo, gitRemote, head } = resolved;
+
+	// Ensure the branch is published to the remote
+	if (!head.upstream) {
+		try {
+			await vscode.window.withProgress(
+				{ location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Publishing branch to {0}...', gitRemote.name) },
+				async () => {
+					await repository.push(gitRemote.name, head.name, true);
+				}
+			);
+		} catch (err) {
+			vscode.window.showErrorMessage(vscode.l10n.t('Failed to publish branch: {0}', err instanceof Error ? err.message : String(err)));
+			return;
+		}
+	}
+
+	// Build the GitHub PR creation URL
+	// Format: https://github.com/owner/repo/compare/base...head
+	const prUrl = `https://github.com/${remoteInfo.owner}/${remoteInfo.repo}/compare/${head.name}?expand=1`;
+
+	vscode.env.openExternal(vscode.Uri.parse(prUrl));
+}
+
+async function openPullRequest(gitAPI: GitAPI, githubService: GitHubService, _sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined): Promise<void> {
+	const resolved = resolveSessionRepo(gitAPI, sessionMetadata, true);
+	if (!resolved) {
+		return;
+	}
+
+	try {
+		const client = await githubService.getClient();
+		const pullRequests = await client.pullRequests.list(resolved.remoteInfo, {
+			head: `${resolved.remoteInfo.owner}:${resolved.head.name}`,
+			state: 'all',
+		});
+
+		if (pullRequests.length > 0) {
+			vscode.env.openExternal(vscode.Uri.parse(pullRequests[0].html_url));
+			return;
+		}
+	} catch {
+		// If the API call fails, fall through to open the repo page
+	}
+
+	// Fallback: open the repository page
+	const { remoteInfo } = resolved;
+	vscode.env.openExternal(vscode.Uri.parse(`https://github.com/${remoteInfo.owner}/${remoteInfo.repo}`));
+}
+
 async function openOnGitHub(repository: Repository, commit: string): Promise<void> {
 	// Get the unique remotes that contain the commit
 	const branches = await repository.getBranches({ contains: commit, remote: true });
@@ -57,12 +174,12 @@ async function openOnGitHub(repository: Repository, commit: string): Promise<voi
 	vscode.env.openExternal(vscode.Uri.parse(link));
 }
 
-export function registerCommands(gitAPI: GitAPI): vscode.Disposable {
+export function registerCommands(gitAPI: GitAPI, githubService: GitHubService): vscode.Disposable {
 	const disposables = new DisposableStore();
 
 	disposables.add(vscode.commands.registerCommand('github.publish', async () => {
 		try {
-			publishRepository(gitAPI);
+			publishRepository(gitAPI, githubService);
 		} catch (err) {
 			vscode.window.showErrorMessage(err.message);
 		}
@@ -113,6 +230,14 @@ export function registerCommands(gitAPI: GitAPI): vscode.Disposable {
 
 	disposables.add(vscode.commands.registerCommand('github.openOnVscodeDev', async () => {
 		return openVscodeDevLink(gitAPI);
+	}));
+
+	disposables.add(vscode.commands.registerCommand('github.createPullRequest', async (sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined) => {
+		return createPullRequest(gitAPI, sessionResource, sessionMetadata);
+	}));
+
+	disposables.add(vscode.commands.registerCommand('github.openPullRequest', async (sessionResource: vscode.Uri | undefined, sessionMetadata: { worktreePath?: string } | undefined) => {
+		return openPullRequest(gitAPI, githubService, sessionResource, sessionMetadata);
 	}));
 
 	return disposables;

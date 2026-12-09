@@ -15,7 +15,6 @@ import { IStatusbarEntry, IStatusbarService, StatusbarAlignment as MainThreadSta
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorResourceAccessor } from '../../../common/editor.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { Iterable } from '../../../../base/common/iterator.js';
 import { ITitleService } from '../../../services/title/browser/titleService.js';
 import { IEditorGroupContextKeyProvider, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
@@ -30,7 +29,10 @@ const ActiveRepositoryContextKeys = {
 };
 
 export class SCMActiveRepositoryController extends Disposable implements IWorkbenchContribution {
-	private readonly _repositories: IObservable<Iterable<ISCMRepository>>;
+
+	static readonly ID = 'workbench.contrib.scmActiveRepositoryController';
+
+	private readonly _repositories: IObservable<readonly ISCMRepository[]>;
 	private readonly _activeRepositoryHistoryItemRefName: IObservable<string | undefined>;
 	private readonly _countBadgeConfig: IObservable<'all' | 'focused' | 'off'>;
 	private readonly _countBadgeRepositories: IObservable<readonly { provider: ISCMProvider; resourceCount: IObservable<number> }[]>;
@@ -43,7 +45,6 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 		@IActivityService private readonly activityService: IActivityService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@ISCMService private readonly scmService: ISCMService,
 		@ISCMViewService private readonly scmViewService: ISCMViewService,
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
 		@ITitleService private readonly titleService: ITitleService
@@ -60,9 +61,10 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 
 		this._countBadgeConfig = observableConfigValue<'all' | 'focused' | 'off'>('scm.countBadge', 'all', this.configurationService);
 
+		// All repositories, whether selected in the Repositories view or not, except the hidden ones
 		this._repositories = observableFromEvent(this,
-			Event.any(this.scmService.onDidAddRepository, this.scmService.onDidRemoveRepository),
-			() => this.scmService.repositories);
+			this.scmViewService.onDidChangeRepositories,
+			() => this.scmViewService.repositories);
 
 		this._activeRepositoryHistoryItemRefName = derived(reader => {
 			const activeRepository = this.scmViewService.activeRepository.read(reader);
@@ -76,7 +78,7 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 			switch (this._countBadgeConfig.read(reader)) {
 				case 'all': {
 					const repositories = this._repositories.read(reader);
-					return [...Iterable.map(repositories, r => ({ provider: r.provider, resourceCount: this._getRepositoryResourceCount(r) }))];
+					return repositories.map(r => ({ provider: r.provider, resourceCount: this._getRepositoryResourceCount(r) }));
 				}
 				case 'focused': {
 					const activeRepository = this.scmViewService.activeRepository.read(reader);
@@ -117,8 +119,10 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 		this._register(autorun(reader => {
 			const activeRepository = this.scmViewService.activeRepository.read(reader);
 			const historyItemRefName = this._activeRepositoryHistoryItemRefName.read(reader);
+			const provider = activeRepository?.repository.provider;
+			const repositoryName = provider?.activeRepositoryName.read(reader) ?? provider?.name;
 
-			this._updateActiveRepositoryContextKeys(activeRepository?.repository.provider.name, historyItemRefName);
+			this._updateActiveRepositoryContextKeys(repositoryName, historyItemRefName);
 		}));
 	}
 
@@ -164,7 +168,7 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 		}
 
 		// Source control provider status bar entry
-		if (this.scmService.repositoryCount > 1) {
+		if (this.scmViewService.repositories.length > 1) {
 			const icon = getSCMRepositoryIcon(activeRepository, activeRepository.repository);
 			const repositoryStatusbarEntry: IStatusbarEntry = {
 				name: localize('status.scm.provider', "Source Control Provider"),
@@ -185,6 +189,9 @@ export class SCMActiveRepositoryController extends Disposable implements IWorkbe
 }
 
 export class SCMActiveResourceContextKeyController extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.scmActiveResourceContextKeyController';
+
 	private readonly _repositories: IObservable<Iterable<ISCMRepository>>;
 
 	private readonly _onDidRepositoryChange = new Emitter<void>();

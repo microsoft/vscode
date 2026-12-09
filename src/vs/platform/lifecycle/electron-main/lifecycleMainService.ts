@@ -99,6 +99,11 @@ export interface ILifecycleMainService {
 	readonly quitRequested: boolean;
 
 	/**
+	 * Will be true while the program is quitting to start again right away, e.g. to install an update or to relaunch.
+	 */
+	readonly willRestart: boolean;
+
+	/**
 	 * A flag indicating in what phase of the lifecycle we currently are.
 	 */
 	phase: LifecycleMainPhase;
@@ -233,6 +238,9 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 	private _wasRestarted = false;
 	get wasRestarted(): boolean { return this._wasRestarted; }
+
+	private _willRestart = false;
+	get willRestart(): boolean { return this._willRestart; }
 
 	private _phase = LifecycleMainPhase.Starting;
 	get phase(): LifecycleMainPhase { return this._phase; }
@@ -563,8 +571,9 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 		// a veto resolves any pending quit with veto
 		this.resolvePendingQuitPromise(true /* veto */);
 
-		// a veto resets the pending quit request flag
+		// a veto resets the pending quit request flags
 		this._quitRequested = false;
+		this._willRestart = false;
 
 		return true; // veto
 	}
@@ -583,15 +592,24 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 			const okChannel = `vscode:ok${oneTimeEventToken}`;
 			const cancelChannel = `vscode:cancel${oneTimeEventToken}`;
 
-			validatedIpcMain.once(okChannel, () => {
-				resolve(false); // no veto
-			});
+			const cleanup = (value: boolean) => {
+				validatedIpcMain.removeListener(okChannel, okListener);
+				validatedIpcMain.removeListener(cancelChannel, cancelListener);
+				resolve(value);
+			};
 
-			validatedIpcMain.once(cancelChannel, () => {
-				resolve(true); // veto
-			});
+			const okListener = () => {
+				cleanup(false); // no veto
+			};
 
-			window.send('vscode:onBeforeUnload', { okChannel, cancelChannel, reason });
+			const cancelListener = () => {
+				cleanup(true); // veto
+			};
+
+			validatedIpcMain.on(okChannel, okListener);
+			validatedIpcMain.on(cancelChannel, cancelListener);
+
+			window.send('vscode:onBeforeUnload', { okChannel, cancelChannel, reason, willRestart: reason === UnloadReason.QUIT && this._willRestart });
 		});
 	}
 
@@ -640,6 +658,7 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
 
 		// Remember if we are about to restart
 		if (willRestart) {
+			this._willRestart = true;
 			this.stateService.setItem(LifecycleMainService.QUIT_AND_RESTART_KEY, true);
 		}
 

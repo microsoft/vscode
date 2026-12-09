@@ -30,6 +30,7 @@ import './contrib/inlineProgress/browser/inlineProgress.js';
 import './contrib/gotoSymbol/browser/goToCommands.js';
 import './contrib/gotoSymbol/browser/link/goToDefinitionAtPosition.js';
 import './contrib/gotoError/browser/gotoError.js';
+import './contrib/gotoError/browser/markerSelectionStatus.js';
 import './contrib/gpu/browser/gpuActions.js';
 import './contrib/hover/browser/hoverContribution.js';
 import './contrib/indentation/browser/indentation.js';
@@ -52,6 +53,7 @@ import './contrib/semanticTokens/browser/viewportSemanticTokens.js';
 import './contrib/smartSelect/browser/smartSelect.js';
 import './contrib/snippet/browser/snippetController2.js';
 import './contrib/stickyScroll/browser/stickyScrollContribution.js';
+import './contrib/structuralDiff/common/structuralDiff.contribution.js';
 import './contrib/suggest/browser/suggestController.js';
 import './contrib/suggest/browser/suggestInlineCompletions.js';
 import './contrib/tokenization/browser/tokenization.js';
@@ -64,11 +66,9 @@ import './contrib/wordPartOperations/browser/wordPartOperations.js';
 import './contrib/readOnlyMessage/browser/contribution.js';
 import './contrib/diffEditorBreadcrumbs/browser/contribution.js';
 import './contrib/floatingMenu/browser/floatingMenu.contribution.js';
-import './browser/services/contribution.js';
 
 // Load up these strings even in VSCode, even if they are not used
 // in order to get them translated
 import './common/standaloneStrings.js';
 
 import '../base/browser/ui/codicons/codiconStyles.js'; // The codicons are defined here and must be loaded
-

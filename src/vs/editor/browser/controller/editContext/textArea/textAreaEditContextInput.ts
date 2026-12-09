@@ -16,9 +16,8 @@ import { OperatingSystem } from '../../../../../base/common/platform.js';
 import * as strings from '../../../../../base/common/strings.js';
 import { Position } from '../../../../common/core/position.js';
 import { Selection } from '../../../../common/core/selection.js';
-import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { ensureClipboardGetsEditorSelection, computePasteData, InMemoryClipboardMetadataManager, IPasteData, getPasteDataFromMetadata } from '../clipboardUtils.js';
+import { ClipboardStoredMetadata, CopyOptions, createClipboardCopyEvent, createClipboardPasteEvent, IClipboardCopyEvent, IClipboardPasteEvent, InMemoryClipboardMetadataManager } from '../clipboardUtils.js';
 import { _debugComposition, ITextAreaWrapper, ITypeData, TextAreaState } from './textAreaEditContextState.js';
 import { ViewContext } from '../../../../common/viewModel/viewContext.js';
 
@@ -30,8 +29,15 @@ export interface ICompositionData {
 	data: string;
 }
 
+
+export interface IPasteData {
+	text: string;
+	metadata: ClipboardStoredMetadata | null;
+}
+
 export interface ITextAreaInputHost {
-	readonly context: ViewContext | null;
+	readonly context: ViewContext;
+	isScreenReaderOptimized(): boolean;
 	getScreenReaderContent(): TextAreaState;
 	deduceModelPosition(viewAnchorPosition: Position, deltaOffset: number, lineFeedCnt: number): Position;
 }
@@ -121,6 +127,15 @@ export class TextAreaInput extends Disposable {
 	private _onPaste = this._register(new Emitter<IPasteData>());
 	public readonly onPaste: Event<IPasteData> = this._onPaste.event;
 
+	private _onWillCopy = this._register(new Emitter<IClipboardCopyEvent>());
+	public readonly onWillCopy: Event<IClipboardCopyEvent> = this._onWillCopy.event;
+
+	private _onWillCut = this._register(new Emitter<IClipboardCopyEvent>());
+	public readonly onWillCut: Event<IClipboardCopyEvent> = this._onWillCut.event;
+
+	private _onWillPaste = this._register(new Emitter<IClipboardPasteEvent>());
+	public readonly onWillPaste: Event<IClipboardPasteEvent> = this._onWillPaste.event;
+
 	private _onType = this._register(new Emitter<ITypeData>());
 	public readonly onType: Event<ITypeData> = this._onType.event;
 
@@ -158,23 +173,16 @@ export class TextAreaInput extends Disposable {
 		private readonly _textArea: ICompleteTextAreaWrapper,
 		private readonly _OS: OperatingSystem,
 		private readonly _browser: IBrowser,
-		@IAccessibilityService private readonly _accessibilityService: IAccessibilityService,
 		@ILogService private readonly _logService: ILogService
 	) {
 		super();
 		this._asyncTriggerCut = this._register(new RunOnceScheduler(() => this._onCut.fire(), 0));
 		this._textAreaState = TextAreaState.EMPTY;
 		this._selectionChangeListener = null;
-		if (this._accessibilityService.isScreenReaderOptimized()) {
+		if (this._host.isScreenReaderOptimized()) {
 			this.writeNativeTextAreaContent('ctor');
 		}
-		this._register(Event.runAndSubscribe(this._accessibilityService.onDidChangeScreenReaderOptimized, () => {
-			if (this._accessibilityService.isScreenReaderOptimized() && !this._asyncFocusGainWriteScreenReaderContent.value) {
-				this._asyncFocusGainWriteScreenReaderContent.value = this._register(new RunOnceScheduler(() => this.writeNativeTextAreaContent('asyncFocusGain'), 0));
-			} else {
-				this._asyncFocusGainWriteScreenReaderContent.clear();
-			}
-		}));
+		this.onAccessibilitySupportChanged();
 		this._hasFocus = false;
 		this._currentComposition = null;
 
@@ -338,12 +346,11 @@ export class TextAreaInput extends Disposable {
 				|| typeInput.positionDelta !== 0
 			) {
 				// https://w3c.github.io/input-events/#interface-InputEvent-Attributes
-				if (this._host.context && e.inputType === 'insertFromPaste') {
-					this._onPaste.fire(getPasteDataFromMetadata(
-						typeInput.text,
-						InMemoryClipboardMetadataManager.INSTANCE.get(typeInput.text),
-						this._host.context
-					));
+				if (e.inputType === 'insertFromPaste') {
+					this._onPaste.fire({
+						text: typeInput.text,
+						metadata: InMemoryClipboardMetadataManager.INSTANCE.get(typeInput.text)
+					});
 				} else {
 					this._onType.fire(typeInput);
 				}
@@ -354,37 +361,71 @@ export class TextAreaInput extends Disposable {
 
 		this._register(this._textArea.onCut((e) => {
 			this._logService.trace(`TextAreaInput#onCut`, e);
+
+			// Fire onWillCut event to allow interception
+			const cutEvent = createClipboardCopyEvent(e, /* isCut */ true, this._host.context, this._logService, this._browser.isFirefox);
+			this._onWillCut.fire(cutEvent);
+			if (cutEvent.isHandled) {
+				// Event was handled externally, skip default processing
+				return;
+			}
+
 			// Pretend here we touched the text area, as the `cut` event will most likely
 			// result in a `selectionchange` event which we want to ignore
 			this._textArea.setIgnoreSelectionChangeTime('received cut event');
 
-			if (this._host.context) {
-				ensureClipboardGetsEditorSelection(e, this._host.context, this._logService, this._browser.isFirefox);
-			}
+			cutEvent.ensureClipboardGetsEditorData();
 			this._asyncTriggerCut.schedule();
 		}));
 
 		this._register(this._textArea.onCopy((e) => {
 			this._logService.trace(`TextAreaInput#onCopy`, e);
-			if (this._host.context) {
-				ensureClipboardGetsEditorSelection(e, this._host.context, this._logService, this._browser.isFirefox);
+
+			// !!!!!
+			// This is a workaround for what we think is an Electron bug where
+			// execCommand('copy') does not always work (it does not fire a clipboard event)
+			// !!!!!
+			// We signal that we have executed a copy command
+			CopyOptions.electronBugWorkaroundCopyEventHasFired = true;
+
+			// Fire onWillCopy event to allow interception
+			const copyEvent = createClipboardCopyEvent(e, /* isCut */ false, this._host.context, this._logService, this._browser.isFirefox);
+			this._onWillCopy.fire(copyEvent);
+			if (copyEvent.isHandled) {
+				// Event was handled externally, skip default processing
+				return;
 			}
+
+			copyEvent.ensureClipboardGetsEditorData();
 		}));
 
 		this._register(this._textArea.onPaste((e) => {
 			this._logService.trace(`TextAreaInput#onPaste`, e);
+
+			// Fire onWillPaste event to allow interception
+			const pasteEvent = createClipboardPasteEvent(e);
+			this._onWillPaste.fire(pasteEvent);
+			if (pasteEvent.isHandled) {
+				// Event was handled externally, skip default processing
+				return;
+			}
+
 			// Pretend here we touched the text area, as the `paste` event will most likely
 			// result in a `selectionchange` event which we want to ignore
 			this._textArea.setIgnoreSelectionChangeTime('received paste event');
-			if (!this._host.context) {
+
+			e.preventDefault();
+
+			this._logService.trace(`TextAreaInput#onPaste with id : `, pasteEvent.metadata?.id, ' with text.length: ', pasteEvent.text.length);
+			if (!pasteEvent.text) {
 				return;
 			}
-			const pasteData = computePasteData(e, this._host.context, this._logService);
-			if (!pasteData) {
-				return;
-			}
+
 			this._logService.trace(`TextAreaInput#onPaste (before onPaste)`);
-			this._onPaste.fire(pasteData);
+			this._onPaste.fire({
+				text: pasteEvent.text,
+				metadata: pasteEvent.metadata
+			});
 		}));
 
 		this._register(this._textArea.onFocus(() => {
@@ -392,7 +433,7 @@ export class TextAreaInput extends Disposable {
 
 			this._setHasFocus(true);
 
-			if (this._accessibilityService.isScreenReaderOptimized() && this._browser.isSafari && !hadFocus && this._hasFocus) {
+			if (this._host.isScreenReaderOptimized() && this._browser.isSafari && !hadFocus && this._hasFocus) {
 				// When "tabbing into" the textarea, immediately after dispatching the 'focus' event,
 				// Safari will always move the selection at offset 0 in the textarea
 				if (!this._asyncFocusGainWriteScreenReaderContent.value) {
@@ -587,8 +628,20 @@ export class TextAreaInput extends Disposable {
 		this._textAreaState = textAreaState;
 	}
 
+	/**
+	 * Must be called whenever the host's {@link ITextAreaInputHost.isScreenReaderOptimized} changes.
+	 */
+	public onAccessibilitySupportChanged(): void {
+		if (this._host.isScreenReaderOptimized() && !this._asyncFocusGainWriteScreenReaderContent.value) {
+			// Don't use this._register() here - the MutableDisposable already handles cleanup
+			this._asyncFocusGainWriteScreenReaderContent.value = new RunOnceScheduler(() => this.writeNativeTextAreaContent('asyncFocusGain'), 0);
+		} else {
+			this._asyncFocusGainWriteScreenReaderContent.clear();
+		}
+	}
+
 	public writeNativeTextAreaContent(reason: string): void {
-		if ((!this._accessibilityService.isScreenReaderOptimized() && reason === 'render') || this._currentComposition) {
+		if ((!this._host.isScreenReaderOptimized() && reason === 'render') || this._currentComposition) {
 			// Do not write to the text on render unless a screen reader is being used #192278
 			// Do not write to the text area when doing composition
 			return;

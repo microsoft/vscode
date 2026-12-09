@@ -9,15 +9,95 @@
 	z-index: 2550;
 	left: 50%;
 	-webkit-app-region: no-drag;
-	border-radius: 6px;
+	border-radius: var(--vscode-cornerRadius-xLarge);
+	box-shadow: var(--vscode-shadow-xl);
+}
+
+.modern-ui.monaco-enable-motion .quick-input-widget:not(.quick-input-widget-overlay) {
+	animation: quick-input-widget-open 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	transform-origin: top center;
+	will-change: transform, opacity;
+}
+
+.modern-ui.monaco-enable-motion .quick-input-widget.quick-input-widget-closing:not(.quick-input-widget-overlay) {
+	animation: quick-input-widget-close 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	pointer-events: none;
+}
+
+@keyframes quick-input-widget-open {
+	0% {
+		opacity: 0;
+		transform: scale(0.97);
+	}
+
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+@keyframes quick-input-widget-close {
+	0% {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	100% {
+		opacity: 0;
+		transform: scale(0.99);
+	}
+}
+
+/*
+ * Once the entrance animation has ended (or is ended early because an item hover is shown), the
+ * widget must not establish a containing block, so that fixed-position item hovers rendered inside
+ * it are neither clipped nor sized by it. The final frame of the animation is identical.
+ */
+.modern-ui.monaco-enable-motion .quick-input-widget.quick-input-widget-motion-settled:not(.quick-input-widget-overlay):not(.quick-input-widget-closing) {
+	animation: none;
+	will-change: auto;
+}
+
+/*
+ * Viewport-sized host for item hovers. It stays inside the widget for tab order and focus
+ * tracking, but its containing block is the viewport (which requires the widget to be settled,
+ * see above), so the widget's overflow and size do not affect the hover. The hover's
+ * `.context-view` must be a direct child to receive pointer events.
+ */
+.quick-input-list-hover-host {
+	position: fixed;
+	inset: 0;
+	pointer-events: none;
+	/* The host is a stacking context, so it needs the hover's stack level (see ContextView) to stay
+	above positioned list contents such as sticky headers and the scrollbar */
+	z-index: 2575;
+}
+
+.quick-input-list-hover-host > .context-view {
+	pointer-events: auto;
 }
 
 .quick-input-titlebar {
 	cursor: grab;
 	display: flex;
 	align-items: center;
-	border-top-right-radius: 5px;
-	border-top-left-radius: 5px;
+	border-top-right-radius: inherit;
+	border-top-left-radius: inherit;
+}
+
+.quick-input-widget.no-drag .quick-input-titlebar,
+.quick-input-widget.no-drag .quick-input-title,
+.quick-input-widget.no-drag .quick-input-header {
+	cursor: default;
+}
+.quick-input-widget .monaco-inputbox .monaco-action-bar {
+	top: 0;
+}
+
+.quick-input-widget .monaco-action-bar .monaco-custom-toggle {
+	margin-left: 0;
+	border-radius: 5px;
+	box-sizing: content-box;
 }
 
 .quick-input-left-action-bar {
@@ -26,12 +106,12 @@
 }
 
 /* give some space between input and action bar */
-.quick-input-inline-action-bar > .actions-container > .action-item:first-child {
+.quick-input-inline-action-bar .actions-container > .action-item:first-child {
 	margin-left: 5px;
 }
 
 /* center horizontally */
-.quick-input-inline-action-bar > .actions-container > .action-item {
+.quick-input-inline-action-bar .actions-container > .action-item {
 	margin-top: 2px;
 }
 
@@ -49,11 +129,15 @@
 	margin-right: 4px;
 }
 
-.quick-input-right-action-bar > .actions-container {
+.quick-input-right-action-bar .actions-container {
 	justify-content: flex-end;
 }
 
-.quick-input-right-action-bar > .actions-container > .action-item {
+.quick-input-right-action-bar .actions-container > .action-item {
+	margin-left: 4px;
+}
+
+.quick-input-inline-action-bar .actions-container > .action-item {
 	margin-left: 4px;
 }
 
@@ -75,7 +159,11 @@
 .quick-input-header {
 	cursor: grab;
 	display: flex;
-	padding: 6px 6px 2px 6px;
+	padding: 6px 6px 4px 6px;
+}
+
+.quick-input-widget .quick-input-filter .monaco-inputbox {
+	border-radius: var(--vscode-cornerRadius-medium);
 }
 
 .quick-input-widget.hidden-input .quick-input-header {
@@ -141,14 +229,6 @@
 	margin-left: 6px;
 }
 
-.quick-input-action .monaco-text-button {
-	font-size: 11px;
-	padding: 0 6px;
-	display: flex;
-	height: 25px;
-	align-items: center;
-}
-
 .quick-input-message {
 	margin-top: -1px;
 	padding: 5px;
@@ -182,7 +262,7 @@
 .quick-input-list .monaco-list {
 	overflow: hidden;
 	max-height: calc(20 * 22px);
-	padding-bottom: 5px;
+	padding-bottom: 7px;
 }
 
 .quick-input-list .monaco-scrollable-element {
@@ -193,6 +273,8 @@
 	box-sizing: border-box;
 	overflow: hidden;
 	display: flex;
+	align-items: center;
+	height: 100%;
 	padding: 0 6px;
 }
 
@@ -278,6 +360,10 @@
 	overflow: hidden;
 }
 
+.quick-input-list .monaco-list-row.focused .quick-input-list-label-meta {
+	opacity: 1;
+}
+
 /* preserve list-like styling instead of tree-like styling */
 .quick-input-list .monaco-list .monaco-list-row .monaco-highlighted-label .highlight {
 	font-weight: bold;
@@ -286,12 +372,15 @@
 }
 
 /* preserve list-like styling instead of tree-like styling */
-.quick-input-list .monaco-list .monaco-list-row.focused .monaco-highlighted-label .highlight {
-	color: var(--vscode-list-focusHighlightForeground) !important;
+.quick-input-list .monaco-list .monaco-list-row.focused .monaco-highlighted-label .highlight,
+.quick-input-tree .monaco-list .monaco-list-row.focused .monaco-highlighted-label .highlight {
+	color: var(--vscode-quickInputList-focusHighlightForeground) !important;
 }
 
 .quick-input-list .quick-input-list-entry .quick-input-list-separator {
 	margin-right: 4px;
+	font-size: var(--vscode-bodyFontSize-xSmall);
+	color: var(--vscode-descriptionForeground);
 	/* separate from keybindings or actions */
 }
 
@@ -301,10 +390,13 @@
 	overflow: visible;
 }
 
-.quick-input-list .quick-input-list-entry-action-bar .action-label {
+.quick-input-list .quick-input-list-entry .quick-input-list-entry-action-bar .action-label,
+.quick-input-list .quick-input-list-entry .quick-input-list-entry-action-bar .monaco-custom-toggle {
 	/*
-	 * By default, actions in the quick input action bar are hidden
-	 * until hovered over them or selected.
+	 * Icon actions and toggles also match `.monaco-action-bar .action-item .codicon`,
+	 * whose equal-specificity `display: flex` would reveal them in the idle state
+	 * when loaded later. The hover, focus, and always-visible rules below remain
+	 * more specific and reveal the controls on intent.
 	 */
 	display: none;
 }
@@ -312,6 +404,10 @@
 .quick-input-list .quick-input-list-entry-action-bar .action-label.codicon {
 	margin-right: 4px;
 	padding: 2px;
+}
+
+.quick-input-list .quick-input-list-entry-action-bar .monaco-custom-toggle.codicon {
+	margin-right: 4px;
 }
 
 .quick-input-list .quick-input-list-entry-action-bar {
@@ -327,7 +423,12 @@
 .quick-input-list .quick-input-list-entry:hover .quick-input-list-entry-action-bar .action-label,
 .quick-input-list .quick-input-list-entry.focus-inside .quick-input-list-entry-action-bar .action-label,
 .quick-input-list .monaco-list-row.focused .quick-input-list-entry-action-bar .action-label,
-.quick-input-list .monaco-list-row.passive-focused .quick-input-list-entry-action-bar .action-label {
+.quick-input-list .monaco-list-row.passive-focused .quick-input-list-entry-action-bar .action-label,
+.quick-input-list .quick-input-list-entry .quick-input-list-entry-action-bar .monaco-custom-toggle.always-visible,
+.quick-input-list .quick-input-list-entry:hover .quick-input-list-entry-action-bar .monaco-custom-toggle,
+.quick-input-list .quick-input-list-entry.focus-inside .quick-input-list-entry-action-bar .monaco-custom-toggle,
+.quick-input-list .monaco-list-row.focused .quick-input-list-entry-action-bar .monaco-custom-toggle,
+.quick-input-list .monaco-list-row.passive-focused .quick-input-list-entry-action-bar .monaco-custom-toggle {
 	display: flex;
 }
 
@@ -341,6 +442,12 @@
 }
 
 /* focused items in quick pick */
+.quick-input-list .monaco-list-row.focused .quick-input-list-icon,
+.quick-input-tree .monaco-list-row.focused .quick-input-tree-icon {
+	/* Focus colors take precedence over an item's inline icon color. */
+	color: var(--vscode-quickInputList-focusIconForeground, inherit) !important;
+}
+
 .quick-input-list .monaco-list-row.focused .monaco-keybinding-key,
 .quick-input-list .monaco-list-row.focused .quick-input-list-entry .quick-input-list-separator {
 	color: inherit
@@ -350,6 +457,14 @@
 .quick-input-list .monaco-list-row:hover .monaco-keybinding-key {
 	background: none;
 	border-color: var(--vscode-widget-shadow);
+}
+
+/* In light/dark themes the widget shadow can be transparent, leaving the key borders invisible
+	against the focus/hover background. Derive the border from the foreground instead. High contrast
+	themes are excluded so their stronger borders are preserved. */
+:is(.vs, .vs-dark) .quick-input-list .monaco-list-row.focused .monaco-keybinding-key,
+:is(.vs, .vs-dark) .quick-input-list .monaco-list-row:hover .monaco-keybinding-key {
+	border-color: color-mix(in srgb, currentColor 30%, transparent);
 }
 
 .quick-input-list .quick-input-list-separator-as-item {
@@ -460,7 +575,8 @@
 	overflow: visible;
 }
 
-.quick-input-tree .quick-input-tree-entry-action-bar .action-label {
+.quick-input-tree .quick-input-tree-entry-action-bar .action-label,
+.quick-input-tree .quick-input-tree-entry-action-bar .monaco-custom-toggle {
 	/*
 	 * By default, actions in the quick input action bar are hidden
 	 * until hovered over them or selected.
@@ -471,6 +587,10 @@
 .quick-input-tree .quick-input-tree-entry-action-bar .action-label.codicon {
 	margin-right: 4px;
 	padding: 2px;
+}
+
+.quick-input-tree .quick-input-tree-entry-action-bar .monaco-custom-toggle.codicon {
+	margin-right: 4px;
 }
 
 .quick-input-tree .quick-input-tree-entry-action-bar {
@@ -486,7 +606,12 @@
 .quick-input-tree .quick-input-tree-entry:hover .quick-input-tree-entry-action-bar .action-label,
 .quick-input-tree .quick-input-tree-entry.focus-inside .quick-input-tree-entry-action-bar .action-label,
 .quick-input-tree .monaco-list-row.focused .quick-input-tree-entry-action-bar .action-label,
-.quick-input-tree .monaco-list-row.passive-focused .quick-input-tree-entry-action-bar .action-label {
+.quick-input-tree .monaco-list-row.passive-focused .quick-input-tree-entry-action-bar .action-label,
+.quick-input-tree .quick-input-tree-entry .quick-input-tree-entry-action-bar .monaco-custom-toggle.always-visible,
+.quick-input-tree .quick-input-tree-entry:hover .quick-input-tree-entry-action-bar .monaco-custom-toggle,
+.quick-input-tree .quick-input-tree-entry.focus-inside .quick-input-tree-entry-action-bar .monaco-custom-toggle,
+.quick-input-tree .monaco-list-row.focused .quick-input-tree-entry-action-bar .monaco-custom-toggle,
+.quick-input-tree .monaco-list-row.passive-focused .quick-input-tree-entry-action-bar .monaco-custom-toggle {
 	display: flex;
 }
 

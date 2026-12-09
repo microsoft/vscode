@@ -3,27 +3,37 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { INotificationsModel, INotificationChangeEvent, NotificationChangeType, IStatusMessageChangeEvent, StatusMessageChangeType, IStatusMessageViewItem } from '../../../common/notifications.js';
+import { INotificationsModel, INotificationChangeEvent, INotificationViewItem, NotificationChangeType, IStatusMessageChangeEvent, StatusMessageChangeType, IStatusMessageViewItem, NotificationsPosition, NotificationsSettings, getNotificationsPosition } from '../../../common/notifications.js';
 import { IStatusbarService, StatusbarAlignment, IStatusbarEntryAccessor, IStatusbarEntry } from '../../../services/statusbar/browser/statusbar.js';
 import { Disposable, IDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { HIDE_NOTIFICATIONS_CENTER, SHOW_NOTIFICATIONS_CENTER } from './notificationsCommands.js';
 import { localize } from '../../../../nls.js';
 import { INotificationService, NotificationsFilter } from '../../../../platform/notification/common/notification.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { Emitter } from '../../../../base/common/event.js';
 
 export class NotificationsStatus extends Disposable {
 
 	private notificationsCenterStatusItem: IStatusbarEntryAccessor | undefined;
-	private newNotificationsCount = 0;
+	private readonly newNotifications = new Set<INotificationViewItem>();
+	private get newNotificationsCount(): number { return this.newNotifications.size; }
+	private readonly _onDidChangeActivity = this._register(new Emitter<string | undefined>());
+	readonly onDidChangeActivity = this._onDidChangeActivity.event;
+	private _activity: string | undefined;
+	get activity(): string | undefined { return this._activity; }
 
 	private currentStatusMessage: [IStatusMessageViewItem, IDisposable] | undefined;
 
 	private isNotificationsCenterVisible: boolean = false;
 	private isNotificationsToastsVisible: boolean = false;
 
+	private currentAlignment: StatusbarAlignment | undefined;
+
 	constructor(
 		private readonly model: INotificationsModel,
 		@IStatusbarService private readonly statusbarService: IStatusbarService,
-		@INotificationService private readonly notificationService: INotificationService
+		@INotificationService private readonly notificationService: INotificationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService
 	) {
 		super();
 
@@ -40,6 +50,11 @@ export class NotificationsStatus extends Disposable {
 		this._register(this.model.onDidChangeNotification(e => this.onDidChangeNotification(e)));
 		this._register(this.model.onDidChangeStatusMessage(e => this.onDidChangeStatusMessage(e)));
 		this._register(this.notificationService.onDidChangeFilter(() => this.updateNotificationsCenterStatusItem()));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(NotificationsSettings.NOTIFICATIONS_POSITION)) {
+				this.updateNotificationsCenterStatusItem();
+			}
+		}));
 	}
 
 	private onDidChangeNotification(e: INotificationChangeEvent): void {
@@ -48,9 +63,9 @@ export class NotificationsStatus extends Disposable {
 		// appeared as toast and not in the notification center
 		if (!this.isNotificationsCenterVisible) {
 			if (e.kind === NotificationChangeType.ADD) {
-				this.newNotificationsCount++;
-			} else if (e.kind === NotificationChangeType.REMOVE && this.newNotificationsCount > 0) {
-				this.newNotificationsCount--;
+				this.newNotifications.add(e.item);
+			} else if (e.kind === NotificationChangeType.REMOVE) {
+				this.newNotifications.delete(e.item);
 			}
 		}
 
@@ -66,10 +81,15 @@ export class NotificationsStatus extends Disposable {
 		let notificationsInProgress = 0;
 		if (!this.isNotificationsCenterVisible && !this.isNotificationsToastsVisible) {
 			for (const notification of this.model.notifications) {
-				if (notification.hasProgress) {
+				if (notification.hasActiveProgress) {
 					notificationsInProgress++;
 				}
 			}
+		}
+		const activity = notificationsInProgress > 0 || this.newNotificationsCount > 0 ? this.getTooltip(notificationsInProgress) : undefined;
+		if (this._activity !== activity) {
+			this._activity = activity;
+			this._onDidChangeActivity.fire(activity);
 		}
 
 		// Show the status bar entry depending on do not disturb setting
@@ -92,15 +112,52 @@ export class NotificationsStatus extends Disposable {
 			};
 		}
 
-		if (!this.notificationsCenterStatusItem) {
-			this.notificationsCenterStatusItem = this.statusbarService.addEntry(
-				statusProperties,
-				'status.notifications',
-				StatusbarAlignment.RIGHT,
-				Number.NEGATIVE_INFINITY /* last entry */
-			);
-		} else {
-			this.notificationsCenterStatusItem.update(statusProperties);
+		// For top-right position, hide the status bar bell entirely
+		// (it is shown in the title bar instead via menu registration)
+		const position = getNotificationsPosition(this.configurationService);
+		if (position === NotificationsPosition.TOP_RIGHT) {
+			this.notificationsCenterStatusItem?.dispose();
+			this.notificationsCenterStatusItem = undefined;
+
+			this.currentAlignment = undefined;
+		}
+
+		// For other positions, figure out the desired alignment
+		else {
+			const desiredAlignment = this.getDesiredAlignment();
+
+			// If alignment changed, dispose old entry and create a new one
+			if (this.currentAlignment !== desiredAlignment) {
+				this.notificationsCenterStatusItem?.dispose();
+				this.notificationsCenterStatusItem = undefined;
+
+				this.currentAlignment = desiredAlignment;
+			}
+
+			if (!this.notificationsCenterStatusItem) {
+				this.notificationsCenterStatusItem = this.statusbarService.addEntry(
+					statusProperties,
+					'status.notifications',
+					this.currentAlignment,
+					this.currentAlignment === StatusbarAlignment.LEFT
+						? Number.MAX_SAFE_INTEGER 	// almost leftmost on the left side
+						: Number.NEGATIVE_INFINITY 	// rightmost on the right side
+				);
+			} else {
+				this.notificationsCenterStatusItem.update(statusProperties);
+			}
+		}
+	}
+
+	private getDesiredAlignment(): StatusbarAlignment {
+		const position = getNotificationsPosition(this.configurationService);
+		switch (position) {
+			case NotificationsPosition.BOTTOM_LEFT:
+				return StatusbarAlignment.LEFT;
+			case NotificationsPosition.TOP_RIGHT:
+			case NotificationsPosition.BOTTOM_RIGHT:
+			default:
+				return StatusbarAlignment.RIGHT;
 		}
 	}
 
@@ -141,7 +198,7 @@ export class NotificationsStatus extends Disposable {
 
 		if (this.isNotificationsCenterVisible !== isCenterVisible) {
 			this.isNotificationsCenterVisible = isCenterVisible;
-			this.newNotificationsCount = 0; // Showing the notification center resets the unread counter to 0
+			this.newNotifications.clear(); // Showing the notification center resets the unread counter to 0
 			updateNotificationsCenterStatusItem = true;
 		}
 

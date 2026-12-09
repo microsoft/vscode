@@ -10,7 +10,9 @@ import { IEditorOptions, EditorFontLigatures } from '../../../../editor/common/c
 import { EDITOR_FONT_DEFAULTS } from '../../../../editor/common/config/fontInfo.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import * as colorRegistry from '../../../../platform/theme/common/colorRegistry.js';
+import { getSizeRegistry, sizeValueToCss } from '../../../../platform/theme/common/sizeRegistry.js';
 import { ColorScheme } from '../../../../platform/theme/common/theme.js';
+import { ISizeService } from '../../../../platform/theme/common/sizeService.js';
 import { IWorkbenchColorTheme, IWorkbenchThemeService } from '../../../services/themes/common/workbenchThemeService.js';
 import { WebviewStyles } from './webview.js';
 
@@ -31,12 +33,14 @@ export class WebviewThemeDataProvider extends Disposable {
 	constructor(
 		@IWorkbenchThemeService private readonly _themeService: IWorkbenchThemeService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@ISizeService private readonly _sizeService: ISizeService,
 	) {
 		super();
 
 		this._register(this._themeService.onDidColorThemeChange(() => {
 			this._reset();
 		}));
+		this._register(this._sizeService.onDidChangeSizes(() => this._reset()));
 
 		const webviewConfigurationKeys = ['editor.fontFamily', 'editor.fontWeight', 'editor.fontSize', 'editor.fontLigatures', 'accessibility.underlineLinks'];
 		this._register(this._configurationService.onDidChangeConfiguration(e => {
@@ -68,6 +72,15 @@ export class WebviewThemeDataProvider extends Disposable {
 				return colors;
 			}, {});
 
+			const sizeRegistry = getSizeRegistry();
+			const exportedSizes = sizeRegistry.getSizes().reduce<Record<string, string>>((sizes, entry) => {
+				const sizeValue = this._sizeService.getSize(entry.id, theme);
+				if (sizeValue) {
+					sizes['vscode-' + entry.id.replace(/\./g, '-')] = sizeValueToCss(sizeValue);
+				}
+				return sizes;
+			}, {});
+
 			const styles = {
 				'vscode-font-family': DEFAULT_FONT_FAMILY,
 				'vscode-font-weight': 'normal',
@@ -77,6 +90,7 @@ export class WebviewThemeDataProvider extends Disposable {
 				'vscode-editor-font-size': editorFontSize + 'px',
 				'text-link-decoration': linkUnderlines ? 'underline' : 'none',
 				...exportedColors,
+				...exportedSizes,
 				'vscode-editor-font-feature-settings': editorFontLigatures,
 			};
 
