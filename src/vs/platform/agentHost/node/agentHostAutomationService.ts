@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { toErrorMessage } from '../../../base/common/errorMessage.js';
+import { Event } from '../../../base/common/event.js';
 import { disposableTimeout, SequencerByKey } from '../../../base/common/async.js';
 import { Disposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals, stableStringify } from '../../../base/common/objects.js';
 import { Iterable } from '../../../base/common/iterator.js';
-import { autorun, observableValue, type IObservable, type IReader } from '../../../base/common/observable.js';
+import { autorun, derived, observableFromEvent, observableValue, type IObservable, type IReader } from '../../../base/common/observable.js';
 import { URI } from '../../../base/common/uri.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { localize } from '../../../nls.js';
@@ -35,7 +36,7 @@ import { IAgentHostStateManager, type AgentHostStateManager } from './agentHostS
 import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.js';
 import { IAgentHostStorageService } from './agentHostStorageService.js';
 import { nextAutomationCronOccurrence, validateAutomationCron } from '../common/automationCron.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, migrateLegacyAutomationSessionConfig } from '../common/automationConfig.js';
 import { validateAutomationRunAt, validateDurableAutomationMessage } from '../common/automationRequest.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { getModelTelemetryContext } from './agentHostTurnTelemetryContext.js';
@@ -190,12 +191,8 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 	private readonly _mcpAuthenticationChallenges = new Map<string, Map<string, Set<string>>>();
 	private readonly _hasScheduledWork = observableValue<boolean>(this, false);
 
-	/**
-	 * Whether persisted state has an enabled schedule with a future occurrence or an unfinished scheduled
-	 * run, so the host process should stay alive without clients. Execution readiness, such as
-	 * authentication, is deliberately ignored.
-	 */
-	readonly hasScheduledWork: IObservable<boolean> = this._hasScheduledWork;
+	/** Whether persisted scheduled work should keep the host alive under the background opt-in, independently of execution readiness. */
+	readonly hasScheduledWork: IObservable<boolean>;
 
 	constructor(
 		private readonly _execution: IAgentHostAutomationExecution,
@@ -212,6 +209,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		@IAgentHostSystemWakeService private readonly _systemWake: IAgentHostSystemWakeService,
 	) {
 		super();
+		const runInBackground = observableFromEvent(this,
+			Event.filter(this._stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.RootConfigChanged && !envelope.rejectionReason),
+			() => this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true);
+		this.hasScheduledWork = derived(reader => this._hasScheduledWork.read(reader) && runInBackground.read(reader));
 		this._customizations = new AgentHostAutomationCustomizations(pluginManager.hostPluginsPath, fileService, this._logService, environmentService.userHome);
 		this._register(toDisposable(() => this._mcpAuthenticationChallenges.clear()));
 		const stored = this._load();

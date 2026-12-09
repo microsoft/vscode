@@ -21,7 +21,7 @@ import { AgentSession, type IAgent, type IAgentModelInfo } from '../../common/ag
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
-import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../../common/automationConfig.js';
+import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY } from '../../common/automationConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete } from '../common/chatActionBuilders.js';
@@ -1469,7 +1469,36 @@ suite('AgentHostAutomationService', () => {
 		]);
 	});
 
+	test('scheduled work hold is opt-in and changes without rewriting the catalogue', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		const service = createService({ isSessionTemplateAvailable: () => false });
+		const states: boolean[] = [];
+		disposables.add(autorun(reader => states.push(service.hasScheduledWork.read(reader))));
+		await service.handleCreate({ ...createAction(), definition: scheduledDefinition() });
+		const saved = storageService.get('automations');
+		const writes = writeAttempts;
+		for (const enabled of [true, false, 'true', true, undefined]) {
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootConfigChanged,
+				config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: true, ...(enabled === undefined ? {} : { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: enabled }) },
+				replace: true,
+			});
+			await service.handleConfigurationChanged();
+		}
+		assert.deepStrictEqual({
+			states,
+			writes: writeAttempts - writes,
+			saved: storageService.get('automations'),
+			operations: stateManager.getAutomationCatalogState()?.entries[0].operations,
+		}, {
+			states: [false, true, false, true, false],
+			writes: 0,
+			saved,
+			operations: [AutomationOperation.Update, AutomationOperation.Remove, AutomationOperation.Run],
+		});
+	}));
+
 	test('scheduled work follows enabled far-future schedules and the feature gate across restart, regardless of execution readiness', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const resource = createAction().resource;
 		const unavailable = { isSessionTemplateAvailable: () => false };
 		const original = createService(unavailable);
@@ -1497,6 +1526,7 @@ suite('AgentHostAutomationService', () => {
 	}));
 
 	test('scheduled work keeps the last persisted state when saving fails', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const resource = createAction().resource;
 		const scheduled = { ...createAction(), definition: { ...definition(), triggers: [{ id: 'yearly', kind: AutomationTriggerKind.Schedule as const, schedule: { expression: '0 0 1 1 *', timeZone: 'UTC' } }] } };
 		const service = createService({ isSessionTemplateAvailable: () => false });
@@ -1513,6 +1543,7 @@ suite('AgentHostAutomationService', () => {
 	}));
 
 	test('scheduled work passes from the last due occurrence to its run and ends when the run finishes', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const session = URI.parse('mock:/last-occurrence');
 		const started = new DeferredPromise<void>();
 		const service = createService({
@@ -1550,6 +1581,7 @@ suite('AgentHostAutomationService', () => {
 	}));
 
 	test('scheduled work excludes occurrences after the end date and manual runs waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const service = createService({ isSessionTemplateAvailable: () => false });
 		await service.handleCreate({
 			...createAction('ahp-automation:/ends-first'),
