@@ -269,6 +269,7 @@ const recreateOnProviderChange = Reflect.get(NewChatWidget.prototype, '_recreate
 	draftOptions?: ICreateNewSessionOptions,
 ) => void;
 const handlePromptOptionsWorkspaceChange = Reflect.get(NewChatWidget.prototype, '_handlePromptOptionsWorkspaceChange') as (this: IPromptOptionsWorkspaceHarness, previousFolderUri: URI | undefined, folderUri: URI | undefined) => void;
+const keepComposerModel = Reflect.get(NewChatWidget.prototype, '_keepComposerModel') as (this: object) => IDisposable;
 const getDraftWorkspaceConfig = Reflect.get(NewChatWidget.prototype, '_getDraftWorkspaceConfig') as (sessionId: string, workspace: ISessionWorkspace | undefined) => ISessionWorkspaceConfig | undefined;
 const syncWorkspacePickerFromSessionWorkspace = Reflect.get(NewChatWidget.prototype, '_syncWorkspacePickerFromSessionWorkspace') as (this: ISyncWorkspacePickerHarness, session: ITestSessionWithChat | undefined, workspace: ISessionWorkspace | undefined) => void;
 const hasEnoughSessionsForFirstRunNotices = Reflect.get(NewChatWidget.prototype, '_hasEnoughSessionsForFirstRunNotices') as (this: ISessionCountHarness) => boolean;
@@ -5765,6 +5766,96 @@ suite('NewChatWidget', () => {
 		assert.deepStrictEqual(recreated, [{ folder: '/project', userPick: pick, background: true, options: draftOptions }]);
 	});
 
+	suite('composer model', () => {
+		const model = (vendor: string, id: string) => upcastPartial<ILanguageModelChatMetadataAndIdentifier>({ identifier: `${vendor}:${id}`, metadata: upcastPartial<ILanguageModelChatMetadata>({ id, name: id }) });
+
+		/** A composer that shows the drafts `show` creates, each with its pool of models, which the catalog judges a model's absence from. */
+		function createComposer() {
+			const pools = new Map<string, readonly ILanguageModelChatMetadataAndIdentifier[]>();
+			const chats = new Map<string, { readonly modelId: ISettableObservable<string | undefined>; readonly modelSource: ISettableObservable<ChatModelSource | undefined> }>();
+			const modelsChanged = disposables.add(new Emitter<void>());
+			const applied: string[] = [];
+			const provider = upcastPartial<ISessionsProvider>({
+				onDidChangeModels: modelsChanged.event,
+				getModelsSnapshot: (sessionId, desiredModelId = '') => {
+					const pool = pools.get(sessionId) ?? [];
+					const desired = pool.find(candidate => candidate.identifier === desiredModelId);
+					return {
+						models: pool,
+						modelTarget: undefined,
+						desiredModelResolution: desired ? { kind: 'available', model: desired } : { kind: 'unavailable', identifier: desiredModelId },
+					};
+				},
+				setModel: (sessionId, _chat, modelId, source) => {
+					applied.push(`${sessionId}: ${modelId} (${source})`);
+					const chat = chats.get(sessionId)!;
+					transaction(tx => {
+						chat.modelId.set(modelId, tx);
+						chat.modelSource.set(source, tx);
+					});
+				},
+			});
+			const shown = observableValue<ISession | undefined>('session', undefined);
+			const accepted = disposables.add(new Emitter<INewSessionRequestAcceptedEvent>());
+			disposables.add(keepComposerModel.call({
+				_session: shown,
+				_sentDrafts: new WeakSet<ISession>(),
+				sessionsManagementService: { onDidAcceptNewSessionRequest: accepted.event },
+				sessionsProvidersService: { getProvider: () => provider },
+				logService: new NullLogService(),
+			}));
+			const show = (sessionId: string, pool: readonly ILanguageModelChatMetadataAndIdentifier[], chosenModelId?: string) => {
+				pools.set(sessionId, pool);
+				const chat = {
+					resource: URI.parse(`test-session:/${sessionId}`),
+					modelId: observableValue<string | undefined>('modelId', chosenModelId),
+					modelSource: observableValue<ChatModelSource | undefined>('modelSource', chosenModelId ? ChatModelSource.Chosen : undefined),
+				};
+				chats.set(sessionId, chat);
+				const status = observableValue('status', SessionStatus.Untitled);
+				const inProgress = observableValue('inProgress', false);
+				const session = upcastPartial<ISession>({ sessionId, providerId: 'p', status, isNewSessionRequestInProgress: inProgress, mainChat: constObservable(upcastPartial<IChat>(chat)) });
+				shown.set(session, undefined);
+				return { session, status, inProgress };
+			};
+			return { show, applied, pools, modelsChanged, accepted };
+		}
+
+		test('the drafts that replace the composer\'s draft, such as for another workspace or agent, start on the model chosen in it wherever their agent offers it, also under another identifier or once their models load', () => {
+			const { show, applied, pools, modelsChanged } = createComposer();
+			const local = [model('local', 'opus'), model('local', 'sonnet')];
+			show('a', local, 'local:opus');
+			// Another workspace of the same agent
+			show('b', local);
+			// Another host, which offers the same model under its own identifier
+			show('c', [model('remote', 'opus')]);
+			// An agent that does not offer it keeps its default, and the drafts after it still get the model
+			show('d', [model('other', 'haiku')]);
+			// Also once the models of its agent load, though the catalog judged the model unavailable before
+			show('e', []);
+			pools.set('e', local);
+			modelsChanged.fire();
+			// A draft with a chosen model of its own, such as a restored draft, keeps it, and the composer then keeps that one
+			show('f', local, 'local:sonnet');
+			show('g', local);
+
+			assert.deepStrictEqual(applied, ['b: local:opus (chosen)', 'c: remote:opus (chosen)', 'e: local:opus (chosen)', 'g: local:sonnet (chosen)']);
+		});
+
+		test('the draft after a sent one starts on its default, also while a background send keeps it as it is', () => {
+			const { show, applied, accepted } = createComposer();
+			const local = [model('local', 'opus')];
+			show('a', local, 'local:opus').status.set(SessionStatus.InProgress, undefined);
+			show('b', local);
+			show('c', local, 'local:opus').inProgress.set(true, undefined);
+			show('d', local);
+			accepted.fire({ session: show('e', local, 'local:opus').session, owner: upcastPartial<INewSessionDraftSlot>({ id: 'slot' }), background: true });
+			show('f', local);
+
+			assert.deepStrictEqual(applied, []);
+		});
+	});
+
 	test('refreshes prompt options when the draft workspace changes', () => {
 		const changes: string[] = [];
 		const harness: IPromptOptionsWorkspaceHarness = {
@@ -9553,6 +9644,7 @@ suite('NewChatWidget', () => {
 				get _pendingWorkspaceCreation() { return pendingCreation; },
 				_environment: environment,
 				_comparisonSelection: selection,
+				_sentDrafts: new WeakSet<ISession>(),
 				configurationService: {
 					getValue: (key: string) => {
 						assert.strictEqual(key, COMPARE_AGENTS_OPEN_IN_GRID_SETTING);
