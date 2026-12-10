@@ -1617,6 +1617,38 @@ suite('AgentHostAutomationService', () => {
 		});
 	}));
 
+	test('scheduled work ends when Automations are disabled, even with an unfinished scheduled run', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
+		const session = URI.parse('mock:/disabled-while-running');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			createSession: async () => {
+				stateManager.createSession({
+					resource: session.toString(), provider: 'mock', title: '', status: SessionStatus.Idle,
+					createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(),
+					defaultChat: buildDefaultChatUri(session.toString()),
+				});
+				return session;
+			},
+			startSession: async (createdSession, message) => {
+				stateManager.dispatchServerAction(buildDefaultChatUri(createdSession), {
+					type: ActionType.ChatTurnStarted, turnId: 'disabled-turn', startedAt: new Date().toISOString(), message,
+				});
+				await started.complete();
+			},
+		});
+		await service.handleCreate({
+			...createAction(),
+			definition: { ...definition(), triggers: [{ id: 'once', kind: AutomationTriggerKind.OneTime, runAt: '2026-01-01T00:01:00.000Z' }] },
+		});
+		await started.p;
+		const states = [service.hasScheduledWork.get()];
+		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY]: false } });
+		await service.handleConfigurationChanged();
+		states.push(service.hasScheduledWork.get());
+		assert.deepStrictEqual({ states, run: stateManager.getAutomationCatalogState()!.entries[0].runs[0].lifecycle.status }, { states: [true, false], run: AutomationRunStatus.Running });
+	}));
+
 	test('scheduled work excludes occurrences after the end date and manual runs waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const service = createService({ isSessionTemplateAvailable: () => false });

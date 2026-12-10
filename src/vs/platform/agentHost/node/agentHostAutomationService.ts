@@ -210,10 +210,10 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 		@IAgentHostSystemWakeService private readonly _systemWake: IAgentHostSystemWakeService,
 	) {
 		super();
-		const runInBackground = observableFromEvent(this,
+		const canHoldScheduledWork = observableFromEvent(this,
 			Event.filter(this._stateManager.onDidEmitEnvelope, envelope => envelope.action.type === ActionType.RootConfigChanged && !envelope.rejectionReason),
-			() => this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true);
-		this.hasScheduledWork = derived(reader => this._hasScheduledWork.read(reader) && runInBackground.read(reader));
+			() => this._isAutomationsEnabled() && this._stateManager.rootState.config?.values[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY] === true);
+		this.hasScheduledWork = derived(reader => this._hasScheduledWork.read(reader) && canHoldScheduledWork.read(reader));
 		this._customizations = new AgentHostAutomationCustomizations(pluginManager.hostPluginsPath, fileService, this._logService, environmentService.userHome);
 		this._register(toDisposable(() => this._mcpAuthenticationChallenges.clear()));
 		const stored = this._load();
