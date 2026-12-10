@@ -18,6 +18,7 @@ import { IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnab
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ITelemetryData, ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
+import { ToolConfirmKind, ToolDeniedReason } from '../../../../../../workbench/contrib/chat/common/chatService/chatService.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IAgentHostSessionsProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
@@ -325,6 +326,29 @@ suite('CreateDevContainerTool', () => {
 			{ eventName, data: { status: 'failed', failureCategory: 'noHost', engineRequested: true, engine: undefined, hostKind: undefined, durationMs: undefined } },
 		]);
 	}));
+
+	test('reports calls whose confirmation the user declined once, with the host of the confirmation', async () => {
+		const { tool, events, created } = setup();
+		const decline = async (callId: string, parameters: Record<string, unknown>, ...reasons: ToolDeniedReason[]) => {
+			await tool.prepareToolInvocation({ toolCallId: callId, parameters, chatSessionResource: undefined, originatingChatResource: undefined }, CancellationToken.None);
+			for (const reason of reasons) {
+				tool.handleConfirmationDenied({ callId, toolId: tool.getToolData().id, parameters, context: undefined }, reason);
+			}
+		};
+		await decline('skipped', { host: 'agenthost-build', engine: 'docker' }, { type: ToolConfirmKind.Skipped, source: 'user' }, { type: ToolConfirmKind.Skipped, source: 'user' });
+		await decline('denied', { host: 'local' }, { type: ToolConfirmKind.Denied, source: 'user' });
+		// Not declined by the user: the request was cancelled, or a hook denied the call.
+		await decline('cancelled', {}, { type: ToolConfirmKind.Denied });
+		await decline('hook', {}, { type: ToolConfirmKind.Denied, source: 'hook' });
+		const eventName = 'vscodeAgents.devContainer/handoff';
+		assert.deepStrictEqual({ events, created }, {
+			events: [
+				{ eventName, data: { status: 'declined', failureCategory: undefined, engineRequested: true, engine: undefined, hostKind: 'ssh', durationMs: undefined } },
+				{ eventName, data: { status: 'declined', failureCategory: undefined, engineRequested: false, engine: undefined, hostKind: 'local', durationMs: undefined } },
+			],
+			created: [],
+		});
+	});
 
 	test('creates Dev Containers with Apple container only while new Dev Containers can use it, and suggests it for missing hosts on macOS', async () => {
 		const { tool, configuration, createdEngines, becomeReady } = setup();
