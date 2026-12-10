@@ -491,6 +491,11 @@ export class AgentHostContribution extends Disposable implements IWorkbenchContr
 			marketplaceSearchProvider: marketplaceInstallProvider,
 			marketplaceManagementProvider,
 			operations,
+			pluginUpdateProvider: marketplaceManagementProvider
+				&& this._agentHostService.checkPluginUpdates
+				&& this._agentHostService.updatePlugins
+				? marketplaceManagementProvider
+				: undefined,
 		}));
 
 		// Session handler

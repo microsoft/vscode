@@ -936,6 +936,22 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('suggests repository targets from cached Cloud tasks in activity order without discovery', () => {
+		const { catalog } = createTaskCatalog([], async () => assert.fail('Must not discover tasks to suggest a repository'));
+		catalog.setTasks([
+			{ taskId: 'older', name: 'Older', repoName: 'owner/older', updatedAt: '2026-01-01T00:00:00Z' },
+			{ taskId: 'archived', name: 'Archived', repoName: 'owner/archived', isArchived: true },
+			{ taskId: 'no-repo', name: 'No repository' },
+			{ taskId: 'latest', name: 'Latest', repoName: 'owner/latest', updatedAt: '2026-02-01T00:00:00Z' },
+			{ taskId: 'another-session', name: 'Another session', repoName: 'Owner/Latest', updatedAt: '2026-01-15T00:00:00Z' },
+		]);
+		const beforeAccountChange = catalog.getRecentSessionTargets().map(target => target.folderUri.path);
+		catalog.clear();
+		assert.deepStrictEqual({ beforeAccountChange, afterAccountChange: catalog.getRecentSessionTargets() }, {
+			beforeAccountChange: ['/owner/latest/HEAD', '/owner/older/HEAD'], afterAccountChange: [],
+		});
+	});
+
 	test('indexes shared-environment legacy read state once and skips it when task read state is saved', () => {
 		const tasks = Array.from({ length: 1750 }, (_, index) => ({ taskId: `task-${index}`, sessionId: `session-${index}`, environmentId: 'environment', name: 'Task' }));
 		const { catalog, storage } = createTaskCatalog(tasks);

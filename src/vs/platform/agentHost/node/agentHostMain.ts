@@ -42,6 +42,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { ProtocolServerHandler, type IProtocolServerGitHubEnvironment } from './protocolServerHandler.js';
 import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, MissionControlHost } from './missionControl/missionControlHost.js';
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
+import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
 import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
@@ -439,6 +440,10 @@ async function startAgentHost(): Promise<void> {
 		},
 	};
 	markStartupPhase('management');
+	// On desktop, the application's windows own its Dev Tunnel and the sign-in it uses.
+	const devTunnelSharing = server instanceof UtilityProcessServer
+		? protocolIngressDisposables.add(new AgentHostDevTunnelSharing((): string | undefined => missionControl.environment.isEnabled ? missionControl.environment.accountId : undefined))
+		: undefined;
 	const missionControl = protocolIngressDisposables.add(instantiationService.createInstance(MissionControlHost, {
 		hostLaunchKind,
 		clientFileSystemProvider,
@@ -449,6 +454,7 @@ async function startAgentHost(): Promise<void> {
 				handler.dispose();
 			});
 		},
+		devTunnel: devTunnelSharing,
 	}));
 	const management = instantiationService.createInstance(
 		AgentHostManagementService,
@@ -465,6 +471,7 @@ async function startAgentHost(): Promise<void> {
 		},
 	);
 	management.setMissionControl(missionControl.environment);
+	management.setDevTunnelSharing(devTunnelSharing);
 	protocolIngressDisposables.add(missionControl.environment.onDidWithdrawForPolicy(reason => githubEnvironmentPolicyWithdrawnEmitter.fire(reason)));
 	server.registerChannel(AgentHostIpcChannels.Management, ProxyChannel.fromService(management, disposables));
 	if (!(server instanceof UtilityProcessServer)) {

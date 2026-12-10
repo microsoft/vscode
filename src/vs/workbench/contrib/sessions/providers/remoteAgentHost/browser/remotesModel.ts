@@ -22,7 +22,7 @@ import { readAgentHostResources } from '../../../../../../platform/agentHost/com
 import { IAgentHostBuild, readAgentHostBuild, readAgentHostUpgradeMethod } from '../../../../../../platform/agentHost/common/meta/agentHostUpgradeMeta.js';
 import type { Implementation, InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, IRemoteAgentHostSSHConnection, parseWebSocketRemoteAgentHostEntries, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService } from '../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
@@ -350,6 +350,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		@IProductService private readonly productService: IProductService,
 		@IRemoteTunnelService remoteTunnelService: IRemoteTunnelService,
 		@IRemoteGitHubEnvironmentSharingService private readonly remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 		@IExtensionRemoteAgentHostsService private readonly extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
 		@IDevContainerAgentHostService private readonly devContainerService: IDevContainerAgentHostService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
@@ -376,6 +377,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			remoteSharing.shareable.read(reader);
 			remoteSharing.shares.read(reader);
 			remoteSharing.environmentIds.read(reader);
+			devTunnelSharing.tunnelIds.read(reader);
 			devContainerService.environments.read(reader);
 			devContainerService.environmentHosts.read(reader);
 			devContainerService.folderContainers.read(reader);
@@ -1012,6 +1014,9 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				if (target.kind !== 'environment' && !await this.remoteSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
 					return;
 				}
+				if (target.kind === 'environment' && !await this.devTunnelSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
+					return;
+				}
 				if (provider?.disconnect) {
 					await provider.disconnect();
 				} else if (provider?.remoteAddress) {
@@ -1561,7 +1566,12 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			this.registered.add(id);
 		}
 		const remotes: ICustomizationRemote[] = [];
+		// Dev Tunnels shared next to GitHub environments are listed by their environments, unless connected on their own.
+		const pairedTunnelIds = this.enabled ? this.devTunnelSharing.tunnelIds.read(reader) : new Set<string>();
 		for (const [id, target] of this.targets) {
+			if (target.kind === 'tunnel' && pairedTunnelIds.has(target.tunnel.tunnelId) && !RemoteAgentHostConnectionStatus.isConnected(connectionStatuses.get(id))) {
+				continue;
+			}
 			let name: string;
 			let detail: string;
 			let description: string | undefined;

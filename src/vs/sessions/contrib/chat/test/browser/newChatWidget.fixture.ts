@@ -690,6 +690,7 @@ export async function renderNewChatWidget(context: ComponentFixtureContext, opti
 				override readonly onDidChangeSessionTypes = Event.None;
 				override readonly onDidSendRequest = Event.None;
 				override readonly onDidEndNewSessionRequest = Event.None;
+				override readonly onDidAcceptNewSessionRequest = Event.None;
 				override readonly onDidReplaceNewDraftSession = Event.None;
 				override async configureNewSessionDraft() { }
 				override isQuickChatTargetAvailable(): boolean { return false; }

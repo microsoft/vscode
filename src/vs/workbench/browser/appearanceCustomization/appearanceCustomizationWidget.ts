@@ -24,10 +24,9 @@ import { AccessibleViewType } from '../../../platform/accessibility/browser/acce
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { defaultInputBoxStyles } from '../../../platform/theme/browser/defaultStyles.js';
 import { asCssVariable } from '../../../platform/theme/common/colorRegistry.js';
-import { getIconRegistry } from '../../../platform/theme/common/iconRegistry.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { getAppearanceIconKind, normalizeHexColor, toSingleEmoji } from '../../common/appearanceCustomization/appearanceValue.js';
-import { getPickableIcons } from '../../services/userDataProfile/browser/iconPicker.js';
+import { getPickableIcons, resolvePickableIcon } from '../../services/userDataProfile/browser/iconPicker.js';
 import { AppearanceCustomizationModel, AppearanceCustomizationProperty, mixedAppearanceValue } from './appearanceCustomizationModel.js';
 import './appearanceCustomization.css';
 
@@ -459,10 +458,7 @@ class AppearanceIconSearch extends Disposable {
 		this.iconsElement = dom.append(this.domNode, dom.$('.appearance-icons'));
 		this.picker = this._register(new AppearanceIconSelectBox({
 			icons: getPickableIcons(),
-			resolveAlias: id => {
-				const icon = getIconRegistry().getIcon(id);
-				return id !== 'blank' && icon?.id === id ? icon : undefined;
-			},
+			resolveAlias: id => resolvePickableIcon(id, services.themeService.getProductIconTheme()),
 			iconSize,
 			iconGap,
 			inputBoxStyles: defaultInputBoxStyles,
@@ -481,6 +477,7 @@ class AppearanceIconSearch extends Disposable {
 			},
 		}));
 		dom.append(this.iconsElement, this.picker.domNode);
+		this._register(services.themeService.onDidProductIconThemeChange(() => this.picker.refresh()));
 		this._register(this.picker.searchBox.onDidChange(value => model.usedIconFilter ||= value.length > 0));
 		this._register(this.picker.onDidSelect(icon => model.apply({ icon: icon.id })));
 		this._register(this.picker.onDidSelectText(item => model.apply({ icon: item.text })));

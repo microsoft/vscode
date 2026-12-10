@@ -30,6 +30,7 @@ import { IWorkbenchLayoutService, Parts, Position } from '../../../../services/l
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService } from '../../../../services/statusbar/browser/statusbar.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ChatConfiguration } from '../../common/constants.js';
+import { LEVEL_UP_ENABLED_SETTING_ID } from '../../common/levelUp/levelUpEntryPoints.js';
 import { CopilotEntryPoint, getCopilotEntryPoint, OPEN_COPILOT_HOME_COMMAND_ID } from '../../browser/chatStatus/chatStatus.js';
 import { IChatStatusItemService } from '../../browser/chatStatus/chatStatusItemService.js';
 import { COPILOT_HOME_ITEM_ID, CopilotHomeContribution, getCopilotHomeItemState, getCopilotHomePosition, getCopilotState, MANAGE_COPILOT_SUBSCRIPTION_COMMAND_ID, openCopilotHome } from '../../browser/chatStatus/copilotHome.js';
@@ -188,7 +189,7 @@ suite('CopilotHome', () => {
 		});
 	});
 
-	function createHome(opts: { statusBarVisible?: boolean; entitlement?: ChatEntitlement; quotas?: Quotas; sentiment?: IChatSentiment } = {}) {
+	function createHome(opts: { statusBarVisible?: boolean; entitlement?: ChatEntitlement; quotas?: Quotas; sentiment?: IChatSentiment; configuration?: Record<string, unknown> } = {}) {
 		const entitlementService = new class extends mock<IChatEntitlementService>() {
 			override quotas: Quotas = opts.quotas ?? {};
 			override readonly entitlement = opts.entitlement ?? ChatEntitlement.ProPlus;
@@ -281,7 +282,7 @@ suite('CopilotHome', () => {
 				return { element: $('span', undefined, markdown.value), dispose: () => { } };
 			}
 		}());
-		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.CopilotEntryPoint]: 'activityBar', [ACCOUNTS_AVATAR_SETTING]: false, 'github.copilot.enable': { '*': true } }));
+		instantiationService.stub(IConfigurationService, new TestConfigurationService({ [ChatConfiguration.CopilotEntryPoint]: 'activityBar', [ACCOUNTS_AVATAR_SETTING]: false, 'github.copilot.enable': { '*': true }, ...opts.configuration }));
 		instantiationService.stub(IDefaultAccountService, new class extends mock<IDefaultAccountService>() {
 			override readonly currentDefaultAccount = null;
 			override readonly onDidChangeDefaultAccount = Event.None;
@@ -350,7 +351,7 @@ suite('CopilotHome', () => {
 		home.close();
 		await fromCommandPalette;
 
-		assert.deepStrictEqual({ fromClick, fromItem, fromKeyboard, triggers: home.telemetry.map(event => (event.data as { trigger?: string }).trigger) }, {
+		assert.deepStrictEqual({ fromClick, fromItem, fromKeyboard, triggers: home.telemetry.filter(event => event.eventName === 'copilotEntryPoint.opened').map(event => (event.data as { trigger?: string }).trigger) }, {
 			fromClick: { trapFocus: false },
 			fromItem: { trapFocus: true, focused: 'Open Chat' },
 			fromKeyboard: { trapFocus: true, focused: 'Open Chat' },
@@ -387,6 +388,26 @@ suite('CopilotHome', () => {
 			focusMoved: true,
 			focusReturned: true,
 			opened: { entryPoint: 'activityBar', trigger: 'mouse', showsCopilot: true },
+		});
+	});
+
+	test('keeps the row that opens Level Up under the plan while Level Up is enabled, and logs its experiment trigger either way', async () => {
+		const describe = async (enabled: boolean) => {
+			const home = createHome({ configuration: { [LEVEL_UP_ENABLED_SETTING_ID]: enabled } });
+			const opened = home.open(attach($('a', { tabindex: '0' })));
+			const content = home.hovers[0]?.content as HTMLElement;
+			const shown = {
+				row: content.querySelector('.copilot-account-panel-footer .level-up-entry')?.textContent ?? null,
+				trigger: home.telemetry.some(event => event.eventName === 'experimentTrigger' && (event.data as { treatmentName: string }).treatmentName === `config.${LEVEL_UP_ENABLED_SETTING_ID}`),
+			};
+			home.close();
+			await opened;
+			return shown;
+		};
+
+		assert.deepStrictEqual({ enabled: await describe(true), disabled: await describe(false) }, {
+			enabled: { row: 'Work Like a Power User', trigger: true },
+			disabled: { row: null, trigger: true },
 		});
 	});
 

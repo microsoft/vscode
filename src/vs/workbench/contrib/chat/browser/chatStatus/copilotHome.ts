@@ -79,16 +79,14 @@ export function getCopilotPlanDashboardOptions(): IChatStatusDashboardOptions {
 }
 
 /**
- * Other status of Copilot, such as Monitoring, one row each like the footer of the Agents window's panel, or
- * `undefined` when there is none. Session Sync and the Codebase Semantic Index show in the Chat view instead.
+ * Other status of Copilot, such as Monitoring, and the row that opens Level Up while it's enabled, one row each like the
+ * footer of the Agents window's panel, or `undefined` when there is none. Session Sync and the Codebase Semantic Index
+ * show in the Chat view instead.
  */
 export function createOtherStatusFooter(instantiationService: IInstantiationService, chatStatusItemService: IChatStatusItemService, store: DisposableStore): HTMLElement | undefined {
 	const isOther = (entry: ChatStatusEntry) => !CHAT_VIEW_STATUS_ENTRY_IDS.includes(entry.id);
-	if (![...chatStatusItemService.getEntries()].some(isOther)) {
-		return undefined;
-	}
-	const footer = $('section.copilot-account-panel-footer', { 'aria-label': localize('copilotHome.otherStatus', "Copilot status") });
-	footer.appendChild(ChatStatusDashboard.instantiateInContents(instantiationService, store, {
+	// Rendered every time, so Level Up's experiment trigger logs whenever its row could show, as from the status bar
+	const content = ChatStatusDashboard.instantiateInContents(instantiationService, store, {
 		disableUsage: true,
 		disableSetup: true,
 		disableInlineSuggestionsSettings: true,
@@ -96,7 +94,13 @@ export function createOtherStatusFooter(instantiationService: IInstantiationServ
 		disableProviderOptions: true,
 		disableCompletionsSnooze: true,
 		contributedEntryFilter: isOther,
-	}));
+		showLevelUp: true,
+	});
+	if (!content.firstElementChild?.childElementCount && ![...chatStatusItemService.getEntries()].some(isOther)) {
+		return undefined;
+	}
+	const footer = $('section.copilot-account-panel-footer', { 'aria-label': localize('copilotHome.otherStatus', "Copilot status") });
+	footer.appendChild(content);
 	return footer;
 }
 

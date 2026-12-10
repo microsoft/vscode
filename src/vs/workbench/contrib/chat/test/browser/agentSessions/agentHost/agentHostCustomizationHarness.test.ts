@@ -31,7 +31,7 @@ import { IRecordedCustomizationMarketplaceResource } from '../../../../common/cu
 
 type IAgentHostMcpServer = Parameters<typeof toMcpServer>[0];
 
-const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs' };
+const inheritedPlugin: IAgentPluginInstallation = { name: 'docs', marketplace: 'awesome', enabled: true, effectiveEnabled: true, repositoryEnabled: null, team: true, version: '1.0.0', description: 'Docs', verifiedSource: { repository: 'octo/docs', revision: 'abc123' } };
 /** Before the chat's session is ready, the runtime reports no activation for the chat. */
 const pendingPlugin: IAgentPluginInstallation = { name: 'pending', marketplace: 'awesome', enabled: true, repositoryEnabled: null };
 const directPlugin: IAgentPluginInstallation = { name: 'tool', marketplace: '', directSourceId: 'github:owner/tool', enabled: false, repositoryEnabled: true, effectiveEnabled: true };
@@ -50,6 +50,8 @@ suite('AgentHostCustomizationHarness', () => {
 				version: '1.0.0',
 				scope: 'user',
 				marketplaceId: 'awesome',
+				marketplacePlugin: 'docs',
+				repositoryUri: URI.from({ scheme: Schemas.https, authority: 'github.com', path: '/octo/docs' }),
 				enablement: { effective: true, global: true, workspace: null },
 				removable: true,
 				teamProvided: true,
@@ -64,6 +66,7 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'policy',
 				scope: 'user',
 				marketplaceId: 'corp',
+				marketplacePlugin: 'policy',
 				enablement: { effective: true, global: true, lockedReason: 'This plugin is managed by your organization.', organizationRequiredEnabled: true },
 				removable: false,
 			}, {
@@ -71,6 +74,7 @@ suite('AgentHostCustomizationHarness', () => {
 				label: 'pending',
 				scope: 'user',
 				marketplaceId: 'awesome',
+				marketplacePlugin: 'pending',
 				enablement: { effective: true, global: true, workspace: null, lockedReason: 'Plugin enablement is unavailable until this chat\'s session is ready.' },
 				removable: true,
 			}],
@@ -261,6 +265,92 @@ suite('AgentHostCustomizationHarness', () => {
 			beforeConnected: [undefined, undefined, undefined],
 			afterConnected: { marketplaces: true, catalogSearch: false, mcpInstallTargets: 0 },
 			calls: [['docs', null, 'repository'], ['docs', false, 'global']],
+		});
+	});
+
+	test('installs a marketplace plugin by its plugin spec and resolves with it as the installed plugin\'s ID', async () => {
+		const installs: string[] = [];
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return installs.map(spec => ({ name: spec.split('@')[0], marketplace: 'awesome' }));
+			}
+			override async installFromSource(_sessionResource: URI, source: string) {
+				installs.push(source);
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const plugins = reference.object.plugins.get()!;
+
+		const ids = [
+			await plugins.install({ kind: 'marketplace', marketplaceId: 'awesome', plugin: 'docs' }, CancellationToken.None),
+			await plugins.install({ kind: 'source', source: 'owner/tool' }, CancellationToken.None),
+		];
+		const listed = plugins.plugins.get().items.map(plugin => plugin.id);
+		reference.dispose();
+
+		assert.deepStrictEqual({ ids, installs, listed: listed.includes(ids[0]!) }, {
+			ids: ['docs@awesome', undefined],
+			installs: ['docs@awesome', 'owner/tool'],
+			listed: true,
+		});
+	});
+
+	test('lists the marketplaces again when refreshing them after listing them failed, also when the refresh fails', async () => {
+		let lists = 0;
+		const management = new class extends mock<IAgentHostCustomizationManagement>() {
+			override readonly onDidChange = Event.None;
+			override readonly onDidChangeMarketplaces = Event.None;
+			override async listPluginInstallations() {
+				return [];
+			}
+			override async list() {
+				if (lists++ === 0) {
+					throw new Error('The host is unavailable.');
+				}
+				return [{ name: 'team', source: 'team/plugins', isDefault: false, managed: false, available: true }];
+			}
+			override async refresh(): Promise<never> {
+				throw new Error('Refreshing marketplaces is unsupported.');
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
+			override readonly onDidChangeCustomizations = Event.None;
+			override getCustomizations() {
+				return [];
+			}
+		}());
+		const harness = disposables.add(instantiationService.createInstance(AgentHostCustomizationHarness, 'agent-host-copilotcli', {
+			management,
+			capabilities: constObservable({ pluginManagement: true, catalogManagement: false }),
+			mcpConfigurationLabel: 'Copilot',
+		}));
+		const reference = harness.acquire(URI.parse('agent-host-copilotcli:/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+
+		const failed = await waitForState(marketplaces.marketplaces, inventory => inventory.error !== undefined);
+		const refresh = await marketplaces.refresh().then(() => 'refreshed', (error: Error) => error.message);
+		const listed = marketplaces.marketplaces.get();
+		reference.dispose();
+
+		assert.deepStrictEqual({ failed: failed.error, refresh, listed: { error: listed.error, marketplaces: listed.items.map(marketplace => marketplace.id) } }, {
+			failed: 'The host is unavailable.',
+			refresh: 'Refreshing marketplaces is unsupported.',
+			listed: { error: undefined, marketplaces: ['team'] },
 		});
 	});
 

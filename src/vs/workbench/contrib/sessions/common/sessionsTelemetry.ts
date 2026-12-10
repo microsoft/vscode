@@ -321,7 +321,7 @@ export type SessionWorkspaceActionKind = 'workspace' | 'group';
 export type SessionWorkspaceActionSource =
 	/** A sessions list header toolbar, row context menu, row double-click, or the list's own New Group. */
 	| 'sessionsList'
-	/** The New Session composer's workspace picker: a row's toolbar, a missing workspace's row, or Open Workspace from File... */
+	/** The New Session composer's workspace picker: a row's toolbar, a missing workspace's row, Open Workspace from File... or New Workspace... */
 	| 'picker'
 	/** The Workspace editor's Remove Workspace... for a missing workspace file. */
 	| 'workspaceEditor'
