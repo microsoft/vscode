@@ -34,7 +34,7 @@ suite('CommentService', () => {
 		});
 		const service = disposables.add(instantiationService.createInstance(CommentService));
 		service.registerCommentController('review-github.vscode-pull-request-github', new class extends mock<ICommentController>() {
-			override readonly id = 'github-review';
+			override readonly id = 'github-review-private-owner-private-repository-123';
 			override readonly extensionId = 'github.vscode-pull-request-github';
 			override toggleReaction() {
 				return options?.reaction ?? Promise.resolve();
@@ -46,14 +46,14 @@ suite('CommentService', () => {
 		return { service, events };
 	}
 
-	test('logs a comment action with the thread style and the provider of the comments', () => {
+	test('logs a comment action with the thread style and extension but not the controller id', () => {
 		const { service, events } = createService();
 		service.logCommentAction('review-github.vscode-pull-request-github', 'submit', 2);
 		service.logCommentAction('agentFeedback', 'startThread', 0);
 
 		assert.deepStrictEqual(events, [
-			{ eventName: 'comments/action', data: { action: 'submit', threadStyle: 'floating', commentCount: 2, extensionId: 'github.vscode-pull-request-github', controllerId: 'github-review' } },
-			{ eventName: 'comments/action', data: { action: 'startThread', threadStyle: 'floating', commentCount: 0, extensionId: '', controllerId: 'agentFeedback' } },
+			{ eventName: 'comments/action', data: { action: 'submit', threadStyle: 'floating', commentCount: 2, extensionId: 'github.vscode-pull-request-github' } },
+			{ eventName: 'comments/action', data: { action: 'startThread', threadStyle: 'floating', commentCount: 0, extensionId: '' } },
 		]);
 	});
 
@@ -62,7 +62,7 @@ suite('CommentService', () => {
 		service.logCommentAction('agentFeedback', 'submit', 1);
 
 		assert.deepStrictEqual(events.map(event => event.data), [
-			{ action: 'submit', threadStyle: 'inline', commentCount: 1, extensionId: '', controllerId: 'agentFeedback' },
+			{ action: 'submit', threadStyle: 'inline', commentCount: 1, extensionId: '' },
 		]);
 	});
 
@@ -80,7 +80,7 @@ suite('CommentService', () => {
 
 		assert.deepStrictEqual({ whileToggling, afterwards: events.map(event => event.data) }, {
 			whileToggling: [],
-			afterwards: [{ action: 'react', threadStyle: 'floating', commentCount: 1, extensionId: 'github.vscode-pull-request-github', controllerId: 'github-review' }],
+			afterwards: [{ action: 'react', threadStyle: 'floating', commentCount: 1, extensionId: 'github.vscode-pull-request-github' }],
 		});
 	});
 });

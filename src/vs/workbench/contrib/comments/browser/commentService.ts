@@ -38,7 +38,6 @@ type CommentActionEvent = {
 	threadStyle: CommentThreadStyle;
 	commentCount: number;
 	extensionId: string;
-	controllerId: string;
 };
 
 type CommentActionClassification = {
@@ -48,7 +47,6 @@ type CommentActionClassification = {
 	threadStyle: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How comment threads are shown in the editor: inline or floating.' };
 	commentCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of comments in the thread before the action. 0 when submitting starts a new thread.' };
 	extensionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The extension that provides the comments, or empty when VS Code provides them.' };
-	controllerId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The id of the comment controller that provides the comments.' };
 };
 
 interface IResourceCommentThreadEvent {
@@ -498,7 +496,6 @@ export class CommentService extends Disposable implements ICommentService {
 			threadStyle: this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING) === 'floating' ? 'floating' : 'inline',
 			commentCount,
 			extensionId: controller?.extensionId ?? '',
-			controllerId: controller?.id ?? '',
 		});
 	}
 
