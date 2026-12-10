@@ -267,7 +267,8 @@ export class AcpAgent extends Disposable implements IAgent {
 			state.modes = undefined;
 			this._applySetup(state, setup);
 			if (!state.preparingTurn) {
-				this._refreshModeConfig(state);
+				// Model selection may rebind before sendMessage. Do not replace the chat's pending mode with the peer default.
+				this._refreshModeConfig(state, true);
 			}
 			return connection;
 		} catch (error) {
@@ -609,12 +610,12 @@ export class AcpAgent extends Disposable implements IAgent {
 		return state;
 	}
 
-	private _refreshModeConfig(state: IAcpChatState): void {
+	private _refreshModeConfig(state: IAcpChatState, keepSelection = false): void {
 		const target = { session: state.owner().toString(), chat: state.chat.toString() };
 		this._configuration.refreshChatConfig(target, current => {
 			const result = acpModeConfig(state.modes, this._modeHints, current);
 			// A newer selection made while the peer was answering belongs to the next turn.
-			if (state.preparingTurn) {
+			if (keepSelection || state.preparingTurn) {
 				const pending = selectedAcpMode(current.values, this._modeHints);
 				if (pending && state.modes?.choices.some(choice => choice.id === pending)) {
 					return acpModeConfig({ ...state.modes, current: pending }, this._modeHints, current);

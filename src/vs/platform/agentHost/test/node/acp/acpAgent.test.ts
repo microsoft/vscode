@@ -297,8 +297,10 @@ suite('AcpAgent', () => {
 		agentProcess.handlers.set('session/set_mode', () => ({}));
 		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
 		const peers = [agentProcess, dedicated];
+		let desired: Record<string, unknown> = { acpMode: 'read' };
 		const provider = new AcpAgent({ id: 'fixture', command: 'fixture' }, () => peers.shift()!.transport, log, upcastPartial<IAgentConfigurationService>({
-			getRootValue: config.getRootValue.bind(config), getChatConfigValues: () => ({ acpMode: 'read' }), refreshChatConfig: () => { },
+			getRootValue: config.getRootValue.bind(config), getChatConfigValues: () => desired,
+			refreshChatConfig: (_target, resolve) => { desired = resolve({ schema: { type: 'object', properties: {} }, values: desired }).values; },
 		}), enablement);
 		try {
 			await provider.chats.createChat(chat, session, { workingDirectories: [URI.file(workspace)] });
@@ -307,6 +309,9 @@ suite('AcpAgent', () => {
 			assert.strictEqual(declaration.name, 'fixture');
 			assert.strictEqual(declaration.id, 'mcpServers#fixture');
 			enabled = false;
+			// The host reconciles the model before calling sendMessage. Resume returns the peer's different default.
+			await provider.chats.changeModel(chat, { id: 'default' }, session);
+			assert.deepStrictEqual(desired, { acpMode: 'read' });
 			await provider.chats.sendMessage(chat, 'hi', undefined, undefined, 'turn');
 			assert.deepStrictEqual(await agentProcess.nextMessage('session/resume'), { sessionId: 'mcp-chat', cwd: workspace, mcpServers: [] });
 			assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/resume', 'session/set_mode', 'session/prompt']);
