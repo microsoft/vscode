@@ -1674,7 +1674,7 @@ suite('Sessions - SessionsList', () => {
 			});
 			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
 			const results = [];
-			for (const separateNavigation of [false, true]) {
+			for (const [separateNavigation, nestedStatus] of [[false, false], [true, false], [false, true], [true, true]]) {
 				const title = observableValue('title', 'Session 0');
 				const sessions = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
 					workspaceLabel: workspace,
@@ -1685,6 +1685,10 @@ suite('Sessions - SessionsList', () => {
 				const harness = createListHarness(disposables, sessions, instantiationService => {
 					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
 						override readonly onDidChangeSessions = changes.event;
+						// A new array on every call, as the real service returns
+						override getSessions(): ISession[] {
+							return [...super.getSessions()];
+						}
 					}(sessions));
 					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
@@ -1700,6 +1704,7 @@ suite('Sessions - SessionsList', () => {
 				const listContainer = mainWindow.document.createElement('div');
 				container.append(navigationContainer, listContainer);
 				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+					enableNestedStatus: nestedStatus,
 					grouping: () => SessionsGrouping.Workspace,
 					sorting: () => SessionsSorting.Created,
 					showNavigationShortcuts: () => separateNavigation,
@@ -1723,12 +1728,112 @@ suite('Sessions - SessionsList', () => {
 				observer.disconnect();
 				// A write outside every row, such as to the tree itself, shows up as `undefined`
 				const writtenRows = [...new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))))];
-				results.push({ separateNavigation, writtenRows });
+				results.push({ separateNavigation, nestedStatus, writtenRows });
 			}
 
+			// The Agents window shows nested status, which every change of sessions computes again
 			assert.deepStrictEqual(results, [
-				{ separateNavigation: false, writtenRows: ['Renamed'] },
-				{ separateNavigation: true, writtenRows: ['Renamed'] },
+				{ separateNavigation: false, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ separateNavigation: true, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ separateNavigation: false, nestedStatus: true, writtenRows: ['Renamed'] },
+				{ separateNavigation: true, nestedStatus: true, writtenRows: ['Renamed'] },
+			]);
+		});
+
+		test('a change of session data sets the height of a row whose height changed while the tree did not show it', async () => {
+			const sessions = [0, 1, 2, 3, 4].map(index => createTestSession(`Session ${index}`, { createdAt: new Date(Date.now() - index * 60_000) }).session);
+			const target = sessions[4];
+			// The row of a session that asks for an approval grows, and its renderer keeps its height in sync only while the tree shows it
+			const pending = observableValue<IAgentSessionApprovalInfo | undefined>('pending', undefined);
+			const approvalModel = new class extends mock<AgentSessionApprovalModel>() {
+				override getApproval(resource: URI): IObservable<IAgentSessionApprovalInfo | undefined> {
+					return resource.toString() === target.mainChat.get().resource.toString() ? pending : constObservable(undefined);
+				}
+			}();
+			const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+			const harness = createListHarness(disposables, sessions, instantiationService => {
+				instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+					override readonly onDidChangeSessions = changes.event;
+				}(sessions));
+			});
+			const container = harness.createContainer(300, 900);
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+				approvalModel,
+			}));
+			const rowHeight = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
+				.find(row => row.querySelector('.session-title')?.textContent === target.title.get())?.style.height;
+			list.layout(900, 300);
+			await nextFrame();
+			const before = rowHeight();
+			pending.set({ approvalId: 'build', kind: AgentSessionApprovalKind.Terminal, label: 'npm run build', languageId: 'shellscript', since: new Date(), confirm: () => { } }, undefined);
+			const withApproval = rowHeight();
+
+			// Too short to show the row, so the approval goes away while the tree does not show it
+			list.layout(100, 300);
+			pending.set(undefined, undefined);
+			changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+			await nextFrame();
+			list.layout(900, 300);
+
+			assert.deepStrictEqual({ grew: withApproval !== before, after: rowHeight() }, { grew: true, after: before });
+		});
+
+		test('a change of session data renders every row again when another update in the same frame calls for that, in either order', async () => {
+			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
+			const results = [];
+			for (const sessionDataFirst of [true, false]) {
+				const title = observableValue('title', 'Session 0');
+				const sessions = [0, 1, 2].map(index => createTestSession(`Session ${index}`, { createdAt: new Date(Date.now() - index * 60_000) }).session)
+					.map((session, index) => index === 0 ? { ...session, title } : session);
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+					}(sessions));
+				});
+				// Offering the worktree filter or not calls for an update that renders every row, and leaves the rows as they are
+				const offersWorktreeFilter = observableValue('offersWorktreeFilter', true);
+				const container = harness.createContainer(300, 800);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					offersWorktreeFilter,
+					onSessionOpen: () => { },
+				}));
+				list.layout(800, 300);
+				title.set('Warm', undefined);
+				changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				await nextFrame();
+				await nextFrame();
+				const records: MutationRecord[] = [];
+				const observer = new MutationObserver(mutations => records.push(...mutations));
+				observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+				const changeSessionData = () => {
+					title.set('Renamed', undefined);
+					changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				};
+				const changeOffer = () => offersWorktreeFilter.set(false, undefined);
+				if (sessionDataFirst) {
+					changeSessionData();
+					changeOffer();
+				} else {
+					changeOffer();
+					changeSessionData();
+				}
+				await nextFrame();
+				records.push(...observer.takeRecords());
+				observer.disconnect();
+				const writtenRows = new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))));
+				results.push({ sessionDataFirst, writtenRows: [...container.querySelectorAll('.monaco-list-row')].map(label).filter(row => writtenRows.has(row)) });
+			}
+
+			const writtenRows = ['Recent', 'Renamed', 'Session 1', 'Session 2'];
+			assert.deepStrictEqual(results, [
+				{ sessionDataFirst: true, writtenRows },
+				{ sessionDataFirst: false, writtenRows },
 			]);
 		});
 
@@ -1770,9 +1875,10 @@ suite('Sessions - SessionsList', () => {
 				}
 				return { actual: actual.slice(Math.max(0, index - 60), index + 140), expected: expected.slice(Math.max(0, index - 60), index + 140) };
 			};
-			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].map(separateNavigation => ({ grouping, separateNavigation })));
+			// The Agents window shows nested status, which keeps session row heights in sync itself; other windows don't
+			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].flatMap(separateNavigation => [false, true].map(nestedStatus => ({ grouping, separateNavigation, nestedStatus }))));
 			// The configurations run side by side, as each waits for the menus of its rows to update after every step
-			const results = await Promise.all(configurations.map(async ({ grouping, separateNavigation }) => {
+			const results = await Promise.all(configurations.map(async ({ grouping, separateNavigation, nestedStatus }) => {
 				const mismatches: { step: number; rows: { index: number; label: string; actual: string; expected: string }[] }[] = [];
 				let steps = 0;
 				const built = ['app', 'app', 'docs', 'web', 'docs'].map((workspace, index) => buildTestSession({
@@ -1823,6 +1929,7 @@ suite('Sessions - SessionsList', () => {
 					const listContainer = mainWindow.document.createElement('div');
 					container.append(navigationContainer, listContainer);
 					const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+						enableNestedStatus: nestedStatus,
 						grouping: () => grouping,
 						sorting: () => grouping === SessionsGrouping.Inbox ? SessionsSorting.Updated : SessionsSorting.Created,
 						showNavigationShortcuts: () => separateNavigation,
@@ -1902,7 +2009,7 @@ suite('Sessions - SessionsList', () => {
 				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.Completed, tx));
 				await change(3, tx => d.isArchived.set(true, tx));
 				await change(4, tx => e.title.set('Quick question', tx));
-				return { grouping, separateNavigation, steps, mismatches };
+				return { grouping, separateNavigation, nestedStatus, steps, mismatches };
 			}));
 
 			assert.deepStrictEqual(results, configurations.map(configuration => ({ ...configuration, steps: 16, mismatches: [] })));

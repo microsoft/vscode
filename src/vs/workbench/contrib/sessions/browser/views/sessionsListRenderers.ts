@@ -26,7 +26,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableFromEvent, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { getAppearanceIconKind } from '../../../../common/appearanceCustomization/appearanceValue.js';
@@ -800,11 +800,12 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				} else {
 					template.inlineStatusIcon.setStatus(status, isRead, isArchived, completedStateIcon, element.chat.resource);
 				}
-				if (this.rowConfig.compact()) {
-					template.inlineStatusContainer.classList.add('session-status-edge');
-					template.titleContainer.parentElement?.appendChild(template.inlineStatusContainer);
-				} else {
-					template.inlineStatusContainer.classList.remove('session-status-edge');
+				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
+				const compact = this.rowConfig.compact();
+				template.inlineStatusContainer.classList.toggle('session-status-edge', compact);
+				const titleRow = template.titleContainer.parentElement;
+				if (compact && titleRow && titleRow.lastChild !== template.inlineStatusContainer) {
+					titleRow.appendChild(template.inlineStatusContainer);
 				}
 			} else {
 				template.inlineStatusContainer.remove();
@@ -1964,11 +1965,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				} else {
 					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 				}
-				if (this.rowConfig.compact()) {
-					template.inlineStatusContainer.classList.add('session-status-edge');
+				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
+				const compact = this.rowConfig.compact();
+				template.inlineStatusContainer.classList.toggle('session-status-edge', compact);
+				if (compact && template.titleRow.lastChild !== template.inlineStatusContainer) {
 					template.titleRow.appendChild(template.inlineStatusContainer);
-				} else {
-					template.inlineStatusContainer.classList.remove('session-status-edge');
 				}
 			} else {
 				template.inlineStatusContainer.remove();
@@ -3846,8 +3847,8 @@ const onDidPassMinute: Event<void> = listener => {
 };
 
 export class SessionsAccessibilityProvider {
-	/** Changes every minute while a label reads it, so the times that labels read out stay as fresh as the times that rows show. */
-	private readonly minute = observableFromEvent(this, onDidPassMinute, () => Math.floor(Date.now() / 60_000));
+	/** Signals every minute while a label reads it, so the times that labels read out stay as fresh as the times that rows show. */
+	private readonly minute = observableSignalFromEvent(this, onDidPassMinute);
 
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,

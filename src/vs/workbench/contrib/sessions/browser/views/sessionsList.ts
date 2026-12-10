@@ -24,13 +24,13 @@ import { NotSelectableGroupId } from '../../../../../base/browser/ui/list/list.j
 import { IListStyles } from '../../../../../base/browser/ui/list/listWidget.js';
 import { ITreeNode, ITreeRenderer, ITreeContextMenuEvent, TreeFilterResult, TreeVisibility } from '../../../../../base/browser/ui/tree/tree.js';
 import { IFindFilter } from '../../../../../base/browser/ui/tree/abstractTree.js';
-import { groupByMap } from '../../../../../base/common/collections.js';
+import { equalSets, groupByMap } from '../../../../../base/common/collections.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { FuzzyScore } from '../../../../../base/common/filters.js';
 import { disposableTimeout } from '../../../../../base/common/async.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, isDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable, IObservable, IReader, ITransaction, autorun, derived, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ITransaction, autorun, derived, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue, runOnChange, transaction } from '../../../../../base/common/observable.js';
 import { hasKey } from '../../../../../base/common/types.js';
 import { distinct } from '../../../../../base/common/arrays.js';
 import { ResourceMap } from '../../../../../base/common/map.js';
@@ -555,6 +555,13 @@ interface IWorkspaceKeyInventory {
 	readonly formerKeysByRow: ReadonlyMap<string, readonly string[]>;
 	/** The workspace of each workspace row that the workspaces service knows. */
 	readonly workspacesByRow: ReadonlyMap<string, IRecentSessionWorkspace>;
+}
+
+/** The sessions and chats that own a pull request with failing CI, as nested status shows them. */
+interface INestedFailingCI {
+	readonly sessionIds: ReadonlySet<string>;
+	readonly mainChatSessionIds: ReadonlySet<string>;
+	readonly failingCIChatResources: ReadonlySet<string>;
 }
 
 /**
@@ -1195,7 +1202,11 @@ export class SessionsList extends Disposable implements ISessionsList {
 			return getEligibleNestedChats(session, reader, this._hideSideChats.read(reader), chat =>
 				[...this.pendingSessionMoves.values()].some(move => isEqual(move.chat.resource, chat.resource)));
 		};
-		const nestedCI = derived(this, reader => {
+		// Every change of sessions computes these again, so only a change of their contents may make each row read its status again
+		const nestedCI = derivedOpts<INestedFailingCI>({
+			owner: this,
+			equalsFn: (a, b) => equalSets(a.sessionIds, b.sessionIds) && equalSets(a.mainChatSessionIds, b.mainChatSessionIds) && equalSets(a.failingCIChatResources, b.failingCIChatResources),
+		}, reader => {
 			const sessionIds = new Set<string>();
 			const mainChatSessionIds = new Set<string>();
 			const failingCIChatResources = new Set<string>();
@@ -1653,7 +1664,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				},
 			}
 		));
-		this.renderedRows = new SessionsListRenderedRows(this.tree, getSessionListItemId, element => this._delegate.getHeight(element));
+		this.renderedRows = new SessionsListRenderedRows(this.tree, getSessionListItemId);
 		// Collapsing a row, or diffing children, changes the row below a row without rendering it again.
 		treeDisposables.add(this.tree.onDidChangeModel(() => indentGuides.refresh()));
 		treeDisposables.add(this.tree.onDidChangeCollapseState(() => indentGuides.refresh()));
@@ -2516,9 +2527,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const focusedNotificationAction = this.notificationRenderer.getFocusedAction();
 		const visibleSelection = inbox ? this.tree.getSelection().filter((item): item is SessionListItem => !!item && this.isTreeItemVisible(item)) : [];
 		// The rows observe session data themselves, so the tree stays as it is when an update only changed session data
-		if (!keepRows || inboxLayoutChanged || !this.renderedRows.isRendered(result.children)) {
+		const keptRows = keepRows && !inboxLayoutChanged && this.renderedRows.isRendered(result.children);
+		if (!keptRows) {
 			this.withProgrammaticCollapseChange(() => this.tree.setChildren(null, result.children));
-			this.renderedRows.record();
 		}
 		// A header that keeps its identity keeps its height, so measure the headers again when the gaps move
 		for (const child of result.children) {
@@ -2532,7 +2543,8 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (focusedNotificationAction && DOM.getActiveElement() === this.tree.getHTMLElement()) {
 			this.notificationRenderer.focusAction(focusedNotificationAction);
 		}
-		if (inboxLayoutChanged) {
+		// Session data can change the height of a row that the tree kept, such as a session that became a quick chat
+		if (inboxLayoutChanged || keptRows) {
 			for (const session of this.sessions) {
 				this.updateSessionRowHeight(session);
 			}
