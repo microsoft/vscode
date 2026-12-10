@@ -450,6 +450,7 @@ suite('ModelRoutersWidget', () => {
 			continues: tune('carriedOn', 'stayed', [{ route: 'quick', percent: 90 }, { route: 'write', percent: 10 }]),
 			wentBack: tune('wentBack', 'moved'),
 			cannotUse: tune('routeUnavailable', 'stayed'),
+			tooLong: tune('chatTooLong', 'stayed'),
 			noText: tune('freshPick', 'picked', undefined, ' '),
 			long: quoteDecisionMessage(`${'a '.repeat(149)}bc and more`),
 			// An emoji takes two code units, and the cut would fall between them.
@@ -462,6 +463,7 @@ suite('ModelRoutersWidget', () => {
 			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
 			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
 			cannotUse: 'In daily.model-router.yaml, "fix the flaky test" matched a route that can\'t be used, so the chat stayed on the quick route.',
+			tooLong: 'In daily.model-router.yaml, "fix the flaky test" matched a route whose model the chat was too long for, so the chat stayed on the quick route, which no route\'s wording decides.',
 			noText: 'In daily.model-router.yaml, a message with no text went to the quick route.',
 			long: `${'a '.repeat(149)}bc…`,
 			emoji: `${'a'.repeat(299)}…`,

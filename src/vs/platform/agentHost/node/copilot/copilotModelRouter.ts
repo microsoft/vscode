@@ -135,6 +135,13 @@ export const modelRouterSwitchPolicy = {
 	minPickProbability: MIN_PICK_CONFIDENCE,
 } as const;
 
+/**
+ * The most of a model's context window a chat may already fill for a follow-up to move to it. Past about this
+ * share the runtime compacts the conversation, and the router does not move a chat to a model that would have
+ * to compact it.
+ */
+const MAX_SWITCH_CONTEXT_SHARE = 0.8;
+
 /** How far a follow-up's score must move from the current effort, so a borderline score does not change it. */
 const EFFORT_CHANGE_MARGIN = 0.75;
 
@@ -377,7 +384,12 @@ export class CopilotModelRouter {
 		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
-		return decision(context, target, { switchedFrom: current.model.id, ...preferenceOf(target) }, [], this._effortFor(context, target, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
+		const fitted = fitConversation(context, target, conversationTokensOf(previousTurns));
+		if (!fitted) {
+			this._logService.info(`[ModelRouter] ${request.chat}: follow-up stays on ${current.model.id}; the chat is too long for ${target.model.id}`);
+			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: 'chatTooLong' });
+		}
+		return decision(context, fitted, { switchedFrom: current.model.id, ...preferenceOf(fitted) }, [], this._effortFor(context, fitted, pick.effortScore), { request: pickRequest, pick, reason: outcome === 'returns' ? 'wentBack' : 'newWork' });
 	}
 }
 
@@ -421,16 +433,59 @@ function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteCo
 	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
 }
 
+/** The largest of a model's context windows, when it offers more than one. */
+function largestContextSize(model: IAgentModelInfo): number | undefined {
+	const sizes = modelContextSizes(model);
+	return sizes.length > 1 ? sizes[sizes.length - 1] : undefined;
+}
+
+/** The tokens a context size selects on a model. With no size the model runs on its own default, which for some models is the larger window. */
+function contextSizeTokens(model: IAgentModelInfo, size: ModelRouterContextSize | undefined): number | undefined {
+	return size === undefined ? modelDefaultContextSize(model) : modelContextSizeTokens(model, size);
+}
+
+/** The context size a route runs on. A chat on a long window keeps it, so a route that would run on a smaller one is moved up. */
+function contextSizeOf({ keepLongContext }: IRouteContext, route: IResolvedModelRoute): ModelRouterContextSize | undefined {
+	const largest = largestContextSize(route.model);
+	return keepLongContext && largest !== undefined && contextSizeTokens(route.model, route.contextSize) !== largest ? 'long' : route.contextSize;
+}
+
+/**
+ * How much of a context window the chat fills: the prompt and reply of the last model call its turns
+ * reported, which is before this turn's message. Undefined when no turn reported one.
+ */
+function conversationTokensOf(turns: readonly Turn[]): number | undefined {
+	for (let i = turns.length - 1; i >= 0; i--) {
+		const usage = turns[i].usage;
+		if (usage?.inputTokens !== undefined) {
+			return usage.inputTokens + (usage.outputTokens ?? 0);
+		}
+	}
+	return undefined;
+}
+
+/**
+ * The route to move a follow-up to, on a context window its conversation fits: the route's own window, else
+ * the model's long one. Undefined when neither fits. A conversation or a window whose size isn't known is
+ * taken to fit, so the route is moved to as it is.
+ */
+function fitConversation(context: IRouteContext, route: IResolvedModelRoute, conversationTokens: number | undefined): IResolvedModelRoute | undefined {
+	const fits = (size: ModelRouterContextSize | undefined) => {
+		const window = contextSizeTokens(route.model, size) ?? route.model.maxPromptTokens ?? route.model.maxContextWindow;
+		return conversationTokens === undefined || window === undefined || conversationTokens <= window * MAX_SWITCH_CONTEXT_SHARE;
+	};
+	if (fits(contextSizeOf(context, route))) {
+		return route;
+	}
+	return largestContextSize(route.model) !== undefined && fits('long') ? { ...route, contextSize: 'long' } : undefined;
+}
+
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {
-	const { router, routerKey, keepLongContext } = context;
-	const contextSizes = modelContextSizes(route.model);
-	const largest = contextSizes.length > 1 ? contextSizes[contextSizes.length - 1] : undefined;
-	// With no size from the router the model runs on its own default, which for some models is the larger window.
-	const tokensFor = (size: ModelRouterContextSize | undefined) => size === undefined ? modelDefaultContextSize(route.model) : modelContextSizeTokens(route.model, size);
-	// A chat on a long window keeps it, so a route that would run on a smaller one is moved up.
-	const contextSize = keepLongContext && largest !== undefined && tokensFor(route.contextSize) !== largest ? 'long' : route.contextSize;
-	const contextTokens = contextSize ? tokensFor(contextSize) : undefined;
-	const longContext = largest !== undefined && tokensFor(contextSize) === largest;
+	const { router, routerKey } = context;
+	const largest = largestContextSize(route.model);
+	const contextSize = contextSizeOf(context, route);
+	const contextTokens = contextSize ? contextSizeTokens(route.model, contextSize) : undefined;
+	const longContext = largest !== undefined && contextSizeTokens(route.model, contextSize) === largest;
 	const config = {
 		...(effort ? { [ReasoningEffortConfigKey]: effort } : {}),
 		...(contextTokens ? { [ContextSizeConfigKey]: contextTokens } : {}),

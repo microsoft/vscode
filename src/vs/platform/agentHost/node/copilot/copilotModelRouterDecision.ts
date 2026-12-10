@@ -229,6 +229,13 @@ function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisi
 			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
 			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
 		case 'routeUnavailable': return localize('modelRouterDecision.why.cannotUse', "The route this message matched can't be used, so the chat stayed on {0}.", name);
+		case 'chatTooLong': {
+			const matched = input.continuesEarlierWork ? pick?.carriesOn?.route : pick?.model;
+			const model = matched && input.routeModels.get(matched);
+			return matched && model
+				? localize('modelRouterDecision.why.tooLong', "This message fits the {0} route, but this chat is too long for {1}, so it stayed on {2} rather than compact the conversation.", `**${inline(matched)}**`, inline(model), name)
+				: localize('modelRouterDecision.why.tooLong.unnamed', "This chat is too long for the model of the route this message fits, so it stayed on {0} rather than compact the conversation.", name);
+		}
 		case 'noAnswer': return first
 			? localize('modelRouterDecision.noAnswer.first', "The router got no answer from {0} after {1}, so it used the first route in your list, {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name)
 			: localize('modelRouterDecision.noAnswer.stayed', "The router got no answer from {0} after {1}, so the chat stayed on {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name);

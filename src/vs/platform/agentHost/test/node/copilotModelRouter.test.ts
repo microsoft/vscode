@@ -365,6 +365,31 @@ suite('CopilotModelRouter', () => {
 		assert.deepStrictEqual({ selection: resolution.selection?.id, switchedFrom: resolution.routed?.switchedFrom }, { selection: 'haiku', switchedFrom: 'opus' });
 	});
 
+	test('a follow-up moves to a model only on a context window its conversation fits, and otherwise stays', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', input: 'hi', inputKind: 'text', routes: [], questions: [] };
+		const picker = new FakePicker({ model: 'haiku', confidence: 0.9, probabilities: { haiku: 0.9, opus: 0.1 }, call });
+		const tiered: IAgentModelInfo = { ...model('haiku'), configSchema: { type: 'object', properties: { [ContextSizeConfigKey]: createContextSizeConfigSchemaPropertyFromLimits(100_000, 936_000)! } } };
+		const untiered: IAgentModelInfo = { ...model('haiku'), maxPromptTokens: 100_000 };
+		// A message that carries on with earlier work on another route goes back to it by the same rule.
+		const goesBack = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 }, carriesOn: { route: 'haiku', probability: 0.9 }, call });
+		const route = async (haiku: IAgentModelInfo, conversationTokens: number, asked: IModelRouterPicker = picker) => {
+			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: [haiku, model('opus')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus' }, conversationTokens)], picker: asked, text: 'rename this variable' });
+			const reply = resolution.decisions?.[0].turn.responseParts[0];
+			return { selection: resolution.selection, kept: resolution.routed?.kept, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+		};
+		assert.deepStrictEqual([
+			await route(tiered, 50_000),
+			await route(tiered, 150_000),
+			await route(untiered, 150_000),
+			await route(untiered, 150_000, goesBack),
+		], [
+			{ selection: { id: 'haiku' }, kept: undefined, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 936_000 } }, kept: undefined, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'opus' }, kept: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+			{ selection: { id: 'opus' }, kept: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+		]);
+	});
+
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
 		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as Turn;
