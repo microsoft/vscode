@@ -11,7 +11,7 @@ import { join } from '../../../../base/common/path.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostExternalSessionsMode, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpServersConfigKey, AgentHostProxyConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, AgentHostWorkspaceTrustConfigKey, clientOwnedApprovalRootConfigKeys, createSchema, platformRootSchema, schemaProperty } from '../../common/agentHostSchema.js';
+import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostEditAutoApprovePatternsConfigKey, AgentHostExternalSessionsMode, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpServersConfigKey, AgentHostMcpToolRoutingEnabledConfigKey, AgentHostProxyConfigKey, AgentHostShowExternalSessionsConfigKey, AgentHostTerminalAutoApproveEnabledConfigKey, AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey, AgentHostWorkspaceTrustConfigKey, clientOwnedApprovalRootConfigKeys, createSchema, platformRootSchema, schemaProperty } from '../../common/agentHostSchema.js';
 import { AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
 import { AGENT_CUSTOMIZATION_SETTINGS_META_KEY, getAgentCustomizationSettingsEntries } from '../../common/agentCustomizationSettings.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
@@ -445,6 +445,19 @@ suite('AgentConfigurationService', () => {
 		});
 	});
 
+	test('advertises MCP tool routing as enabled by default and allows an explicit opt-out', () => {
+		const property = manager.rootState.config?.schema.properties[AgentHostMcpToolRoutingEnabledConfigKey];
+		service.updateRootConfig({ [AgentHostMcpToolRoutingEnabledConfigKey]: false });
+
+		assert.deepStrictEqual({
+			default: property?.default,
+			optOut: service.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey),
+		}, {
+			default: true,
+			optOut: false,
+		});
+	});
+
 	test('advertises and reads the requested Copilot M365 rollout value', () => {
 		const property = manager.rootState.config?.schema.properties[CopilotCliConfigKey.M365Enabled];
 		const unset = service.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.M365Enabled);
@@ -666,6 +679,27 @@ suite('AgentConfigurationService', () => {
 			persistedIgnoreDefaults: true,
 			restoredIgnoreDefaults: true,
 		});
+		fs.rmSync(directory, { recursive: true, force: true });
+	});
+
+	test('restores a persisted auto-approval policy restriction until a client republishes policy', async () => {
+		const directory = fs.mkdtempSync(join(os.tmpdir(), 'agent-config-'));
+		const resource = URI.file(join(directory, 'agent-host-config.json'));
+		const firstManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const firstService = disposables.add(new AgentConfigurationService(firstManager, new NullLogService(), resource));
+		firstService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: true });
+		await firstService.whenIdle();
+
+		const restartedManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		const restartedService = disposables.add(new AgentConfigurationService(restartedManager, new NullLogService(), resource));
+		const restored = restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey);
+		restartedService.updateRootConfig({ [AgentHostAutoApprovePolicyRestrictedConfigKey]: false });
+
+		assert.deepStrictEqual({
+			restored,
+			republished: restartedService.getRootValue(platformRootSchema, AgentHostAutoApprovePolicyRestrictedConfigKey),
+		}, { restored: true, republished: false });
+		await restartedService.whenIdle();
 		fs.rmSync(directory, { recursive: true, force: true });
 	});
 

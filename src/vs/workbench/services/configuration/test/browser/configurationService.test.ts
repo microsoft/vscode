@@ -225,6 +225,7 @@ suite('ConfigurationDefaultOverridesContribution', () => {
 	test('preserves scalar treatments including JSON-looking strings for non-array settings', async () => {
 		const values = [
 			['boolean', false, true],
+			['boolean', true, false],
 			['number', 0, 42],
 			['string', 'control', '["owner/repo"]'],
 			['string', 'control', '{"repository":"owner/repo"}'],

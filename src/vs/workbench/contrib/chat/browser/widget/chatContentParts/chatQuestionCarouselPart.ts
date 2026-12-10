@@ -917,7 +917,7 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 			store.add(observer.observe(container));
 			return participants;
 		});
-		store.add(wrapTablesWithScrollable(container, layoutParticipants));
+		store.add(wrapTablesWithScrollable(container, layoutParticipants, localize('chat.questionCarousel.scrollableTable', "Scrollable question table")));
 		return container;
 	}
 
@@ -952,8 +952,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		const bodyContent = dom.$('.chat-question-input-container');
 
 		// Render carousel-level message if present (e.g. from MCP elicitation)
-		if (this.carousel.message && this._currentIndex === 0) {
-			const messageMd = isMarkdownString(this.carousel.message) ? MarkdownString.lift(this.carousel.message) : new MarkdownString(this.carousel.message);
+		const carouselMessage = this.carousel.message;
+		if (carouselMessage && this._currentIndex === 0 && (isMarkdownString(carouselMessage) ? carouselMessage.value : carouselMessage).trim()) {
+			const messageMd = isMarkdownString(carouselMessage) ? MarkdownString.lift(carouselMessage) : new MarkdownString(carouselMessage);
 			bodyContent.appendChild(this.renderQuestionMarkdown('.chat-question-carousel-message', messageMd, questionRenderStore));
 		}
 
@@ -1057,13 +1058,18 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		bodyScrollableNode.setAttribute('aria-label', localize('chat.questionCarousel.details', "Question details"));
 		this._questionContainer.appendChild(bodyScrollableNode);
 
+		// Focusing an offscreen descendant can scroll the content without updating the scrollbar.
+		questionRenderStore.add(dom.addDisposableListener(bodyContent, dom.EventType.SCROLL, () => {
+			bodyScrollable.setScrollPosition({ scrollTop: bodyContent.scrollTop });
+		}));
+
 		// The scrollable element has no keyboard support of its own, so scroll when the wrapper itself has focus.
 		questionRenderStore.add(dom.addDisposableListener(bodyScrollableNode, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			if (e.target !== bodyScrollableNode) {
 				return;
 			}
 			const { height, scrollHeight } = bodyScrollable.getScrollDimensions();
-			const { scrollTop } = bodyScrollable.getScrollPosition();
+			const { scrollTop } = bodyContent;
 			let newScrollTop: number;
 			switch (new StandardKeyboardEvent(e).keyCode) {
 				case KeyCode.UpArrow: newScrollTop = scrollTop - BODY_SCROLL_LINE_HEIGHT; break;
@@ -1252,8 +1258,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		}
 
 		const previousState = this._primaryState;
-		const fromWidth = button.element.getBoundingClientRect().width;
-		const fromRadius = dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius;
+		const fromBounds = button.element.getBoundingClientRect();
+		// Animate the painted radius, not the oversized value used to make a circle.
+		const fromRadius = Math.min(parseFloat(dom.getWindow(button.element).getComputedStyle(button.element).borderTopLeftRadius), fromBounds.width / 2, fromBounds.height / 2);
 		this.cancelPrimaryAnimations();
 		this._primaryState = state;
 
@@ -1264,19 +1271,19 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		button.setTitle(label);
 
 		if (previousState && !this._accessibilityService.isMotionReduced()) {
-			this.animatePrimaryButton(button.element, fromWidth, fromRadius, state === 'action' ? 1 : -1);
+			this.animatePrimaryButton(button.element, fromBounds.width, fromRadius, state === 'action' ? 1 : -1);
 		}
 	}
 
 	/**
 	 * @param direction `1` when scrolling down to the answers, so the new content rises from below, `-1` when scrolling back up.
 	 */
-	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: string, direction: 1 | -1): void {
-		const toWidth = element.getBoundingClientRect().width;
-		const toRadius = dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius;
-		if (fromWidth !== toWidth) {
+	private animatePrimaryButton(element: HTMLElement, fromWidth: number, fromRadius: number, direction: 1 | -1): void {
+		const toBounds = element.getBoundingClientRect();
+		const toRadius = Math.min(parseFloat(dom.getWindow(element).getComputedStyle(element).borderTopLeftRadius), toBounds.width / 2, toBounds.height / 2);
+		if (fromWidth !== toBounds.width || fromRadius !== toRadius) {
 			this._primaryAnimations.push(element.animate(
-				[{ width: `${fromWidth}px`, borderRadius: fromRadius }, { width: `${toWidth}px`, borderRadius: toRadius }],
+				[{ width: `${fromWidth}px`, borderRadius: `${fromRadius}px` }, { width: `${toBounds.width}px`, borderRadius: `${toRadius}px` }],
 				{ duration: 200, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
 			));
 		}

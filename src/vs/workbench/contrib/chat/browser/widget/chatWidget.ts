@@ -119,6 +119,7 @@ import { hasImmutablePrimaryWorkingDirectory, resolveFolderPickerDecisionUpdate,
 import { IAgentHostCustomizationService } from '../agentSessions/agentHost/agentHostCustomizationService.js';
 import { IChatTipService } from '../chatTipService.js';
 import { ChatInputTipPresenter } from './input/chatInputTipPresenter.js';
+import { isModelRouter } from './input/modelPicker/modelPickerPresentation.js';
 import { ChatProgressSubPart } from './chatContentParts/chatProgressContentPart.js';
 import { animateChatProgress } from './chatProgressAnimation.js';
 import { IAgentSessionsService } from '../agentSessions/agentSessionsService.js';
@@ -228,12 +229,18 @@ export async function acceptAndAwaitSentRequest(result: ChatSendResult, onReques
 	return ChatSendResult.isSent(sent) ? sent : undefined;
 }
 
-/**
- * Whether the last request waits on an unanswered question, such as one asked with the ask questions tool.
- * MCP form elicitations are not questions here: like tool confirmations, a new message cancels them.
- */
-function hasUnansweredQuestion(model: IChatModel): boolean {
-	return !!model.lastRequest?.response?.response.value.some(part => part.kind === 'questionCarousel' && !part.isUsed && part.source?.type !== 'mcp');
+/** How long {@link ChatWidget.revealRequest} waits for the chat to have the request. */
+const REVEAL_REQUEST_TIMEOUT = 10_000;
+/** How many pages of older history {@link ChatWidget.revealRequest} reads for the request. */
+const REVEAL_REQUEST_MAX_HISTORY_PAGES = 10;
+
+/** A request that {@link ChatWidget.revealRequest} shows once the chat has it. */
+interface IPendingRequestReveal extends IDisposable {
+	readonly requestId: string;
+	readonly viewModel: ChatViewModel;
+	/** The cursors of the pages of older history that were asked for. */
+	readonly readCursors: Set<string>;
+	loadingOlderHistory: boolean;
 }
 
 export function shouldUnlockChatPetRequestRevision(isEditing: boolean, isUserQuery: boolean): boolean {
@@ -489,6 +496,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	/** Suppresses auto-scroll for the duration of an inline request edit. */
 	private readonly _editingAutoScrollHold = this._register(new MutableDisposable<IDisposable>());
+	private readonly _requestReveal = this._register(new MutableDisposable<IPendingRequestReveal>());
+	private readonly _revealedRequestAutoScrollHold = this._register(new MutableDisposable<IDisposable>());
+	/** View-model changes are batched: whether some have not reached the list yet. */
+	private _viewModelChangesPending = false;
 
 	/** Listeners and the inline input's services that only live while a request is edited. */
 	private readonly _editingDisposables = this._register(new MutableDisposable<DisposableStore>());
@@ -2598,6 +2609,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 					// Do it after a timeout because the container is not visible yet (it should be but offsetHeight returns 0 here)
 					if (this._visible.get()) {
 						this.onDidChangeItems(true);
+						this.revealPendingRequest();
 					}
 				}, 0);
 
@@ -3536,7 +3548,9 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 		this._applyInputPlaceholder();
 
+		this.viewModelDisposables.add(this.viewModel.onDidChange(() => this._viewModelChangesPending = true));
 		this.viewModelDisposables.add(Event.runAndSubscribe(Event.accumulate(this.viewModel.onDidChange), (events => {
+			this._viewModelChangesPending = false;
 			if (!this.viewModel || this._store.isDisposed) {
 				// See https://github.com/microsoft/vscode/issues/278969
 				return;
@@ -3556,6 +3570,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			if (events?.some(e => e?.kind === 'addRequest') && this.visible && !this.listWidget.isAutoScrollHeld) {
 				this.listWidget.scrollToEnd();
 			}
+			this._revealedRequestAutoScrollHold.clear();
+			this.revealPendingRequest();
 		})));
 		this.viewModelDisposables.add(this.viewModel.onDidDisposeModel(() => {
 			// Ensure that view state is saved here, because we will load it again when a new model is assigned
@@ -3676,6 +3692,74 @@ export class ChatWidget extends Disposable implements IChatWidget {
 
 	reveal(item: ChatTreeItem, relativeTop?: number): void {
 		this.listWidget.reveal(item, relativeTop);
+	}
+
+	revealRequest(requestId: string): void {
+		const viewModel = this._viewModel;
+		if (!viewModel) {
+			return;
+		}
+		const store = new DisposableStore();
+		// Turns that arrive meanwhile do not scroll the transcript to its end.
+		store.add(this.listWidget.acquireAutoScrollHold());
+		store.add(disposableTimeout(() => this._requestReveal.clear(), REVEAL_REQUEST_TIMEOUT));
+		this._requestReveal.value = { requestId, viewModel, readCursors: new Set(), loadingOlderHistory: false, dispose: () => store.dispose() };
+		this.revealPendingRequest();
+	}
+
+	/** Called when the transcript may have gained the request to show: after a refresh, a page of older history, or becoming visible. */
+	private revealPendingRequest(): void {
+		const pending = this._requestReveal.value;
+		if (!pending) {
+			return;
+		}
+		if (pending.viewModel !== this._viewModel) {
+			this._requestReveal.clear();
+			return;
+		}
+		// A page of older history can arrive in steps: the steps after the one with the request would scroll past it.
+		if (!this.visible || pending.loadingOlderHistory) {
+			return;
+		}
+		const request = pending.viewModel.getItems().find(item => isRequestVM(item) && item.id === pending.requestId);
+		if (!request) {
+			void this.loadOlderHistoryToReveal(pending);
+			return;
+		}
+		if (!this.listWidget.hasElement(request)) {
+			// View-model changes are batched: the list does not have the row yet.
+			this.listWidget.refresh();
+		}
+		// A batch of view-model changes that is pending scrolls to the end for a turn it adds: held until it has run.
+		this._revealedRequestAutoScrollHold.value = this._viewModelChangesPending ? this.listWidget.acquireAutoScrollHold() : undefined;
+		this._requestReveal.clear();
+		this.listWidget.reveal(request, 0);
+	}
+
+	/** A chat with paged history has its latest turns only: reads the next older page, which may have the request. */
+	private async loadOlderHistoryToReveal(pending: IPendingRequestReveal): Promise<void> {
+		const model = pending.viewModel.model;
+		const cursor = model.olderHistoryCursor?.get();
+		if (pending.loadingOlderHistory || !model.loadOlderHistory || cursor === undefined || pending.readCursors.has(cursor) || model.olderHistoryUnavailable?.get()) {
+			// The chat may still be restoring its turns: the reveal waits for them until it gives up.
+			return;
+		}
+		if (pending.readCursors.size >= REVEAL_REQUEST_MAX_HISTORY_PAGES) {
+			this._requestReveal.clear();
+			return;
+		}
+		pending.readCursors.add(cursor);
+		pending.loadingOlderHistory = true;
+		try {
+			await model.loadOlderHistory();
+		} catch (error) {
+			this.logService.warn('Failed to load older chat history', error);
+		} finally {
+			pending.loadingOlderHistory = false;
+		}
+		if (this._requestReveal.value === pending) {
+			this.revealPendingRequest();
+		}
 	}
 
 	/**
@@ -3859,6 +3943,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this._listRowsStale = true;
 		this.listWidget?.updateRendererOptions({ restorable: true, editable: this._rendererEditable, progressMessageAtBottomOfResponse: mode => mode !== ChatModeKind.Ask });
 		this.rerenderListIfConnected();
+	}
+
+	get isReadOnly(): boolean {
+		return this._readOnly || this.isTranscriptProgressActive;
 	}
 
 	get isLockedToCodingAgent(): boolean {
@@ -4405,18 +4493,13 @@ export class ChatWidget extends Disposable implements IChatWidget {
 			options.queue = undefined;
 		}
 		const requestInProgress = model.requestInProgress.get();
-		const requestNeedsInput = !options.cancelCurrentRequest && !!model.requestNeedsInput.get();
-		if (requestNeedsInput && hasUnansweredQuestion(model)) {
-			// An open question stays open: the message waits in the queue until the
-			// question is answered and the request completes.
-			options.queue ??= ChatRequestQueueKind.Queued;
-		} else if (requestNeedsInput && !model.getPendingRequests().length) {
-			// Cancel the request if the user chooses to take a different path.
-			// This is a bit of a heuristic for the common case of tool confirmation+reroute.
-			// But we don't do this if there are queued messages, because we would either
-			// discard them or need a prompt (as in `confirmPendingRequestsBeforeSend`)
-			// which could be a surprising behavior if the user finishes typing a steering
-			// request just as confirmation is triggered.
+		// Cancel the request if the user chooses to take a different path.
+		// This is a bit of a heuristic for the common case of tool confirmation+reroute.
+		// But we don't do this if there are queued messages, because we would either
+		// discard them or need a prompt (as in `confirmPendingRequestsBeforeSend`)
+		// which could be a surprising behavior if the user finishes typing a steering
+		// request just as confirmation is triggered.
+		if (!options.cancelCurrentRequest && options.queue !== ChatRequestQueueKind.Queued && model.requestNeedsInput.get() && !model.getPendingRequests().length) {
 			await this.chatService.cancelCurrentRequestForSession(this.viewModel.sessionResource, 'acceptInput-needsInput');
 			options.queue ??= ChatRequestQueueKind.Queued;
 		}
@@ -4803,6 +4886,12 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// An inline request edit owns its selection independently of the main composer's intent.
 		const isInlineEdit = this.viewModel?.editing && this.configurationService.getValue<string>('chat.editRequests') !== 'input';
 		if (!isInlineEdit && this._lockedAgent?.agentHostProviderId && model?.getRequests().length && intendedModel && intendedModel.modelId !== modelId) {
+			// The picker shows a stand-in for the model this conversation runs on. The stand-in is not sent, so the agent
+			// host keeps the model its session is on. A model router is picked anew for each turn and is not that model:
+			// a turn that left it out would skip the router and run on the last route's model. So the turn names the router.
+			if (intendedModel.model && isModelRouter(intendedModel.model)) {
+				return { userSelectedModelId: intendedModel.modelId, userSelectedModelConfiguration: this.input.getModelConfiguration(intendedModel.modelId) };
+			}
 			return { userSelectedModelId: undefined, userSelectedModelConfiguration: undefined };
 		}
 		return {

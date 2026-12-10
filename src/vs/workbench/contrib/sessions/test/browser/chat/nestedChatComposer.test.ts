@@ -62,7 +62,7 @@ suite('Sessions - New Nested Session composer', () => {
 	}
 
 	/** Picks the list entry whose label matches, the way a user does in the action widget. */
-	function createControls(value: IObservable<INestedChatWorkspaceSupport | undefined>, folderInfo: INestedChatFolderInfo = git, host: Partial<Pick<INestedChatWorkspaceHost, 'describeFolder' | 'describeNoWorkspace' | 'folderExists' | 'resolveFolder'>> & { recentFolders?: readonly URI[] } = {}) {
+	function createControls(value: IObservable<INestedChatWorkspaceSupport | undefined>, folderInfo: INestedChatFolderInfo = git, host: Partial<Pick<INestedChatWorkspaceHost, 'describeFolder' | 'describeNoWorkspace' | 'folderExists' | 'resolveFolder' | 'sessionWorkspace'>> & { recentFolders?: readonly URI[] } = {}) {
 		let pick: string | undefined;
 		const shown: string[][] = [];
 		const accessibilityProviderKeys: string[][] = [];
@@ -116,6 +116,7 @@ suite('Sessions - New Nested Session composer', () => {
 			getFolderSources: () => ({ recentFolders: host.recentFolders ?? [URI.file('/recent')], canOpenLocalFolder: true }),
 			describeNoWorkspace: host.describeNoWorkspace ?? (() => getNoWorkspaceChoicePresentation(undefined)),
 			describeFolder: host.describeFolder ?? (() => undefined),
+			sessionWorkspace: host.sessionWorkspace,
 			folderExists: host.folderExists ?? (async () => true),
 			openLocalFolder: async () => URI.file('/opened'),
 		}));
@@ -207,6 +208,26 @@ suite('Sessions - New Nested Session composer', () => {
 			rows: ['repo · /work', 'a [host] · /work', 'b · /work', 'c · /work', 'd · /work', 'e · /work', 'Chat · Start without a backing workspace', '---', 'Browse...', 'Open Folder...'],
 			options: { className: 'sessions-new-chat-picker-list', inlineDescription: true },
 		}]);
+	});
+
+	test('the default of a session created in a workspace reads as the workspace, which the chat works in when kept', async () => {
+		const h = createControls(constObservable(support(URI.file('/work/api'))), git, {
+			recentFolders: [URI.file('/work/web'), URI.file('/work/tools')],
+			sessionWorkspace: constObservable({ label: 'Product', description: 'api, web', icon: Codicon.rocket }),
+		});
+		await new Promise(resolve => setTimeout(resolve, 0));
+		const trigger = () => {
+			const workspace = h.controls.getWorkspace();
+			return { label: h.state().folder, icon: h.trigger().querySelector('.codicon')?.classList.contains(`codicon-${Codicon.rocket.id}`), ariaLabel: h.trigger().getAttribute('aria-label'), workspace: workspace?.kind === 'folder' ? `${workspace.isolation} ${workspace.folder.path}` : workspace };
+		};
+		const asWorkspace = trigger();
+		await h.pickFolder('web');
+		const otherFolder = trigger();
+		assert.deepStrictEqual({ asWorkspace, list: { rows: h.lists[0].rows.slice(0, 3), icons: h.lists[0].icons.slice(0, 3) }, otherFolder }, {
+			asWorkspace: { label: 'Product', icon: true, ariaLabel: 'Pick Folder for the Nested Session, Product', workspace: undefined },
+			list: { rows: ['Product · api, web', 'web · /work', 'tools · /work'], icons: [Codicon.rocket.id, 'folder', 'folder'] },
+			otherFolder: { label: 'web', icon: false, ariaLabel: 'Pick Folder for the Nested Session, web', workspace: 'folder /work/web' },
+		});
 	});
 
 	test('leaves the row\'s accessible label to the action list so the worktree note is announced', async () => {

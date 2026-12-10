@@ -223,6 +223,10 @@ Themed icons using `registerIcon(id, codicon, label)`:
 
 Every Customizations search filter (list pages, Browse, Plugins, MCP servers, Tools, Canvases, and the marketplace services that pre-filter their results) must use `matchesCustomizationSearchQuery` or `customizationSearchMatchesAny` from `../../common/aiCustomizationSearch.ts`. Never filter with ad-hoc `toLowerCase().includes()` or a different matcher: `-`, `_`, `.`, `/` and spaces must stay interchangeable on every surface. Relevance-ranked sources that score words independently must tokenize with `splitCustomizationSearchWords`. Add a dashed-and-spaced query case to the surface's tests.
 
+Browse links returned marketplace alternatives to their Copilot Connector before applying the search text filter. A match anywhere in a linked group retains the group, and one expandable section contains the alternatives returned so far. Type and source filters still apply before grouping. For an all-source search, referenced Connectors are resolved by ID from the cached Connector snapshot using returned items and recorded installations, without searching other marketplaces by name. Installation deduplication preserves Connector IDs and text matches from all aliases, and supplemental Connector groups use the highest-ranked linked alternative's position.
+
+Search keeps marketplace-backed installations in their ranked positions and places unranked local installations after marketplace results.
+
 ---
 
 *Update this file when making architectural changes to the AI Customization view.*

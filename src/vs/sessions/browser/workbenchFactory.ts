@@ -10,6 +10,7 @@ import { ServiceCollection } from '../../platform/instantiation/common/serviceCo
 import { ILogService } from '../../platform/log/common/log.js';
 import { MobileWorkbench } from './mobileWorkbench.js';
 import { DesktopWorkbench } from './desktopWorkbench.js';
+import { connectNotificationsActivityBar } from './notificationsActivityBar.contribution.js';
 import { IWorkbenchOptions, Workbench } from './workbench.js';
 import { AgentWorkbenchLayout } from '../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 
@@ -26,7 +27,8 @@ export type SessionsWorkbenchFactory = (parent: HTMLElement, options: IWorkbench
  */
 export function createSessionsWorkbench(parent: HTMLElement, options: IWorkbenchOptions | undefined, serviceCollection: ServiceCollection, logService: ILogService): Workbench {
 	const layout = getSessionsWorkbenchLayout(getClientArea(mainWindow.document.body).width);
+	const workbenchOptions = { ...options, connectNotificationsActivityBar };
 	return layout === AgentWorkbenchLayout.Mobile
-		? new MobileWorkbench(parent, options, serviceCollection, logService)
-		: new DesktopWorkbench(parent, options, serviceCollection, logService);
+		? new MobileWorkbench(parent, workbenchOptions, serviceCollection, logService)
+		: new DesktopWorkbench(parent, workbenchOptions, serviceCollection, logService);
 }

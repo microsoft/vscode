@@ -161,6 +161,12 @@ export interface IChatWidgetService {
 
 	getWidgetBySessionResource(sessionResource: URI, options?: { readonly preferInputRequests?: boolean }): IChatWidget | undefined;
 
+	/**
+	 * Shows a request of a chat with {@link IChatWidget.revealRequest}, once a widget shows the chat: a chat that
+	 * was just opened may not be bound to its widget yet. Another call replaces the one that is waiting.
+	 */
+	revealRequest(sessionResource: URI, requestId: string): void;
+
 	getWidgetsByLocations(location: ChatAgentLocation): ReadonlyArray<IChatWidget>;
 
 	/**
@@ -566,6 +572,8 @@ export interface IChatWidget {
 	readonly rendersInputOnTop: boolean;
 	readonly attachmentCapabilities: IChatAgentAttachmentCapabilities;
 	readonly parsedInput: IParsedChatRequest;
+	readonly isReadOnly: boolean;
+	readonly isLockedToCodingAgent: boolean;
 	readonly lockedAgentId: string | undefined;
 	lastSelectedAgent: IChatAgentData | undefined;
 	readonly scopedContextKeyService: IContextKeyService;
@@ -580,6 +588,11 @@ export interface IChatWidget {
 
 	getContrib<T extends IChatWidgetContrib>(id: string): T | undefined;
 	reveal(item: ChatTreeItem): void;
+	/**
+	 * Shows a request of the chat at the top of the transcript once the chat has it, reading earlier pages of its
+	 * history for it. Another call replaces the one that is waiting.
+	 */
+	revealRequest(requestId: string): void;
 	focus(item: ChatTreeItem): void;
 	getSibling(item: ChatTreeItem, type: 'next' | 'previous'): ChatTreeItem | undefined;
 	getFocus(): ChatTreeItem | undefined;

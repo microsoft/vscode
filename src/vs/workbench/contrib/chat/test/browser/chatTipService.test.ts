@@ -30,11 +30,12 @@ import { URI } from '../../../../../base/common/uri.js';
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { storeSelectedModel } from '../../common/chatSelectedModel.js';
-import { ChatAgentLocation, ChatConfiguration, ChatModeKind } from '../../common/constants.js';
+import { ChatAgentLocation, ChatConfiguration, ChatModeKind, OPEN_AGENTS_WINDOW_COMMAND_ID } from '../../common/constants.js';
 import { PromptsType } from '../../common/promptSyntax/promptTypes.js';
 import { ILanguageModelToolsService } from '../../common/tools/languageModelToolsService.js';
 import { MockLanguageModelToolsService } from '../common/tools/mockLanguageModelToolsService.js';
-import { ChatTipTier, TIP_CATALOG, extractCommandIds } from '../../browser/chatTipCatalog.js';
+import { ChatTipExperiment, ChatTipTier, TIP_CATALOG, extractCommandIds } from '../../browser/chatTipCatalog.js';
+import { AgentsWindowOpenSource, isAgentsWindowOpenSource } from '../../../../../platform/window/common/window.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { TestChatEntitlementService } from '../../../../test/common/workbenchTestServices.js';
 import { IChatService } from '../../common/chatService/chatService.js';
@@ -552,6 +553,33 @@ suite('ChatTipService', () => {
 				assert.ok(/\s"[^"]+"$/.test(match[1]), `Expected command link in ${tip.id} to include a descriptive title: ${match[0]}`);
 			}
 		}
+	});
+
+	test('agents window tip passes chatTip as its open source', () => {
+		const tip = TIP_CATALOG.find(candidate => candidate.id === 'tip.agentsWindow');
+		assert.ok(tip);
+		const keybindingService = upcastPartial<IKeybindingService>({ lookupKeybinding: () => undefined });
+		const defaultMessage = tip.buildMessage({
+			keybindingService,
+			experimentalTipMessages: new Map(),
+		}).value;
+		const experimentalMessage = tip.buildMessage({
+			keybindingService,
+			experimentalTipMessages: new Map([[ChatTipExperiment.OpenAgentsWindowTip, 'Try the [Agents window](command:{0} "Open Agents Window").']]),
+		}).value;
+		const expectedTarget = `${OPEN_AGENTS_WINDOW_COMMAND_ID}?${encodeURIComponent(JSON.stringify([{ source: AgentsWindowOpenSource.ChatTip }]))}`;
+
+		assert.deepStrictEqual({
+			acceptedSource: isAgentsWindowOpenSource(AgentsWindowOpenSource.ChatTip),
+			defaultMessage,
+			experimentalMessage,
+			extractedCommands: extractCommandIds(defaultMessage),
+		}, {
+			acceptedSource: true,
+			defaultMessage: `Work across multiple projects at once in the [Agents window](command:${expectedTarget} "Open Agents Window").`,
+			experimentalMessage: `Try the [Agents window](command:${expectedTarget} "Open Agents Window").`,
+			extractedCommands: [OPEN_AGENTS_WINDOW_COMMAND_ID],
+		});
 	});
 
 	test('background send tip is experimental and limited to new sessions with AI enabled in the Agents window', () => {
