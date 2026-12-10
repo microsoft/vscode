@@ -40,7 +40,7 @@ import { AICustomizationMcpServerCountService, IAICustomizationMcpServerCountSer
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { IOpenAICustomizationsCommandOptions, OPEN_AI_CUSTOMIZATIONS_COMMAND_ID } from '../../../../workbench/contrib/sessions/browser/customizationsConstants.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
-import { ICustomizationItemConfig, readCustomizationCount, CUSTOMIZATION_ITEMS } from '../../../../workbench/contrib/sessions/browser/customizationItems.js';
+import { ICustomizationItemConfig, observeCustomizationCount, readCustomizationCount, CUSTOMIZATION_ITEMS } from '../../../../workbench/contrib/sessions/browser/customizationItems.js';
 import { ChatAgentLocation } from '../../../../workbench/contrib/chat/common/constants.js';
 import { ChatCustomizationsInChatInputContext } from '../../../../workbench/contrib/chat/common/customizationsLocation.js';
 import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCustomizationsCategories } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
@@ -53,6 +53,8 @@ import { IStorageService, StorageScope, StorageTarget } from '../../../../platfo
 import { getChatSessionType } from '../../../../workbench/contrib/chat/common/model/chatUri.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
+import { CustomizationCountWidget } from '../../../../workbench/contrib/sessions/browser/customizationCountWidget.js';
+import { IAgentHostCustomizationService } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 
 /**
  * Per-section context key indicating whether the active harness exposes
@@ -148,7 +150,6 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 
 	private readonly _viewItemDisposables: DisposableStore;
 	protected _button: Button | undefined;
-	private _countContainer: HTMLElement | undefined;
 
 	constructor(
 		action: IAction,
@@ -160,6 +161,8 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		@IAgentHostToolSetEnablementService private readonly _toolEnablementService: IAgentHostToolSetEnablementService,
 		@IHoverService private readonly _hoverService: IHoverService,
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
+		@ICustomizationHarnessService private readonly _harnessService: ICustomizationHarnessService,
+		@IAgentHostCustomizationService private readonly _agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
 		super(undefined, action, options);
 		this._viewItemDisposables = this._register(new DisposableStore());
@@ -216,22 +219,24 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		this._viewItemDisposables.add(this._button.onDidClick(() => this.onButtonClick()));
 
 		// Count container (inside button, floating right)
-		this._countContainer = append(this._button.element, $('span.customization-link-counts'));
+		const countContainer = append(this._button.element, $('span.customization-link-counts'));
+		const badge = append(countContainer, $('span.source-count-badge'));
+		const num = append(badge, $('span.source-count-num'));
+		const counter = this._viewItemDisposables.add(this.instantiationService.createInstance(CustomizationCountWidget, num));
 
 		const countedConfigs = this.getCountedConfigs();
-		this._viewItemDisposables.add(autorun(reader => {
-			let count = 0;
-			for (const config of countedConfigs) {
-				count += readCustomizationCount(config, reader, this._itemsModel, this._mcpServerCountService, this._toolsService, this._toolEnablementService);
-			}
-			if (this._countContainer) {
-				this._renderTotalCount(this._countContainer, count);
-			}
-		}));
+		this._viewItemDisposables.add(observeCustomizationCount(
+			this._harnessService,
+			this._itemsModel,
+			this._agentHostCustomizationService,
+			() => countedConfigs,
+			(config, reader) => readCustomizationCount(config, reader, this._itemsModel, this._mcpServerCountService, this._toolsService, this._toolEnablementService),
+			(count, animate) => counter.setCount(count, animate),
+		));
 
-		const badge = this.observeBadge();
-		if (badge) {
-			this._renderBadge(this._button, badge);
+		const sectionBadge = this.observeBadge();
+		if (sectionBadge) {
+			this._renderBadge(this._button, sectionBadge);
 		}
 	}
 
@@ -283,16 +288,6 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 			}
 		}
 	}
-
-	private _renderTotalCount(container: HTMLElement, count: number): void {
-		container.textContent = '';
-		container.classList.toggle('hidden', count === 0);
-		if (count > 0) {
-			const badge = append(container, $('span.source-count-badge'));
-			const num = append(badge, $('span.source-count-num'));
-			num.textContent = `${count}`;
-		}
-	}
 }
 
 /**
@@ -313,8 +308,10 @@ export class CustomizationsMoreViewItem extends CustomizationLinkViewItem {
 		@IAgentHostToolSetEnablementService toolEnablementService: IAgentHostToolSetEnablementService,
 		@IHoverService hoverService: IHoverService,
 		@IInstantiationService instantiationService: IInstantiationService,
+		@ICustomizationHarnessService harnessService: ICustomizationHarnessService,
+		@IAgentHostCustomizationService agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
-		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, hoverService, instantiationService);
+		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, hoverService, instantiationService, harnessService, agentHostCustomizationService);
 	}
 
 	protected override getCountedConfigs(): readonly ICustomizationItemConfig[] {
