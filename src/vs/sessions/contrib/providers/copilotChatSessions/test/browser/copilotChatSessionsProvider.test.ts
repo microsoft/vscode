@@ -3980,9 +3980,9 @@ suite('CopilotChatSessionsProvider', () => {
 				disposables.add(new ChatContextContributions(services, picks));
 				const tools = [...picks.items].find(item => item.icon === Codicon.tools);
 				assert.ok(tools);
-				const png = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=');
+				const png = Uint8Array.from(decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0u8AAAAASUVORK5CYII=').buffer);
 				const upload = new DataTransfer();
-				upload.items.add(new File([Uint8Array.from(png.buffer)], 'photo.png', { type: 'image/png' }));
+				upload.items.add(new File([png], 'photo.png', { type: 'image/png' }));
 				services.stub(IBrowserViewWorkbenchService, {});
 				services.stub(IChatAttachmentResolveService, services.createInstance(ChatAttachmentResolveService));
 				const photos = services.createInstance(MobileFileContextValuePick, 'photos', async () => upload.files);
@@ -4017,7 +4017,7 @@ suite('CopilotChatSessionsProvider', () => {
 				const chat = await provider.createNewChat(draft.sessionId);
 				await provider.sendRequest(draft.sessionId, chat.resource, { query: 'Describe this photo', attachedContext: attachments });
 				assert.deepStrictEqual({ menus, sent: sent.map(request => request.attachedContext?.map(entry => [entry.kind, entry.name, entry.value])) }, {
-					menus: [[tools.label], [photos.label], [photos.label]], sent: [[['image', 'photo.png', png.buffer]]],
+					menus: [[tools.label], [photos.label], [photos.label]], sent: [[['image', 'photo.png', png]]],
 				});
 			});
 

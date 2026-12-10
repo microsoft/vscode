@@ -5450,6 +5450,7 @@ suite('AgentHostChatContribution', () => {
 				const parser = new ChatRequestParser(sender.chatAgentService, upcastPartial<IChatVariablesService>({}), upcastPartial<IChatSlashCommandService>({}), upcastPartial<IPromptsService>({}));
 				const widget = Object.assign(Object.create(ChatWidget.prototype), {
 					inputPartDisposable: { value: input },
+					viewOptions: {},
 					_viewModel: { model: { sessionResource } },
 					_onDidChangeParsedInput: parsed,
 					onDidChangeActiveInputEditor: Event.None,
