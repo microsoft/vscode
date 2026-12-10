@@ -35,6 +35,7 @@ import type { IAgentConfigurationService } from '../../node/agentConfigurationSe
 import { CopilotSessionSync } from '../../node/copilot/copilotSessionSync.js';
 import { MissionControlSessionMirror, type MissionControlMirrorEvent } from '../../node/missionControl/missionControlSessionMirror.js';
 import { MissionControlSessionPublisher } from '../../node/missionControl/missionControlSessionPublisher.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 const session = 'ahp-session:/native';
 const directory = URI.file('/workspace/checkout');
@@ -80,7 +81,7 @@ suite('MissionControlSessionPublisher', () => {
 		}, [], creationTimeChatStorageResource);
 		const reads: string[] = [];
 		instantiation.stub(IAgentHostStateManager, state);
-		instantiation.stub(IAgentHostGitService, new class extends mock<IAgentHostGitService>() {
+		instantiation.stub(IAgentHostGitService, new class extends TestAgentHostGitService {
 			override async getRepositoryRoot(resource: URI) {
 				reads.push(resource.toString());
 				await options.gate;
@@ -180,7 +181,7 @@ suite('MissionControlSessionPublisher', () => {
 						}
 						override async tryOpenDatabase() { return this.openDatabase(); }
 					}(),
-					new class extends mock<IAgentHostGitService>() {
+					new class extends TestAgentHostGitService {
 						override async getRepositoryRoot() {
 							return hasNoGitRoot ? undefined : workingDirectory;
 						}

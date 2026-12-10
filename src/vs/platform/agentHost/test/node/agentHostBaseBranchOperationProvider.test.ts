@@ -12,7 +12,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import type { IChangesetOperationHandler, IChangesetOperationRegistry } from '../../common/agentHostChangesetOperationService.js';
 import { IAgentHostChangesetService, IRefreshBranchChangesetOptions } from '../../common/agentHostChangesetService.js';
-import { BaseBranch, Branch, GitRefType, IAgentHostGitService, IRefQuery } from '../../common/agentHostGitService.js';
+import { BaseBranch, Branch, GitRefType, IRefQuery } from '../../common/agentHostGitService.js';
 import { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
 import { IAgentHostGitStateService, IRefreshSessionGitStateOptions } from '../../common/agentHostGitStateService.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
@@ -26,6 +26,7 @@ import { AgentHostBaseBranchOperationContribution } from '../../node/agentHostBa
 import { resolveBranchChangesetScopeForSource } from '../../node/agentHostBranchChangesetScope.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 const session = 'agent:/session';
 const defaultChat = buildDefaultChatUri(session);
@@ -71,7 +72,7 @@ suite('AgentHostBaseBranchOperationContribution', () => {
 		stateManager.addChat(session, otherFolderChat, creationTimeChatStorageResource(session, otherFolderChat, defaultChat), { workingDirectories: [otherRepository] });
 
 		const gitCalls: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
+		const gitService = new class extends TestAgentHostGitService {
 			override async getRepositoryRoot(workingDirectory: URI): Promise<URI | undefined> {
 				return workingDirectory;
 			}

@@ -478,6 +478,9 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	 */
 	getCustomAgents(sessionId: string): readonly AgentCustomization[];
 
+	/** Whether an untitled session is still restoring its remembered agent. */
+	isRestoringAgent?(sessionId: string, reader?: IReader): boolean;
+
 	/** Resolves a draft source or advertised URI to its current published agent, when known. */
 	resolveCustomAgent?(sessionId: string, uri: string): AgentCustomization | undefined;
 

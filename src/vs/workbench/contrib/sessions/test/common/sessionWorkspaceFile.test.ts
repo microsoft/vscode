@@ -370,4 +370,45 @@ suite('SessionWorkspaceFile', () => {
 		});
 		assert.throws(() => workspaceFile.hasAmbiguousFolderPaths('{ "folders": ', file), /is not a valid workspace file/);
 	});
+
+	test('trims whitespace and strips leading dots in toFileName before replacing control characters', () => {
+		assert.deepStrictEqual(
+			['   \t\n ', '\tPlatform\n', '  ...Platform  ', '  ...  ', '...  Platform', '  . . .  '].map(name => workspaceFile.toFileName(name, true)),
+			['workspace.code-workspace', 'Platform.code-workspace', 'Platform.code-workspace', 'workspace.code-workspace', 'Platform.code-workspace', 'workspace.code-workspace'],
+		);
+	});
+
+	test('deduplicates folders when writing a workspace file, including trailing slashes, while keeping the first existing folder name', () => {
+		const docsUri = localFile('/work/docs').toString(true);
+		const existing = JSON.stringify({
+			folders: [
+				{ path: 'vscode', name: 'Code' },
+				{ uri: docsUri, name: 'Docs' },
+				{ uri: `${docsUri}/`, name: 'Alias' },
+			],
+		});
+		const written = workspaceFile.stringify(file, {
+			folders: [localFile('/work/vscode/'), localFile('/work/vscode'), localFile('/work/docs'), localFile('/work/docs/'), localFile('/work/chat')],
+		}, { existing });
+
+		assert.deepStrictEqual(JSON.parse(written).folders, [
+			{ name: 'Code', path: 'vscode' },
+			{ name: 'Docs', path: 'docs' },
+			{ path: 'chat' },
+		]);
+	});
+
+	test('skips folder entries whose name is a falsy non-string value', () => {
+		const parsed = parse(JSON.stringify({
+			folders: [
+				{ path: 'vscode' },
+				{ path: 'bad-false', name: false },
+				{ path: 'bad-zero', name: 0 },
+				{ uri: localFile('/work/bad-null').toString(true), name: null },
+				{ uri: localFile('/work/docs').toString(true), name: '' },
+			],
+		}));
+
+		assert.deepStrictEqual(parsed, { name: 'platform', folders: ['/work/vscode', '/work/docs'], hasErrors: true });
+	});
 });
