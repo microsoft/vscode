@@ -83,7 +83,7 @@ export class AgentMarketplaceTools extends Disposable implements IWorkbenchContr
 			|| (connector
 				? this.configurationService.getValue<boolean>(CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled) !== true
 				: this.configurationService.getValue<boolean>(CustomizationMarketplaceConfiguration.AgentFinderPublicFeedEnabled) !== true
-					|| this.pluginMarketplaceService.isStrictMarketplacePolicyActive())) {
+				|| this.pluginMarketplaceService.isStrictMarketplacePolicyActive())) {
 			throw new Error(localize('agentMarketplace.sourceDisabled', "This Agent Marketplace source is disabled by settings or policy."));
 		}
 	}
