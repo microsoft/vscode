@@ -42,7 +42,7 @@ import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.j
 import { IChatWidgetService } from '../chat.js';
 import { getRouteSettingsLabel } from '../widget/input/modelPicker/modelPickerRouterDetails.js';
 import { ModelRouterForm } from './modelRouterForm.js';
-import type { IModelRouteAddition, ModelRouterOpenResult } from './modelRoutersEditorInput.js';
+import type { ModelRouterOpenResult } from './modelRoutersEditorInput.js';
 import { IOpenedModelRouter, IModelRouterItem, ModelRoutersViewModel } from './modelRoutersViewModel.js';
 
 const $ = DOM.$;
@@ -499,7 +499,7 @@ export class ModelRoutersWidget extends Disposable {
 	}
 
 	/** Shows the form in place of the list, for the router read from its file or for a new one. */
-	private showForm(existing: IOpenedModelRouter | undefined, addition?: IModelRouteAddition): void {
+	private showForm(existing: IOpenedModelRouter | undefined): void {
 		this.formRequest++;
 		const store = this.form.value = new DisposableStore();
 		DOM.clearNode(this.formPage);
@@ -509,7 +509,7 @@ export class ModelRoutersWidget extends Disposable {
 		this.formPage.appendChild(scrollable.getDomNode());
 		// The viewport still scrolls natively, by touch, by the paging keys and to reveal the focus; the stylesheet hides its native scrollbar.
 		viewport.style.overflowY = 'auto';
-		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing, addition));
+		const form = this.openForm = store.add(this.instantiationService.createInstance(ModelRouterForm, viewport, this.viewModel, existing));
 		this.formFile = existing?.file;
 		// The scrollbar follows where the browser scrolled to. Measuring the form first would put back an offset that a shorter form no longer has.
 		const sync = () => {
@@ -628,15 +628,6 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		const item = this.viewModel.routers.find(router => isEqual(router.file, file));
 		return item ? this.openRouter(item) : this.blocked(localize('modelRouters.notListed', "{0} is not one of the model routers listed here.", basename(file)));
-	}
-
-	/** Opens a router as it was read in the form, with text added to one of its routes that is not saved yet. */
-	openRouterWithAddition(read: IOpenedModelRouter, addition: IModelRouteAddition): ModelRouterOpenResult {
-		if (this.form.value) {
-			return this.blockedByForm();
-		}
-		this.showForm(read, addition);
-		return { kind: 'form' };
 	}
 
 	private blockedByForm(): ModelRouterOpenResult {

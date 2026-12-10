@@ -496,6 +496,14 @@ export class ConfigurationTelemetryContribution extends Disposable implements IW
 					source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'source of the setting' };
 				}>('chat.agent.sandbox', { settingValue: this.getValueToReport(key, target), source });
 				return;
+			case 'sessions.list.nestedStatus.enabled':
+				this.telemetryService.publicLog2<UpdatedSettingEvent, {
+					owner: 'chryw';
+					comment: 'This is used to know if users explicitly opt in to or out of nested session status in the Agents window sessions list.';
+					settingValue: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'value of the setting' };
+					source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'source of the setting' };
+				}>('sessions.list.nestedStatus.enabled', { settingValue: this.getValueToReport(key, target), source });
+				return;
 		}
 	}
 
