@@ -35,7 +35,7 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
+import type { AgentHostDevTunnelErrorReason, IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
@@ -968,7 +968,14 @@ export interface IAgentHostDevTunnelRequest {
 }
 
 /** How a window handled an {@link IAgentHostDevTunnelRequest}: the shared tunnel, nothing when it stopped, or why it failed. */
-export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string };
+export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string; readonly reason?: AgentHostDevTunnelErrorReason };
+
+/** Thrown by an {@link IAgentHostDevTunnelSharingHandler} with a reason that clients explain in their own words. */
+export class AgentHostDevTunnelError extends Error {
+	constructor(readonly reason: AgentHostDevTunnelErrorReason, message: string) {
+		super(message);
+	}
+}
 
 /** Shares this computer through its application's Dev Tunnel next to its GitHub environment. */
 export interface IAgentHostDevTunnelSharingHandler {

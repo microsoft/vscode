@@ -165,6 +165,13 @@ export interface IMissionControlHost extends IMissionControlEnvironment {
 export const IGitHubEnvironmentDevTunnelService = createDecorator<IGitHubEnvironmentDevTunnelService>('gitHubEnvironmentDevTunnelService');
 
 /**
+ * Whether the computer of a GitHub environment can be shared through a Dev Tunnel: `available` while the environment is
+ * connected and its agent host supports it, `disconnected` while it isn't connected, and `unsupported` while its agent
+ * host doesn't support it.
+ */
+export type GitHubEnvironmentDevTunnelAvailability = 'available' | 'disconnected' | 'unsupported';
+
+/**
  * Shares computers reached through their GitHub environments through Dev Tunnels as well, so that editor windows can
  * connect to them. Each computer uses its own Dev Tunnels sign-in. Such a Dev Tunnel is listed by its GitHub
  * environment rather than on its own, until the user disconnects the environment and keeps the tunnel.
@@ -179,8 +186,11 @@ export interface IGitHubEnvironmentDevTunnelService {
 	 * user connects them.
 	 */
 	readonly pairedTunnelIds: IObservable<ReadonlySet<string>>;
-	/** Whether the computer of a connected GitHub environment can be shared through a Dev Tunnel. */
-	canShare(address: string): boolean;
+	/**
+	 * Whether the computer of a GitHub environment can be shared through a Dev Tunnel, or `undefined` if the address is
+	 * not of a listed GitHub environment.
+	 */
+	getSharingAvailability(address: string): GitHubEnvironmentDevTunnelAvailability | undefined;
 	/** The Dev Tunnel the computer of a connected GitHub environment is shared through, if any. */
 	getTunnel(address: string): IAgentHostDevTunnel | undefined;
 	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */

@@ -7,7 +7,7 @@ import { raceTimeout } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { localize } from '../../../../nls.js';
-import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import { AgentHostDevTunnelError, IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
 import type { IAgentHostDevTunnel } from '../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../platform/product/common/productService.js';
@@ -103,12 +103,12 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			}
 			const scopes = this._productService.tunnelApplicationConfig?.authenticationProviders[GITHUB_PROVIDER_ID]?.scopes;
 			if (!scopes) {
-				throw new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "Dev Tunnels are not available in this application."));
+				throw new AgentHostDevTunnelError('unsupported', localize('gitHubEnvironmentDevTunnel.unsupported', "VS Code on the shared computer doesn't support Dev Tunnels."));
 			}
 			const sessions = await this._authenticationService.getSessions(GITHUB_PROVIDER_ID, scopes, undefined, true);
 			const session = sessions.find(session => session.account.id === accountId);
 			if (!session) {
-				throw new Error(localize('gitHubEnvironmentDevTunnel.signInRequired', "This computer has no Dev Tunnels sign-in for the GitHub account it is shared with. Share it through a Dev Tunnel on this computer once, then try again."));
+				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access once with that account, then try again."));
 			}
 			// An active tunnel that disconnected, e.g. after its sign-in expired, starts again with a current sign-in.
 			const result = await this._remoteTunnelService.startTunnel({
@@ -117,18 +117,36 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 				secondary: !mode.active || !!mode.secondary,
 				session: { providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken },
 			});
-			return this._toDevTunnel(result.type === 'connected' || result.type === 'disconnected' ? result : await raceTimeout(started, START_TIMEOUT));
+			const final = result.type === 'connected' || result.type === 'disconnected' ? result : await raceTimeout(started, START_TIMEOUT);
+			try {
+				return this._toDevTunnel(final);
+			} catch (error) {
+				// Don't leave the computer shared through a tunnel the client didn't get.
+				try {
+					await this._stop();
+				} catch (stopError) {
+					this._logService.error('Failed to stop the Dev Tunnel that did not start', stopError);
+				}
+				throw error;
+			}
 		} finally {
 			store.dispose();
 		}
 	}
 
+	/** The tunnel of a final status, or why there is none; `undefined` when the tunnel didn't connect in time. */
 	private _toDevTunnel(status: TunnelStatus | undefined): IAgentHostDevTunnel {
-		const tunnel = status?.type === 'connected' ? toDevTunnel(status.info) : undefined;
-		if (!tunnel) {
-			throw new Error(localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel couldn't start. See the Remote Tunnel Service log on this computer for details."));
+		if (!status) {
+			throw new AgentHostDevTunnelError('timedOut', localize('gitHubEnvironmentDevTunnel.timedOut', "The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details."));
 		}
-		return tunnel;
+		const tunnel = status.type === 'connected' ? toDevTunnel(status.info) : undefined;
+		if (tunnel) {
+			return tunnel;
+		}
+		if (status.type === 'disconnected' && status.onTokenFailed) {
+			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again."));
+		}
+		throw new AgentHostDevTunnelError('failed', localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details."));
 	}
 
 	private async _stop(): Promise<void> {

@@ -11,7 +11,7 @@ import { localize } from '../../../../../nls.js';
 import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxEnvironmentId } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import type { IAgentHostDevTunnel } from '../../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
-import { IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { GitHubEnvironmentDevTunnelAvailability, IGitHubEnvironmentDevTunnelService, IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -46,7 +46,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 
 	constructor(
 		@IRemoteAgentHostService private readonly _remoteAgentHostService: IRemoteAgentHostService,
-		@IMissionControlEnvironmentService environmentService: IMissionControlEnvironmentService,
+		@IMissionControlEnvironmentService private readonly _environmentService: IMissionControlEnvironmentService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IDialogService private readonly _dialogService: IDialogService,
 		@ILogService private readonly _logService: ILogService,
@@ -61,7 +61,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 
 		// Only environments that are still listed hide their tunnels, so removing one elsewhere keeps its tunnel reachable.
 		this.tunnelIds = derivedOpts<ReadonlySet<string>>({ owner: this, equalsFn: setEquals }, reader => {
-			const hosts = environmentService.hosts.read(reader);
+			const hosts = this._environmentService.hosts.read(reader);
 			const result = new Set<string>();
 			for (const [environmentId, tunnelId] of this._pairs.read(reader)) {
 				if (hosts.some(host => host.id === environmentId)) {
@@ -106,8 +106,19 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 		}));
 	}
 
-	canShare(address: string): boolean {
-		return !!this._getConnection(address)?.devTunnel.get();
+	getSharingAvailability(address: string): GitHubEnvironmentDevTunnelAvailability | undefined {
+		const environmentId = cloudSandboxEnvironmentId(address);
+		if (environmentId === undefined) {
+			return undefined;
+		}
+		if (this._getConnection(address)?.devTunnel.get()) {
+			return 'available';
+		}
+		// Only computers shared as GitHub environments are listed, not cloud sandboxes.
+		if (!this._environmentService.hosts.get().some(host => host.id === environmentId)) {
+			return undefined;
+		}
+		return RemoteAgentHostConnectionStatus.isConnected(this._remoteAgentHostService.connections.find(connection => connection.address === address)?.status) ? 'unsupported' : 'disconnected';
 	}
 
 	getTunnel(address: string): IAgentHostDevTunnel | undefined {
@@ -117,7 +128,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 	async share(address: string): Promise<IAgentHostDevTunnel> {
 		const connection = this._getConnection(address);
 		if (!connection?.devTunnel.get()) {
-			throw new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "Connect to this GitHub environment to share its computer through a Dev Tunnel."));
+			throw new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "This window isn't connected to the GitHub environment, or the agent host on the environment's computer doesn't support Dev Tunnels."));
 		}
 		const tunnel = await connection.shareDevTunnel();
 		const environmentId = cloudSandboxEnvironmentId(address);
@@ -206,7 +217,7 @@ export class GitHubEnvironmentDevTunnelService extends Disposable implements IGi
 		}
 		try {
 			const stopped = await raceTimeout(connection.stopDevTunnel().then(() => true), STOP_TIMEOUT);
-			return stopped ? undefined : localize('gitHubEnvironmentDevTunnel.stopTimeout', "The computer didn't confirm in time that it stopped the Dev Tunnel.");
+			return stopped ? undefined : localize('gitHubEnvironmentDevTunnel.stopTimeout', "The shared computer didn't confirm in time that it stopped the Dev Tunnel.");
 		} catch (error) {
 			return toErrorMessage(error);
 		}

@@ -6,14 +6,21 @@
 import assert from 'assert';
 import { DeferredPromise } from '../../../../base/common/async.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import type { AgentHostDevTunnelResponse } from '../../common/agentService.js';
+import { getAgentHostDevTunnelErrorReason } from '../../common/meta/agentHostDevTunnelMeta.js';
+import { ProtocolError } from '../../common/state/sessionProtocol.js';
 import { AgentHostDevTunnelSharing } from '../../node/agentHostDevTunnelSharing.js';
 
 suite('AgentHostDevTunnelSharing', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	/** The message of the error, prefixed with the reason a {@link ProtocolError} carries for clients. */
 	function errorOf(promise: Promise<unknown>): Promise<string> {
-		return promise.then(() => 'succeeded', (error: Error) => error.message);
+		return promise.then(() => 'succeeded', (error: Error) => {
+			const reason = error instanceof ProtocolError ? getAgentHostDevTunnelErrorReason(error.data) : undefined;
+			return reason ? `${reason}: ${error.message}` : error.message;
+		});
 	}
 
 	test('hands each request to the first window that claims it, for the account of the GitHub environment', async () => {
@@ -40,23 +47,32 @@ suite('AgentHostDevTunnelSharing', () => {
 			shared: { name: 'laptop', tunnelId: 'tunnel' },
 			reused: { name: 'laptop', tunnelId: 'tunnel' },
 			events: ['share account, claimed true then false', 'stop no account, claimed true then false'],
-			unshared: 'This computer is not shared as a GitHub environment.',
+			unshared: 'notShared: The computer running this agent host is no longer shared as a GitHub environment.',
 		});
 	});
 
 	test('reports a request no window claims, one a window fails, and one whose client lost its authorization', async () => {
 		const sharing = disposables.add(new AgentHostDevTunnelSharing(() => 'account', { claim: 1, completion: 1000 }));
 		const unclaimed = await errorOf(sharing.share(() => { }));
+		const responses: AgentHostDevTunnelResponse[] = [
+			{ error: 'No Dev Tunnels sign-in', reason: 'signInRequired' },
+			{ error: 'Unexpected', reason: 'unknown' as 'failed' },
+			{},
+		];
 		disposables.add(sharing.onDidRequest(request => {
 			sharing.claim(request.id);
-			sharing.complete(request.id, { error: 'No Dev Tunnels sign-in' });
+			sharing.complete(request.id, responses.shift()!);
 		}));
 		const failed = await errorOf(sharing.share(() => { }));
+		const unknownReason = await errorOf(sharing.share(() => { }));
+		const noTunnel = await errorOf(sharing.share(() => { }));
 		const unauthorized = await errorOf(sharing.share(() => { throw new Error('Unauthorized'); }));
 
-		assert.deepStrictEqual({ unclaimed, failed, unauthorized }, {
-			unclaimed: 'Open VS Code on this computer to share it through a Dev Tunnel.',
-			failed: 'No Dev Tunnels sign-in',
+		assert.deepStrictEqual({ unclaimed, failed, unknownReason, noTunnel, unauthorized }, {
+			unclaimed: 'noWindow: No VS Code window is open on the shared computer to start the Dev Tunnel.',
+			failed: 'signInRequired: No Dev Tunnels sign-in',
+			unknownReason: 'Unexpected',
+			noTunnel: 'failed: The Dev Tunnel on the shared computer did not start.',
 			unauthorized: 'Unauthorized',
 		});
 	});
