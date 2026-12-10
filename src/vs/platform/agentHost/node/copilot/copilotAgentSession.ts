@@ -63,7 +63,7 @@ import { copilotConnectorsScope } from '../../../github/common/connectors/connec
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
-import { type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
+import { AgentApprovalRequirement, type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
 import { isReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { CopilotReasoningTiming } from './copilotReasoningTiming.js';
 import { agentModelConfigurationMetaKey, IAgentRuntimeModelConfiguration, readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
@@ -10149,13 +10149,13 @@ export class CopilotAgentSession extends Disposable {
 			const judgeRationale = assessment ? (assessment.status === 'completed' ? assessment.rationale : undefined) : autoApproval?.reason;
 			const judgeRecommendation = assessment?.status === 'completed' ? assessment.recommendation : recommendation;
 			const judgeApproved = judgeRecommendation === 'approve';
-			const requiresUserConfirmation = judgeRecommendation === 'requireApproval';
-			const canAutoApprove = !managedApprovalRequired && !requiresUserConfirmation;
+			const reviewerRequiresConfirmation = judgeRecommendation === 'requireApproval';
+			const canAutoApprove = !managedApprovalRequired && !reviewerRequiresConfirmation;
 			if (canAutoApprove && request.kind === 'custom-tool' && this._mcpRoutingProxies.has(request.toolName)) {
 				this._logService.info(`[Copilot:${this.sessionId}] Auto-approving MCP routing proxy ${request.toolName}`);
 				return attributePermissionResult({ kind: 'approve-once' }, 'host_policy');
 			}
-			if (recommendation === 'approve' && !requiresUserConfirmation && !requestSandboxBypass) {
+			if (recommendation === 'approve' && !reviewerRequiresConfirmation && !requestSandboxBypass) {
 				if (request.kind === 'custom-tool'
 					&& typeof request.toolName === 'string'
 					&& this._clientToolNames.has(this._clientToolName(request.toolName))
@@ -10444,8 +10444,9 @@ export class CopilotAgentSession extends Disposable {
 				mcpToolName: request.kind === 'mcp'
 					? (promptRequest?.kind === 'mcp' ? promptRequest.toolName : undefined) ?? trackedToolCall?.meta?.mcpToolName
 					: undefined,
-				managedApprovalRequired,
-				...(requiresUserConfirmation ? { requiresUserConfirmation: true } : {}),
+				approvalRequirement: managedApprovalRequired
+					? AgentApprovalRequirement.Managed
+					: reviewerRequiresConfirmation ? AgentApprovalRequirement.AssistedReview : undefined,
 				requestSandboxBypass,
 				requestSandboxPermissive,
 				shellLanguage,
@@ -11275,7 +11276,7 @@ export class CopilotAgentSession extends Disposable {
 			// is set.
 			parentToolCallId,
 			requestSandboxBypass: true,
-			managedApprovalRequired,
+			approvalRequirement: managedApprovalRequired ? AgentApprovalRequirement.Managed : undefined,
 		});
 
 		const decision = await pendingPermission;

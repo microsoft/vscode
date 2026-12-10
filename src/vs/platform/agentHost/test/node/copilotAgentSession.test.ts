@@ -44,7 +44,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/tel
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { CapturingTelemetryService as PlatformCapturingTelemetryService, TestDataTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
-import { AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, createUnknownAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { AgentHostProviderTiming } from '../../common/agentHostProviderTiming.js';
@@ -15848,8 +15848,8 @@ suite('CopilotAgentSession', () => {
 				]);
 				assert.ok(confirmation.kind === 'pending_confirmation');
 				session.respondToPermissionRequest(toolCallId, false);
-				assert.deepStrictEqual({ requiresUserConfirmation: confirmation.requiresUserConfirmation, result: await pending }, {
-					requiresUserConfirmation: true,
+				assert.deepStrictEqual({ approvalRequirement: confirmation.approvalRequirement, result: await pending }, {
+					approvalRequirement: AgentApprovalRequirement.AssistedReview,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
 			});
@@ -16142,11 +16142,11 @@ suite('CopilotAgentSession', () => {
 				const pending = runtime.handlePermissionRequest(request, { sessionId: session.sessionId, promptRequest });
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managed: signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(request.toolCallId, false),
 					result: await pending,
 				}, {
-					managed: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
@@ -16185,7 +16185,7 @@ suite('CopilotAgentSession', () => {
 
 			await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.strictEqual(signals.length, 1);
-			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired, true);
+			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].approvalRequirement, AgentApprovalRequirement.Managed);
 			assert.ok(session.respondToPermissionRequest('tc-managed', true));
 			assert.strictEqual((await resultPromise).kind, 'approve-once');
 		});
@@ -16215,11 +16215,11 @@ suite('CopilotAgentSession', () => {
 
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managedApprovalRequired: signals[0].kind === 'pending_confirmation' ? signals[0].managedApprovalRequired : undefined,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(toolCallId, false),
 					result: await resultPromise,
 				}, {
-					managedApprovalRequired: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				}, testCase.name);
@@ -16243,7 +16243,7 @@ suite('CopilotAgentSession', () => {
 				promptRequest: { ...request, assistedApproval: { recommendation: 'requireApproval', reason: 'Ask before reading files.' } },
 			});
 			const confirmation = await Promise.race([
-				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.requiresUserConfirmation === true),
+				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.approvalRequirement === AgentApprovalRequirement.AssistedReview),
 				pending,
 			]);
 			assert.ok(confirmation.kind === 'pending_confirmation');
@@ -16365,10 +16365,10 @@ suite('CopilotAgentSession', () => {
 			}, { sessionId: session.sessionId, promptRequest: permissionEvent.promptRequest });
 			const confirmation = await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.deepStrictEqual(confirmation.kind === 'pending_confirmation' ? {
-				requiresUserConfirmation: confirmation.requiresUserConfirmation,
+				approvalRequirement: confirmation.approvalRequirement,
 				riskAssessment: confirmation.state.riskAssessment,
 			} : undefined, {
-				requiresUserConfirmation: true,
+				approvalRequirement: AgentApprovalRequirement.AssistedReview,
 				riskAssessment: {
 					kind: ToolCallRiskAssessmentKind.Judge,
 					status: ToolCallRiskAssessmentStatus.Complete,

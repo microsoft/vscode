@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { timeout } from '../../../../base/common/async.js';
+import { AgentApprovalRequirement } from '../../common/agent.js';
 import { ChatProvidersConfigKey } from '../../common/agentHostChatProviders.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { URI } from '../../../../base/common/uri.js';
@@ -1556,8 +1557,8 @@ suite('Session sandbox configuration', () => {
 		const owner = create('grant-options');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
 		const grant = { path: '/outside', access: 'read' } as const;
-		const options = [false, true].map(managedApprovalRequired => permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, managedApprovalRequired,
+		const options = [undefined, AgentApprovalRequirement.Managed].map(approvalRequirement => permissions.createToolReadyAction({
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, approvalRequirement,
 			state: {
 				status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'read', displayName: 'Read',
 				_meta: { 'vscode.sandboxPathGrant': grant },
@@ -1572,7 +1573,7 @@ suite('Session sandbox configuration', () => {
 		const owner = create('managed-approval');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
 		const ready = permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, managedApprovalRequired: true,
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), requestSandboxBypass: true, approvalRequirement: AgentApprovalRequirement.Managed,
 			state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'bash', displayName: 'Bash', invocationMessage: 'run', confirmationTitle: 'Outside sandbox?' },
 		}, owner, 'turn');
 		assert.deepStrictEqual(ready.options?.map(option => ({ id: option.id, label: option.label })), [
@@ -1584,8 +1585,8 @@ suite('Session sandbox configuration', () => {
 		const { manager, configuration, create } = setupSession();
 		const owner = create('ordinary-options');
 		const permissions = store.add(new SessionPermissionManager(manager, {}, configuration, new NullLogService(), createSessionDataService(), createTestChatOwnershipService(manager)));
-		const labels = [false, true].map(managedApprovalRequired => permissions.createToolReadyAction({
-			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), managedApprovalRequired,
+		const labels = [undefined, AgentApprovalRequirement.Managed].map(approvalRequirement => permissions.createToolReadyAction({
+			kind: 'pending_confirmation', chat: URI.parse(buildChatUri(owner, 'peer')), approvalRequirement,
 			state: { status: ToolCallStatus.PendingConfirmation, toolCallId: 'tool', toolName: 'bash', displayName: 'Bash', invocationMessage: 'run', confirmationTitle: 'Run command?' },
 		}, owner, 'turn').options?.map(option => option.label));
 		assert.deepStrictEqual(labels, [['Allow Once', 'Allow in this Session', 'Skip'], ['Allow Once', 'Skip']]);
