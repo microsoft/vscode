@@ -5,32 +5,34 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../../base/browser/dom.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { VSBuffer, bufferToStream } from '../../../../../../base/common/buffer.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
+import { constObservable, IObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IRequestContext } from '../../../../../../base/parts/request/common/request.js';
-import { FileOperationError, FileOperationResult, IFileService } from '../../../../../../platform/files/common/files.js';
+import { FileOperationError, FileOperationResult, IFileContent, IFileService } from '../../../../../../platform/files/common/files.js';
 import { IRequestService } from '../../../../../../platform/request/common/request.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
-import { AgentPluginItemKind, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from '../../../browser/agentPluginEditor/agentPluginItems.js';
-import { EmbeddedAgentPluginDetail, getInstalledPluginStatusLabel, getPluginRepository, getPluginSourceUri, getPluginVersion, IInstalledPluginSessionState, loadMarketplacePluginContributionEntries, loadPluginReadme, PluginReadmeRenderGuard, resolveInstalledPluginSkillLink, waitForInstalledPlugin } from '../../../browser/aiCustomization/embeddedAgentPluginDetail.js';
-import { IMarketplacePlugin, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
-import { parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
-import { IAgentPlugin } from '../../../common/plugins/agentPluginService.js';
-import { createInMemoryFileService } from '../../../../../../platform/files/test/common/inMemoryFileService.js';
-import { Schemas } from '../../../../../../base/common/network.js';
+import { EmbeddedAgentPluginDetail, getInstalledPluginStatusLabel, loadPluginReadme, PluginReadmeRenderGuard, resolveInstalledPluginSkillLink } from '../../../browser/aiCustomization/embeddedAgentPluginDetail.js';
+import { IHarnessMarketplacePluginItem, waitForInstalledPlugin } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
+import { CustomizationMarketplaceMediaType } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { dirname } from '../../../../../../base/common/resources.js';
-import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { createCustomizationMarketplaceInstallationSnapshot, emptyCustomizationMarketplaceInstallationSnapshot } from '../../../common/customizationMarketplaceInstallService.js';
-import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
-import { ContributionEnablementState } from '../../../common/enablement.js';
-import { DisposableStore, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
+import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
-import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IMarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
+import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
+import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
+import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
+import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
+import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
 
 class StatusRequestService extends mock<IRequestService>() {
 	override readonly onDidCompleteRequest = Event.None;
@@ -52,19 +54,58 @@ class StatusRequestService extends mock<IRequestService>() {
 	}
 }
 
-function createMarketplaceItem(readmeUri: URI): IMarketplacePluginItem {
+function toHarnessOperations(groups: Partial<Pick<ICustomizationHarnessOperations, 'marketplaces' | 'plugins'>>): ICustomizationHarnessOperations {
+	return { sessionResource: URI.parse('session:/one'), plugins: constObservable(undefined), marketplaces: constObservable(undefined), mcpServers: constObservable(undefined), catalog: constObservable(undefined), ...groups };
+}
+
+const marketplace: ICustomizationMarketplace = { id: 'owner/repo', label: 'Owner Plugins', source: 'owner/repo', isDefault: false, managed: false, available: true };
+
+function createMarketplaceItem(readmeUri: URI | undefined, harnessOperations = toHarnessOperations({})): IHarnessMarketplacePluginItem {
 	return {
-		kind: AgentPluginItemKind.Marketplace,
-		name: 'example',
-		description: 'Example plugin',
-		version: '1.2.3',
-		source: 'plugins/example',
-		sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: 'plugins/example' },
-		marketplace: 'owner/repo',
-		marketplaceReference: parseMarketplaceReference('owner/repo')!,
-		marketplaceType: MarketplaceType.Copilot,
-		readmeUri,
+		marketplace,
+		entry: {
+			identifier: 'example',
+			displayName: 'example',
+			description: 'Example plugin',
+			mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
+			tags: [],
+			capabilities: [],
+			representativeQueries: [],
+			version: '1.2.3',
+			repository: URI.parse('https://github.com/octo-org/example'),
+			...(readmeUri ? { readmeUri } : {}),
+			installation: { kind: 'configuredPlugin', name: 'example', marketplace: marketplace.label, marketplaceId: marketplace.id },
+		},
+		pluginName: 'example',
+		harnessOperations,
 	};
+}
+
+function createHarnessPlugin(overrides: Partial<ICustomizationPlugin> = {}): ICustomizationPlugin {
+	return {
+		id: 'example',
+		label: 'example',
+		scope: AICustomizationScopes.user,
+		contentUri: URI.file('/plugins/example'),
+		enablement: { effective: true, global: true },
+		removable: true,
+		...overrides,
+	};
+}
+
+function createPluginOperations(plugins: IObservable<ICustomizationInventory<ICustomizationPlugin>>): ICustomizationPluginOperations {
+	return new class extends mock<ICustomizationPluginOperations>() {
+		override readonly plugins = plugins;
+	}();
+}
+
+/** The Contains section: each group's title with its items' names and descriptions. */
+function getContainsSection(container: HTMLElement) {
+	const text = (element: Element | null) => element?.textContent ?? undefined;
+	return [...container.querySelectorAll('.plugin-detail-contribution-section')].map(section => ({
+		title: text(section.querySelector('.plugin-detail-contribution-title-label')),
+		items: [...section.querySelectorAll('.plugin-detail-contribution-row')].map(row => [text(row.querySelector('.plugin-detail-contribution-name')), text(row.querySelector('.plugin-detail-contribution-description'))].filter(part => part !== undefined).join(': ')),
+	}));
 }
 
 suite('embeddedAgentPluginDetail', () => {
@@ -86,196 +127,313 @@ suite('embeddedAgentPluginDetail', () => {
 		});
 	});
 
-	test('waits for asynchronous installed plugin discovery', async () => {
-		const expectedUri = URI.file('/plugins/example');
-		const plugins = observableValue<readonly IAgentPlugin[]>('plugins', []);
-		const plugin = new class extends mock<IAgentPlugin>() {
-			override readonly uri = expectedUri;
-		}();
-		const result = waitForInstalledPlugin({ plugins }, expectedUri, CancellationToken.None);
+	/** Shows the detail page while `activeOperations` are the active harness's operations, and reads what the page shows. */
+	function createDetail(activeOperations: IObservable<ICustomizationHarnessOperations | undefined>, readFile: (uri: URI) => Promise<IFileContent> = async () => { throw new FileOperationError('Not found', FileOperationResult.FILE_NOT_FOUND); }) {
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(ICustomizationHarnessService, { activeOperations });
+		instantiationService.stub(IHoverService, NullHoverService);
+		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(ILabelService, { getUriLabel: (uri: URI) => uri.path });
+		instantiationService.stub(IFileService, { readFile });
+		instantiationService.stub(IMarkdownRendererService, {
+			render: markdown => {
+				const element = $('div');
+				element.textContent = markdown.value;
+				return { element, dispose: () => { } };
+			},
+		});
+		const container = $('div');
+		const detail = disposables.add(instantiationService.createInstance(EmbeddedAgentPluginDetail, container));
+		const text = (element: Element | null | undefined) => element?.textContent ?? undefined;
+		const isShown = (element: HTMLElement) => element.style.display !== 'none';
+		const button = (label: string) => [...container.querySelectorAll<HTMLElement>('.embedded-detail-title-actions .monaco-button')].find(candidate => candidate.textContent === label)!;
+		const factRows = () => [...container.querySelectorAll<HTMLElement>('.embedded-detail-fact-row')].filter(isShown);
+		const snapshot = () => ({
+			name: text(container.querySelector('.embedded-detail-name')),
+			status: [...container.querySelectorAll<HTMLElement>('.embedded-detail-status-badge')].filter(isShown).map(badge => badge.textContent),
+			description: text(container.querySelector('.embedded-detail-description')),
+			actions: [...container.querySelectorAll<HTMLElement>('.embedded-detail-title-actions .monaco-button')].map(action => action.textContent),
+			facts: factRows().map(row => `${text(row.querySelector('.embedded-detail-fact-label'))}: ${text(row.querySelector('.embedded-detail-fact-value'))}`),
+			factLinks: factRows().flatMap(row => [...row.querySelectorAll<HTMLAnchorElement>('a.embedded-detail-fact-link')].map(link => link.href)),
+			locationActions: container.querySelectorAll('.embedded-detail-copy-button').length,
+			contains: getContainsSection(container),
+			links: [...container.querySelectorAll('.plugin-detail-contribution-link')].map(link => link.textContent),
+			readme: text(container.querySelector('.plugin-detail-readme-content')),
+		});
+		return { container, detail, snapshot, button };
+	}
 
-		plugins.set([plugin], undefined);
+	test('waits until the harness lists a plugin that matches', async () => {
+		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [] });
+		const operations = createPluginOperations(inventory);
+		const result = waitForInstalledPlugin(constObservable(operations), candidate => candidate.marketplacePlugin === 'example', CancellationToken.None);
+		const plugin = createHarnessPlugin({ marketplaceId: marketplace.id, marketplacePlugin: 'example' });
 
-		assert.strictEqual(await result, plugin);
+		inventory.set({ resolved: true, items: [createHarnessPlugin({ id: 'other', contentUri: URI.file('/plugins/other') }), plugin] }, undefined);
+		const installed = await result;
+
+		assert.deepStrictEqual({ plugin: installed?.plugin, sameOperations: installed?.operations === operations }, { plugin, sameOperations: true });
 	});
 
-	test('stops waiting for installed plugin discovery when cancelled', async () => {
-		const plugins = observableValue<readonly IAgentPlugin[]>('plugins', []);
+	test('stops waiting for the installed plugin when cancelled', async () => {
+		const operations = createPluginOperations(constObservable({ resolved: true, items: [] }));
 		const cts = disposables.add(new CancellationTokenSource());
-		const result = waitForInstalledPlugin({ plugins }, URI.file('/plugins/example'), cts.token);
+		const result = waitForInstalledPlugin(constObservable(operations), () => true, cts.token);
 
 		cts.cancel();
 
 		assert.strictEqual(await result, undefined);
 	});
 
-	test('reads marketplace plugin versions', () => {
-		assert.strictEqual(
-			getPluginVersion(createMarketplaceItem(URI.parse('https://example.test/README.md'))),
-			'1.2.3',
-		);
-	});
+	test('shows a marketplace plugin as its harness listed it, installs it through that harness, and switches to the plugin once the harness lists it', async () => {
+		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [] });
+		const calls: string[] = [];
+		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = inventory;
+			override readonly enablementScopes = ['global'] as const;
+			override async install(source: CustomizationPluginInstallSource) {
+				calls.push(`install ${JSON.stringify(source)}`);
+				return undefined;
+			}
+		}();
+		const marketplaceOperations = new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = constObservable({ resolved: true, items: [marketplace] });
+			override async resolvePluginContents(marketplaceId: string, plugin: string) {
+				calls.push(`resolvePluginContents ${marketplaceId} ${plugin}`);
+				return { agents: [], skills: [{ name: 'deploy', description: 'Deploys safely' }], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] };
+			}
+		}();
+		const harnessOperations = toHarnessOperations({ plugins: constObservable(pluginOperations), marketplaces: constObservable(marketplaceOperations) });
+		const { detail, snapshot, button } = createDetail(constObservable(harnessOperations));
 
-	test('uses trustworthy GitHub repository provenance', () => {
-		const marketplaceItem = createMarketplaceItem(URI.parse('https://example.test/README.md'));
-		const configuredPlugin = {
-			...marketplaceItem,
-			version: marketplaceItem.version!,
-			sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'octo-org/example' },
-		} satisfies IMarketplacePlugin;
-		const installedUri = URI.file('/plugins/example');
-		const createInstalledItem = (fromMarketplace?: IMarketplacePlugin, uri = installedUri) => ({
-			kind: AgentPluginItemKind.Installed,
-			name: 'example',
-			description: 'Example plugin',
-			plugin: new class extends mock<IAgentPlugin>() {
-				override readonly uri = uri;
-				override readonly label = 'example';
-				override readonly fromMarketplace = fromMarketplace;
-			}(),
-		} satisfies IAgentPluginItem);
-		const installedItem = createInstalledItem(configuredPlugin);
-		const providerItem = createInstalledItem();
-		const catalogInstallations = createCustomizationMarketplaceInstallationSnapshot([{
-			resource: {
-				sourceId: 'github-feed',
-				identifier: 'example',
-				displayName: 'Example',
-				description: 'Example plugin',
-				mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
-				tags: [],
-				capabilities: [],
-				representativeQueries: [],
-				repository: URI.parse('https://github.com/catalog/example'),
-				installation: { kind: 'plugin', repository: 'catalog/example', ref: 'abc123', path: 'plugins/example' },
-			} satisfies ICustomizationMarketplaceResource,
-			state: { kind: 'installed', target: { kind: 'plugin', uri: installedUri, name: 'example' } },
-		}, {
-			resource: {
-				sourceId: 'github-feed',
-				identifier: 'same-name',
-				displayName: 'Example',
-				description: 'Different plugin with the same name',
-				mediaType: CustomizationMarketplaceMediaType.CopilotPlugin,
-				tags: [],
-				capabilities: [],
-				representativeQueries: [],
-				repository: URI.parse('https://github.com/catalog/wrong-example'),
-			} satisfies ICustomizationMarketplaceResource,
-			state: { kind: 'installed', target: { kind: 'plugin', uri: URI.file('/plugins/different'), name: 'same-name' } },
-		}]);
-		const sameNameItem = {
-			...createInstalledItem(undefined, URI.file('/plugins/unrecorded')),
-			name: 'same-name',
-		} satisfies IAgentPluginItem;
+		detail.setInput(createMarketplaceItem(undefined, harnessOperations));
+		await timeout(0);
+		const shown = snapshot();
+		button('Install').click();
+		await timeout(0);
+		const installing = snapshot().actions;
+		// The harness doesn't report the ID of the installed plugin, so the page finds it by its marketplace and name.
+		inventory.set({ resolved: true, items: [createHarnessPlugin({ id: 'installed', version: '1.2.3', marketplaceId: marketplace.id, marketplacePlugin: 'example' })] }, undefined);
+		await timeout(0);
 
-		assert.deepStrictEqual({
-			marketplaceRepository: getPluginRepository(marketplaceItem, emptyCustomizationMarketplaceInstallationSnapshot)?.toString(),
-			configuredPluginRepository: getPluginRepository(installedItem, catalogInstallations)?.toString(),
-			providerCatalogRepository: getPluginRepository(providerItem, catalogInstallations)?.toString(),
-			providerCatalogSource: getPluginSourceUri(providerItem, catalogInstallations)?.toString(),
-			sameNameRepository: getPluginRepository(sameNameItem, catalogInstallations)?.toString(),
-			missingRepository: getPluginRepository(providerItem, emptyCustomizationMarketplaceInstallationSnapshot)?.toString(),
-			nonGitHubRepository: getPluginRepository({
-				...marketplaceItem,
-				sourceDescriptor: { kind: PluginSourceKind.GitUrl, url: 'https://example.com/example.git' },
-				marketplaceReference: parseMarketplaceReference('https://example.com/marketplace.git')!,
-			}, emptyCustomizationMarketplaceInstallationSnapshot)?.toString(),
-		}, {
-			marketplaceRepository: 'https://github.com/owner/repo',
-			configuredPluginRepository: 'https://github.com/octo-org/example',
-			providerCatalogRepository: 'https://github.com/catalog/example',
-			providerCatalogSource: 'https://github.com/catalog/example/tree/abc123/plugins/example',
-			sameNameRepository: undefined,
-			missingRepository: undefined,
-			nonGitHubRepository: undefined,
-		});
-	});
-
-	test('renders the plugin repository in Details before and after installation', () => {
-		const marketplaceItem = {
-			...createMarketplaceItem(URI.parse('https://example.test/README.md')),
-			sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'octo-org/example' },
-		} satisfies IMarketplacePluginItem;
-		const installedItem: IInstalledPluginItem = {
-			kind: AgentPluginItemKind.Installed,
-			name: marketplaceItem.name,
-			description: marketplaceItem.description,
-			marketplace: marketplaceItem.marketplace,
-			plugin: new class extends mock<IAgentPlugin>() {
-				override readonly uri = URI.file('/plugins/example');
-				override readonly fromMarketplace = { ...marketplaceItem, version: '1.2.3' } satisfies IMarketplacePlugin;
-			}(),
-		};
-		const opened: string[] = [];
-		const facts = [marketplaceItem, installedItem].map(item => {
-			const factsEl = $('div');
-			const detail: { renderFacts(item: IAgentPluginItem): void } = Object.assign(Object.create(EmbeddedAgentPluginDetail.prototype), {
-				sourceFactsEl: $('div'),
-				factsEl,
-				renderDisposables: disposables.add(new DisposableStore()),
-				pluginRepositoryDisposables: disposables.add(new MutableDisposable()),
-				marketplaceInstallService: { installations: constObservable(emptyCustomizationMarketplaceInstallationSnapshot) },
-				hoverService: NullHoverService,
-				labelService: new class extends mock<ILabelService>() {
-					override getUriLabel(uri: URI) { return uri.path; }
-				}(),
-				openerService: new class extends mock<IOpenerService>() {
-					override async open(uri: URI | string) { opened.push(uri.toString()); return true; }
-				}(),
-			});
-			detail.renderFacts(item);
-			const row = [...factsEl.children].find(row => row.querySelector('.embedded-detail-fact-label')?.textContent === 'Repository');
-			const link = row?.querySelector('a');
-			link?.click();
-			return { visible: row instanceof HTMLElement && row.style.display !== 'none', label: link?.textContent, href: link?.href };
-		});
-
-		assert.deepStrictEqual({ facts, opened }, {
-			facts: [
-				{ visible: true, label: 'octo-org/example', href: 'https://github.com/octo-org/example' },
-				{ visible: true, label: 'octo-org/example', href: 'https://github.com/octo-org/example' },
-			],
-			opened: ['https://github.com/octo-org/example', 'https://github.com/octo-org/example'],
-		});
-	});
-
-	test('loads contribution details from a marketplace plugin source', async () => {
-		const pluginUri = URI.from({ scheme: Schemas.inMemory, path: '/plugins/example' });
-		const testFileService = createInMemoryFileService(disposables, Schemas.inMemory);
-		const writeFile = (path: string, content: string) => testFileService.writeFile(
-			URI.from({ scheme: Schemas.inMemory, path }),
-			VSBuffer.fromString(content),
-		);
-		await writeFile('/plugins/example/.plugin/plugin.json', JSON.stringify({ name: 'example' }));
-		await writeFile('/plugins/example/skills/deploy/SKILL.md', '---\nname: deploy\ndescription: Deploy safely\n---');
-		await writeFile('/plugins/example/agents/reviewer.agent.md', '---\nname: reviewer\ndescription: Reviews changes\n---');
-		await writeFile('/plugins/example/commands/release.md', '# Release');
-		await writeFile('/plugins/example/rules/quality.instructions.md', '# Quality');
-		await writeFile('/plugins/example/.mcp.json', JSON.stringify({ mcpServers: { example: { command: 'node' } } }));
-
-		const entries = await loadMarketplacePluginContributionEntries(
-			createMarketplaceItem(URI.parse('https://example.test/README.md')),
-			{
-				async ensurePluginSource() { return pluginUri; },
-				getPluginInstallUri() { return pluginUri; },
+		assert.deepStrictEqual({ shown, installing, installed: snapshot(), calls }, {
+			shown: {
+				name: 'example', status: [], description: 'Example plugin', actions: ['Install'],
+				facts: ['Version: 1.2.3', 'Marketplace: Owner Plugins', 'Repository: octo-org/example'],
+				factLinks: ['https://github.com/owner/repo', 'https://github.com/octo-org/example'],
+				locationActions: 0, contains: [{ title: 'Skills', items: ['deploy'] }], links: [], readme: 'No README was provided for this plugin.',
 			},
-			testFileService,
-			{ async userHome() { return URI.file('/home/test'); } },
-			new NullLogService(),
-			CancellationToken.None,
-		);
+			installing: ['Installing...'],
+			installed: {
+				name: 'example', status: [], description: '', actions: ['Disable Globally', 'Uninstall'],
+				facts: ['Version: 1.2.3', 'Marketplace: Owner Plugins', 'Location: /plugins/example'],
+				factLinks: ['https://github.com/owner/repo'],
+				locationActions: 2, contains: [], links: [], readme: 'No README was provided for this plugin.',
+			},
+			calls: [
+				`resolvePluginContents ${marketplace.id} example`,
+				`install ${JSON.stringify({ kind: 'marketplace', marketplaceId: marketplace.id, plugin: 'example' })}`,
+			],
+		});
+	});
 
-		assert.deepStrictEqual(entries.map(entry => ({
-			kind: entry.kind,
-			items: entry.items.map(item => item.name),
-		})), [
-			{ kind: 'agents', items: ['reviewer'] },
-			{ kind: 'skills', items: ['deploy'] },
-			{ kind: 'commands', items: ['release'] },
-			{ kind: 'instructions', items: ['quality'] },
-			{ kind: 'mcp', items: ['example'] },
-		]);
+	test('shows no Contains section for a marketplace plugin whose harness can\'t read it before installing', async () => {
+		const harnessOperations = toHarnessOperations({ marketplaces: constObservable(new class extends mock<ICustomizationMarketplaceOperations>() { }()) });
+		const { detail, snapshot } = createDetail(constObservable(harnessOperations));
+
+		detail.setInput(createMarketplaceItem(undefined, harnessOperations));
+		await timeout(0);
+
+		assert.deepStrictEqual(snapshot().contains, []);
+	});
+
+	test('doesn\'t offer installing a marketplace plugin the organization doesn\'t allow', async () => {
+		const calls: string[] = [];
+		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = constObservable({ resolved: true, items: [] });
+			override async install() {
+				calls.push('install');
+				return undefined;
+			}
+		}();
+		const harnessOperations = toHarnessOperations({ plugins: constObservable(pluginOperations) });
+		const { detail, button } = createDetail(constObservable(harnessOperations));
+		const item = createMarketplaceItem(undefined, harnessOperations);
+
+		detail.setInput({ ...item, entry: { ...item.entry, organizationRequiredEnabled: false } });
+		await timeout(0);
+		const install = button('Install');
+		install.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({ disabled: install.getAttribute('aria-disabled'), ariaLabel: install.getAttribute('aria-label'), calls }, {
+			disabled: 'true',
+			ariaLabel: 'Install example. Your organization doesn\'t allow installing this plugin.',
+			calls: [],
+		});
+	});
+
+	test('shows an installed plugin\'s marketplace as its harness lists it, and its repository', async () => {
+		const marketplaces = observableValue<ICustomizationInventory<ICustomizationMarketplace>>('marketplaces', { resolved: false, items: [] });
+		const plugin = createHarnessPlugin({ marketplaceId: marketplace.id, marketplacePlugin: 'example', repositoryUri: URI.parse('https://github.com/octo-org/example') });
+		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = constObservable({ resolved: true, items: [plugin] });
+			override readonly enablementScopes = ['global'] as const;
+		}();
+		const marketplaceOperations = new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = marketplaces;
+		}();
+		const { detail, snapshot } = createDetail(constObservable(toHarnessOperations({ plugins: constObservable(pluginOperations), marketplaces: constObservable(marketplaceOperations) })));
+
+		detail.setInput({ plugin, operations: pluginOperations });
+		const provenance = () => ({ facts: snapshot().facts, factLinks: snapshot().factLinks });
+		const unlisted = provenance();
+		marketplaces.set({ resolved: true, items: [marketplace] }, undefined);
+
+		assert.deepStrictEqual({ unlisted, listed: provenance() }, {
+			unlisted: {
+				facts: ['Marketplace: owner/repo', 'Repository: octo-org/example', 'Location: /plugins/example'],
+				factLinks: ['https://github.com/octo-org/example'],
+			},
+			listed: {
+				facts: ['Marketplace: Owner Plugins', 'Repository: octo-org/example', 'Location: /plugins/example'],
+				factLinks: ['https://github.com/owner/repo', 'https://github.com/octo-org/example'],
+			},
+		});
+	});
+
+	test('renders an installed plugin from what its harness reports, and changes it through the harness', async () => {
+		// The client reads an Agent Host plugin's content in the host's URI space.
+		const contentUri = URI.from({ scheme: 'vscode-agent-host', authority: 'host', path: '/plugins/docs' });
+		const skillUri = URI.joinPath(contentUri, 'skills/review/SKILL.md');
+		const plugin = createHarnessPlugin({
+			id: 'docs@awesome',
+			label: 'docs',
+			description: 'Documentation helpers',
+			version: '1.2.0',
+			contentUri,
+			contents: {
+				agents: [],
+				skills: [{ name: 'review', uri: skillUri }],
+				commands: [{ name: 'release', description: 'Cuts a release' }],
+				instructions: [],
+				// The harness reports hook files, and reads their events and the automations for the detail page.
+				hooks: [{ name: 'hooks.json' }],
+				mcpServers: [],
+				automations: [],
+			},
+		});
+		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [plugin] });
+		const calls: string[] = [];
+		const contentDetails = new DeferredPromise<Pick<ICustomizationPluginContents, 'hooks' | 'automations'> | undefined>();
+		const operations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = inventory;
+			override readonly enablementScopes = ['global'] as const;
+			override resolveContentDetails(pluginId: string) {
+				calls.push(`resolveContentDetails ${pluginId}`);
+				return contentDetails.p;
+			}
+			override async setEnabled(pluginId: string, scope: string, enabled: boolean | null) {
+				calls.push(`setEnabled ${pluginId} ${scope} ${enabled}`);
+				inventory.set({ resolved: true, items: [{ ...plugin, enablement: { effective: false, global: false } }] }, undefined);
+			}
+			override async uninstall(pluginId: string) {
+				calls.push(`uninstall ${pluginId}`);
+				// The harness stops listing the plugin before the uninstall completes.
+				inventory.set({ resolved: true, items: [] }, undefined);
+			}
+		}();
+		const readmeReads: string[] = [];
+		const activeOperations = observableValue<ICustomizationHarnessOperations | undefined>('activeOperations', toHarnessOperations({ plugins: constObservable(operations) }));
+		const { detail, snapshot, button } = createDetail(activeOperations, async uri => {
+			readmeReads.push(uri.toString());
+			return new class extends mock<IFileContent>() { override readonly value = VSBuffer.fromString('# Docs'); }();
+		});
+		let uninstalled = 0;
+		disposables.add(detail.onDidUninstall(() => uninstalled++));
+		let unavailable = 0;
+		disposables.add(detail.onDidBecomeUnavailable(() => unavailable++));
+
+		detail.setInput({ plugin, operations });
+		await timeout(0);
+		const beforeContentDetails = snapshot().contains;
+		await contentDetails.complete({ hooks: [{ name: 'sessionStart', commandCount: 2 }], automations: [{ name: 'Nightly triage', description: 'Triages new issues' }] });
+		await timeout(0);
+		const enabled = snapshot();
+		button('Disable Globally').click();
+		await timeout(0);
+		const disabled = snapshot();
+		button('Uninstall').click();
+		await timeout(0);
+		const unavailableAfterUninstall = unavailable;
+		const readmeReadsBeforeRemoval = [...readmeReads];
+		// The plugin is uninstalled elsewhere while its page is shown.
+		inventory.set({ resolved: true, items: [plugin] }, undefined);
+		detail.setInput({ plugin, operations });
+		inventory.set({ resolved: true, items: [] }, undefined);
+		const unavailableAfterRemoval = unavailable;
+		// Another session's harness releases the operations the page shows.
+		activeOperations.set(toHarnessOperations({ plugins: constObservable(new class extends mock<ICustomizationPluginOperations>() { override readonly plugins = inventory; }()) }), undefined);
+
+		const contains = [
+			{ title: 'Skills', items: ['review'] },
+			{ title: 'Commands', items: ['release: Cuts a release'] },
+			{ title: 'Hooks', items: ['sessionStart: 2 commands'] },
+			{ title: 'Automations', items: ['Nightly triage: Triages new issues'] },
+		];
+		assert.deepStrictEqual({ beforeContentDetails, enabled, disabled, calls, uninstalled, unavailable: [unavailableAfterUninstall, unavailableAfterRemoval, unavailable], readmeReads: readmeReadsBeforeRemoval }, {
+			beforeContentDetails: [contains[0], contains[1], { title: 'Hooks', items: ['hooks.json'] }],
+			enabled: {
+				name: 'docs', status: [], description: 'Documentation helpers', actions: ['Disable Globally', 'Uninstall'],
+				facts: ['Version: 1.2.0', 'Location: /plugins/docs'], factLinks: [], locationActions: 0, contains, links: ['review'], readme: '# Docs',
+			},
+			disabled: {
+				name: 'docs', status: ['Disabled'], description: 'Documentation helpers', actions: ['Enable Globally', 'Uninstall'],
+				facts: ['Version: 1.2.0', 'Location: /plugins/docs'], factLinks: [], locationActions: 0, contains, links: [], readme: '# Docs',
+			},
+			calls: ['resolveContentDetails docs@awesome', 'setEnabled docs@awesome global false', 'uninstall docs@awesome', 'resolveContentDetails docs@awesome'],
+			uninstalled: 1,
+			unavailable: [0, 1, 2],
+			// Enablement changes keep the README that was read from the plugin's content folder.
+			readmeReads: [URI.joinPath(contentUri, 'README.md').toString()],
+		});
+	});
+
+	test('shows what it read of an installed plugin\'s hooks and automations, and reads them again when the plugin\'s content changes', async () => {
+		// An Agent Host harness doesn't know what a plugin contains until the plugin's session publishes it.
+		const plugin = createHarnessPlugin({ id: 'docs@awesome', version: '1.0.0' });
+		const inventory = observableValue<ICustomizationInventory<ICustomizationPlugin>>('plugins', { resolved: true, items: [plugin] });
+		const reads: (string | undefined)[] = [];
+		const operations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = inventory;
+			override readonly enablementScopes = ['global'] as const;
+			override async resolveContentDetails() {
+				const version = inventory.get().items[0].version;
+				reads.push(version);
+				return { hooks: [{ name: `sessionStart ${version}`, commandCount: 1 }], automations: [] };
+			}
+		}();
+		const { container, detail } = createDetail(constObservable(toHarnessOperations({ plugins: constObservable(operations) })));
+		const update = async (changes: Partial<ICustomizationPlugin>) => {
+			inventory.set({ resolved: true, items: [{ ...inventory.get().items[0], ...changes }] }, undefined);
+			await timeout(0);
+			return getContainsSection(container);
+		};
+
+		detail.setInput({ plugin, operations });
+		await timeout(0);
+		const beforeContentsReported = getContainsSection(container);
+		const afterContentsReported = await update({ contents: { agents: [], skills: [{ name: 'review' }], commands: [], instructions: [], hooks: [{ name: 'hooks.json' }], mcpServers: [], automations: [] } });
+		const afterEnablementChange = await update({ enablement: { effective: false, global: false } });
+		const afterUpdate = await update({ version: '2.0.0' });
+
+		assert.deepStrictEqual({ beforeContentsReported, afterContentsReported, afterEnablementChange, afterUpdate, reads }, {
+			beforeContentsReported: [{ title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterContentsReported: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterEnablementChange: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 1.0.0: 1 commands'] }],
+			afterUpdate: [{ title: 'Skills', items: ['review'] }, { title: 'Hooks', items: ['sessionStart 2.0.0: 1 commands'] }],
+			reads: ['1.0.0', '2.0.0'],
+		});
 	});
 
 	test('uses the source README URI as the Markdown base URI', async () => {
@@ -297,93 +455,53 @@ suite('embeddedAgentPluginDetail', () => {
 		});
 	});
 
-	test('resolves enabled installed plugin README skill links to the skill file', () => {
+	test('resolves an active installed plugin\'s README skill links to the skill file', () => {
 		const pluginUri = URI.file('/plugins/example');
 		const skillUri = URI.joinPath(pluginUri, 'skills', 'review', 'SKILL.md');
-		const enablement = observableValue('enablement', ContributionEnablementState.EnabledProfile);
-		const policyEnablement = observableValue<boolean | undefined>('policyEnablement', undefined);
-		const item = {
-			kind: AgentPluginItemKind.Installed,
-			name: 'example',
-			description: 'Example plugin',
-			plugin: new class extends mock<IAgentPlugin>() {
-				override readonly enablement = enablement;
-				override readonly policyEnablement = policyEnablement;
-				override readonly skills = observableValue('skills', [{ name: 'review', uri: skillUri }]);
-			}(),
-		} satisfies IAgentPluginItem;
-
-		const directory = resolveInstalledPluginSkillLink(item, dirname(skillUri).toString())?.toString();
-		const file = resolveInstalledPluginSkillLink(item, skillUri.toString())?.toString();
-		const unrelated = resolveInstalledPluginSkillLink(item, URI.joinPath(pluginUri, 'docs', 'guide.md').toString())?.toString();
-		const marketplace = resolveInstalledPluginSkillLink(createMarketplaceItem(URI.parse('https://example.test/README.md')), skillUri.toString())?.toString();
-		enablement.set(ContributionEnablementState.DisabledProfile, undefined);
-		const disabled = resolveInstalledPluginSkillLink(item, skillUri.toString())?.toString();
-		enablement.set(ContributionEnablementState.EnabledProfile, undefined);
-		policyEnablement.set(false, undefined);
-		const policyBlocked = resolveInstalledPluginSkillLink(item, skillUri.toString())?.toString();
+		const plugin = createHarnessPlugin({
+			contentUri: pluginUri,
+			contents: { agents: [], skills: [{ name: 'review', uri: skillUri }], commands: [], instructions: [], hooks: [], mcpServers: [], automations: [] },
+		});
 
 		assert.deepStrictEqual({
-			directory,
-			file,
-			unrelated,
-			marketplace,
-			disabled,
-			policyBlocked,
+			directory: resolveInstalledPluginSkillLink(plugin, dirname(skillUri).toString())?.toString(),
+			file: resolveInstalledPluginSkillLink(plugin, skillUri.toString())?.toString(),
+			unrelated: resolveInstalledPluginSkillLink(plugin, URI.joinPath(pluginUri, 'docs', 'guide.md').toString())?.toString(),
+			notInstalled: resolveInstalledPluginSkillLink(undefined, skillUri.toString())?.toString(),
+			inactive: resolveInstalledPluginSkillLink({ ...plugin, enablement: { effective: false, global: true, organizationRequiredEnabled: false } }, skillUri.toString())?.toString(),
+			contentsUnknown: resolveInstalledPluginSkillLink({ ...plugin, contents: undefined }, skillUri.toString())?.toString(),
 		}, {
 			directory: skillUri.toString(),
 			file: skillUri.toString(),
 			unrelated: undefined,
-			marketplace: undefined,
-			disabled: undefined,
-			policyBlocked: undefined,
+			notInstalled: undefined,
+			inactive: undefined,
+			contentsUnknown: undefined,
 		});
 	});
 
 	test('shows no status for an installed plugin that is active in the session, whatever its global setting', () => {
-		const createItem = (enablement: ContributionEnablementState, policyBlocked = false): IInstalledPluginItem => ({
-			kind: AgentPluginItemKind.Installed,
-			name: 'example',
-			description: 'Example plugin',
-			plugin: new class extends mock<IAgentPlugin>() {
-				override readonly enablement = constObservable(enablement);
-				override readonly policyEnablement = constObservable(policyBlocked ? false : undefined);
-				override readonly policyBlocked = constObservable(policyBlocked);
-			}(),
-		});
-		const session = (enabled: boolean): IInstalledPluginSessionState => ({ isInstalledPluginTeamProvided: () => false, isInstalledPluginEnabled: () => enabled });
-		const disabledGlobally = createItem(ContributionEnablementState.DisabledProfile);
-		const enabledGlobally = createItem(ContributionEnablementState.EnabledProfile);
+		const status = (enablement: ICustomizationEnablement) => getInstalledPluginStatusLabel(createHarnessPlugin({ enablement }));
 
 		assert.deepStrictEqual({
-			disabledGlobally: getInstalledPluginStatusLabel(disabledGlobally, undefined),
+			active: status({ effective: true, global: true }),
 			// A GitHub Team assignment turns the plugin on for the session without changing the global setting.
-			disabledGloballyActiveInSession: getInstalledPluginStatusLabel(disabledGlobally, session(true)),
-			disabledGloballyInactiveInSession: getInstalledPluginStatusLabel(disabledGlobally, session(false)),
-			enabledGlobally: getInstalledPluginStatusLabel(enabledGlobally, undefined),
-			enabledGloballyInactiveInSession: getInstalledPluginStatusLabel(enabledGlobally, session(false)),
-			blockedActiveInSession: getInstalledPluginStatusLabel(createItem(ContributionEnablementState.DisabledProfile, true), session(true)),
+			activeButDisabledGlobally: status({ effective: true, global: false }),
+			disabledGlobally: status({ effective: false, global: false }),
+			disabledForWorkspace: status({ effective: false, global: true, workspace: false }),
+			blocked: status({ effective: false, global: true, organizationRequiredEnabled: false }),
 		}, {
-			disabledGlobally: 'Excluded from Profile',
-			disabledGloballyActiveInSession: undefined,
-			disabledGloballyInactiveInSession: 'Excluded from Profile',
-			enabledGlobally: undefined,
-			enabledGloballyInactiveInSession: undefined,
-			blockedActiveInSession: 'Blocked by Organization',
+			active: undefined,
+			activeButDisabledGlobally: undefined,
+			disabledGlobally: 'Disabled',
+			disabledForWorkspace: 'Disabled (Workspace)',
+			blocked: 'Blocked by Organization',
 		});
 	});
 
 	test('treats a missing installed README as expected absence', async () => {
-		const item = {
-			kind: AgentPluginItemKind.Installed,
-			name: 'example',
-			description: 'Example plugin',
-			plugin: new class extends mock<IAgentPlugin>() {
-				override readonly uri = URI.file('/plugins/example');
-			}(),
-		} satisfies IAgentPluginItem;
 		const readme = await loadPluginReadme(
-			item,
+			{ plugin: createHarnessPlugin(), operations: createPluginOperations(constObservable({ resolved: true, items: [] })) },
 			{
 				readFile: async () => {
 					throw new FileOperationError('Not found', FileOperationResult.FILE_NOT_FOUND);

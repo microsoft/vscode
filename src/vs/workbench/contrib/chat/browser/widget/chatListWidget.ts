@@ -56,7 +56,7 @@ import { ChatTreeItem, IChatAccessibilityService, IChatCodeBlockInfo, IChatConte
 import { resolveResponseSelection } from '../responseSelectionResolver.js';
 import { CodeBlockPart } from './chatContentParts/codeBlockPart.js';
 import { ChatCollapsibleContentPart } from './chatContentParts/chatCollapsibleContentPart.js';
-import { ChatListDelegate, ChatListItemRenderer, IChatListItemTemplate, IChatRendererDelegate } from './chatListRenderer.js';
+import { ChatListDelegate, ChatListItemRenderer, IChatListItemTemplate, IChatRendererDelegate, showsResponseToolbar } from './chatListRenderer.js';
 import { cloneVisibleSelection, getLinkTarget, sanitizeChatClipboardFragment } from './chatClipboard.js';
 import { ChatEditorOptions } from './chatOptions.js';
 import { ChatPendingDragController } from './chatPendingDragAndDrop.js';
@@ -455,6 +455,8 @@ export class ChatListWidget extends Disposable {
 	/** How far the rows are moved to be on whole device pixels, see {@link getScrollDevicePixelAlignment}. */
 	private _scrollAlignment = 0;
 	private readonly _lastItemIdContextKey: IContextKey<string[]>;
+	private readonly _lastCompleteResponseIdContextKey: IContextKey<string[]>;
+	private _lastCompleteResponseId: string | undefined;
 
 	private readonly _location: ChatAgentLocation | undefined;
 	private readonly _getSelectedModelRequestOptions: (() => Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>) | undefined;
@@ -575,6 +577,7 @@ export class ChatListWidget extends Disposable {
 		this._paddingBottom = options.paddingBottom ?? 0;
 		this._effectivePaddingBottom = this._paddingBottom;
 		this._lastItemIdContextKey = ChatContextKeys.lastItemId.bindTo(this.contextKeyService);
+		this._lastCompleteResponseIdContextKey = ChatContextKeys.lastCompleteResponseId.bindTo(this.contextKeyService);
 		this._container = container;
 		this._scrollDownButtonPositionScheduler = this._register(new dom.AnimationFrameScheduler(this._container, () => this.updateScrollDownButtonPosition()));
 
@@ -620,6 +623,7 @@ export class ChatListWidget extends Disposable {
 		// Create renderer delegate
 		const rendererDelegate: IChatRendererDelegate = {
 			getListLength: () => this._tree.getListRenderCount(null),
+			getLastCompleteResponseId: () => this._lastCompleteResponseId,
 			onDidScroll: this.onDidScroll,
 			container: this._container,
 			getOverlayClippingContainer: () => this.getOverlayClippingContainer(),
@@ -1152,11 +1156,19 @@ export class ChatListWidget extends Disposable {
 			this._lastItem = undefined;
 			this._renderedState = undefined;
 			this._lastItemIdContextKey.set([]);
+			this._lastCompleteResponseId = undefined;
+			this._lastCompleteResponseIdContextKey.set([]);
 			return;
 		}
 
 		const items = this._viewModel.getItems();
-		if (changes?.length && this.refreshChangedResponses(this._viewModel, items, changes)) {
+		// A response completes without changing the items, so update this before only the changed responses are refreshed.
+		// When it moves to another response, both rows re-render for their toolbar's visibility.
+		const lastCompleteResponseId = items.findLast(item => isResponseVM(item) && showsResponseToolbar(item))?.id;
+		const lastCompleteResponseChanged = lastCompleteResponseId !== this._lastCompleteResponseId;
+		this._lastCompleteResponseId = lastCompleteResponseId;
+		this._lastCompleteResponseIdContextKey.set(lastCompleteResponseId ? [lastCompleteResponseId] : []);
+		if (changes?.length && !lastCompleteResponseChanged && this.refreshChangedResponses(this._viewModel, items, changes)) {
 			return;
 		}
 
@@ -1278,6 +1290,8 @@ export class ChatListWidget extends Disposable {
 			`_${consecutiveRequestIds.has(element.id) ? 'consecutive' : ''}` +
 			// Re-render the old and new tail rows when the list grows or shrinks.
 			`_${isLastItem ? 'last' : ''}` +
+			// Re-render the old and new last complete responses, whose persistent actions keep their toolbars visible.
+			`_${element.id === this._lastCompleteResponseId ? 'lastComplete' : ''}` +
 			// Re-render all if invoked by setting change
 			`_setting${this._settingChangeCounter}` +
 			// Rerender request if we got new content references in the response

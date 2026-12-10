@@ -51,6 +51,7 @@ import { AgentMergeTools } from './agentMergeTools.js';
 import { AgentServerToolHost, IAgentHostServerToolService } from './shared/agentServerToolHost.js';
 import { buildServerToolGroups } from './shared/serverToolGroups.js';
 import { IAgentHostWorktreeIsolation } from './shared/worktreeIsolation.js';
+import { IAgentHostPullRequestResolver } from './shared/pullRequestResolver.js';
 import type { ISessionServerToolAccessor } from './shared/sessionServerTools.js';
 import { type IAgentServiceFoundation } from './agentServiceFoundation.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
@@ -71,6 +72,7 @@ import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.
 import { IArtifactIntegrationRegistry } from '../../artifactIntegrations/common/artifactIntegrationRegistry.js';
 import type { IArtifactIntegrationAccess } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostArtifactRuntime, IAgentHostArtifactEventService } from './artifactIntegrations/agentHostArtifactRuntime.js';
+import { ArtifactIntegrationTelemetry } from './artifactIntegrations/artifactIntegrationTelemetry.js';
 import { acquireComposedArtifact, IAgentHostArtifactIntegrationDirectory } from './artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { getEnabledArtifactAutomation } from './shared/artifactIntegrationServerTools.js';
 import { getArtifactTurnSource } from './shared/artifactTurnProvenance.js';
@@ -240,8 +242,16 @@ export function createAgentServiceComposition(
 			const client = artifactIntegrationDirectory.getClient(initiator);
 			return acquireComposedArtifact(hostArtifactIntegrations.value, client && { access: client.integrations.access, startedTurn: client.startedTurn }, session, artifactId, logService);
 		};
-		const workspaceConversionService: { value: ISessionWorkspaceConversionService | undefined } = { value: undefined };
+		const workspaceConversionService: { value: SessionWorkspaceConversionService | undefined } = { value: undefined };
+		const requireWorkspaceConversion = () => {
+			if (!workspaceConversionService.value) {
+				throw new Error('Session workspace conversion is unavailable.');
+			}
+			return workspaceConversionService.value;
+		};
 		const folderIsolationService: { value: IFolderIsolationService | undefined } = { value: undefined };
+		const worktreeIsolation = accessor.get(IAgentHostWorktreeIsolation);
+		const pullRequestResolver = accessor.get(IAgentHostPullRequestResolver);
 		const scheduledChatMoves = owned.add(instantiationService.createInstance(AgentHostScheduledChatMoves, {
 			applyChatMove: move => callbackAdapter.sessionServerToolAccessor.applyChatMove(move),
 		}));
@@ -340,6 +350,24 @@ export function createAgentServiceComposition(
 					isEnabled: isWorkPresentationEnabled,
 					exists: resource => fileService.exists(resource),
 				},
+				{
+					supportsWorkspaceChange: session => worktreeIsolation.supported && callbackAdapter.sessionServerToolAccessor.canConvertWorkspace(session),
+					canAskUser: chat => sessionServerToolAccessor.canAskUser(chat),
+					assertCanChangeWorkspace: (chat, turnId, folder) => requireWorkspaceConversion().assertCanUpdateSessionWorkspace(chat, turnId, turnTracker.getInitiatorClientId(chat.toString(), turnId), folder),
+					resolvePullRequest: (chat, pullRequestUrl) => pullRequestResolver.resolve(pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), chatOwnership.getChatOwner(chat.toString())),
+					findClones: (chat, turnId, pullRequest) => agentService!.findPullRequestClones(chat, turnTracker.getInitiatorClientId(chat.toString(), turnId), pullRequest),
+					isCheckoutShared: (chat, clone) => agentService!.isCheckoutInUseByOthers(chat, clone.repositoryRoot),
+					canCheckOutInPlace: async (chat, turnId, clone, pullRequestNumber) => {
+						// Reading the working tree can run what the repository configures.
+						await requireWorkspaceConversion().requireWorkspaceTrust(chat, clone.repositoryRoot, turnTracker.getInitiatorClientId(chat.toString(), turnId));
+						return worktreeIsolation.canCheckOutPullRequestInPlace(clone, pullRequestNumber);
+					},
+					checkOutPullRequestInPlace: (clone, pullRequest) => worktreeIsolation.checkOutPullRequestInPlace(clone, pullRequest),
+					requestWorkspaceUpdate: (chat, turnId, folder, isolation, pullRequestUrl, checkOutInPlace) => requireWorkspaceConversion().requestSessionWorkspaceUpdate(
+						chat, turnId, folder, isolation, turnTracker.getInitiatorClientId(chat.toString(), turnId), callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat),
+						{ pullRequestUrl, ...(checkOutInPlace ? { prepareFolder: checkOutInPlace } : {}) }),
+					linkPullRequest: (chat, pullRequestUrl, baseBranch) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), baseBranch),
+				},
 			),
 		);
 		services.set(IAgentHostServerToolService, serverToolHost);
@@ -365,6 +393,7 @@ export function createAgentServiceComposition(
 			setChatWorkingDirectory: (session, chat, directory, replaceSessionWorkspace, expectedSessionDirectories, additionalDirectories) => agentService!.setChatWorkingDirectory(session, chat, directory, replaceSessionWorkspace, expectedSessionDirectories, additionalDirectories),
 			isolateChatFolder: (session, chat, folder, credentials) => agentService!.isolateChatFolder(session, chat, folder, credentials),
 			hasPendingFolderIsolation: chat => folderIsolationService.value?.isRequested(chat.toString()) === true,
+			linkChatPullRequest: (session, chat, pullRequestUrl, credentials, baseBranch) => agentService!.linkChatPullRequest(session, chat, pullRequestUrl, credentials, baseBranch),
 		}));
 		services.set(ISessionWorkspaceConversionService, workspaceConversionService.value);
 		folderIsolationService.value = owned.add(instantiationService.createInstance(FolderIsolationService, {
@@ -418,6 +447,7 @@ export function createAgentServiceComposition(
 			accessor.get(IArtifactIntegrationRegistry), artifactEventService, stateManager, configurationService, logService,
 		));
 		hostArtifactIntegrations.value = artifactRuntime.integrations;
+		owned.add(new ArtifactIntegrationTelemetry(artifactRuntime.integrations.ledger, telemetryReporter, session => stateManager.getSessionState(session)?.provider, logService));
 		services.set(IAgentHostPullRequestAutopilotService, new AgentHostPullRequestAutopilotService(artifactRuntime.integrations, isArtifactIntegrationsEnabled));
 		const collaborators: IAgentServiceCollaborators = {
 			resumeAfterRestart,

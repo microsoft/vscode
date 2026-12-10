@@ -11,10 +11,11 @@ import { contrastBorder, editorBackground } from '../../../../platform/theme/com
 import { GroupDirection, GroupsArrangement, GroupOrientation, IMergeGroupOptions, MergeGroupMode, GroupsOrder, GroupLocation, IFindGroupScope, EditorGroupLayout, GroupLayoutArgument, IEditorSideGroup, IEditorDropTargetDelegate, IEditorPart, GroupActivationReason, IEditorGroupActivationEvent } from '../../../services/editor/common/editorGroupsService.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IView, orthogonal, LayoutPriority, IViewSize, Direction, SerializableGrid, Sizing, ISerializedGrid, ISerializedNode, Orientation, GridBranchNode, isGridBranchNode, GridNode, createSerializedGrid, Grid } from '../../../../base/browser/ui/grid/grid.js';
-import { GroupIdentifier, EditorInputWithOptions, IEditorPartOptions, IEditorPartOptionsChangeEvent, GroupModelChangeKind, EditorCloseContext } from '../../../common/editor.js';
+import { GroupIdentifier, EditorInputWithOptions, IEditorPartOptions, IEditorPartOptionsChangeEvent, GroupModelChangeKind, EditorCloseContext, SideBySideEditor } from '../../../common/editor.js';
 import { EDITOR_GROUP_BORDER, EDITOR_PANE_BACKGROUND } from '../../../common/theme.js';
 import { distinct, coalesce } from '../../../../base/common/arrays.js';
 import { IEditorGroupView, getEditorPartOptions, impactsEditorPartOptions, IEditorPartCreationOptions, IEditorPartsView, IEditorGroupsView, IEditorGroupViewOptions, GroupTransferKind } from './editor.js';
+import { EditorInput } from '../../../common/editor/editorInput.js';
 import { EditorGroupView } from './editorGroupView.js';
 import { IConfigurationService, IConfigurationChangeEvent } from '../../../../platform/configuration/common/configuration.js';
 import { IDisposable, dispose, toDisposable, DisposableStore } from '../../../../base/common/lifecycle.js';
@@ -1694,7 +1695,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 	}
 
 	private async doApplyState(state: IEditorPartUIState, options?: IEditorGroupViewOptions, closeContext?: EditorCloseContext): Promise<void> {
-		const groups = await this.doPrepareApplyState(closeContext);
+		const survivors = await this.doPrepareApplyState(closeContext);
 
 		// Pause add/remove events for groups during the duration of applying the state
 		// This ensures that we can do this transition atomically with the new state
@@ -1722,15 +1723,91 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			this._onDidAddGroup.resume();
 		}
 
-		// Restore editors that were not closed before and are now opened now
-		await this.activeGroup.openEditors(
-			groups
-				.flatMap(group => group.editors)
-				.filter(editor => this.editorPartsView.groups.every(groupView => !groupView.contains(editor)))
-				.map(editor => ({
-					editor, options: { pinned: true, preserveFocus: true, inactive: true }
-				}))
-		);
+		await this.restoreSurvivors(survivors);
+	}
+
+	/**
+	 * Every editor that survived the closing pass is either opened again or, when the applied
+	 * state restored an equal editor for it that took over its document, disposed. The disposed
+	 * groups do not dispose their editors, so a survivor that ends up in no group must not be
+	 * forgotten.
+	 */
+	private async restoreSurvivors(survivors: readonly EditorInput[]): Promise<void> {
+		const editorsToOpen: EditorInput[] = [];
+		for (const survivor of new Set(survivors)) {
+			if (this.isOpened(survivor)) {
+				continue;
+			}
+
+			const equal = this.findOpenedEqualEditor(survivor);
+			if (!equal) {
+				editorsToOpen.push(survivor);
+				continue;
+			}
+
+			const acquired = await this.acquiresDocument(equal.editor);
+			if (this.isOpened(survivor)) {
+				continue; // opened again while the equal editor resolved
+			}
+
+			// The equal editor can be closed while it resolves, then it does not hold the document
+			if (acquired && this.isOpened(equal.editor)) {
+				survivor.dispose();
+			} else if (!(await this.replaceUnresolvedEditor(equal, survivor))) {
+				editorsToOpen.push(survivor);
+			}
+		}
+
+		await this.activeGroup.openEditors(editorsToOpen.map(editor => ({
+			editor, options: { pinned: true, preserveFocus: true, inactive: true }
+		})));
+	}
+
+	/**
+	 * The survivor still holds the document, so it takes the place of the equal editor if that
+	 * is still opened. The equal editor never held the document, so closing it asks nothing.
+	 */
+	private async replaceUnresolvedEditor(equal: { readonly group: IEditorGroupView; readonly editor: EditorInput }, survivor: EditorInput): Promise<boolean> {
+		const index = equal.group.getIndexOfEditor(equal.editor);
+		if (index === -1) {
+			return false;
+		}
+
+		await equal.group.closeEditor(equal.editor, { preserveFocus: true }, { skipConfirmation: true });
+		if (!this.editorPartsView.groups.includes(equal.group)) {
+			return false; // the group closed when it became empty
+		}
+
+		await equal.group.openEditor(survivor, { pinned: true, preserveFocus: true, inactive: true, index });
+		return true;
+	}
+
+	private isOpened(editor: EditorInput): boolean {
+		return this.editorPartsView.groups.some(group => group.contains(editor, { strictEquals: true, supportSideBySide: SideBySideEditor.ANY }));
+	}
+
+	private findOpenedEqualEditor(editor: EditorInput): { readonly group: IEditorGroupView; readonly editor: EditorInput } | undefined {
+		for (const group of this.editorPartsView.groups) {
+			const equal = group.editors.find(candidate => candidate.matches(editor));
+			if (equal) {
+				return { group, editor: equal };
+			}
+		}
+
+		return undefined;
+	}
+
+	/**
+	 * Resolves the editor so that it holds its document, before an equal editor releases it.
+	 */
+	private async acquiresDocument(editor: EditorInput): Promise<boolean> {
+		try {
+			await editor.resolve();
+			return true;
+		} catch (error) {
+			onUnexpectedError(error);
+			return false;
+		}
 	}
 
 	private async doApplyEmptyState(closeContext?: EditorCloseContext): Promise<void> {
@@ -1739,7 +1816,10 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 		this.mergeAllGroups(this.activeGroup);
 	}
 
-	private async doPrepareApplyState(closeContext?: EditorCloseContext): Promise<IEditorGroupView[]> {
+	/**
+	 * Returns the editors that survived, read before their groups get disposed.
+	 */
+	private async doPrepareApplyState(closeContext?: EditorCloseContext): Promise<EditorInput[]> {
 
 		// Before disposing groups, try to close as many editors as
 		// possible, but skip over those that would trigger a dialog
@@ -1751,7 +1831,7 @@ export class EditorPart extends Part<IEditorPartMemento> implements IEditorPart,
 			await group.closeAllEditors({ excludeConfirming: true, force: true, context: closeContext });
 		}
 
-		return groups;
+		return groups.flatMap(group => group.editors);
 	}
 
 	private doApplyGridState(gridState: ISerializedGrid, activeGroupId: GroupIdentifier, editorGroupViewsToReuse?: IEditorGroupView[], options?: IEditorGroupViewOptions): void {

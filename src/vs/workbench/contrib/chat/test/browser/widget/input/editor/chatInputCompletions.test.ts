@@ -889,7 +889,7 @@ suite('AgentHostInputCompletions skills', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 
-	test('ranks matches on later words without changing the inserted skill', () => {
+	test('builds later-word filter text without changing the inserted skill', () => {
 		const completions = store.add(new TestableAgentHostInputCompletions(
 			new LanguageFeaturesService(),
 			new MockChatWidgetService(),
@@ -914,7 +914,7 @@ suite('AgentHostInputCompletions skills', () => {
 		}, {
 			label: { label: '/daily-hiring-summary', description: undefined },
 			insertText: '/daily-hiring-summary ',
-			filterText: '/hiring-summary /summary /daily-hiring-summary',
+			filterText: '/daily-hiring-summary /hiring-summary /summary',
 		});
 	});
 });
@@ -1141,6 +1141,90 @@ suite('escapeForCharClass', () => {
 suite('prompt slash command matching', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('ranks name prefixes ahead of later words for prompt and host skill completions', async () => {
+		const names = ['library-documentation', 'daily-hiring-summary', 'document-revise'];
+		const model = store.add(createTextModel('/', null, undefined, URI.from({ scheme: Schemas.vscodeChatInput, path: '/prompt-ranking' })));
+		const languageFeaturesService = new LanguageFeaturesService();
+		const widget = upcastDeepPartial<IChatWidget>({
+			viewModel: upcastPartial<ChatViewModel>({ model: upcastPartial<IChatModel>({ sessionResource: URI.parse('test:/session') }) }),
+			parsedInput: { parts: [] },
+			location: ChatAgentLocation.Chat,
+		});
+		store.add(new SlashCommandCompletions(
+			languageFeaturesService,
+			upcastPartial<IChatWidgetService>({ getWidgetByInputUri: () => widget }),
+			upcastPartial<IChatSlashCommandService>({}),
+			upcastPartial<ICustomizationHarnessService>({
+				getSlashCommands: async () => names.map(name => ({
+					name, uri: URI.file(`/prompts/${name}.prompt.md`), type: PromptsType.prompt, storage: PromptsStorage.local, userInvocable: true,
+				})),
+			}),
+			upcastPartial<IChatService>({}),
+			new MockChatSessionsService(),
+			upcastPartial<IMcpService>({}),
+			new NullLogService(),
+		));
+		const provider = languageFeaturesService.completionProvider.ordered(model).find(provider => provider._debugDisplayName === 'promptSlashCommands')!;
+		const hostCompletions = store.add(new TestableAgentHostInputCompletions(
+			new LanguageFeaturesService(),
+			new MockChatWidgetService(),
+			new TestChatSessionsService(),
+			new TestConfigurationService(),
+			upcastPartial<IAgentHostConnectionsService>({ resolveSessionResource: () => undefined }),
+			upcastPartial<IAgentHostUntitledProvisionalSessionService>({ get: () => undefined }),
+		));
+		const getLists = async (position: Position): Promise<CompletionList[]> => {
+			const promptList = await provider.provideCompletionItems(model, position, { triggerKind: CompletionTriggerKind.Invoke }, CancellationToken.None);
+			assert.ok(promptList);
+			const hostList: CompletionList = {
+				suggestions: names.map(name => hostCompletions.buildItem(position, {
+					insertText: `/${name} `,
+					start: new Position(1, 1),
+					end: position,
+					attachment: { kind: 'skill', uri: URI.parse(`example:/${name}`), displayName: name },
+				}, widget)!),
+			};
+			return [promptList, hostList];
+		};
+		const results = [];
+		for (const text of ['/doc', '/DoC', '/document-', '/hiring']) {
+			model.setValue(text);
+			const position = new Position(1, text.length + 1);
+			results.push((await getLists(position)).map(list => {
+				const completions = list.suggestions.map(item => new SuggestCompletionItem(position, item, list, provider));
+				const completionModel = new CompletionModel(completions, position.column, { leadingLineContent: text, characterCountDelta: 0 },
+					WordDistance.None, EditorOptions.suggest.defaultValue, EditorOptions.snippetSuggestions.defaultValue);
+				return completionModel.items.map(item => item.textLabel);
+			}));
+		}
+		model.setValue('/');
+		const position = new Position(1, 2);
+		const cachedModels = (await getLists(position)).map(list => new CompletionModel(
+			list.suggestions.map(item => new SuggestCompletionItem(position, item, list, provider)),
+			position.column, { leadingLineContent: '/', characterCountDelta: 0 },
+			WordDistance.None, EditorOptions.suggest.defaultValue, EditorOptions.snippetSuggestions.defaultValue,
+		));
+		const incremental = ['/d', '/doc', '/document-', '/doc'].map(text => cachedModels.map(completionModel => {
+			completionModel.lineContext = { leadingLineContent: text, characterCountDelta: text.length - 1 };
+			return completionModel.items.map(item => item.textLabel);
+		}));
+
+		assert.deepStrictEqual({ results, incremental }, {
+			results: [
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise'], ['/document-revise']],
+				[['/daily-hiring-summary'], ['/daily-hiring-summary']],
+			],
+			incremental: [
+				[['/daily-hiring-summary', '/document-revise', '/library-documentation'], ['/daily-hiring-summary', '/document-revise', '/library-documentation']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+				[['/document-revise'], ['/document-revise']],
+				[['/document-revise', '/library-documentation'], ['/document-revise', '/library-documentation']],
+			],
+		});
+	});
+
 	test('completes the full Unicode prompt name without leaving a suffix behind', async () => {
 		// allow-any-unicode-next-line
 		const reportedName = '龩胤𬭳獫㰜〒６0D狛龫龨截茎疄盷㓝㏄ΩFe佨勵)エ㈱㑺惊龬㈨γ8傐𬨎';
@@ -1197,13 +1281,11 @@ suite('prompt slash command matching', () => {
 		const matches = ['/daily', '/hiring', '/hiring-sum', '/summary', '/missing'].map(pattern =>
 			!!fuzzyScore(pattern, pattern.toLowerCase(), 0, filterText!, filterText!.toLowerCase(), 0, FuzzyScoreOptions.default));
 		assert.deepStrictEqual(matches, [true, true, true, true, false]);
-		const score = (word: string) => fuzzyScore('/hiring', '/hiring', 0, word, word.toLowerCase(), 0, FuzzyScoreOptions.default)?.[0];
-		assert.ok(score(filterText!)! > score('/daily-hiring-summary')!);
 	});
 
 	test('preserves colon and space forms for plugin commands', () => {
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:daily-hiring-summary'),
-			'/hiring-summary /summary /my-plugin:daily-hiring-summary /my-plugin daily-hiring-summary');
+			'/my-plugin:daily-hiring-summary /my-plugin daily-hiring-summary /hiring-summary /summary');
 		assert.strictEqual(getPromptSlashCommandFilterText('my-plugin:review'), '/my-plugin:review /my-plugin review');
 	});
 

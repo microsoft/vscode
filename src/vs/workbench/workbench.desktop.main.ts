@@ -122,6 +122,9 @@ import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
 
+// Telemetry
+import './contrib/telemetry/electron-browser/telemetry.contribution.js';
+
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';
 
@@ -204,6 +207,9 @@ import './contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 // Chat
 import './contrib/chat/electron-browser/chat.contribution.js';
 import './contrib/chat/electron-browser/tunnelHost.contribution.js';
+
+// Sessions
+import './contrib/sessions/electron-browser/shareThisComputer.contribution.js';
 
 // Encryption
 import './contrib/encryption/electron-browser/encryption.contribution.js';

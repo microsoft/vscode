@@ -17,6 +17,7 @@ import { localize } from '../../../../nls.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IFileService } from '../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../platform/git/common/gitObjectId.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
@@ -27,16 +28,13 @@ import { IUserDataProfileService } from '../../../services/userDataProfile/commo
 import type { Dto } from '../../../services/extensions/common/proxyIdentifier.js';
 import { IAgentPluginRepositoryService, IEnsureRepositoryOptions, IPullRepositoryOptions } from '../common/plugins/agentPluginRepositoryService.js';
 import { getPluginCacheUri, validatePluginCacheUri } from '../common/plugins/marketplaceReference.js';
-import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginSourceKind } from '../common/plugins/pluginMarketplaceService.js';
+import { checkPluginSourceSupported, IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginSourceKind } from '../common/plugins/pluginMarketplaceService.js';
 import { IPluginSource } from '../common/plugins/pluginSource.js';
 import { IPluginGitService } from '../common/plugins/pluginGitService.js';
 import { GitHubPluginSource, GitUrlPluginSource, NpmPluginSource, PipPluginSource, RelativePathPluginSource } from './pluginSources.js';
 
 const MARKETPLACE_INDEX_STORAGE_KEY = 'chat.plugins.marketplaces.index.v1';
 const MARKETPLACE_VARIANT_CACHE_SEGMENT = '.marketplace-repositories';
-
-/** Full commit SHA — a ref pinned to one has nothing to pull. */
-const SHA_REF_PATTERN = /^[0-9a-f]{40}$/i;
 
 interface IMarketplaceIndexEntry {
 	repositoryUri: URI;
@@ -100,6 +98,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 	}
 
 	getPluginSource(kind: PluginSourceKind): IPluginSource {
+		checkPluginSourceSupported(kind);
 		const repo = this._pluginSources.get(kind);
 		if (!repo) {
 			throw new Error(`No source repository registered for kind '${kind}'`);
@@ -297,7 +296,7 @@ export class AgentPluginRepositoryService implements IAgentPluginRepositoryServi
 			return false;
 		}
 
-		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri || SHA_REF_PATTERN.test(marketplace.ref ?? '')) {
+		if (marketplace.kind === MarketplaceReferenceKind.LocalFileUri || isGitObjectId(marketplace.ref ?? '')) {
 			return false;
 		}
 

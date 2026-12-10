@@ -14,7 +14,7 @@ import { Switch } from '../../../../base/browser/ui/toggle/switch.js';
 import { Radio } from '../../../../base/browser/ui/radio/radio.js';
 import { InputBox } from '../../../../base/browser/ui/inputbox/inputBox.js';
 import { AnchorPosition } from '../../../../base/browser/ui/contextview/contextview.js';
-import { ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
+import { ISelectBoxDelegate, ISelectBoxOptions, ISelectOptionItem, SelectBox } from '../../../../base/browser/ui/selectBox/selectBox.js';
 import { IAction } from '../../../../base/common/actions.js';
 import { cancelOnDispose, CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
@@ -59,6 +59,7 @@ import { BranchPicker, IBranchPickerBranch, NEW_WORKTREE_LABEL } from '../../../
 import { MobileSessionTypePicker } from '../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
 import { isMobilePickerSheetTarget } from '../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspaceBrowseAction, SESSION_WORKSPACE_GROUP_LOCAL } from '../../../../workbench/services/sessions/common/session.js';
+import { DEFAULT_SESSION_WORKSPACE_ICON } from '../../../../workbench/services/sessions/common/sessionWorkspaceAppearance.js';
 import { IGitRepository, IGitService } from '../../../../workbench/contrib/git/common/gitService.js';
 import { AutomationInterval, AutomationTarget, IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationToolCatalog, IAutomationCustomizationChoice, IAutomationProviderConfiguration, IAutomationService, IAutomationTool } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
@@ -82,6 +83,7 @@ import { showMobileWorkspacePickerSheet, shouldUseMobileWorkspacePickerSheet } f
 import { AutomationInputCompletions } from './automationInputCompletions.js';
 import { AutomationTriggerEditor, IAutomationTriggerFormState } from './automationTriggerEditor.js';
 import { AutomationCronInput } from './automationCronInput.js';
+import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
 import { NewChatModelPickerService, INewChatModelPickerService } from '../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
 import { createNewSessionControlToolbar } from '../../../../workbench/contrib/sessions/browser/chat/newSessionConfigToolbars.js';
 import { ISessionModelSelection, SessionModelSelection } from '../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
@@ -145,13 +147,18 @@ interface IAutomationDialogKeyboardNavigation extends IDisposable {
 	focusFirst(): void;
 }
 
-/** Keeps keyboard focus within the Automations form while allowing owned popups to handle Escape first. */
+/**
+ * Orders Tab through the Automations form and lets owned popups handle Escape first. A dialog keeps focus within the
+ * form. Inline, with `isInScope`, the form is part of its surface, so Tab past its first or last control continues
+ * in the surface's order.
+ */
 export function registerAutomationDialogKeyboardNavigation(
 	targetWindow: Window & typeof globalThis,
 	getFocusableElements: () => readonly HTMLElement[],
 	isPopupTarget: (target: HTMLElement) => boolean,
 	acceptPromptSuggestion: () => boolean = () => false,
 	cancelInputPopup: () => boolean = () => false,
+	isInScope?: (target: HTMLElement) => boolean,
 ): IAutomationDialogKeyboardNavigation {
 	const store = new DisposableStore();
 	let suppressPopupEscapeKeyUp = false;
@@ -175,6 +182,9 @@ export function registerAutomationDialogKeyboardNavigation(
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 		const target = event.target;
 		const isPopup = target instanceof targetWindow.HTMLElement && isPopupTarget(target);
+		if (isInScope && !isPopup && !(target instanceof targetWindow.HTMLElement && isInScope(target))) {
+			return;
+		}
 		// Keep ownership of the Escape press when the popup closes and key repeat targets the form.
 		if (event.key === 'Escape' && !event.repeat) {
 			const inputPopupCancelled = !isPopup && !event.altKey && !event.ctrlKey && !event.metaKey && cancelInputPopup();
@@ -209,12 +219,13 @@ export function registerAutomationDialogKeyboardNavigation(
 		if (focusedIndex < 0) {
 			focusedIndex = event.shiftKey ? 0 : -1;
 		}
-		const nextIndex = event.shiftKey
-			? (focusedIndex - 1 + focusableElements.length) % focusableElements.length
-			: (focusedIndex + 1) % focusableElements.length;
+		const nextIndex = event.shiftKey ? focusedIndex - 1 : focusedIndex + 1;
+		if (isInScope && (nextIndex < 0 || nextIndex >= focusableElements.length)) {
+			return;
+		}
 		event.preventDefault();
 		event.stopImmediatePropagation();
-		focusableElements[nextIndex].focus();
+		focusableElements[(nextIndex + focusableElements.length) % focusableElements.length].focus();
 	}, true));
 
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_UP, (event: KeyboardEvent) => {
@@ -300,6 +311,17 @@ export function getAutomationEndDateError(endDate: string | undefined, initial: 
 		: undefined;
 }
 
+/**
+ * Field presentation choices that a workbench entry makes for the Automations
+ * form. Every field is optional; omitting one keeps the default presentation.
+ */
+export interface IAutomationFormPresentation {
+	/** Creates the trigger, time, and day selects. Defaults to the themed {@link SelectBox}. */
+	readonly createScheduleSelect?: (options: ISelectOptionItem[], selected: number, ariaLabel: string) => ISelectBoxDelegate;
+	/** Shows a visible label above the prompt editor. */
+	readonly showPromptLabel?: boolean;
+}
+
 interface IRenderFormHandle {
 	readonly getPrompt: () => string;
 	readonly getSessionConfiguration: (token: CancellationToken) => Promise<AutomationSessionConfigurationCapture>;
@@ -321,7 +343,7 @@ interface IRenderFormHandle {
 	readonly refreshDisableConditionsWarning: () => void;
 }
 
-export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'operationError' | 'saveError';
+export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'customizationsError' | 'operationError' | 'saveError';
 
 export interface IAutomationDialogMessage {
 	readonly severity: 'info' | 'warning' | 'error';
@@ -1122,6 +1144,7 @@ export function renderForm(
 	setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
 	focusDialogMessage: () => void = () => { },
 	inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'],
+	presentation: IAutomationFormPresentation = {},
 ): IRenderFormHandle {
 	let reloadCustomizations: () => void = () => { };
 	const validateForm = revalidate;
@@ -1199,19 +1222,15 @@ export function renderForm(
 		anchorPosition: AnchorPosition.ABOVE,
 		maxVisibleOptions: 6,
 	};
+	const scheduleSelect = (options: ISelectOptionItem[], selected: number, ariaLabel: string) => disposables.add(presentation.createScheduleSelect?.(options, selected, ariaLabel)
+		?? new SelectBox(options, selected, contextViewService, defaultSelectBoxStyles, { ...scheduleSelectOptions, ariaLabel }));
 
 	const intervalGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group'));
 	DOM.append(intervalGroup, $('span.automation-form-label', undefined, localize('automation.form.trigger', "Trigger")));
 	let intervals: { readonly value: AutomationInterval | AutomationTriggerFamily; readonly label: string }[] = INTERVALS;
 	const intervalOptions: ISelectOptionItem[] = intervals.map(item => ({ text: item.label }));
 	const intervalIndex = Math.max(0, INTERVALS.findIndex(item => item.value === state.interval));
-	const intervalSelect = disposables.add(new SelectBox(
-		intervalOptions,
-		intervalIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.trigger', "Trigger") },
-	));
+	const intervalSelect = scheduleSelect(intervalOptions, intervalIndex, localize('automation.form.trigger', "Trigger"));
 	const intervalSelectContainer = DOM.append(intervalGroup, $('.automation-form-schedule-select-container'));
 	intervalSelect.render(intervalSelectContainer);
 
@@ -1219,13 +1238,7 @@ export function renderForm(
 	const timeLabel = DOM.append(timeGroup, $('span.automation-form-label', undefined, localize('automation.form.time', "Time")));
 	const timeOptions = buildTimeOptions(state.hour, state.minute);
 	const initialTimeIndex = timeOptions.findIndex(option => option.hour === state.hour && option.minute === state.minute);
-	const timeSelect = disposables.add(new SelectBox(
-		timeOptions.map(opt => ({ text: opt.label } satisfies ISelectOptionItem)),
-		initialTimeIndex,
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.time', "Time") },
-	));
+	const timeSelect = scheduleSelect(timeOptions.map(opt => ({ text: opt.label })), initialTimeIndex, localize('automation.form.time', "Time"));
 	const timeSelectContainer = DOM.append(timeGroup, $('.automation-form-schedule-select-container.automation-form-time-select-container'));
 	timeSelect.render(timeSelectContainer);
 	disposables.add(timeSelect.onDidSelect(e => {
@@ -1238,13 +1251,7 @@ export function renderForm(
 	const dayGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-day-group'));
 	DOM.append(dayGroup, $('span.automation-form-label', undefined, localize('automation.form.day', "Day of week")));
 	const dayOptions: ISelectOptionItem[] = DAYS_OF_WEEK.map(d => ({ text: d }));
-	const daySelect = disposables.add(new SelectBox(
-		dayOptions,
-		Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1),
-		contextViewService,
-		defaultSelectBoxStyles,
-		{ ...scheduleSelectOptions, ariaLabel: localize('automation.form.day', "Day of week") },
-	));
+	const daySelect = scheduleSelect(dayOptions, Math.min(Math.max(state.day, 0), DAYS_OF_WEEK.length - 1), localize('automation.form.day', "Day of week"));
 	const daySelectContainer = DOM.append(dayGroup, $('.automation-form-schedule-select-container'));
 	daySelect.render(daySelectContainer);
 	disposables.add(daySelect.onDidSelect(e => {
@@ -1261,6 +1268,7 @@ export function renderForm(
 	const durationContent = $('.automation-duration-settings');
 	const customizationSelection = disposables.add(new AutomationCustomizationSelection(
 		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent,
+		setDialogMessage, () => configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true,
 	));
 
 	const cronGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-cron-group'));
@@ -1736,7 +1744,7 @@ export function renderForm(
 		const message = localize('automation.form.runInCloudUnavailable', "Unable to load cloud automations. Please try again in a few moments.");
 		setDialogMessage('operationError', { severity: 'error', text: message });
 	};
-	disposables.add(cloudSwitch.onChange(async checked => {
+	const switchCloud = async (checked: boolean) => {
 		setDialogMessage('operationError', undefined);
 		if (checked && !await connectCloud()) {
 			if (!disposables.isDisposed) {
@@ -1750,7 +1758,13 @@ export function renderForm(
 			return;
 		}
 		setRunInCloud(checked);
-	}));
+	};
+	disposables.add(cloudSwitch.onChange(checked => switchCloud(checked)));
+	// A new automation starts in the cloud when no other provider can run it.
+	if (!isEdit && showCloudSwitch && !runInCloud.get() && allowedProviders.get().every(id => getProviderConfiguration(id) !== undefined)) {
+		cloudSwitch.checked = true;
+		void switchCloud(true);
+	}
 	disposables.add(autorun(reader => {
 		if (isolationModel.isQuickChatObs.read(reader)) {
 			applyWorkspaceTarget(undefined);
@@ -1781,6 +1795,9 @@ export function renderForm(
 	}
 	const promptSection = DOM.append(sessionSection, $('.automation-prompt-section'));
 	const promptRow = DOM.append(promptSection, $('.automation-form-row'));
+	if (presentation.showPromptLabel) {
+		DOM.append(promptRow, $('span.automation-form-label', undefined, localize('automation.form.prompt', "Prompt")));
+	}
 	const promptHost = DOM.append(promptRow, $('.automation-form-prompt-host.interactive-session'));
 	const editorOverflowWidgetsDomNode = layoutService.getContainer(DOM.getWindow(promptHost)).appendChild($('.chat-editor-overflow.automation-dialog-editor-overflow.monaco-editor'));
 	disposables.add(toDisposable(() => editorOverflowWidgetsDomNode.remove()));
@@ -2424,7 +2441,10 @@ export class AutomationCustomizationSelection extends Disposable {
 	private readonly toggles = new Map<string, boolean>();
 	private choices: readonly IAutomationCustomizationChoice[] | undefined;
 	private loading: Promise<void> = Promise.resolve();
+	private target: AutomationTarget | undefined;
 	private targetKey: string | undefined;
+	/** The first target an edited automation showed, compared instead of its saved definition when that isn't listed. */
+	private savedTarget: AutomationTarget | undefined;
 	private expanded = false;
 
 	constructor(
@@ -2435,6 +2455,9 @@ export class AutomationCustomizationSelection extends Disposable {
 		private readonly existingId?: string,
 		private readonly additionalContent?: HTMLElement,
 		private readonly endDateContent?: HTMLElement,
+		private readonly setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
+		/** Whether a failed load says so and offers Retry, as it does with chat.automations.modal on, instead of hiding the section. */
+		private readonly reportsLoadErrors: () => boolean = () => true,
 	) {
 		super();
 		this._register(toDisposable(() => this.request.value?.cancel()));
@@ -2513,12 +2536,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		if (key === this.targetKey) {
 			return;
 		}
+		if (this.existingId !== undefined && this.savedTarget === undefined) {
+			this.savedTarget = target;
+		}
 		this.targetKey = key;
+		this.target = target;
 		this.request.value?.cancel();
 		this.request.clear();
 		this.choices = undefined;
 		this.rows.clear();
 		DOM.clearNode(this.content);
+		if (this.reportsLoadErrors()) {
+			this.setDialogMessage('customizationsError', undefined);
+		}
 		this.customizationsVisible = false;
 		if (!target || !target.providerId || !target.sessionTypeId || !this.service?.getCustomizationChoices) {
 			this.updateVisibility();
@@ -2553,10 +2583,44 @@ export class AutomationCustomizationSelection extends Disposable {
 		} catch (error) {
 			if (!request.token.isCancellationRequested && !this._store.isDisposed) {
 				this.logService.error('[AutomationDialog] Failed to load customization choices.', error);
-				this.customizationsVisible = false;
-				this.updateVisibility();
+				if (this.reportsLoadErrors()) {
+					this.renderLoadError();
+				} else {
+					this.customizationsVisible = false;
+					this.updateVisibility();
+				}
 			}
 		}
+	}
+
+	/**
+	 * A failure is not an empty list: the section says the choices aren't loaded, the dialog's notification
+	 * explains what saving does without them, and Retry loads them again. Saving without them sends no
+	 * selection, so the provider keeps a saved one unless the target changed by its rules, which ignore
+	 * isolation and branch even though they reload the choices.
+	 */
+	private renderLoadError(): void {
+		DOM.clearNode(this.content);
+		const heading = DOM.append(this.content, $('.automation-customizations-message'));
+		DOM.append(heading, $('span.automation-form-label', undefined, localize('automation.customizations.heading', "Customizations")));
+		const notLoaded = localize('automation.customizations.notLoaded', "Not loaded");
+		DOM.append(heading, $('span', undefined, notLoaded));
+		this.summary.textContent = notLoaded;
+		const saved = this.existingId !== undefined ? this.service?.getAutomation?.(this.existingId)?.target ?? this.savedTarget : undefined;
+		const keepsSaved = !!this.target && !!saved && keepsSavedCustomizations(this.target, saved);
+		this.setDialogMessage('customizationsError', {
+			severity: 'error',
+			text: keepsSaved
+				? localize('automation.customizations.errorKeepsSaved', "Customizations couldn't be loaded. Saving keeps the customizations this automation already uses.")
+				: localize('automation.customizations.errorUsesAll', "Customizations couldn't be loaded. Saving includes every enabled customization."),
+			action: { label: localize('automation.customizations.retry', "Retry"), run: () => this.retry() },
+		});
+	}
+
+	private retry(): void {
+		const target = this.target;
+		this.targetKey = undefined;
+		this.updateTarget(target);
 	}
 
 	private updateSummary(): void {
@@ -2614,6 +2678,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		}
 		this.updateSummary();
 	}
+}
+
+/**
+ * Whether a save that sends no customization selection keeps the one saved with `saved`, the saved definition's
+ * target. The provider captures customizations again only when the agent host, harness, or folder changes, not the
+ * isolation or branch. Its session-provider check falls back to the model only without a harness, which a target
+ * that loads customizations always has.
+ */
+function keepsSavedCustomizations(target: AutomationTarget, saved: AutomationTarget): boolean {
+	return target.kind === saved.kind
+		&& target.providerId === saved.providerId
+		&& target.sessionTypeId === saved.sessionTypeId
+		&& (target.kind !== 'workspace' || saved.kind !== 'workspace' || isEqual(target.folderUri, saved.folderUri));
 }
 
 export function createAutomationTarget(state: IFormState, branch: string | undefined): AutomationTarget | undefined {
@@ -2950,7 +3027,8 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			});
 			return items;
 		}
-		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME);
+		// An automation runs in a folder, not in a workspace file
+		const items = super._buildItems().filter(item => item.item?.folderUri?.scheme !== GITHUB_REMOTE_FILE_SCHEME && !item.item?.opensWorkspaceFile && !item.item?.createsWorkspace);
 		const noWorkspace: IActionListItem<IWorkspacePickerItem> = {
 			kind: ActionListItemKind.Action,
 			label: this._getNoWorkspaceLabel(),
@@ -3073,7 +3151,7 @@ export class AutomationsWorkspacePicker extends WorkspacePicker {
 			: workspace?.label ?? (this.cloudMode?.get()
 				? localize('automation.form.selectRepository', "Select a repository")
 				: localize('automation.form.selectWorkspace', "Select workspace"));
-		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? Codicon.project;
+		const icon = noWorkspace ? Codicon.commentDiscussion : workspace?.icon ?? DEFAULT_SESSION_WORKSPACE_ICON;
 
 		trigger.setAttribute('aria-label', workspace || noWorkspace
 			? localize('automation.form.workspacePicker.selectedAriaLabel', "Automation target, {0}", label)

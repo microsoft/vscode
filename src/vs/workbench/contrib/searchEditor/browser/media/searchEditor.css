@@ -188,3 +188,8 @@
 .monaco-editor.hc-light .searchEditorFindMatch {
 	border: 1px dotted var(--vscode-searchEditor-findMatchBorder);
 }
+
+.monaco-editor.hc-black .search-editor-find-match-inline,
+.monaco-editor.hc-light .search-editor-find-match-inline {
+	color: var(--vscode-editor-findMatchHighlightForeground);
+}

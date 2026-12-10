@@ -78,6 +78,8 @@ import { ISessionModelsSnapshot } from '../../../../../../workbench/contrib/sess
 import { MobileChatPhoneInputPresenterContribution } from '../../browser/mobile/mobileChatPhoneInputPresenter.js';
 import { INewChatModelPickerService, NewChatModelPickerService } from '../../../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
 import { ModelPicker, ModelPickerToolbarsContribution } from '../../../../../../workbench/contrib/sessions/browser/chat/modelPicker.js';
+import { AgentHostModelRouterStatusService, IAgentHostModelRouterStatusService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
+import { AgentHostModelSourceStatusService, IAgentHostModelSourceStatusService } from '../../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { MobileChatInputConfigPickerAction, MobileChatInputConfigPickerContribution } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/mobile/mobileChatInputConfigPicker.js';
 import { isChatInputPickerResponsiveState } from '../../../../../../workbench/contrib/chat/browser/widget/input/chatInputPickerResponsiveLayout.js';
 import { ISessionModelSelection } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
@@ -199,6 +201,8 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				type: 'object', properties: {
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], default: 'interactive', sessionMutable: true },
 					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					customToggle: { type: 'boolean', title: 'Custom Toggle', default: false, sessionMutable: true },
+					customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'], sessionMutable: true },
 					...(options.sandbox ? { [SessionConfigKey.SandboxEnabled]: { type: 'string' as const, title: 'Sandbox', enum: ['on', 'off'], default: 'off', sessionMutable: true } } : {}),
 					...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false } } : {}),
 				}
@@ -288,8 +292,10 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				},
 			})],
 			[ILifecycleService, store.add(new TestLifecycleService())],
-			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None })],
+			[IManagedSettingsService, upcastPartial<IManagedSettingsService>({ onDidChangeManagedSettings: Event.None, getManagedSettings: () => ({}) })],
 			[IAgentHostService, upcastPartial<IAgentHostService>({})],
+			[IAgentHostModelRouterStatusService, AgentHostModelRouterStatusService],
+			[IAgentHostModelSourceStatusService, AgentHostModelSourceStatusService],
 			[ISessionsProvidersService, SessionsProvidersService],
 			[IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri })],
 			[IChatPetService, upcastPartial<IChatPetService>({})],
@@ -1054,8 +1060,9 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			assert.deepStrictEqual({
 				worktreeFoldersSection: sections.includes('Worktree Folders'),
 				worktreeFoldersRows: labels.filter(label => label === 'Main Folder' || label === 'All Folders'),
+				unrecognizedSections: sections.filter(title => title === 'Custom Toggle' || title === 'Custom Choice'),
 				approvalsShown: labels.includes('Allow all'),
-			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], approvalsShown: true });
+			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], unrecognizedSections: [], approvalsShown: true });
 		});
 	}
 

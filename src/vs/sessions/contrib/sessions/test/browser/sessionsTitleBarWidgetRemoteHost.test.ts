@@ -32,6 +32,7 @@ import { ISessionHost } from '../../../../../workbench/services/sessions/browser
 import { IChatWindowService } from '../../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
 import { ITestSessionsService, ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 
 suite('SessionsTitleBarWidget - Remote Host', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -108,6 +109,7 @@ suite('SessionsTitleBarWidget - Remote Host', () => {
 				onDidShowContextMenu: Event.None,
 				onDidHideContextMenu: Event.None,
 			}),
+			new TestSessionWorkspacesService([], false),
 		));
 		const container = $('div');
 		widget.render(container);

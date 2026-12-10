@@ -55,6 +55,7 @@ export const enum AccessibilityVerbositySettingId {
 	CustomizationMigrations = 'accessibility.verbosity.customizationMigrations',
 	McpServerConfiguration = 'accessibility.verbosity.mcpServerConfiguration',
 	CustomizationDiscovery = 'accessibility.verbosity.customizationDiscovery',
+	AppearanceCustomization = 'accessibility.verbosity.appearanceCustomization',
 	Remotes = 'accessibility.verbosity.remotes',
 	InlineChat = 'accessibility.verbosity.inlineChat',
 	TerminalInlineChat = 'accessibility.verbosity.terminalChat',
@@ -72,6 +73,7 @@ export const enum AccessibilityVerbositySettingId {
 	DiffEditorActive = 'accessibility.verbosity.diffEditorActive',
 	Debug = 'accessibility.verbosity.debug',
 	Walkthrough = 'accessibility.verbosity.walkthrough',
+	ChatLevelUp = 'accessibility.verbosity.chatLevelUp',
 	ReleaseNotes = 'accessibility.verbosity.releaseNotes',
 	SourceControl = 'accessibility.verbosity.sourceControl',
 	Find = 'accessibility.verbosity.find',
@@ -183,6 +185,10 @@ const configuration: IConfigurationNode = {
 			description: localize('verbosity.customizationDiscovery.description', "Provide information about how to access accessibility help when discovering customizations."),
 			...baseVerbosityProperty
 		},
+		[AccessibilityVerbositySettingId.AppearanceCustomization]: {
+			description: localize('verbosity.appearanceCustomization.description', "Provide information about how to access accessibility help when the appearance customization flyout is focused."),
+			...baseVerbosityProperty
+		},
 		[AccessibilityVerbositySettingId.Remotes]: {
 			description: localize('verbosity.remotes.description', "Provide information about how to access accessibility help when managing remotes."),
 			...baseVerbosityProperty
@@ -245,6 +251,10 @@ const configuration: IConfigurationNode = {
 		},
 		[AccessibilityVerbositySettingId.Walkthrough]: {
 			description: localize('verbosity.walkthrough', 'Provide information about how to open the walkthrough in an Accessible View.'),
+			...baseVerbosityProperty
+		},
+		[AccessibilityVerbositySettingId.ChatLevelUp]: {
+			description: localize('verbosity.chatLevelUp', 'Provide information about how to access the Level Up with Copilot accessibility help menu when it is focused.'),
 			...baseVerbosityProperty
 		},
 		[AccessibilityWorkbenchSettingId.AccessibleViewCloseOnKeyPress]: {
