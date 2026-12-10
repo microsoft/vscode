@@ -11,7 +11,8 @@ import * as os from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
-import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts, setAgentHostAutomationOnly } from '../../node/localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts, registerAgentHostYieldRoute, setAgentHostAutomationOnly } from '../../node/localAgentHostMetadata.js';
+import { WebSocketProtocolServer } from '../../node/webSocketTransport.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 
@@ -332,31 +333,79 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		});
 	});
 
-	test('ends shareable automation-only hosts of other servers when no other host can be shared', async () => {
+	async function startAutomationOnlyHost(canYield: () => boolean): Promise<{ readonly entry: IAgentHostEndpointMetadata; readonly yields: number[]; readonly exited: Promise<void>; readonly alive: () => boolean; readonly dispose: () => void }> {
 		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
-		const childExit = new Promise<void>(resolve => child.once('exit', () => resolve()));
-		try {
-			const replaced = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'replaced' }, 'other-server-token'), automationOnly: true as const };
-			await publishLocalAgentHostEndpointMetadata(userDataPath, replaced);
-
-			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
-			await childExit;
-
-			assert.deepStrictEqual({
-				selected: selected?.instanceId,
-				replacedAlive: isPidAlive(child.pid!),
-				remaining: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId),
-			}, {
-				selected: undefined,
-				replacedAlive: false,
-				remaining: [],
-			});
-		} finally {
+		const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+		const server = await WebSocketProtocolServer.create({ port: 0, connectionTokenValidate: token => token === 'other-server-token' }, new NullLogService());
+		await server.whenListening;
+		const entry = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'automation-only' }, 'other-server-token'), endpoint: { type: 'tcp' as const, host: '127.0.0.1', port: server.boundPort! } };
+		await publishLocalAgentHostEndpointMetadata(userDataPath, entry);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, entry, new NullLogService());
+		await marker.set(true);
+		const yields: number[] = [];
+		const route = registerAgentHostYieldRoute(server, marker, canYield, () => {
+			yields.push(child.pid!);
 			child.kill();
+		});
+		return {
+			entry: { ...entry, automationOnly: true },
+			yields,
+			exited,
+			alive: () => isPidAlive(child.pid!),
+			dispose: () => {
+				route.dispose();
+				marker.dispose();
+				server.dispose();
+				child.kill();
+			},
+		};
+	}
+
+	test('asks an automation-only host of another server to yield when no other host can be shared', async () => {
+		const host = await startAutomationOnlyHost(() => true);
+		try {
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+			await host.exited;
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, yields: host.yields.length, alive: host.alive() }, { selected: undefined, yields: 1, alive: false });
+		} finally {
+			host.dispose();
 		}
 	});
 
-	test('shares another live host instead of ending an automation-only host', async () => {
+	test('shares an automation-only host that declines to yield', async () => {
+		// A client connected after the registry was read, so the host is no longer only kept alive for Automations.
+		const host = await startAutomationOnlyHost(() => false);
+		try {
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, yields: host.yields.length, alive: host.alive() }, { selected: host.entry.instanceId, yields: 0, alive: true });
+		} finally {
+			host.dispose();
+		}
+	});
+
+	test('a host that already agreed to yield keeps agreeing and stops publishing its marker', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const unmarked = await marker.yield(() => true);
+		await marker.set(true);
+		const first = await marker.yield(() => true);
+		const again = await marker.yield(() => false);
+		const setAfterYield = await marker.set(false);
+
+		assert.deepStrictEqual({ unmarked, first, again, setAfterYield, published: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.automationOnly) }, {
+			unmarked: false,
+			first: true,
+			again: true,
+			setAfterYield: false,
+			// A host on its way out stays marked, so no one shares it.
+			published: [true],
+		});
+	});
+
+	test('shares another live host instead of asking an automation-only host to yield', async () => {
 		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
 		try {
 			const automationOnly = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'automation-only' }, 'other-server-token'), automationOnly: true as const };

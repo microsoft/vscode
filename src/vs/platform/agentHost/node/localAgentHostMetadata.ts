@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import { Sequencer, timeout } from '../../../base/common/async.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
+import { connectionTokenQueryName } from '../../../base/common/network.js';
 import { join } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -26,6 +27,7 @@ import {
 } from '../common/agentHostEndpointRegistry.js';
 import type { RemoteAgentHostLocationPreference } from '../common/remoteAgentHostLocationPreference.js';
 import { PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
+import type { WebSocketProtocolServer } from './webSocketTransport.js';
 
 const metadataDirectoryName = 'agent-host';
 const endpointDirectoryName = 'local-endpoint';
@@ -171,13 +173,17 @@ export async function readLocalAgentHostEndpoint(userDataPath: string, quality: 
 
 const automationOnlyHostExitTimeoutMs = 5000;
 const automationOnlyHostExitPollMs = 50;
+const automationOnlyHostYieldRequestTimeoutMs = 5000;
+/** Path of the request that asks an automation-only host to hand its scheduled work to a new host. */
+const automationOnlyHostYieldPath = '/yield';
 
 /**
  * Like {@link readLocalAgentHostEndpoint}, for a VS Code server about to share
  * or start an agent host. Hosts that stay alive only for scheduled Automations
  * (other than `ownConnectionToken`'s) are not shared: another live host is
- * preferred, and only without one are they ended, so the caller starts a fresh
- * host that takes over their persisted schedules.
+ * preferred, and only without one are they asked to yield, so the caller
+ * starts a fresh host that takes over their persisted schedules. A host that
+ * declines, because it is no longer automation-only, is shared as usual.
  */
 export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath: string, quality: string | undefined, ownConnectionToken: string, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
 	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
@@ -186,15 +192,13 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
 	if (preferred) {
 		return preferred;
 	}
-	for (const entry of replaceable) {
-		logService?.info(`[AgentHost] Replacing agent host PID ${entry.pid} (instance ${entry.instanceId}) that stays alive only for scheduled Automations`);
-		try {
-			process.kill(entry.pid);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ESRCH') {
-				logService?.warn(`[AgentHost] Failed to end agent host PID ${entry.pid}`, error);
-			}
-		}
+	const yielded = await Promise.all(replaceable.map(entry => {
+		logService?.info(`[AgentHost] Asking agent host PID ${entry.pid} (instance ${entry.instanceId}) that stays alive only for scheduled Automations to yield`);
+		return requestAgentHostYield(entry, logService);
+	}));
+	const declined = selectAgentHostEndpoint(replaceable.filter((_, index) => !yielded[index]), quality, preference);
+	if (declined) {
+		return declined;
 	}
 	for (const entry of replaceable) {
 		const deadline = Date.now() + automationOnlyHostExitTimeoutMs;
@@ -202,10 +206,57 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
 			await timeout(automationOnlyHostExitPollMs);
 		}
 		if (isPidAlive(entry.pid)) {
-			logService?.warn(`[AgentHost] Agent host PID ${entry.pid} is still running after it was asked to end`);
+			logService?.warn(`[AgentHost] Agent host PID ${entry.pid} is still running after it agreed to yield`);
 		}
 	}
 	return undefined;
+}
+
+/** Resolves `true` only when the host at `entry` agreed to yield and shut down. */
+async function requestAgentHostYield(entry: IAgentHostEndpointMetadata, logService?: ILogService): Promise<boolean> {
+	const http = await import('http');
+	return new Promise<boolean>(resolve => {
+		const target = entry.endpoint.type === 'tcp' ? { host: entry.endpoint.host, port: entry.endpoint.port } : { socketPath: entry.endpoint.path };
+		const request = http.request({
+			...target,
+			method: 'POST',
+			path: `${automationOnlyHostYieldPath}?${connectionTokenQueryName}=${encodeURIComponent(entry.connectionToken)}`,
+			timeout: automationOnlyHostYieldRequestTimeoutMs,
+		}, response => {
+			response.resume();
+			if (response.statusCode !== 200) {
+				logService?.info(`[AgentHost] Agent host PID ${entry.pid} declined to yield (HTTP ${response.statusCode})`);
+			}
+			resolve(response.statusCode === 200);
+		});
+		request.on('timeout', () => request.destroy(new Error('Request timed out')));
+		request.on('error', error => {
+			logService?.warn(`[AgentHost] Failed to ask agent host PID ${entry.pid} to yield`, error);
+			resolve(false);
+		});
+		request.end();
+	});
+}
+
+/**
+ * Answers `POST /yield` on a host's protocol server: 409 unless the host is
+ * marked as staying alive only for scheduled Automations and `canYield`
+ * holds; otherwise 200, and `onYield` runs once the response is sent.
+ */
+export function registerAgentHostYieldRoute(server: Pick<WebSocketProtocolServer, 'setRequestHandler'>, marker: Pick<AgentHostAutomationOnlyRegistryMarker, 'yield'>, canYield: () => boolean, onYield: () => void): IDisposable {
+	return server.setRequestHandler((request, response) => {
+		if (request.method !== 'POST' || new URL(request.url ?? '', 'http://localhost').pathname !== automationOnlyHostYieldPath) {
+			return false;
+		}
+		void marker.yield(canYield).then(yielded => {
+			if (yielded) {
+				response.writeHead(200).end(onYield);
+			} else {
+				response.writeHead(409).end();
+			}
+		});
+		return true;
+	});
 }
 
 /**
@@ -216,6 +267,7 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
 export class AgentHostAutomationOnlyRegistryMarker implements IDisposable {
 	private readonly _sequencer = new Sequencer();
 	private _marked = false;
+	private _yielded = false;
 	private _disposed = false;
 
 	constructor(
@@ -227,12 +279,12 @@ export class AgentHostAutomationOnlyRegistryMarker implements IDisposable {
 	/** Resolves with whether the published entry carries the marker. */
 	set(automationOnly: boolean): Promise<boolean> {
 		return this._sequencer.queue(async () => {
-			if (this._disposed) {
+			if (this._disposed || this._yielded) {
 				return false;
 			}
 			try {
 				const mark = automationOnly && await this._isOnlyLiveHost();
-				if (this._disposed) {
+				if (this._disposed || this._yielded) {
 					return false;
 				}
 				if (mark !== this._marked) {
@@ -244,6 +296,21 @@ export class AgentHostAutomationOnlyRegistryMarker implements IDisposable {
 				this._logService.error('[AgentHost] Failed to update the automation-only marker of our local agent host endpoint entry', error);
 			}
 			return this._marked;
+		});
+	}
+
+	/**
+	 * Agrees to hand scheduled work to another host when this host is marked
+	 * and `canYield` holds, and stops publishing from then on. Asking again
+	 * after agreeing still resolves `true`, so no one shares a host on its way out.
+	 */
+	yield(canYield: () => boolean): Promise<boolean> {
+		return this._sequencer.queue(async () => {
+			if (!this._yielded && !this._disposed && this._marked && canYield()) {
+				this._yielded = true;
+				this._logService.info('[AgentHost] Yielding scheduled Automations to another agent host');
+			}
+			return this._yielded;
 		});
 	}
 

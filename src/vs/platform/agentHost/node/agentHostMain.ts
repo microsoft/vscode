@@ -46,7 +46,7 @@ import { MissionControlClientRegistration } from './missionControl/missionContro
 import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, setAgentHostAutomationOnly, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, registerAgentHostYieldRoute, setAgentHostAutomationOnly, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -77,7 +77,7 @@ import ErrorTelemetry from '../../telemetry/node/errorTelemetry.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
 import { AgentHostLaunchKind, AgentHostLaunchKindEnvVar, readAgentHostLaunchKind } from '../common/agentHostTelemetry.js';
 import { markNodeCompileCacheReady } from '../../../base/node/nodeCompileCache.js';
-import { AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode, AgentHostStartupPhase, formatAgentHostExit, formatAgentHostStartupFailure, formatAgentHostStartupPhase, identifyAgentHostExitCaller, toAgentHostHeartbeatMessage } from '../common/agentHostProcessExit.js';
 import { AgentHostExitHeartbeat } from './agentHostExitHeartbeat.js';
 
 // Entry point for the agent host utility process.
@@ -637,6 +637,11 @@ async function startAgentHost(): Promise<void> {
 			void management.shutdown({ restart: true }).catch(error => logService.error('[AgentHost] Shutdown before restart failed', error))
 				.finally(() => process.exit(AgentHostRestartRequestedExitCode));
 		},
+		() => {
+			logService.info('[AgentHost] Shutting down so another agent host can take over scheduled Automations');
+			void management.shutdown().catch(error => logService.error('[AgentHost] Shutdown before replacement failed', error))
+				.finally(() => process.exit(AgentHostReplacedExitCode));
+		},
 	);
 	configuredWebSocketServer.settleWith(configuredWebSocketServerStart);
 	// Startup is complete once the last ingress has settled — successfully or
@@ -735,6 +740,7 @@ async function startWebSocketServer(
 	onProtocolHandlerCreated: (handler: ProtocolServerHandler) => void,
 	githubEnvironment: IProtocolServerGitHubEnvironment | undefined,
 	requestRestart: () => void,
+	requestReplacement: () => void,
 ): Promise<AgentHostAutomationOnlyRegistryMarker | undefined> {
 	const port = process.env['VSCODE_AGENT_HOST_PORT'];
 	const socketPath = process.env['VSCODE_AGENT_HOST_SOCKET_PATH'];
@@ -787,7 +793,11 @@ async function startWebSocketServer(
 		clientFileSystemProvider,
 	));
 	onProtocolHandlerCreated(protocolHandler);
-	disposables.add(protocolHandler.onDidChangeConnectionCount(onConnectionCountChanged));
+	let connectedClientCount = 0;
+	disposables.add(protocolHandler.onDidChangeConnectionCount(count => {
+		connectedClientCount = count;
+		onConnectionCountChanged(count);
+	}));
 
 	// Wait for the listener to actually bind before reporting readiness.
 	// When the caller requested `port: 0` (let the OS pick), the bound
@@ -812,6 +822,7 @@ async function startWebSocketServer(
 			await publishLocalAgentHostEndpointMetadata(registryUserDataPath, metadata, logService);
 			// Disposed before the cleanup below, so a late marker update cannot republish the entry.
 			automationOnlyMarker = disposables.add(new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService));
+			disposables.add(registerAgentHostYieldRoute(wsServer, automationOnlyMarker, () => connectedClientCount === 0, requestReplacement));
 			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);

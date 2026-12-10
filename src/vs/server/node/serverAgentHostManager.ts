@@ -12,7 +12,7 @@ import { Disposable, DisposableStore, MutableDisposable } from '../../base/commo
 import { ProxyChannel } from '../../base/parts/ipc/common/ipc.js';
 import { GITHUB_COPILOT_PROTECTED_RESOURCE, GITHUB_REPO_PROTECTED_RESOURCE, IAgentHostConnection, IAgentHostStarter } from '../../platform/agentHost/common/agent.js';
 import { reportAgentHostProcessError } from '../../platform/agentHost/common/agentHostProcessTelemetry.js';
-import { AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode, type IAgentHostProcessExitEvent } from '../../platform/agentHost/common/agentHostProcessExit.js';
 import { AgentHostLaunchKind } from '../../platform/agentHost/common/agentHostTelemetry.js';
 import { AgentHostIpcChannels, IAgentService, IAgentHostManagementService, IMissionControlOptions } from '../../platform/agentHost/common/agentService.js';
 import { reviveConnectionDiagnosticError } from '../../platform/agentHost/common/connectionDiagnostics.js';
@@ -151,8 +151,6 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 
 	/** Whether the lazy host was last asked to advertise that scheduled Automations are its only work. */
 	private _automationOnlyRequested = false;
-	/** Whether the lazy host's registry entry carries that marker, so another server may replace it. */
-	private _automationOnlyMarked = false;
 	constructor(
 		private readonly _starter: IAgentHostStarter,
 		private readonly _options: IServerAgentHostManagerOptions = {},
@@ -328,13 +326,11 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			return;
 		}
 
-		const replaced = this._startMode === 'lazy' && this._automationOnlyMarked;
 		this._hasActiveSessions = false;
 		this._connectionCount = 0;
 		this._githubEnvironmentRegistered = false;
 		this._hasScheduledWork = false;
 		this._automationOnlyRequested = false;
-		this._automationOnlyMarked = false;
 		this._lifetimeToken.clear();
 
 		if (e.code === AgentHostRestartRequestedExitCode) {
@@ -346,9 +342,9 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			return;
 		}
 
-		if (replaced) {
-			// Another server ended this host to take over its scheduled Automations; restarting it would run them twice.
-			this._logService.info(`ServerAgentHostManager: agent host exited with code ${e.code} while it stayed alive only for scheduled Automations; another server took over that work, so it is not restarted`);
+		if (e.code === AgentHostReplacedExitCode) {
+			// Another server took over this host's scheduled Automations; restarting it would run them twice.
+			this._logService.info('ServerAgentHostManager: agent host yielded its scheduled Automations to another server; not restarting it');
 			this._connection = undefined;
 			this._connectionStore.clear();
 			this._startPromise = undefined;
@@ -393,7 +389,6 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 			this._startPromise = undefined;
 			this._shuttingDown = false;
 			this._automationOnlyRequested = false;
-			this._automationOnlyMarked = false;
 			if (connection) {
 				if (this._connection === connection) {
 					this._connection = undefined;
@@ -468,10 +463,6 @@ export class ServerAgentHostManager extends Disposable implements IServerAgentHo
 		}
 		this._automationOnlyRequested = automationOnly;
 		const connectionTracker = ProxyChannel.toService<IConnectionTrackerService>(connection.client.getChannel(AgentHostIpcChannels.ConnectionTracker));
-		connectionTracker.setAutomationOnly(automationOnly).then(marked => {
-			if (this._connection === connection) {
-				this._automationOnlyMarked = marked === true;
-			}
-		}, error => this._logService.warn('ServerAgentHostManager: failed to update the agent host automation-only marker', error));
+		connectionTracker.setAutomationOnly(automationOnly).catch(error => this._logService.warn('ServerAgentHostManager: failed to update the agent host automation-only marker', error));
 	}
 }

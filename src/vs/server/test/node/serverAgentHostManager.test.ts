@@ -15,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/comm
 import { IChannel, IChannelClient, ProxyChannel } from '../../../base/parts/ipc/common/ipc.js';
 import { IAgentHostConnection, IAgentHostStarter } from '../../../platform/agentHost/common/agent.js';
 import { AgentHostIpcChannels } from '../../../platform/agentHost/common/agentService.js';
-import { AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
+import { AgentHostReplacedExitCode, AgentHostRestartRequestedExitCode } from '../../../platform/agentHost/common/agentHostProcessExit.js';
 import { getConnectionDiagnosticError } from '../../../platform/agentHost/common/connectionDiagnostics.js';
 import { MissionControlPolicyDisabledError } from '../../../platform/agentHost/common/missionControlEnvironment.js';
 import { NullLogService, NullLoggerService } from '../../../platform/log/common/log.js';
@@ -662,20 +662,20 @@ suite('ServerAgentHostManager', () => {
 		assert.deepStrictEqual(requests, [true, false, true, false, true, false, true, false]);
 	});
 
-	for (const marked of [true, false]) {
-		test(`a lazy host that exits while ${marked ? 'advertised' : 'not advertised'} as kept alive only for scheduled Automations is ${marked ? 'not ' : ''}restarted`, async () => {
-			starter.connectionTrackerChannel.setCallResult('setAutomationOnly', marked);
+	for (const replaced of [true, false]) {
+		test(`a lazy host that ${replaced ? 'yields to another server' : 'crashes'} while kept alive only for scheduled Automations is ${replaced ? 'not ' : ''}restarted`, async () => {
+			starter.connectionTrackerChannel.setCallResult('setAutomationOnly', true);
 			const manager = createManager({ startMode: 'lazy' });
 			await manager.ensureStarted();
 			fireScheduledWork(true);
 			await timeout(0);
 
-			starter.fireProcessExit(1);
+			starter.fireProcessExit(replaced ? AgentHostReplacedExitCode : 1);
 			const afterExit = { starts: starter.startCount, held: lifetimeService.hasActiveConsumers, errors: telemetryService.errorEvents.length };
 			await manager.ensureStarted();
 
 			assert.deepStrictEqual({ afterExit, starts: starter.startCount }, {
-				afterExit: { starts: marked ? 1 : 2, held: false, errors: marked ? 0 : 1 },
+				afterExit: { starts: replaced ? 1 : 2, held: false, errors: replaced ? 0 : 1 },
 				starts: 2,
 			});
 		});
