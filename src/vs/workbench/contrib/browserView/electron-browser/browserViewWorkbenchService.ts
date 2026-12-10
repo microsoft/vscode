@@ -38,13 +38,16 @@ import { IChatWidget, IChatWidgetService } from '../../chat/browser/chat.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { URI } from '../../../../base/common/uri.js';
 import { extUri, isEqual } from '../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../base/common/map.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { getCopilotRootPaths } from '../../../../platform/environment/common/copilotHome.js';
 import { ICopilotHomeService } from '../../../services/environment/common/copilotHomeService.js';
 import { localChatSessionType } from '../../chat/common/chatSessionsService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-browser/environmentService.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
-import { getAgentHostSessionResource } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
+import { getAgentHostSessionResource, removeAgentHostChatSelector } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
+import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { ChatOriginKind, StateComponents, getAgentHostChatId } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { ITunnelProxyInfo } from '../../../../platform/tunnel/common/tunnelProxy.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -169,6 +172,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		@ICopilotHomeService private readonly copilotHomeService: ICopilotHomeService,
 		@IThemeService private readonly themeService: IThemeService,
 		@IChatWidgetService private readonly chatWidgetService: IChatWidgetService,
+		@IAgentHostConnectionsService private readonly agentHostConnectionsService: IAgentHostConnectionsService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@ILabelService private readonly labelService: ILabelService,
@@ -943,9 +947,36 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		if (owner.type !== 'agent') {
 			return undefined;
 		}
-		const resource = URI.parse(owner.sessionId);
-		// A subagent's chat has no widget of its own; its session's chat shows its calls.
-		return this.chatWidgetService.getWidgetBySessionResource(resource) ?? this.chatWidgetService.getWidgetBySessionResource(getAgentHostSessionResource(resource));
+		const visited = new ResourceSet();
+		for (let resource: URI | undefined = URI.parse(owner.sessionId); resource && !visited.has(resource); resource = this._getParentChatResource(resource)) {
+			visited.add(resource);
+			const chatResource = resource;
+			// A subagent editor selects its chat with a query parameter in addition to the chat's fragment.
+			const widget = this.chatWidgetService.getWidgetBySessionResource(chatResource)
+				?? this.chatWidgetService.getAllWidgets().find(widget => !!widget.viewModel && isEqual(removeAgentHostChatSelector(widget.viewModel.sessionResource), chatResource));
+			if (widget) {
+				return widget;
+			}
+		}
+		return undefined;
+	}
+
+	/** Returns the workbench resource of the chat that started a subagent chat, or `undefined` for other chats, such as peer chats. */
+	private _getParentChatResource(resource: URI): URI | undefined {
+		if (!resource.fragment) {
+			return undefined;
+		}
+		const sessionResource = getAgentHostSessionResource(resource);
+		const resolution = this.agentHostConnectionsService.resolveSessionResource(sessionResource);
+		const state = resolution?.connection.getSubscriptionUnmanaged(StateComponents.Session, resolution.backendSession)?.value;
+		if (!state || state instanceof Error) {
+			return undefined;
+		}
+		const origin = state.chats.find(chat => getAgentHostChatId(chat.resource) === resource.fragment)?.origin;
+		if (origin?.kind !== ChatOriginKind.Tool) {
+			return undefined;
+		}
+		return sessionResource.with({ fragment: origin.chat === state.defaultChat ? '' : getAgentHostChatId(origin.chat) });
 	}
 
 	private _shouldOpenEditor(view: BrowserEditorInput, owner: IBrowserViewOwner, options: IBrowserViewEditorOpenOptions): boolean {

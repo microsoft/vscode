@@ -19,6 +19,7 @@ import { getMediaMime } from '../../../../../../base/common/mime.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { IObservable, IReader, ISettableObservable, autorun, constObservable, derived, derivedDisposable, derivedObservableWithCache, derivedOpts, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../../../base/common/resources.js';
+import { ResourceSet } from '../../../../../../base/common/map.js';
 import { format } from '../../../../../../base/common/strings.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isDefined } from '../../../../../../base/common/types.js';
@@ -224,21 +225,32 @@ export function getAgentHostSessionBrowserOwnerIds(sessionResource: URI, state: 
 		return ownerIds;
 	}
 
-	for (const chat of state.chats) {
-		const parentChatResource = chat.origin?.kind === ChatOriginKind.Tool ? parseUri(chat.origin.chat) : undefined;
-		if (!parentChatResource || !isEqual(parentChatResource, currentChatResource)) {
-			continue;
+	// Subagents can start subagents, so walk all tool-origin descendants, guarding against cycles.
+	const visited = new ResourceSet([currentChatResource]);
+	const pending = [currentChatResource];
+	for (let parent = pending.shift(); parent; parent = pending.shift()) {
+		for (const chat of state.chats) {
+			const parentChatResource = chat.origin?.kind === ChatOriginKind.Tool ? parseUri(chat.origin.chat) : undefined;
+			const chatResource = parseUri(chat.resource);
+			if (!parentChatResource || !chatResource || !isEqual(parentChatResource, parent) || visited.has(chatResource)) {
+				continue;
+			}
+			visited.add(chatResource);
+			pending.push(chatResource);
+			addSubagentBrowserOwnerIds(ownerIds, sessionResource, chat.resource);
 		}
-
-		const query = new URLSearchParams(sessionResource.query);
-		query.set(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, chat.resource);
-		ownerIds.add(sessionResource.with({ fragment: chat.resource, query: query.toString() }).toString());
-		// Retain browser ownership for editors restored with the legacy local chat fragment.
-		const chatId = getAgentHostChatId(chat.resource);
-		ownerIds.add(sessionResource.with({ fragment: chatId, query: null }).toString());
-		ownerIds.add(sessionResource.with({ fragment: chatId, query: query.toString() }).toString());
 	}
 	return ownerIds;
+}
+
+function addSubagentBrowserOwnerIds(ownerIds: Set<string>, sessionResource: URI, chatResource: string): void {
+	const query = new URLSearchParams(sessionResource.query);
+	query.set(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, chatResource);
+	ownerIds.add(sessionResource.with({ fragment: chatResource, query: query.toString() }).toString());
+	// Retain browser ownership for editors restored with the legacy local chat fragment.
+	const chatId = getAgentHostChatId(chatResource);
+	ownerIds.add(sessionResource.with({ fragment: chatId, query: null }).toString());
+	ownerIds.add(sessionResource.with({ fragment: chatId, query: query.toString() }).toString());
 }
 
 function resolutionEquals(first: IAgentHostSessionResolution | undefined, second: IAgentHostSessionResolution | undefined): boolean {

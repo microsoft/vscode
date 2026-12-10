@@ -38,6 +38,11 @@ import { ACTIVE_GROUP, IEditorService, PreferredGroup, SIDE_GROUP, USE_MODAL_EDI
 import { IUnattendedRestartService } from '../../../../services/lifecycle/common/unattendedRestart.js';
 import { IChatWidget, IChatWidgetService } from '../../../chat/browser/chat.js';
 import '../../electron-browser/features/browserTabManagementFeatures.js';
+import { IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM } from '../../../../../platform/agentHost/common/agentHostSessionIdentity.js';
+import { IAgentConnection } from '../../../../../platform/agentHost/common/agentService.js';
+import { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { buildChatUri, buildDefaultChatUri, buildSubagentChatUri, ChatOriginKind, ChatSummary, ComponentToState, SessionState, StateComponents } from '../../../../../platform/agentHost/common/state/sessionState.js';
 
 suite('BrowserViewWorkbenchService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -114,6 +119,7 @@ suite('BrowserViewWorkbenchService', () => {
 		if (editorGroupsService) {
 			instantiationService.stub(IEditorGroupsService, editorGroupsService);
 		}
+		instantiationService.stub(IAgentHostConnectionsService, 'resolveSessionResource', () => undefined);
 		const service = store.add(instantiationService.createInstance(BrowserViewWorkbenchService));
 		instantiationService.stub(IBrowserViewWorkbenchService, service);
 		const workspaceTrustService = instantiationService.get(IWorkspaceTrustManagementService);
@@ -313,6 +319,53 @@ suite('BrowserViewWorkbenchService', () => {
 				session: { scope: BrowserViewStorageScope.Global },
 			}, {}));
 			assert.strictEqual(await opened.p, modalMode === 'all' ? mainGroup : owningGroup);
+		});
+	}
+
+	for (const { name, owner, widgets, inactive } of [
+		{ name: 'a subagent\'s editor', owner: 'subagent/a', widgets: { [`?${CHAT_SUBAGENT_RESOURCE_QUERY_PARAM}=x#subagent/a`]: true, '': false }, inactive: false },
+		{ name: 'a peer chat\'s subagent\'s parent', owner: 'subagent/b', widgets: { '#peer': true, '': false }, inactive: false },
+		{ name: 'no widget, rather than the default chat\'s, for a peer chat', owner: 'peer', widgets: { '': true }, inactive: true },
+	]) {
+		test(`opens an agent page in ${name}`, async () => {
+			const { service, events, instantiationService } = createService();
+			events.fire([{ type: 'snapshot', windowId: 1, views: [] }, []]);
+			const session = URI.parse('agent-host-copilot:/session');
+			const backendSession = URI.parse('ahp-session://host/session');
+			const peerChat = buildChatUri(backendSession, 'peer');
+			const state = upcastPartial<SessionState>({
+				defaultChat: buildDefaultChatUri(backendSession),
+				chats: [
+					upcastPartial<ChatSummary>({ resource: peerChat }),
+					upcastPartial<ChatSummary>({ resource: buildSubagentChatUri(backendSession, 'a'), origin: { kind: ChatOriginKind.Tool, chat: buildDefaultChatUri(backendSession), toolCallId: 'a' } }),
+					upcastPartial<ChatSummary>({ resource: buildSubagentChatUri(backendSession, 'b'), origin: { kind: ChatOriginKind.Tool, chat: peerChat, toolCallId: 'b' } }),
+				],
+			});
+			instantiationService.stub(IAgentHostConnectionsService, 'resolveSessionResource', () => ({
+				backendSession,
+				connection: upcastPartial<IAgentConnection>({ getSubscriptionUnmanaged: <T extends StateComponents>() => upcastPartial<IAgentSubscription<ComponentToState[T]>>({ value: state as ComponentToState[T] }) }),
+			}));
+			const chatWidgets = Object.entries(widgets).map(([suffix, visible]) => {
+				const domNode = mainWindow.document.createElement('div');
+				if (visible) {
+					mainWindow.document.body.appendChild(domNode);
+					store.add(toDisposable(() => domNode.remove()));
+				}
+				return upcastPartial<IChatWidget>({ domNode, viewModel: upcastPartial<IChatWidget['viewModel'] & object>({ sessionResource: URI.parse(`${session}${suffix}`) }) });
+			});
+			instantiationService.stub(IChatWidgetService, 'getAllWidgets', () => chatWidgets);
+			instantiationService.stub(IChatWidgetService, 'getWidgetBySessionResource', (resource: URI) => chatWidgets.find(widget => widget.viewModel?.sessionResource.toString() === resource.toString()));
+			const opened = new DeferredPromise<IEditorOptions | undefined>();
+			instantiationService.stub(IEditorService, 'openEditor', async (_editor: EditorInput, options?: IEditorOptions) => {
+				await opened.complete(options);
+				return undefined;
+			});
+
+			store.add(await service.createBrowserView({
+				owner: { type: 'agent', sessionId: session.with({ fragment: owner }).toString() },
+				session: { scope: BrowserViewStorageScope.Global },
+			}, {}));
+			assert.strictEqual((await opened.p)?.inactive === true, inactive);
 		});
 	}
 
