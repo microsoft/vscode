@@ -18,7 +18,7 @@ import { ElementsDragAndDropData, ListViewTargetSector } from '../list/listView.
 import { IListAccessibilityProvider, IListOptions, IListStyles, isActionItem, isButton, isMonacoCustomToggle, isMonacoEditor, isStickyScrollContainer, isStickyScrollElement, List, MouseController, TypeNavigationMode } from '../list/listWidget.js';
 import { IToggleStyles, Toggle, unthemedToggleStyles } from '../toggle/toggle.js';
 import { getVisibleState, isFilterResult } from './indexTreeModel.js';
-import { ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
+import { forEachNodeInSubtree, ICollapseStateChangeEvent, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeEvent, ITreeFilter, ITreeModel, ITreeModelSpliceEvent, ITreeMouseEvent, ITreeNavigator, ITreeNode, ITreeRenderer, TreeDragOverBubble, TreeError, TreeFilterResult, TreeMouseEventTarget, TreeVisibility } from './tree.js';
 import { Action } from '../../../common/actions.js';
 import { distinct, equals, insertInto, range } from '../../../common/arrays.js';
 import { Delayer, disposableTimeout, timeout } from '../../../common/async.js';
@@ -2452,11 +2452,6 @@ export interface IAbstractTreeOptions<T, TFilterData = void> extends IAbstractTr
 	readonly disableExpandOnSpacebar?: boolean; // defaults to false
 }
 
-function dfs<T, TFilterData>(node: ITreeNode<T, TFilterData>, fn: (node: ITreeNode<T, TFilterData>) => void): void {
-	fn(node);
-	node.children.forEach(child => dfs(child, fn));
-}
-
 /**
  * The trait concept needs to exist at the tree level, because collapsed
  * tree nodes will not be known by the list.
@@ -2529,7 +2524,7 @@ class Trait<T> {
 		if (!this.identityProvider) {
 			const set = this.createNodeSet();
 			const visit = (node: ITreeNode<T, unknown>) => set.delete(node);
-			deletedNodes.forEach(node => dfs(node, visit));
+			deletedNodes.forEach(node => forEachNodeInSubtree(node, visit));
 			this.set([...set.values()]);
 			return;
 		}
@@ -2545,7 +2540,7 @@ class Trait<T> {
 				deletedIds.add(id);
 			}
 		};
-		deletedNodes.forEach(node => dfs(node, deletedNodesVisitor));
+		deletedNodes.forEach(node => forEachNodeInSubtree(node, deletedNodesVisitor));
 
 		if (deletedIds.size === 0) {
 			return;
@@ -2558,7 +2553,7 @@ class Trait<T> {
 				insertedNodesMap.set(id, node);
 			}
 		};
-		insertedNodes.forEach(node => dfs(node, insertedNodesVisitor));
+		insertedNodes.forEach(node => forEachNodeInSubtree(node, insertedNodesVisitor));
 
 		const nodes: ITreeNode<T, unknown>[] = [];
 
