@@ -199,12 +199,14 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	}
 
 	canRunAutomation(automationId: string): boolean {
-		return this._operationAvailable(automationId, AutomationOperation.Run);
+		return this._operationAvailable(automationId, AutomationOperation.Run)
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canUpdateAutomation(automationId: string): boolean {
 		const automation = this.getAutomation(automationId);
-		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat');
+		return this._operationAvailable(automationId, AutomationOperation.Update) && (!automation?.readOnlyReason || automation.purpose === 'scheduledChat')
+			&& !this._continuesUnavailableChat(this._findAutomationEntry(automationId)?.definition);
 	}
 
 	canDeleteAutomation(automationId: string): boolean {
@@ -619,6 +621,8 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 				? { readOnlyReason: localize('agentHostAutomation.customSchedule', "This automation uses a schedule that cannot be edited in VS Code.") } : {}),
 			...(hostConversation && (!conversation || !this.supportsExistingChatAutomation.get())
 				? { readOnlyReason: localize('agentHostAutomation.conversationUnavailable', "The scheduled chat's original conversation is unavailable on this provider.") } : {}),
+			...(this._continuesUnavailableChat(state.definition)
+				? { readOnlyReason: localize('agentHostAutomation.continueChatUnavailable', "This automation continues its previous chat, which is unavailable on this connection.") } : {}),
 			target,
 			sessionTemplate: hostConversation ? undefined : projectAutomationSessionTemplate(state.definition, modelId),
 			enabled: state.definition.enabled,
@@ -701,6 +705,16 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 	private _operationAvailable(id: string, operation: AutomationOperation): boolean {
 		return !this._store.isDisposed && this.catalogueState.get() === 'ready'
 			&& this._findAutomationEntry(id)?.operations.includes(operation) === true;
+	}
+
+	/** Whether the automation continues an existing chat, which this connection's host does not offer (for example, over a relay). */
+	private _continuesUnavailableChat(definition: AutomationDefinition | undefined): boolean {
+		const kind = definition?.target?.kind;
+		if (kind !== AutomationTargetKind.PreviousSession && kind !== AutomationTargetKind.Chat) {
+			return false;
+		}
+		const targets = this._connection.initializeResult.get()?.automations?.targets;
+		return kind === AutomationTargetKind.PreviousSession ? !targets?.previousSession : !targets?.chat;
 	}
 
 	private _requireOperation(id: string, operation: AutomationOperation): AutomationEntry {

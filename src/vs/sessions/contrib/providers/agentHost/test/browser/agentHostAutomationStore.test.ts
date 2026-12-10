@@ -1997,6 +1997,42 @@ suite('AgentHostAutomationStore', () => {
 		});
 	});
 
+	test('disables Run and Edit with a reason for a continue-session automation on a connection that cannot continue chats', async () => {
+		const connection = disposables.add(new TestAutomationConnection());
+		const storage = disposables.add(new InMemoryStorageService());
+		const store = disposables.add(new AgentHostAutomationStore('remote-agent-host', connection, undefined, new NullLogService(), storage, activeClientService));
+		const initializeResult = connection.initializeResult.get()!;
+		connection.initializeResult.set({ ...initializeResult, automations: { ...initializeResult.automations, targets: { previousSession: {} } } }, undefined);
+		const continuing = await store.createAutomation({
+			name: 'Daily status', prompt: 'What changed since yesterday?',
+			schedule: { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+			target: { kind: 'quickChat', providerId: 'remote-agent-host', sessionTypeId: 'mock' },
+			continueSession: true,
+		});
+		const fresh = await store.createAutomation({
+			name: 'Fresh status', prompt: 'What changed since yesterday?',
+			schedule: { interval: 'manual', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+			target: { kind: 'quickChat', providerId: 'remote-agent-host', sessionTypeId: 'mock' },
+		});
+		const actions = () => [continuing.id, fresh.id].map(id => ({
+			run: store.canRunAutomation(id), update: store.canUpdateAutomation(id), remove: store.canDeleteAutomation(id),
+			reason: store.getAutomation(id)?.readOnlyReason,
+		}));
+		const supported = actions();
+		connection.initializeResult.set(initializeResult, undefined);
+
+		assert.deepStrictEqual({ supported, unsupported: actions() }, {
+			supported: [
+				{ run: true, update: true, remove: true, reason: undefined },
+				{ run: true, update: true, remove: true, reason: undefined },
+			],
+			unsupported: [
+				{ run: false, update: false, remove: true, reason: 'This automation continues its previous chat, which is unavailable on this connection.' },
+				{ run: true, update: true, remove: true, reason: undefined },
+			],
+		});
+	});
+
 	test('defaults new cron triggers to the client local time zone rather than UTC', async () => {
 		const connection = disposables.add(new TestAutomationConnection());
 		const storage = disposables.add(new InMemoryStorageService());
