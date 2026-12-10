@@ -21837,6 +21837,34 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
+		test('routes the first draft mode to the already-created chat before the turn', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+			const sessionUri = AgentSession.uri('copilot', 'draft-mode');
+			const chat = buildDefaultChatUri(sessionUri.toString());
+			agentHostService.sessionStates.set(sessionUri.toString(), {
+				...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Draft', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), defaultChat: chat }),
+				lifecycle: SessionLifecycle.Ready,
+				turns: [],
+				config: {
+					schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], sessionMutable: true, chatMutable: true } } },
+					values: { mode: 'interactive' },
+				},
+			});
+			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/draft-mode' });
+			const content = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+			disposables.add(toDisposable(() => content.dispose()));
+			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+			const sending = registered.impl.invoke(makeRequest({ message: 'Plan first', sessionResource, agentHostSessionConfig: { mode: 'plan' } }), () => { }, [], CancellationToken.None);
+			await timeout(10);
+			const turn = agentHostService.turnActions[0];
+			const mode = agentHostService.dispatchedActions.find(item => item.action.type === ActionType.ChatConfigChanged && item.action.config.mode === 'plan');
+			assert.strictEqual(mode?.channel, chat);
+			assert.ok(mode!.clientSeq < turn.clientSeq);
+			agentHostService.fireAction({ channel: turn.channel.toString(), action: turn.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turn.clientSeq } });
+			agentHostService.fireAction({ channel: turn.channel.toString(), action: { type: ActionType.ChatTurnComplete, turnId: (turn.action as ITurnStartedAction).turnId, endedAt: new Date().toISOString(), duration: 1 }, serverSeq: 2 });
+			await sending;
+		}));
+
 		test('handler does not clobber picker-set session config on eager-create path', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			// Repro for the VS Code chat-input picker bug: the user picks
 			// "Worktree" via the chip, the picker dispatches

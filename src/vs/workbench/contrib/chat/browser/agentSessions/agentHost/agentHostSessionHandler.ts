@@ -201,6 +201,7 @@ import { buildHostLocalEventsPath } from '../../copilotCliEventsUri.js';
 import { ICopilotHomeService } from '../../../../../services/environment/common/copilotHomeService.js';
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
+import { dispatchAgentHostConfigChange } from './applyAgentHostSessionConfig.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
@@ -2474,10 +2475,11 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 				}
 				if (Object.keys(sessionConfig).length > 0) {
-					this._dispatchAction(resolvedSession, {
-						type: ActionType.SessionConfigChanged,
-						config: sessionConfig,
-					});
+					// An eager-created chat already owns its mode. Route the draft selection
+					// exactly as the running picker would, before dispatching this turn.
+					const own = chatSub.value instanceof Error ? undefined : chatSub.value?.config;
+					dispatchAgentHostConfigChange(this._config.connection, resolvedSession, chatURI, this._getRawSessionState(sessionKey),
+						sessionConfig, own?.schema ? { schema: own.schema, values: own.values } : undefined);
 				}
 			}
 
