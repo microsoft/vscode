@@ -91,6 +91,8 @@ export interface IAgentModelRouterDecisionMeta {
 	readonly routeName?: string;
 	/** The entry of the route's `model` that matched, when it is not the model's id. */
 	readonly routeReference?: string;
+	/** The route that matched best apart from the one the turn ran on, as the decision names it, when one matched. */
+	readonly closest?: string;
 }
 
 export const enum AgentSystemNotificationWorkspaceKind {
@@ -187,7 +189,7 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return undefined;
 	}
-	const { router, action, reason, route, routeName, routeReference } = value as Record<string, unknown>;
+	const { router, action, reason, route, routeName, routeReference, closest } = value as Record<string, unknown>;
 	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
 		return undefined;
 	}
@@ -198,6 +200,7 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 		route,
 		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
 		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
+		...(typeof closest === 'string' && closest ? { closest } : {}),
 	};
 }
 

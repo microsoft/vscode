@@ -310,21 +310,21 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
 	});
 
-	test('a model router decision has buttons for its router, and one for a route when a route\'s wording decided', () => {
+	test('a model router decision has a button to tune its router with AI and one to edit it, and only the second when the decision got no answer', () => {
 		const lookup = makeLookup('agent-host:', {});
-		const marked = (reason: ModelRouterDecisionReason, router = 'model-router:daily') => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router, action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus' } });
+		const marked = (reason: ModelRouterDecisionReason, closest?: string) => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router: 'model-router:daily', action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus', ...(closest ? { closest } : {}) } });
 		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${JSON.stringify(command.arguments)}` : command);
-		const target = '[{"model":"agent-host:model-router:daily","text":"fix it","routeModel":"claude-opus"}]';
+		const target = (reason: ModelRouterDecisionReason, closest = '') => `[{"model":"agent-host:model-router:daily","action":"stayed","reason":"${reason}","route":"opus",${closest}"text":"fix it"}]`;
 		assert.deepStrictEqual([
-			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', lookup)),
+			buttons(modelRouterDecisionToCommands(marked('noClearFit', 'haiku'), 'fix it', lookup)),
 			buttons(modelRouterDecisionToCommands(marked('carriedOn'), 'fix it', lookup)),
-			buttons(modelRouterDecisionToCommands(marked('noClearFit'), ' ', lookup))?.length,
+			buttons(modelRouterDecisionToCommands(marked('noAnswer'), 'fix it', lookup)),
 			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
 			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
 		], [
-			[true, `Edit Router ${target}`, `Add as Example... ${target}`],
-			[true, `Edit Router ${target}`],
-			2,
+			[true, `$(sparkle) Tune Router ${target('noClearFit', '"closest":"haiku",')}`, `$(edit) Edit Router ${target('noClearFit', '"closest":"haiku",')}`],
+			[true, `$(sparkle) Tune Router ${target('carriedOn')}`, `$(edit) Edit Router ${target('carriedOn')}`],
+			[true, `$(edit) Edit Router ${target('noAnswer')}`],
 			undefined,
 			undefined,
 		]);

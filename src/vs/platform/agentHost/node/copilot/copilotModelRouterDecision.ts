@@ -56,6 +56,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	const { call, pick, routed, reason } = input;
 	const action = actionOf(input);
 	const scores = usedScores(reason) ? describeScores(input) : undefined;
+	const closest = closestRouteOf(input);
 	return {
 		decider: input.router,
 		label: input.routerLabel,
@@ -80,6 +81,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 							router: input.routerModelId, action, reason, route: input.route,
 							...(routed.routeName ? { routeName: routed.routeName } : {}),
 							...(routed.routeReference ? { routeReference: routed.routeReference } : {}),
+							...(closest ? { closest } : {}),
 						},
 					}),
 				},
@@ -89,6 +91,14 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 			state: TurnState.Complete,
 		},
 	};
+}
+
+/** The route that matched best apart from the one the turn runs on, when one matched: where the turn would most likely have gone instead. */
+function closestRouteOf({ pick, route }: IModelRouterDecisionInput): string | undefined {
+	return Object.entries(pick?.probabilities ?? {})
+		.filter(([name, probability]) => name !== route && percent(probability) !== percent(0))
+		.sort(([, a], [, b]) => b - a)
+		.at(0)?.[0];
 }
 
 /** What the router did with the turn, from how it was routed. */

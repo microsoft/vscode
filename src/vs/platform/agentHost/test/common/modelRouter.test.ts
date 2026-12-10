@@ -9,7 +9,7 @@ import type { IAgentModelInfo } from '../../common/agent.js';
 import { createAgentModelByokMeta } from '../../common/agentModelByokMeta.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
 import { readAgentModelRouterRoutesMeta, withAgentModelExperimentalMeta, withAgentModelRouterRoutesMeta } from '../../common/meta/agentModelMeta.js';
-import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouteExample, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
+import { editModelRouter, IModelRouter, IModelRouterDiagnostic, IModelRouterEditRoute, matchModelReference, ModelReferenceMatch, MODEL_ROUTER_MAX_DECISION_TEXT_BYTES, MODEL_ROUTER_MAX_FILE_BYTES, ModelRouterDiagnosticSeverity, modelRouterDecisionTextBytes, modelRouterNameFromDisplayName, modelRouterNameFromFileName, modelRouterNameFromModelId, parseModelRouter, resolveModelRouter, summarizeModelRouterRoutes, withModelRouterSwitching, writeModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
 
@@ -81,22 +81,6 @@ suite('modelRouter', () => {
 				one: { when: 'Lookups. Examples: "rename this"', diagnostics: [] },
 				none: { when: 'Lookups.', diagnostics: [] },
 				notAList: { when: 'Lookups.', diagnostics: ['Route 1\'s `examples` is ignored: write example requests in `when`.'] },
-			});
-		});
-
-		test('adds a request to the examples a route\'s `when` ends with, as a list of them reads', () => {
-			const listed = parseModelRouter(withRoutes('  - model: a\n    when: Lookups.\n    examples:\n      - rename this\n  - model: b\n    when: B.'), 'r.model-router.yaml').router!.routes[0].when;
-			assert.deepStrictEqual({
-				first: withModelRouteExample('Lookups.\n', 'where is "x"?'),
-				next: withModelRouteExample(listed, 'undo that'),
-				// Text that only mentions examples is not a list of them.
-				mentioned: withModelRouteExample('Examples: of work, such as "a".', 'b'),
-				empty: withModelRouteExample('', 'a'),
-			}, {
-				first: 'Lookups. Examples: "where is \\"x\\"?"',
-				next: 'Lookups. Examples: "rename this"; "undo that"',
-				mentioned: 'Examples: of work, such as "a". Examples: "b"',
-				empty: 'Examples: "a"',
 			});
 		});
 

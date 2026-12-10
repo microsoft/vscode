@@ -456,7 +456,7 @@ suite('Agent host _meta readers', () => {
 		});
 
 		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
-			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick' } as const;
+			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick', closest: 'feature' } as const;
 			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
 			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
 			assert.deepStrictEqual({
