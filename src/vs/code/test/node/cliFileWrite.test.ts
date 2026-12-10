@@ -5,9 +5,9 @@
 
 import assert from 'assert';
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from '../../../base/common/path.js';
+import { dirname, join } from '../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IFileWriteOperations, invalidFileWriteArguments, nodeFileWriteOperations, readFileWriteArguments, validateFileWriteArguments, writeFileElevated } from '../../node/cliFileWrite.js';
 import { isWindows } from '../../../base/common/platform.js';
@@ -279,23 +279,111 @@ suite('cliFileWrite', () => {
 		test('preserves the target contents when the write fails on Windows', () => {
 			const source = createFile('source.txt', 'new contents');
 			const target = createFile('target.txt', 'old contents');
-			let writeAttempted = false;
+			let writeCall = 0;
 			const ops: IFileWriteOperations = {
 				...nodeFileWriteOperations,
-				writeFile: () => {
-					writeAttempted = true;
-					throw new Error('simulated write failure');
+				writeFile: (path, data, options) => {
+					writeCall++;
+					if (writeCall === 1) {
+						throw new Error('simulated write failure');
+					}
+					writeFileSync(path, data, options);
 				},
 			};
 
 			assert.throws(() => writeFileElevated({ source, target }, {}, ops), /simulated write failure/);
-			assert.ok(writeAttempted);
 			assert.strictEqual(readFileSync(target, 'utf8'), 'old contents');
 		});
 
 		// The write-on-Windows strategy runs on every platform in this suite
 		// (isWindows is only false for the non-Windows write path in the
 		// implementation); the hidden attribute and ADS tests require Windows.
+
+		(isWindows ? test : test.skip)('backs up to the temp directory rather than the target directory on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			let backupPath: string | undefined;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				copyFile: (src, dest) => {
+					backupPath = dest;
+					copyFileSync(src, dest);
+				},
+			};
+
+			writeFileElevated({ source, target }, {}, ops);
+
+			// No backup file is created next to the target, so saving does not
+			// require create-file permission in the target's directory.
+			assert.deepStrictEqual(readdirSync(dir).sort(), ['source.txt', 'target.txt']);
+			// The backup is created in the system temp directory.
+			assert.ok(backupPath);
+			assert.strictEqual(dirname(backupPath).toLowerCase(), tmpdir().toLowerCase());
+		});
+
+		(isWindows ? test : test.skip)('retains the backup and reports its location when both the write and restoration fail on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			let writeCall = 0;
+			let backupPath: string | undefined;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				copyFile: (src, dest) => {
+					backupPath = dest;
+					copyFileSync(src, dest);
+				},
+				writeFile: (path, data, options) => {
+					writeCall++;
+					if (writeCall === 1) {
+						throw new Error('simulated write failure');
+					}
+					if (writeCall === 2) {
+						throw new Error('simulated restore failure');
+					}
+					writeFileSync(path, data, options);
+				},
+			};
+
+			try {
+				assert.throws(
+					() => writeFileElevated({ source, target }, {}, ops),
+					error => {
+						const message = (error as Error).message;
+						return message.includes('simulated write failure')
+							&& message.includes('simulated restore failure')
+							&& backupPath !== undefined
+							&& message.includes(backupPath);
+					}
+				);
+				// The backup must be retained so that the original contents stay recoverable.
+				assert.ok(backupPath);
+				assert.strictEqual(readFileSync(backupPath, 'utf8'), 'old contents');
+			} finally {
+				if (backupPath && existsSync(backupPath)) {
+					unlinkSync(backupPath);
+				}
+			}
+		});
+
+		(isWindows ? test : test.skip)('falls back to an in-memory backup when the temp backup cannot be created on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			let writeCall = 0;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				copyFile: () => { throw new Error('simulated backup failure'); },
+				writeFile: (path, data, options) => {
+					writeCall++;
+					if (writeCall === 1) {
+						throw new Error('simulated write failure');
+					}
+					writeFileSync(path, data, options);
+				},
+			};
+
+			assert.throws(() => writeFileElevated({ source, target }, {}, ops), /simulated write failure/);
+			assert.strictEqual(readFileSync(target, 'utf8'), 'old contents');
+		});
 
 		(isWindows ? test : test.skip)('preserves the hidden attribute when writing on Windows', () => {
 			const source = createFile('source.txt', 'new contents');

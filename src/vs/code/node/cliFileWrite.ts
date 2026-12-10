@@ -4,8 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { chmodSync, copyFileSync, existsSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
+import { tmpdir } from 'os';
 import { randomPath } from '../../base/common/extpath.js';
-import { dirname, isAbsolute } from '../../base/common/path.js';
+import { isAbsolute } from '../../base/common/path.js';
 import { isWindows } from '../../base/common/platform.js';
 import { writeFileSync } from '../../base/node/pfs.js';
 
@@ -143,33 +144,74 @@ export function writeFileElevated(args: IFileWriteArguments, options: IFileWrite
  * and alternate data streams (https://github.com/microsoft/vscode/issues/6363)
  * are preserved; the original contents are backed up first and restored when
  * the write fails.
+ *
+ * The backup is created in the system temp directory rather than next to the
+ * target so that saving does not require create-file permission in the
+ * target's directory, which Windows ACLs can withhold even when write access
+ * to the target itself is granted. If even the temp backup cannot be created,
+ * an in-memory copy is used so that the write is still attempted. The backup
+ * is removed again after a successful write or restoration; if both fail, it
+ * is kept and its location is reported so that the original contents stay
+ * recoverable.
  */
 function writeFileOnWindows(target: string, data: Buffer, ops: IFileWriteOperations): void {
-	const backupFile = randomPath(dirname(target), '.vscode-elevated-write');
-	ops.copyFile(target, backupFile);
+	// Back up the original contents so that they can be restored if the write
+	// fails. Prefer a file in the system temp directory; fall back to an
+	// in-memory copy if that cannot be created.
+	let backupFile: string | undefined;
+	let backupData: Buffer | undefined;
 	try {
-		// The copy can be read-only when the target is read-only; make it
-		// writable so that it can always be cleaned up.
-		try {
-			ops.chmod(backupFile, 0o666);
-		} catch {
-			// ignore: the backup file may not exist
+		backupFile = randomPath(tmpdir(), '.vscode-elevated-write');
+		ops.copyFile(target, backupFile);
+	} catch {
+		backupFile = undefined;
+		backupData = ops.readFile(target);
+	}
+
+	let keepBackup = false;
+	try {
+		if (backupFile !== undefined) {
+			// The copy can be read-only when the target is read-only; make it
+			// writable so that it can always be cleaned up.
+			try {
+				ops.chmod(backupFile, 0o666);
+			} catch {
+				// ignore: the backup file may not exist
+			}
 		}
 
 		ops.truncate(target, 0);
 		ops.writeFile(target, data, { flag: 'r+' });
 	} catch (error) {
+		// Restore the original contents in place (truncate + r+) instead of
+		// copying the backup over the target: `copyFile` fails on a hidden
+		// destination and would replace the file, losing its hidden attribute
+		// (#931) and alternate data streams (#6363).
 		try {
-			ops.copyFile(backupFile, target);
-		} catch {
-			// ignore: the original contents are best-effort restored
+			ops.truncate(target, 0);
+			if (backupFile !== undefined) {
+				ops.writeFile(target, ops.readFile(backupFile), { flag: 'r+' });
+			} else {
+				ops.writeFile(target, backupData!, { flag: 'r+' });
+			}
+		} catch (restoreError) {
+			// The original contents could not be restored. If the backup is a
+			// file, keep it so that the original contents stay recoverable and
+			// report its location; otherwise report the restoration failure.
+			if (backupFile !== undefined) {
+				keepBackup = true;
+				throw new Error(`${error.message} (also failed to restore the original contents; the backup was retained at ${backupFile}: ${restoreError.message})`);
+			}
+			throw new Error(`${error.message} (also failed to restore the original contents: ${restoreError.message})`);
 		}
 		throw error;
 	} finally {
-		try {
-			ops.unlink(backupFile);
-		} catch {
-			// ignore: the backup file may not exist
+		if (backupFile !== undefined && !keepBackup) {
+			try {
+				ops.unlink(backupFile);
+			} catch {
+				// ignore: the backup file may not exist
+			}
 		}
 	}
 }
