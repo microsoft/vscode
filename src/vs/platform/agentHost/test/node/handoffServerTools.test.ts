@@ -43,7 +43,7 @@ suite('Handoff tool', () => {
 		return stateManager;
 	}
 
-	function createHarness({ canAskUser = true, answer }: { readonly canAskUser?: boolean; readonly answer?: string } = {}) {
+	function createHarness({ canAskUser = true, answer, cancelAfterAnswer = false, persistDraft }: { readonly canAskUser?: boolean; readonly answer?: string; readonly cancelAfterAnswer?: boolean; readonly persistDraft?: () => Promise<void> } = {}) {
 		const stateManager = createStateManager();
 		stateManager.dispatchServerAction(chat, chatTurnStarted('turn-1', 'Plan the feature'));
 		const questions: { readonly title: string | undefined; readonly message: string | undefined; readonly options: readonly string[] }[] = [];
@@ -53,11 +53,16 @@ suite('Handoff tool', () => {
 			}
 			const question = action.request.questions![0];
 			questions.push({ title: question.title, message: question.message, options: question.kind === ChatInputQuestionKind.SingleSelect ? question.options.map(option => `${option.label} (${option.description})`) : [] });
-			queueMicrotask(() => stateManager.dispatchServerAction(channel, answer === undefined
-				? { type: ActionType.ChatInputCompleted, requestId: action.request.id, response: ChatInputResponseKind.Cancel }
-				: { type: ActionType.ChatInputCompleted, requestId: action.request.id, response: ChatInputResponseKind.Accept, answers: { [question.id]: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: answer } } } }));
+			queueMicrotask(() => {
+				stateManager.dispatchServerAction(channel, answer === undefined
+					? { type: ActionType.ChatInputCompleted, requestId: action.request.id, response: ChatInputResponseKind.Cancel }
+					: { type: ActionType.ChatInputCompleted, requestId: action.request.id, response: ChatInputResponseKind.Accept, answers: { [question.id]: { state: ChatInputAnswerState.Submitted, value: { kind: ChatInputAnswerValueKind.Selected, value: answer } } } });
+				if (cancelAfterAnswer) {
+					stateManager.dispatchServerAction(channel, { type: ActionType.ChatTurnCancelled, turnId: 'turn-1', duration: 0 });
+				}
+			});
 		}));
-		const sessionStateStore = upcastPartial<IAgentHostSessionStateStore>({ chatRows: upcastPartial<IAgentHostSessionStateStore['chatRows']>({ setDraft: async () => { } }) });
+		const sessionStateStore = upcastPartial<IAgentHostSessionStateStore>({ chatRows: upcastPartial<IAgentHostSessionStateStore['chatRows']>({ setDraft: persistDraft ?? (async () => { }) }) });
 		const group = createHandoffServerToolGroup({
 			canAskUser: () => canAskUser,
 			setDraftAgent: (chat, agent) => setChatDraftAgent(stateManager, sessionStateStore, session, chat, agent),
@@ -114,6 +119,37 @@ suite('Handoff tool', () => {
 		const { run, handoff, display } = createHarness();
 		const result = await run(handoffs);
 		assert.deepStrictEqual({ ...handoff(), display: display(handoffs, result) }, { draftAgent: undefined, queued: [], display: 'No handoff chosen' });
+	});
+
+	test('does not change the draft when the caller turn ends before the answer is handled', async () => {
+		let persistDraftCalled = false;
+		const { run, handoff } = createHarness({
+			answer: '0',
+			cancelAfterAnswer: true,
+			persistDraft: async () => { persistDraftCalled = true; },
+		});
+		await run(handoffs);
+		assert.deepStrictEqual({ ...handoff(), persistDraftCalled }, { draftAgent: undefined, queued: [], persistDraftCalled: false });
+	});
+
+	test('does not queue the prompt when the caller turn ends while the draft is persisted', async () => {
+		let resolvePersistence!: () => void;
+		let notifyPersistenceStarted!: () => void;
+		const persistenceStarted = new Promise<void>(resolve => notifyPersistenceStarted = resolve);
+		const persistence = new Promise<void>(resolve => resolvePersistence = resolve);
+		const { stateManager, run, handoff } = createHarness({
+			answer: '0',
+			persistDraft: async () => {
+				notifyPersistenceStarted();
+				await persistence;
+			},
+		});
+		const result = run(handoffs);
+		await persistenceStarted;
+		stateManager.dispatchServerAction(chat, { type: ActionType.ChatTurnCancelled, turnId: 'turn-1', duration: 0 });
+		resolvePersistence();
+		await result;
+		assert.deepStrictEqual(handoff().queued, []);
 	});
 
 	test('rejects agents that are unknown or not user-invocable without asking', async () => {

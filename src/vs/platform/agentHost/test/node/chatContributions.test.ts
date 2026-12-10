@@ -28,7 +28,7 @@ import { IAgentHostChangesetService } from '../../common/agentHostChangesetServi
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { IAgentHostGitService } from '../../common/agentHostGitService.js';
-import { AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
+import { AgentHostLaunchKind, createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { createChatMementoKey, createSessionMementoKey, IAgentHostChatContributions, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IAgentHostChatContributionHost, type IHydrationContext, type IIncomingRequest, type IAppliedClientAction, type IDispatchedAction, type IOutgoingTurn, type IOutgoingTurnContributionResult, type IRestoredChat, type ITurnEnd, type IncomingRequestDisposition } from '../../common/agentHostChatContributionsService.js';
 import { AgentHostArtifactIntegrationsConfigKey, AgentHostArtifactToolsConfigKey, AgentHostMarkdownPlanRichLinksEnabledConfigKey, AgentHostWorkspaceSnapshotEnabledConfigKey, type ISchema, type SchemaDefinition, type SchemaValue } from '../../common/agentHostSchema.js';
 import { createEditorInlineChatInstruction, type IChatSurfaceMeta, withChatSurfaceMeta } from '../../common/meta/agentChatSurfaceMeta.js';
@@ -1132,18 +1132,20 @@ function createQueueDrainContributions(disposables: ReturnType<typeof ensureNoDi
 	const localCommands = disposables.add(instantiationService.createInstance(AgentHostLocalCommands));
 	services.set(IAgentHostLocalCommands, localCommands);
 	const admitted: { channel: string; message: Message; clientId: string | undefined; hostLaunchKind: AgentHostLaunchKind }[] = [];
+	const admittedClientContexts: IAgentHostClientTelemetryContext[] = [];
 	const admittedCredentials: (IAgentHostCredentialSource | undefined)[] = [];
 	disposables.add(service.registerHost({
 		hostLaunchKind: AgentHostLaunchKind.VSCodeMainProcess,
 		sendTurnMessage: options => {
 			admitted.push({ channel: options.turnChannel, message: options.message, clientId: options.senderClientId, hostLaunchKind: options.clientContext.hostLaunchKind });
+			admittedClientContexts.push(options.clientContext);
 			admittedCredentials.push(options.credentials);
 		},
 	}));
 	disposables.add(service.registerContribution(LocalCommandContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
 	disposables.add(service.registerContribution(SessionWorkspaceConversionContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
 	disposables.add(service.registerContribution(QueueDrainContribution as unknown as IConstructorSignature<IAgentHostChatContribution, [IAgentHostChatContributionContext]> & { readonly id: string }));
-	return { service, stateManager, session, chat, agent: mockAgent, pendingMessages, pendingMessageSenders, admitted, admittedCredentials, titleController, telemetryService, clearAgent: () => agent = undefined, setConversionPending: (pending: boolean) => conversionPending = pending, setSteeringReady: (ready: boolean) => steeringReady = ready };
+	return { service, stateManager, session, chat, agent: mockAgent, turnTracker, pendingMessages, pendingMessageSenders, admitted, admittedClientContexts, admittedCredentials, titleController, telemetryService, clearAgent: () => agent = undefined, setConversionPending: (pending: boolean) => conversionPending = pending, setSteeringReady: (ready: boolean) => steeringReady = ready };
 }
 
 function appliedClientAction(channel: string, session: string, action: IAppliedClientAction['action'], clientId = 'client'): IAppliedClientAction {
@@ -2392,6 +2394,26 @@ suite('AgentHostChatContributions', () => {
 			messages: ['server-steering'],
 			senders: [undefined],
 		});
+	});
+
+	test('queue drain preserves the initiating client on a server-dispatched queued message', () => {
+		const queue = createQueueDrainContributions(disposables);
+		const clientContext = { ...createUnknownAgentHostClientTelemetryContext(AgentHostClientType.EditorWindow), assignmentContext: 'caller-context' };
+		queue.turnTracker.turnStarted(queue.agent, queue.chat, queue.session, 'active-turn', undefined, undefined, 'default', undefined, undefined, clientContext, 'initiating-client');
+		startTurn(queue, 'active-turn');
+		const queued = queuedMessage('handoff', 'continue with the plan');
+		queue.stateManager.dispatchServerAction(queue.chat, queued);
+		queue.service.didDispatchAction(dispatchedAction(queue.chat, queue.session, queued));
+		completeTurn(queue, 'active-turn');
+
+		assert.deepStrictEqual({
+			admitted: queue.admitted.map(({ clientId, message }) => [clientId, message.text]),
+			clientContext: queue.admittedClientContexts[0],
+		}, {
+			admitted: [['initiating-client', 'continue with the plan']],
+			clientContext,
+		});
+		queue.turnTracker.turnCompleted(queue.chat, 'active-turn', 'success');
 	});
 
 	test('queue drain does not consume queued work when server steering cleanup follows cancellation', () => {

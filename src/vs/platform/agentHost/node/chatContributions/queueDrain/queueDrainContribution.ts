@@ -112,13 +112,16 @@ export class QueueDrainContribution extends Disposable implements IAgentHostChat
 			return;
 		}
 		const action = dispatched.action;
-		if (dispatched.credentials && action.type === ActionType.ChatPendingMessageSet) {
-			const clientContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown);
-			const host = this._getHost();
+		if (action.type === ActionType.ChatPendingMessageSet) {
+			const activeTurnId = this._stateManager.getActiveTurnId(dispatched.channel);
+			const clientId = activeTurnId ? this._turnTracker.getInitiatorClientId(dispatched.channel, activeTurnId) : undefined;
+			const clientContext = activeTurnId ? this._turnTracker.getClientTelemetryContext(dispatched.channel, activeTurnId) : undefined;
+			const fallbackContext = createUnknownAgentHostClientTelemetryContext(AgentHostClientType.Unknown);
+			const hostLaunchKind = this._chatContributions.getHost()?.hostLaunchKind;
 			const sender = {
-				clientId: undefined,
-				clientContext: host ? { ...clientContext, hostLaunchKind: host.hostLaunchKind } : clientContext,
-				credentials: dispatched.credentials,
+				clientId,
+				clientContext: clientContext ?? { ...fallbackContext, ...(hostLaunchKind ? { hostLaunchKind } : {}) },
+				...(dispatched.credentials ? { credentials: dispatched.credentials } : {}),
 			};
 			if (this._isAcceptedQueuedMessage(dispatched.channel, action) || this._isAcceptedSteeringMessage(dispatched.channel, action)) {
 				this._rememberPendingSender(dispatched.channel, action.id, sender);
