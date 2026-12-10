@@ -35,13 +35,14 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
-import type { IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
+import type { AgentHostDevTunnelErrorReason, IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { AutomationCapabilities, InitializeResult } from './state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from './state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from './state/protocol/channels-automation/commands.js';
+import type { AutomationEntry } from './state/protocol/channels-automation/state.js';
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
 import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
@@ -968,7 +969,14 @@ export interface IAgentHostDevTunnelRequest {
 }
 
 /** How a window handled an {@link IAgentHostDevTunnelRequest}: the shared tunnel, nothing when it stopped, or why it failed. */
-export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string };
+export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string; readonly reason?: AgentHostDevTunnelErrorReason };
+
+/** Thrown by an {@link IAgentHostDevTunnelSharingHandler} with a reason that clients explain in their own words. */
+export class AgentHostDevTunnelError extends Error {
+	constructor(readonly reason: AgentHostDevTunnelErrorReason, message: string) {
+		super(message);
+	}
+}
 
 /** Shares this computer through its application's Dev Tunnel next to its GitHub environment. */
 export interface IAgentHostDevTunnelSharingHandler {
@@ -1169,7 +1177,7 @@ export interface IAgentService {
 	/** Records a verified Copilot continuation and archives only safely covered saved chats. */
 	completeSavedChatContinuation?(request: IAgentHostSavedChatContinuation): Promise<IAgentHostSavedChatContinuationResult>;
 	/** Removes an Automation and returns exact backend session URIs deleted by this request. */
-	deleteAutomation?(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]>;
+	deleteAutomation?(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]>;
 	acknowledgeAutomationDeletion?(requestId: string): Promise<void>;
 	/** Permanently adopts an external session without sending a message, and resolves to the session's exact resource. */
 	importSession?(session: URI, options?: IAgentImportSessionOptions): Promise<URI | void>;
@@ -1425,7 +1433,7 @@ export interface IAgentService {
 	/** Turns the `multipleChatProviders.enabled` host setting on, as a client mirroring it would. */
 	enableMultipleChatProviders?(): void;
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
-	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
+	runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 
 	/**
@@ -1439,8 +1447,9 @@ export interface IAgentService {
 	 * rather than {@link URI} objects so that authority-less scheme URIs
 	 * like `ahp-root://` survive the wire format without normalization.
 	 * Queued dispatches return a promise that settles after application or rejection.
+	 * `automationPrecondition` applies to Automation update and removal actions.
 	 */
-	dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContext?: IAgentHostClientTelemetryContext, credentials?: IAgentHostCredentialSource): void | Promise<void>;
+	dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContext?: IAgentHostClientTelemetryContext, credentials?: IAgentHostCredentialSource, automationPrecondition?: AutomationOperationPrecondition): void | Promise<void>;
 
 	/**
 	 * List the contents of a directory on the agent host's filesystem.
@@ -1509,6 +1518,12 @@ export interface IAgentService {
 	 */
 	onResourceWatchUnsubscribed(channel: string): boolean;
 }
+
+/**
+ * Runs in the host's Automation mutation queue just before an operation on an existing Automation is applied, with
+ * the Automation as it is then and the sessions the operation would delete. Throwing rejects the operation.
+ */
+export type AutomationOperationPrecondition = (automation: AutomationEntry, deletedSessions: readonly string[]) => void | Promise<void>;
 
 /** Options for {@link IAgentService.importSession}. Whether to reload a loaded chat is the host's decision. */
 export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver'>;

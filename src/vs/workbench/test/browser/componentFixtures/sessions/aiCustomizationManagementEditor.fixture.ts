@@ -104,7 +104,7 @@ import { EmbeddedAgentPluginDetail } from '../../../../contrib/chat/browser/aiCu
 import { IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, isHarnessPluginDetailInput, PluginDetailInput } from '../../../../contrib/chat/browser/aiCustomization/customizationHarnessPlugins.js';
 import { ContributionEnablementState, isContributionEnabled } from '../../../../contrib/chat/common/enablement.js';
 import { ICustomizationHarnessOperations } from '../../../../contrib/chat/common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../../contrib/chat/common/customizationHarness/customizationPluginOperations.js';
 import { AICustomizationManagementEditorInput } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
@@ -615,7 +615,7 @@ function createFixturePluginOperations(plugins: readonly ICustomizationPlugin[])
 }
 
 /** The marketplace operations of a harness that has configured `marketplaces`, whose plugins `query` lists. */
-function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizationMarketplace[], plugins: readonly ICustomizationMarketplaceSourceEntry[] = []): ICustomizationMarketplaceOperations {
+function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizationMarketplace[], plugins: readonly ICustomizationMarketplacePluginEntry[] = []): ICustomizationMarketplaceOperations {
 	return new class extends mock<ICustomizationMarketplaceOperations>() {
 		override readonly marketplaces = constObservable({ resolved: true, items: marketplaces });
 		override async add(source: string) { return { id: source, label: source, source, isDefault: false, managed: false, available: true }; }
@@ -631,6 +631,15 @@ function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizatio
 /** The marketplace that lists {@link marketplacePlugins} in fixtures. */
 const fixtureCopilotMarketplace: ICustomizationMarketplace = { id: 'copilot', label: 'copilot', source: 'example/copilot-plugins', isDefault: false, managed: false, available: true };
 
+/** The plugins of {@link fixtureCopilotMarketplace} that fixtures show as recommended for the workspace. */
+const fixtureRecommendedPlugins = new Set(['Figma', 'Stripe']);
+
+/** What the organization's managed settings say about some plugins of {@link fixtureCopilotMarketplace} in fixtures. */
+const fixtureOrganizationPlugins = new Map<string, Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'>>([
+	['Twilio', { recommendation: { source: 'organization', reason: 'Used for customer notifications' } }],
+	['Auth0', { organizationRequiredEnabled: false }],
+]);
+
 /** The marketplace operations of a harness that has configured the Copilot fixture marketplace. */
 function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceOperations {
 	return createFixtureMarketplaceOperations([fixtureCopilotMarketplace], marketplacePlugins.map(plugin => ({
@@ -643,6 +652,8 @@ function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceO
 		representativeQueries: [],
 		version: plugin.version,
 		installation: { kind: 'configuredPlugin', name: plugin.name, marketplace: fixtureCopilotMarketplace.label, marketplaceId: fixtureCopilotMarketplace.id },
+		...(fixtureRecommendedPlugins.has(plugin.name) ? { recommendation: { source: 'workspace' } } : {}),
+		...fixtureOrganizationPlugins.get(plugin.name),
 	})));
 }
 

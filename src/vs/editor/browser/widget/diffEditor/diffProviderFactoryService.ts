@@ -46,7 +46,7 @@ export class WorkerBasedDocumentDiffProvider implements IDocumentDiffProvider, I
 	private onDidChangeEventEmitter = new Emitter<void>();
 	public readonly onDidChange: Event<void> = this.onDidChangeEventEmitter.event;
 
-	private diffAlgorithm: DiffAlgorithmName | IDocumentDiffProvider = 'advanced';
+	private diffAlgorithm: DiffAlgorithmName | IDocumentDiffProvider = 'advanced-wasm';
 	private diffAlgorithmOnDidChangeSubscription: IDisposable | undefined = undefined;
 
 	private static readonly diffCache = new Map<string, { result: IDocumentDiff; context: string }>();
