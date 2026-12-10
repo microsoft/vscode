@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { equals } from '../../../../base/common/arrays.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { autorun, IReader, observableValue } from '../../../../base/common/observable.js';
 import { setTimeout0 } from '../../../../base/common/platform.js';
@@ -224,6 +225,11 @@ export class QuickTree<T extends IQuickTreeItem> extends QuickInput implements I
 		this.registerVisibleAutorun((reader) => {
 			const itemTree = this._itemTree.read(reader);
 			this.ui.tree.setTreeData(itemTree);
+			// Replacing the items updates the tree focus without firing onDidChangeFocus
+			const activeItems = this.ui.tree.getActiveItems() as T[];
+			if (!equals(activeItems, this._activeItems.get())) {
+				this._activeItems.set(activeItems, undefined);
+			}
 		});
 	}
 

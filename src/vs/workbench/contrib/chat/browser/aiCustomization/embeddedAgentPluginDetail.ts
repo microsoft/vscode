@@ -47,7 +47,7 @@ import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessService, ICustomizationItemAction } from '../../common/customizationHarnessService.js';
 import { getHarnessPluginDisplayName } from './aiCustomizationItemsModel.js';
-import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getPluginInstallBlockedByOrganizationMessage, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
 
 const $ = DOM.$;
 const INSTALL_REGISTRATION_TIMEOUT = 10_000;
@@ -495,6 +495,12 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		const installButton = this.renderDisposables.add(new Button(this.titleActionsEl, { ...defaultButtonStyles, ariaLabel: localize('installPluginAria', "Install {0}", item.entry.displayName) }));
 		this.primaryActionButton = installButton;
 		installButton.label = localize('install', "Install");
+		if (item.entry.organizationRequiredEnabled === false) {
+			installButton.enabled = false;
+			installButton.setTitle(getPluginInstallBlockedByOrganizationMessage());
+			installButton.setAriaLabel(localize('installPluginBlockedAria', "Install {0}. {1}", item.entry.displayName, getPluginInstallBlockedByOrganizationMessage()));
+			return;
+		}
 		this.renderDisposables.add(installButton.onDidClick(async () => {
 			installButton.label = localize('installing', "Installing...");
 			installButton.enabled = false;

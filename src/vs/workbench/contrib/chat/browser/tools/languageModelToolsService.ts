@@ -43,7 +43,7 @@ import { IExtensionService } from '../../../../services/extensions/common/extens
 import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatRequestToolReferenceEntry, toToolSetVariableEntry, toToolVariableEntry } from '../../common/attachments/chatVariableEntries.js';
 import { IVariableReference } from '../../common/chatModes.js';
-import { ConfirmedReason, IChatService, IChatToolInvocation, ToolConfirmKind } from '../../common/chatService/chatService.js';
+import { ConfirmedReason, IChatService, IChatToolInvocation, ToolConfirmKind, ToolDeniedReason } from '../../common/chatService/chatService.js';
 import { ChatConfiguration, isAutoApproveLevel, isAutopilotLevel } from '../../common/constants.js';
 import { localChatSessionType } from '../../common/chatSessionsService.js';
 import { ILanguageModelChatMetadata } from '../../common/languageModels.js';
@@ -730,6 +730,9 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 					}
 					const userConfirmed = await IChatToolInvocation.awaitConfirmation(toolInvocation, token);
 					await this._logToolApprovalTelemetry(tool, dto, userConfirmed);
+					if (userConfirmed.type === ToolConfirmKind.Denied || userConfirmed.type === ToolConfirmKind.Skipped) {
+						this._handleConfirmationDenied(tool, dto, userConfirmed);
+					}
 					if (userConfirmed.type === ToolConfirmKind.Denied) {
 						throw new CancellationError();
 					}
@@ -766,6 +769,8 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				if (preparedInvocation?.confirmationMessages?.title && !autoConfirmed) {
 					const result = await this._dialogService.confirm({ message: renderAsPlaintext(preparedInvocation.confirmationMessages.title), detail: renderAsPlaintext(preparedInvocation.confirmationMessages.message!) });
 					if (!result.confirmed) {
+						// The dialog does not observe the token, so the user did not decline a call that was cancelled meanwhile.
+						this._handleConfirmationDenied(tool, dto, token.isCancellationRequested ? { type: ToolConfirmKind.Denied } : { type: ToolConfirmKind.Denied, source: 'user' });
 						throw new CancellationError();
 					}
 				}
@@ -860,6 +865,14 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 			if (store) {
 				this.cleanupCallDisposables(requestId, store);
 			}
+		}
+	}
+
+	private _handleConfirmationDenied(tool: IToolEntry, dto: IToolInvocation, reason: ToolDeniedReason): void {
+		try {
+			tool.impl?.handleConfirmationDenied?.(dto, reason);
+		} catch (err) {
+			this._logService.error(`[LanguageModelToolsService#invokeTool] Error from tool ${dto.toolId} handling its denied confirmation:\n${toErrorMessage(err, true)}`);
 		}
 	}
 
