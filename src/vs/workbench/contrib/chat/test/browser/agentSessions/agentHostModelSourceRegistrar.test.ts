@@ -49,7 +49,7 @@ import { IPathService } from '../../../../../services/path/common/pathService.js
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
 import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
-import { AgentHostModelSourceRegistrar, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
+import { AgentHostModelSourceRegistrar, getByokModelSources, isPublicHttpsUrl } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
 import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
@@ -663,7 +663,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		}, {
 			local: [trigger, trigger],
 			remote: [trigger, trigger],
-			remoteWithPrivateEndpointsOnly: [[], []],
+			remoteWithPrivateEndpointsOnly: [trigger, trigger],
 			keyNotInSecretStorage: [[], []],
 		});
 	});
@@ -688,7 +688,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: new Map([['customendpoint/Example', 'key-1']]),
 		});
 		const turnedOff = createRegistrar({ languageModels: languageModels(), enabled: false });
-		// A remote host gets only the endpoints it can reach.
+		// A remote host gets private endpoints too.
 		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
 		const { telemetryService, changeGroups, models } = createRegistrar({ languageModels: languageModels() });
 		await timeout(0);
@@ -722,18 +722,19 @@ suite('AgentHostModelSourceRegistrar', () => {
 			],
 			turnedOff: [],
 			remote: [
-				[{ vendor: 'customendpoint', route: 'direct', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
-				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 1 }, { vendor: 'customendpoint', route: 'privateEndpoint', modelCount: 1 }],
+				[{ vendor: 'customendpoint', route: 'direct', modelCount: 2 }],
+				[{ vendor: 'customendpoint', route: 'hostDeclined', modelCount: 2 }],
 			],
 		});
 	}));
 
-	test('registers with a remote host only the endpoints it can reach, and never over a relay', async () => {
-		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }] });
+	test('registers every endpoint with a remote host, loopback and private HTTP ones too, and none over a relay that can\'t seal keys', async () => {
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }, { id: 'loopback', url: 'http://localhost:11434/v1/chat/completions' }] });
 		const relayed = createRegistrar({ kind: AgentHostClientConnectionKind.WebPubSub });
 		await timeout(0);
 		const servingWhileStarting = remote.statusService.isServing('host');
 		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+		const model = (id: string, baseUrl: string) => ({ id, name: id.toUpperCase(), endpoint: { type: 'openai', wireApi: 'completions', baseUrl }, toolCalling: true, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: [`customendpoint/Example/${id}`] });
 
 		assert.deepStrictEqual({
 			definitions: remote.connection.definitions,
@@ -742,8 +743,9 @@ suite('AgentHostModelSourceRegistrar', () => {
 			serving: [servingWhileStarting, remote.statusService.isServing('host')],
 			relayed: { actions: relayed.connection.actions.length, serving: relayed.statusService.isServing('host') },
 		}, {
+			// The host calls each endpoint from its own machine and network.
 			definitions: [{
-				models: [{ id: 'public', name: 'PUBLIC', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: ['customendpoint/Example/public'] }],
+				models: [model('loopback', 'http://localhost:11434/v1'), model('private', 'http://10.0.0.5:8000/v1'), model('public', 'https://models.example.test/v1')],
 				requiresCredential: true,
 			}],
 			// A remote host's sources leave with this window.
@@ -752,6 +754,23 @@ suite('AgentHostModelSourceRegistrar', () => {
 			// A relay could read the keys.
 			relayed: { actions: 0, serving: false },
 		});
+	});
+
+	test('registers with a remote host the models of a group that signs in with a Microsoft account only at public https endpoints', async () => {
+		const azureModels = (): IFakeLanguageModels => ({
+			groups: [{ name: 'Foundry', vendor: 'azure', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com' }, { id: 'proxy', url: 'http://localhost:4000/v1/chat/completions' }] }],
+			metadata: new Map([['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o')], ['azure/Foundry/proxy', metadataOf('azure', 'proxy')]]),
+			resolvedVendors: new Set(['azure']),
+			keys: new Map(),
+		});
+		const microsoft = { accounts: ['work@example.test'], preference: 'work@example.test' };
+		const local = createRegistrar({ languageModels: azureModels(), microsoft });
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: azureModels(), microsoft });
+		await timeout(0);
+		const modelIds = ({ connection }: ReturnType<typeof createRegistrar>) => connection.definitions.map(definition => readByokEndpointsDefinition(definition).models.map(model => model.id));
+
+		// The account's token is good for every Azure resource the user can use, so it never goes to the remote host's own machine or network.
+		assert.deepStrictEqual({ local: modelIds(local), remote: modelIds(remote) }, { local: [['gpt-4o', 'proxy']], remote: [['gpt-4o']] });
 	});
 
 	test('tells which hosts would call the models the user adds directly', async () => {
@@ -1467,8 +1486,8 @@ suite('getByokModelSources', () => {
 		assert.deepStrictEqual({ count: source.definition.models.length, last: source.definition.models.at(-1)?.id }, { count: MAX_BYOK_ENDPOINTS_MODELS, last: ids.at(-2) });
 	});
 
-	test('a remote agent host gets only public https endpoints', () => {
+	test('tells public https URLs from plain http ones and ones on loopback, private, link-local or single-label hosts', () => {
 		const urls = ['https://api.example.test/v1', 'http://api.example.test/v1', 'https://localhost:8000', 'https://127.0.0.1', 'https://10.1.2.3', 'https://172.20.0.1', 'https://192.168.1.2', 'https://169.254.169.254', 'https://[::1]', 'https://[fd00::1]', 'https://intranet', 'https://gpu.local', 'https://8.8.8.8'];
-		assert.deepStrictEqual(urls.filter(isReachableFromRemoteAgentHost), ['https://api.example.test/v1', 'https://8.8.8.8']);
+		assert.deepStrictEqual(urls.filter(isPublicHttpsUrl), ['https://api.example.test/v1', 'https://8.8.8.8']);
 	});
 });
