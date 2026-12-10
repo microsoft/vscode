@@ -158,15 +158,12 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 		this._register(this.chatWidgetService.onDidRemoveWidget(w => this.widgetListeners.deleteAndDispose(w)));
 
 		this._register(chatService.onDidAcceptRequest(e => {
-			if (e.text === undefined) {
+			// Only what the user sends from a composer uses (and consumes) its suggestion: not a suggested request sent from its row.
+			if (e.text === undefined || !e.fromInput) {
 				return;
 			}
 			const session = e.chatSessionResource;
-			// Only what the user sends from a composer uses (and consumes) its suggestion: not a suggested request sent from its row.
 			const text = e.text;
-			if (!this.widgetsOf(session).some(w => w.getInput() === text)) {
-				return;
-			}
 			const entry = this.composerEntry(session);
 			const kind = e.queue === ChatRequestQueueKind.Steering ? 'steer' : e.queue === ChatRequestQueueKind.Queued ? 'queue' : 'send';
 			const taken = this.taken.get(session);

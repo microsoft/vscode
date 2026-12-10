@@ -2130,6 +2130,8 @@ export interface IChatSendRequestOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
+	/** Sent by the user from a chat widget's input. */
+	fromInput?: boolean;
 
 	/**
 	 * When true, the queued request will not be processed immediately even if no request is active.
@@ -2191,6 +2193,8 @@ export interface IChatRequestAcceptedEvent {
 	readonly agentHostMessageOrigin?: MessageOrigin;
 	readonly text?: string;
 	readonly queue?: ChatRequestQueueKind;
+	/** Sent by the user from a chat widget's input, not from elsewhere, such as a suggested request's row. */
+	readonly fromInput?: boolean;
 }
 
 /** A request that is creating its session or in progress. */

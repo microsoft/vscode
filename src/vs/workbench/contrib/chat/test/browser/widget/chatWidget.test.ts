@@ -3613,8 +3613,8 @@ suite('ChatWidget - acceptInput submission', () => {
 		await fixture.widget.acceptInput();
 		assert.deepStrictEqual({
 			retained, editing: drafts.editingSuggestedRequest(draft.session),
-			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata]),
-		}, { retained: draft, editing: undefined, sends: [['Background', undefined], ['Run tests now', draft.requestMetadata], ['Something else', undefined]] });
+			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata, options.fromInput]),
+		}, { retained: draft, editing: undefined, sends: [['Background', undefined, false], ['Run tests now', draft.requestMetadata, true], ['Something else', undefined, true]] });
 	});
 
 	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {

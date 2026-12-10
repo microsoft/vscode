@@ -165,11 +165,12 @@ suite('chatSessionObserver', () => {
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		assert.deepStrictEqual(states.map(s => s.state), ['shown', 'accepted']);
 
-		// A suggested request sent from its row, while the composer holds something else, neither uses nor consumes it.
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Check the CHANGELOG', queue: ChatRequestQueueKind.Queued });
-		assert.deepStrictEqual([submissions, service.getSuggestion(session)?.id], [[], 'r1']);
+		// A suggested request sent from its row neither uses nor consumes it, also while the composer holds the same text.
 		model.setValue('Run the full suite, then commit.');
-		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite, then commit.', queue: ChatRequestQueueKind.Steering });
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Run the full suite, then commit.', queue: ChatRequestQueueKind.Queued });
+		assert.deepStrictEqual([submissions, service.getSuggestion(session)?.id], [[], 'r1']);
+		// The composer's own send uses it, also when what goes out isn't what the input held, as after a prompt file or an edit.
+		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Follow the release prompt: Run the full suite, then commit.', queue: ChatRequestQueueKind.Steering, fromInput: true });
 		assert.deepStrictEqual(submissions.map(s => [s.kind, s.fromSuggestion?.id]), [['steer', 'r1']]);
 		assert.strictEqual(service.getSuggestion(session), undefined);
 	});
@@ -328,7 +329,7 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(currentItem.insertText, 'new answer');
 		provider.handleEndOfLifetime?.({ items: [currentItem] }, currentItem, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		input.setValue('unrelated message');
-		accepted.fire({ chatSessionResource: session, text: 'unrelated message', isNewSession: false });
+		accepted.fire({ chatSessionResource: session, text: 'unrelated message', isNewSession: false, fromInput: true });
 		current.submit([], 'new answer');
 		assert.deepStrictEqual({
 			states: states.map(e => e.state),
@@ -402,7 +403,7 @@ suite('chatSessionObserver', () => {
 			model.setValue(text);
 			provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		};
-		const send = () => accepted.fire({ chatSessionResource: session, isNewSession: false, text: model.getValue() });
+		const send = () => accepted.fire({ chatSessionResource: session, isNewSession: false, text: model.getValue(), fromInput: true });
 
 		service.setSuggestion(session, { id: 'r1', text: 'Run the tests.' });
 		model.setValue('Run the tests.');
@@ -464,7 +465,7 @@ suite('chatSessionObserver', () => {
 		service.setSuggestion(a, { id: 'ra2', text: 'Ship it.' });
 		input.setValue('Something else');
 		calls.length = 0;
-		accepted.fire({ chatSessionResource: a, isNewSession: false, text: 'Something else' });
+		accepted.fire({ chatSessionResource: a, isNewSession: false, text: 'Something else', fromInput: true });
 		assert.deepStrictEqual(calls, ['stop']);
 	});
 
