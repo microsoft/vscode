@@ -426,6 +426,8 @@ export class TunnelModel extends Disposable {
 	private sessionCachedProperties: Map<string, Partial<TunnelProperties>> = new Map();
 	/** The protocol each environment tunnel's descriptor declared, which takes precedence over the port attributes. */
 	private readonly environmentTunnelProtocols: Map<string, TunnelProtocol | undefined> = new Map();
+	/** The label from the port attributes that each environment tunnel shows, so that removing it from the settings clears it. */
+	private readonly environmentTunnelLabels: Map<string, string> = new Map();
 
 	private portAttributesProviders: PortAttributesProvider[] = [];
 
@@ -860,6 +862,11 @@ export class TunnelModel extends Disposable {
 				const attributes = this.configPortsAttributes.getAttributes(tunnel.remoteAddress.port, tunnel.remoteAddress.host, matchingCandidate?.detail);
 				// The protocol of the tunnel descriptor takes precedence over the configured port attributes
 				const protocol = descriptorProtocol ?? attributes?.protocol ?? TunnelProtocol.Http;
+				if (attributes?.label) {
+					this.environmentTunnelLabels.set(key, attributes.label);
+				} else {
+					this.environmentTunnelLabels.delete(key);
+				}
 				this.detected.set(key, {
 					remoteHost: tunnel.remoteAddress.host,
 					remotePort: tunnel.remoteAddress.port,
@@ -993,8 +1000,19 @@ export class TunnelModel extends Disposable {
 				this.tunnelService.setEnvironmentTunnel(detected.remoteHost, detected.remotePort, detected.localAddress, detected.privacy, protocol);
 				protocolChanged = true;
 			}
-			if (attributes?.label && attributes.label !== detected.name) {
-				await this.name(detected.remoteHost, detected.remotePort, attributes.label);
+			if (attributes?.label) {
+				this.environmentTunnelLabels.set(key, attributes.label);
+				if (attributes.label !== detected.name) {
+					await this.name(detected.remoteHost, detected.remotePort, attributes.label);
+				}
+			} else if (this.environmentTunnelLabels.has(key)) {
+				// The configured label was removed: clear it, unless the user has since renamed the port in the Ports view
+				const configuredLabel = this.environmentTunnelLabels.get(key);
+				this.environmentTunnelLabels.delete(key);
+				if (detected.name === configuredLabel) {
+					detected.name = undefined;
+					this._onPortName.fire({ host: detected.remoteHost, port: detected.remotePort });
+				}
 			}
 		}
 		if (protocolChanged) {

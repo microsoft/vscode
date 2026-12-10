@@ -255,4 +255,23 @@ suite('TunnelModel', () => {
 			],
 		});
 	});
+
+	test('clears a removed configured label from environment tunnels, but keeps a label the user set', async () => {
+		const { model, changeSetting } = createModel({ '3000': { label: 'Web' }, '4000': { label: 'Api' }, '5000': { label: '' } });
+		model.addEnvironmentTunnels([
+			{ remoteAddress: { host: 'localhost', port: 3000 }, localAddress: 'localhost:3000' },
+			{ remoteAddress: { host: 'localhost', port: 4000 }, localAddress: 'localhost:4000' },
+			{ remoteAddress: { host: 'localhost', port: 5000 }, localAddress: 'localhost:5000' },
+		]);
+		await model.name('localhost', 4000, 'Custom');
+		await model.name('localhost', 5000, 'Other');
+
+		await changeSetting({ '3000': { label: '' }, '5000': { protocol: TunnelProtocol.Http } });
+
+		assert.deepStrictEqual(describeDetected(model).map(({ port, name }) => ({ port, name })), [
+			{ port: 3000, name: undefined },
+			{ port: 4000, name: 'Custom' },
+			{ port: 5000, name: 'Other' },
+		]);
+	});
 });
