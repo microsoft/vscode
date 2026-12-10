@@ -841,7 +841,7 @@ function finaleBeat(year: IUnwrappedYear, palette: IFireworksPalette, code: Code
 		title,
 		caption: '',
 		ink: palette.inks[0],
-		announcement: [title, ...stats.map(stat => stat.text)].join(' '),
+		announcement: localize('unwrapped.fireworks.finale.announce', "{0} {1}.", title, stats.map(stat => stat.text).join('. ')),
 		hold: 0,
 		numbers,
 		rockets,

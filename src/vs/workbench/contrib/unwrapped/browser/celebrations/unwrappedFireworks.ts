@@ -123,14 +123,17 @@ const maxTyped = 24;
  */
 class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 	readonly moments: readonly string[] = ['launch', 'year', 'turns', 'streak', 'languages', 'verdict', 'finale'];
-	readonly help: readonly string[] = [
-		localize('unwrapped.fireworks.help.idea', "Every number from your year goes up as a firework and bursts into characters of code that land as the number. Sparks count real things: one per chat turn, per day, per commit."),
-		localize('unwrapped.fireworks.help.launch', "Press Space or Enter, or click the sky, to launch your own firework in the colors of your languages."),
-		localize('unwrapped.fireworks.help.type', "Type anything: every key goes up as a firework of itself, and Enter sends the whole line up to land in the sky as code. Backspace erases."),
-		localize('unwrapped.fireworks.help.move', "Press Right Arrow or Left Arrow for the next or previous firework, Home to start over, and End to go to the finale."),
-		localize('unwrapped.fireworks.help.scatter', "Move the pointer through a number to scatter it, or click it to blow it apart. Press Up Arrow or Down Arrow to scatter every number. They always land again."),
-		localize('unwrapped.fireworks.help.finale', "On the finale, press Tab to reach each total and the share actions. Press Enter on a total to launch it again."),
-	];
+	get help(): readonly string[] {
+		return [
+			localize('unwrapped.fireworks.help.idea', "Every number from your year goes up as a firework and bursts into characters of code that land as the number. Sparks count real things: one for every chat turn, one for every day, and a pop for every day you committed."),
+			localize('unwrapped.fireworks.help.launch', "Press Space or Enter, or click the sky, to launch your own firework in the colors of your languages."),
+			localize('unwrapped.fireworks.help.type', "Type anything: every key goes up as a firework of itself, and Enter sends the whole line up to land in the sky as code. Backspace erases."),
+			localize('unwrapped.fireworks.help.move', "Press Right Arrow or Left Arrow for the next or previous firework, Home to start over, and End to go to the finale."),
+			// With reduced motion nothing scatters, so the keys that scatter aren't offered.
+			...(this.reduced ? [] : [localize('unwrapped.fireworks.help.scatter', "Move the pointer through a number to scatter it, or click it to blow it apart. Press Up Arrow or Down Arrow to scatter every number. They always land again.")]),
+			localize('unwrapped.fireworks.help.finale', "On the finale, press Tab to reach each total and the share actions. Press Enter on a total to launch it again."),
+		];
+	}
 	private readonly element: HTMLElement;
 	private readonly stage: HTMLElement;
 	private readonly focusLine: HTMLElement;
@@ -160,6 +163,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 	private autoplay = true;
 	private clock = 0;
 	private nextGroup = 0;
+	private stampGroup: number | undefined;
 	private playedAt = -10;
 	private launches = 0;
 	private moment: string | undefined;
@@ -243,6 +247,9 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 					break;
 				case 'ArrowUp':
 				case 'ArrowDown':
+					if (this.reduced) {
+						return;
+					}
 					this.scatterAll();
 					break;
 				default:
@@ -657,6 +664,16 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 		this.sky.draw(false);
 	}
 
+	/** With reduced motion a launch is a still burst. Only the latest one stays, so the sky never fills up. */
+	private stampStill(x: number, y: number, radius: number, glyphs: readonly number[], size: number): void {
+		if (this.stampGroup !== undefined) {
+			this.sky.remove(this.stampGroup);
+		}
+		this.stampGroup = this.group();
+		this.sky.stamp(x, y, radius, glyphs, size, this.stampGroup);
+		this.still();
+	}
+
 	private wake(): void {
 		if (this.reduced) {
 			this.still();
@@ -690,8 +707,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 		const top = this.height * (0.16 + 0.3 * this.random());
 		const glyphs = Array.from({ length: 46 }, () => this.sky.glyph(char, language?.ink ?? this.palette.inks[0]));
 		if (this.reduced) {
-			this.sky.stamp(x, top, Math.min(this.width, this.height) * 0.09, glyphs, 14, 0);
-			this.still();
+			this.stampStill(x, top, Math.min(this.width, this.height) * 0.09, glyphs, 14);
 			return;
 		}
 		this.sky.launch({
@@ -760,8 +776,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 		const offset = this.launches++ * 13;
 		const glyphs = Array.from({ length: 90 }, (_, k) => this.glyph(language.spark(offset + k)));
 		if (this.reduced) {
-			this.sky.stamp(x, top, Math.min(this.width, this.height) * 0.12, glyphs.slice(0, 70), 13, 0);
-			this.still();
+			this.stampStill(x, top, Math.min(this.width, this.height) * 0.12, glyphs.slice(0, 70), 13);
 			return;
 		}
 		const radius = Math.min(this.width, this.height) * (0.13 + 0.06 * this.random());
@@ -850,8 +865,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 			? this.sky.glyph(digits[k % digits.length], ink)
 			: this.glyph(language.spark(index * 17 + k)));
 		if (this.reduced) {
-			this.sky.stamp(at.x, at.y, Math.min(this.width, this.height) * 0.16, glyphs, 12, 0);
-			this.still();
+			this.stampStill(at.x, at.y, Math.min(this.width, this.height) * 0.16, glyphs, 12);
 			return;
 		}
 		const group = run.groups[index];
@@ -1343,6 +1357,6 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 export const unwrappedFireworks: IUnwrappedExperienceDescriptor = {
 	id: 'fireworks',
 	label: localize('unwrapped.fireworks.label', "Fireworks"),
-	description: localize('unwrapped.fireworks.description', "Every number launches from a cursor and bursts into sparks of code in your top language. Click anywhere to launch another."),
+	description: localize('unwrapped.fireworks.description', "Every number launches from a cursor and bursts into sparks of code. Click anywhere to launch another."),
 	create: (instantiationService, container, context) => instantiationService.createInstance(UnwrappedFireworks, container, context),
 };

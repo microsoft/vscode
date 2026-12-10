@@ -651,14 +651,14 @@ export class FireworksSky {
 
 	/**
 	 * A soft, opaque tint of a color for the cell behind a landed character, like a word highlight. High contrast uses
-	 * solid foreground instead and cuts the character out of it.
+	 * the solid color instead and cuts the character out of it, so the colors still tell days and lines apart.
 	 */
 	private highlightId(color: string): number {
 		let id = this.highlightIds.get(color);
 		if (id === undefined) {
 			const colors = this.colors;
 			const background = fireworksOpaque(colors?.background ?? '#000000');
-			const tint = !colors ? color : colors.highContrast ? fireworksOpaque(colors.foreground) : fireworksMix(background, fireworksOpaque(color), colors.kind === 'dark' ? 0.42 : 0.36);
+			const tint = !colors ? color : colors.highContrast ? fireworksOpaque(color) : fireworksMix(background, fireworksOpaque(color), colors.kind === 'dark' ? 0.42 : 0.36);
 			id = this.highlights.length;
 			this.highlights.push(Color.Format.CSS.formatHex(parse(tint)));
 			this.highlightIds.set(color, id);
