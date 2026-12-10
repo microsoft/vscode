@@ -10,6 +10,10 @@ import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentSession } from '../../common/agentService.js';
+import { resolveAgentChatContext } from '../../common/agent.js';
+import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
+import { AcpAgent } from '../../node/acp/acpAgent.js';
+import { FakeAcpAgentProcess } from './acp/acpTestUtils.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { buildDefaultChatUri, SessionStatus, withSessionWorkspaceless, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
 import { ISessionDataService, type ISessionDatabase } from '../../common/sessionDataService.js';
@@ -171,6 +175,47 @@ suite('AgentHostCustomizationEnablementService', () => {
 		service = disposables.add(new AgentHostCustomizationEnablementService(storage, state, new NullLogService(), worktree, createTestChatOwnershipService(state), createTestSessionStateStore(new AgentHostDatabase(':memory:'), sessionData)));
 		await service.initializeSession(session);
 	});
+
+	for (const scenario of ['enabled', 'disabled', 'workspaceless', 'pending'] as const) {
+		test(`ACP first prompt on a create-only peer with ${scenario} workspace enablement`, async () => {
+			const owner = URI.parse('acp-test:/fresh');
+			const newChat = URI.parse(buildDefaultChatUri(owner));
+			const scratch = scenario === 'workspaceless';
+			const launch = scratch ? URI.file('/scratch') : workspace;
+			const finalDirectory = scenario === 'pending' ? URI.file('/resolved-worktree') : launch;
+			const configuration = disposables.add(new AgentConfigurationService(state, new NullLogService()));
+			configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+			if (scenario === 'disabled' || scratch) {
+				service.setEnablement(session, targetForUnownedMcpServer('fixture'), CustomizationEnablementKind.Workspace, false);
+			}
+			if (scenario === 'pending') {
+				worktree.pending.add(AgentSession.id(owner));
+			}
+			const peers: FakeAcpAgentProcess[] = [];
+			const provider = disposables.add(new AcpAgent({ id: 'test', command: 'fixture' }, () => {
+				const peer = disposables.add(new FakeAcpAgentProcess());
+				peers.push(peer);
+				peer.handlers.set('initialize', () => ({ protocolVersion: 1, agentCapabilities: {} }));
+				peer.handlers.set('session/new', () => ({ sessionId: 'native' }));
+				peer.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+				return peer.transport;
+			}, new NullLogService(), configuration, service));
+			const context = { ...resolveAgentChatContext(owner, newChat), workspaceless: scratch };
+			const created = await provider.chats.createChat(newChat, context, { workingDirectories: [launch] });
+			if (scenario === 'pending') {
+				assert.ok(created?.provisional);
+				assert.ok(peers.every(peer => !peer.received.some(call => call.method === 'session/new')));
+			}
+			state.createSession(makeSummary(owner.toString(), [finalDirectory.toString()], scratch ? withSessionWorkspaceless(undefined, true) : undefined));
+			worktree.pending.delete(AgentSession.id(owner));
+			const complete = Event.toPromise(Event.filter(provider.onDidChatProgress, signal => signal.kind === 'action' && signal.action.type === ActionType.ChatTurnComplete));
+			await provider.chats.sendMessage(newChat, 'hello', scratch ? undefined : [finalDirectory], undefined, 'first');
+			await complete;
+			const calls = peers.flatMap(peer => peer.received).filter(call => call.method !== 'initialize');
+			assert.deepStrictEqual(calls.map(call => call.method), ['session/new', 'session/prompt']);
+			assert.deepStrictEqual(calls[0].params, { cwd: finalDirectory.fsPath, mcpServers: scenario === 'disabled' ? [] : [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
+		});
+	}
 
 	for (const enabled of [false, true]) {
 		test(`keeps MCP skill ${enabled ? 'enablement' : 'disablement'} in memory for only its session`, async () => {

@@ -11069,7 +11069,7 @@ export class AgentService extends Disposable implements IAgentService {
 			// No catalog records the minted default chat yet; the session state store imports it as the default chat.
 			this._sessionStateStore.noteCreatedSession(session, defaultChatUri);
 			const boundConfig: IAgentCreateSessionConfig = { ...(providerConfig ?? {}), session };
-			const context = this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri));
+			const context = createAgentChatCreationContext(this._stateManager, this._authService, session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri), this._sessionStateStore.peek(session), boundConfig.workingDirectories ?? []);
 			const result = await provider.chats.createChat(defaultChatUri, config?.credentials ? { ...context, credentials: config.credentials } : context, this._toCreateChatOptions(boundConfig));
 			created = {
 				session,

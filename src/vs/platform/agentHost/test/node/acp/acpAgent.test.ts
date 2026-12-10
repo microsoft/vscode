@@ -305,6 +305,56 @@ suite('AcpAgent', () => {
 		assert.strictEqual(configValues.acpMode, undefined);
 	});
 
+	test('model-only catalogs retain a legacy setter; removing a config-backed mode retires its setter', async () => {
+		const choices = [{ id: 'read', name: 'Read' }, { id: 'write', name: 'Write' }];
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', modes: { currentModeId: 'read', availableModes: choices } }));
+		agentProcess.handlers.set('session/set_mode', () => ({}));
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		await createChat();
+		const publish = async (configOptions: typeof modelOption[]) => {
+			agentProcess.notify('session/update', { sessionId: 'native-1', update: { sessionUpdate: 'config_option_update', configOptions } });
+			await timeout(0);
+		};
+		await publish([modelOption]);
+		configValues.acpMode = 'write';
+		await agent.chats.sendMessage(chat, 'legacy', undefined, undefined, 'one');
+		await untilSignal(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnComplete);
+		assert.deepStrictEqual(agentProcess.received.at(-2)?.params, { sessionId: 'native-1', modeId: 'write' });
+		await publish([{ ...modelOption, id: 'workflow', category: 'mode' }]);
+		await publish([modelOption]);
+		assert.strictEqual(agent.getBoundChatConfig(chat, undefined)?.schema.properties.acpMode, undefined);
+		await agent.chats.sendMessage(chat, 'no mode', undefined, undefined, 'two');
+		await agentProcess.nextMessage('session/prompt');
+		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/new', 'session/set_mode', 'session/prompt', 'session/prompt']);
+	});
+
+	test('setter replies alone publish catalogs, preserve a newer selection and retire vanished modes', async () => {
+		const option = { ...modelOption, id: 'workflow', category: 'mode' };
+		const choices = [...option.options, { value: 'review', name: 'Review' }];
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [modelOption, option] }));
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		const reply = new DeferredPromise<void>();
+		agentProcess.handlers.set('session/set_config_option', async params => {
+			await reply.p;
+			return { configOptions: [modelOption, { ...option, options: choices, currentValue: params.value }] };
+		});
+		await createChat();
+		configValues.acpMode = 'qwen3-max';
+		const sending = agent.chats.sendMessage(chat, 'submitted choice', undefined, undefined, 'one');
+		await agentProcess.nextMessage('session/set_config_option');
+		configValues.acpMode = 'review';
+		await reply.complete();
+		await sending;
+		await untilSignal(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnComplete);
+		assert.strictEqual(configValues.acpMode, 'review');
+		assert.deepStrictEqual(agent.getBoundChatConfig(chat, undefined)?.schema.properties.acpMode.enum, choices.map(c => c.value));
+		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [{ ...modelOption, currentValue: params.value }] }));
+		await agent.chats.changeModel(chat, { id: 'qwen3-max' }, session);
+		assert.strictEqual(configValues.acpMode, undefined);
+		assert.strictEqual(agent.getBoundChatConfig(chat, undefined)?.schema.properties.acpMode, undefined);
+		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/new', 'session/set_config_option', 'session/prompt', 'session/set_config_option']);
+	});
+
 	test('unsupported peers neither advertise modes nor create a fallback fork', async () => {
 		await createChat();
 		assert.deepStrictEqual(agent.getBoundChatConfig(chat, undefined)?.schema.properties, {});
@@ -320,6 +370,7 @@ suite('AcpAgent', () => {
 		config.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
 		let enabled = true;
 		const enablement = upcastPartial<IAgentHostCustomizationEnablementService>({
+			initializeSession: async () => { },
 			resolve: () => ({ kind: 'resolved', enabled, enablement: [], workingDirectory: { kind: 'workspaceless' } }),
 		});
 		const dedicated = new FakeAcpAgentProcess();

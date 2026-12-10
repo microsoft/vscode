@@ -32,6 +32,8 @@ import { seedMultipleChatProvidersFromEnvironment } from '../../node/agentConfig
 import { AgentHostMultipleChatProvidersEnabledEnvVar } from '../../common/agentService.js';
 import { createTestAgentService, getTestAgentHostDatabase, getTestSessionStateStore, getTestAgentHostProviderService, getTestAgentServiceComposition, getTestAgentStateManager, registerTestAgentProvider } from './agentServiceTestUtils.js';
 import { MockAgent } from './mockAgent.js';
+import { AcpAgent } from '../../node/acp/acpAgent.js';
+import { FakeAcpAgentProcess } from './acp/acpTestUtils.js';
 
 /** A multi-chat agent whose chat config has a chat-settable `mode` and a session-only `isolationHint`. */
 class ChatAgent extends MockAgent {
@@ -116,6 +118,30 @@ suite('AgentService - chats with their own agent', () => {
 		}
 		return { service, copilot, second, catalogDatabase };
 	}
+
+	test('creates the default ACP chat once with its enabled tools before the first real host turn', async () => {
+		const { service } = createService(true);
+		const { configurationService, customizationEnablementService, stateManager } = getTestAgentServiceComposition(service);
+		configurationService.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+		const peers: FakeAcpAgentProcess[] = [];
+		const provider = disposables.add(new AcpAgent({ id: 'fixture', command: 'fixture' }, () => {
+			const peer = disposables.add(new FakeAcpAgentProcess());
+			peers.push(peer);
+			peer.handlers.set('initialize', () => ({ protocolVersion: 1, agentCapabilities: {} }));
+			peer.handlers.set('session/new', () => ({ sessionId: 'native' }));
+			peer.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+			return peer.transport;
+		}, new NullLogService(), configurationService, customizationEnablementService));
+		registerTestAgentProvider(service, provider);
+		const session = await service.createSession({ legacyChatUris: false, provider: provider.id, workingDirectories: [URI.file('/repo')] });
+		const chat = stateManager.getDefaultChat(session.toString())!;
+		const finished = Event.toPromise(Event.filter(service.onDidAction, e => e.channel === chat && (e.action.type === ActionType.ChatTurnComplete || e.action.type === ActionType.ChatError)));
+		service.dispatchAction(chat, chatTurnStarted('first', 'hello'), 'client', 1);
+		assert.strictEqual((await finished).action.type, ActionType.ChatTurnComplete);
+		const calls = peers.flatMap(peer => peer.received).filter(c => c.method !== 'initialize');
+		assert.deepStrictEqual(calls.map(c => c.method), ['session/new', 'session/prompt']);
+		assert.deepStrictEqual(calls[0].params, { cwd: '/repo', mcpServers: [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
+	});
 
 	async function createSessionWithSecondChat(service: AgentService, name = 'second-chat') {
 		const session = await service.createSession({ legacyChatUris: true, provider: 'copilot', workingDirectories: [URI.file('/repo')] });

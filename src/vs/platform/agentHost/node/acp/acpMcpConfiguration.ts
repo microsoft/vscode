@@ -10,7 +10,7 @@ import { AgentHostMcpServersConfigKey, platformRootSchema } from '../../common/a
 import { withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
 import { CustomizationType, McpServerStatus, type McpServerCustomization } from '../../common/state/protocol/state.js';
 import type { IAgentConfigurationService } from '../agentConfigurationService.js';
-import { type IAgentHostCustomizationEnablementService, targetForUnownedMcpServer } from '../agentHostCustomizationEnablementService.js';
+import { type IAgentHostCustomizationEnablementService, type WorkingDirectoryState, targetForUnownedMcpServer } from '../agentHostCustomizationEnablementService.js';
 import { buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
 import type { AcpMcpServer, IAcpAgentCapabilities } from './acpProtocol.js';
 
@@ -25,10 +25,24 @@ export class AcpMcpConfiguration {
 		return this._configuration.getRootValue(platformRootSchema, AgentHostMcpServersConfigKey) ?? {};
 	}
 
-	forPeer(owner: URI, capabilities: IAcpAgentCapabilities | null | undefined): AcpMcpServer[] {
+	/** Undefined means the host has not resolved the launch folder yet; never launch with a guessed tool set. */
+	async forNewSession(owner: URI, capabilities: IAcpAgentCapabilities | null | undefined, directory: Exclude<WorkingDirectoryState, { kind: 'pending' }>): Promise<AcpMcpServer[] | undefined> {
+		const names = Object.keys(this._servers);
+		if (!names.length) {
+			return [];
+		}
+		const session = owner.toString();
+		await this._enablement.initializeSession(session);
+		if (names.some(name => this._enablement.resolve(session, targetForUnownedMcpServer(name), directory).kind === 'pending')) {
+			return undefined;
+		}
+		return this.forPeer(owner, capabilities, directory);
+	}
+
+	forPeer(owner: URI, capabilities: IAcpAgentCapabilities | null | undefined, creationDirectory?: Exclude<WorkingDirectoryState, { kind: 'pending' }>): AcpMcpServer[] {
 		const servers: AcpMcpServer[] = [];
 		for (const [name, config] of Object.entries(this._servers)) {
-			const decision = this._enablement.resolve(owner.toString(), targetForUnownedMcpServer(name));
+			const decision = this._enablement.resolve(owner.toString(), targetForUnownedMcpServer(name), creationDirectory);
 			if (decision.kind !== 'resolved' || !decision.enabled || !config) {
 				continue;
 			}
