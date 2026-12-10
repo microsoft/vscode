@@ -66,6 +66,7 @@ import { IDialogService, IFileDialogService } from '../../../../../../platform/d
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
+import { agentHostAgentPickerStorageKey } from '../../../../../../platform/agentHost/common/customAgents.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -6004,6 +6005,46 @@ suite('LocalAgentHostSessionsProvider', () => {
 				agents: provider.getCustomAgents(session.sessionId).map(agent => agent.uri).sort(),
 				selected: session.mode.get()?.id,
 			}, { agents: [client, ...hosts].map(agent => agent.uri).sort(), selected: client.uri });
+		});
+	}
+
+	for (const outcome of ['available', 'unavailable', 'cleared'] as const) {
+		test(`first send resolves a remembered agent against the new draft (${outcome})`, async () => {
+			const ask: AgentCustomization = { type: CustomizationType.Agent, id: 'ask', uri: 'copilot-builtin:/agents/ask.agent.md', name: 'Ask' };
+			const storageService = disposables.add(new InMemoryStorageService());
+			storageService.store(agentHostAgentPickerStorageKey('agent-host-copilotcli'), ask.uri, StorageScope.PROFILE, StorageTarget.MACHINE);
+			const sent: (string | undefined)[] = [];
+			const provider = createProvider(disposables, agentHost, undefined, {
+				storageService,
+				openSession: true,
+				sendRequest: async (resource, _message, options) => {
+					sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Graduated Agent' }));
+					return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const session = provider.createNewSession(URI.file('/workspace'), provider.sessionTypes[0].id);
+			const beforeDiscovery = provider.isRestoringAgent(session.sessionId, undefined);
+			const chat = await provider.createNewChat(session.sessionId);
+			const sending = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+			await timeout(0);
+			const sentBeforeDiscovery = [...sent];
+			if (outcome === 'cleared') {
+				provider.setAgent(session.sessionId, undefined);
+			}
+			agentHost.setSessionState(AgentSession.id(session.resource), 'copilotcli', {
+				provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+				activeClients: [], chats: [],
+				customizations: outcome === 'unavailable' ? [] : [{
+					type: CustomizationType.Plugin, id: 'builtin', uri: 'copilot-builtin:/agents', name: 'Built-in',
+					load: { kind: CustomizationLoadStatus.Loaded }, children: [ask],
+				}],
+			});
+			const committed = await sending;
+			const expectedAgent = outcome === 'available' ? ask.uri : undefined;
+			assert.deepStrictEqual({ beforeDiscovery, sentBeforeDiscovery, sent, selected: committed.mode.get()?.id }, {
+				beforeDiscovery: true, sentBeforeDiscovery: [], sent: [expectedAgent], selected: expectedAgent,
+			});
 		});
 	}
 

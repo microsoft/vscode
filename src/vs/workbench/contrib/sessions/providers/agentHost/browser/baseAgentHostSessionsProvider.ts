@@ -50,7 +50,8 @@ import { readCodexAccountInfo } from '../../../../../../platform/agentHost/commo
 import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
-import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
+import { agentHostAgentPickerStorageKey, getEffectiveAgents, resolveAgentHostAgent } from '../../../../../../platform/agentHost/common/customAgents.js';
+import { getAgentHostAgentPickerState } from './agentHostAgentSelection.js';
 import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionApprovalLevel, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
@@ -3605,6 +3606,7 @@ interface INewSessionConstructionContext {
 	readonly providerId: string;
 	readonly icon: ThemeIcon;
 	readonly resourceScheme: string;
+	readonly rememberedAgentUri?: string;
 	/** Whether the draft's chat can add and remove folders to work in (`ISessionCapabilities.supportsChatFolders`). */
 	readonly supportsChatFolders: IObservable<boolean>;
 	/**
@@ -3892,6 +3894,7 @@ class NewSession extends Disposable {
 		const checkpoints = observableValue(this, undefined);
 		this._selectedModelId = initialModelId;
 		this._selectedAgent = ctx.initialSessionTemplate?.agent ? { uri: ctx.initialSessionTemplate.agent.uri, name: '' } : undefined;
+		this.pendingAgentRestore.set(ctx.rememberedAgentUri, undefined);
 		this._modelId = observableValue<string | undefined>(this, this._selectedModelId);
 		this._modelSource = observableValue<ChatModelSource | undefined>(this, this._selectedModelId ? ChatModelSource.Chosen : undefined);
 		const mode = observableValue<{ readonly id: string; readonly kind: string } | undefined>(this, this._selectedAgent ? { id: this._selectedAgent.uri, kind: AGENT_MODE_KIND } : undefined);
@@ -4031,13 +4034,15 @@ class NewSession extends Disposable {
 	}
 	/** Untitled skeleton title used until the first request commits the session. */
 	get untitledTitle(): string { return this._kind.untitledTitle; }
-	setSelectedAgent(agent: ISessionAgentRef | undefined, source: ISessionAgentRef | undefined = agent): void {
+	readonly pendingAgentRestore = observableValue<string | undefined>(this, undefined);
+
+	setSelectedAgent(agent: ISessionAgentRef | undefined, source: ISessionAgentRef | undefined = agent, tx?: ITransaction): void {
 		if (source?.uri !== this._selectedAgentSource?.uri) {
 			this.agentModelPreferenceApplied = false;
 		}
 		this._selectedAgent = agent;
 		this._selectedAgentSource = source;
-		this._mode.set(agent ? { id: agent.uri, kind: AGENT_MODE_KIND } : undefined, undefined);
+		this._mode.set(agent ? { id: agent.uri, kind: AGENT_MODE_KIND } : undefined, tx);
 	}
 
 	getSelectedAgent(): ISessionAgentRef | undefined { return this._selectedAgent; }
@@ -4658,6 +4663,7 @@ class NewSession extends Disposable {
 	/** Release passive state while preserving the local unsent draft. */
 	suspend(): void {
 		this._eagerCreateSuspended = true;
+		this.pendingAgentRestore.set(undefined, undefined);
 		this._stateListener.clear();
 		this._chatStateListener.clear();
 		this._activeClientPublisher.clear();
@@ -4670,6 +4676,25 @@ class NewSession extends Disposable {
 	async waitForEagerCreate(): Promise<void> {
 		if (this._eagerCreateTask) {
 			await raceCancellationError(this._eagerCreateTask, this.cancellationToken);
+		}
+	}
+
+	async waitForAgentRestore(): Promise<void> {
+		if (!this.pendingAgentRestore.get()) {
+			return;
+		}
+		const subscription = this._subscription?.object;
+		if (!subscription) {
+			throw new Error(localize('agentHost.cannotRestoreAgent', "The last selected agent could not be restored. Choose an agent before sending."));
+		}
+		const subscriptionError = observableFromEvent(subscription.onDidError ?? Event.None, () => {
+			const value = subscription.value;
+			return value instanceof Error ? value : undefined;
+		});
+		const result = await waitForState(derived(reader => subscriptionError.read(reader) ?? !this.pendingAgentRestore.read(reader)),
+			result => result !== false, undefined, this.cancellationToken);
+		if (result instanceof Error) {
+			throw result;
 		}
 	}
 
@@ -6464,6 +6489,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			...(initialModeId ? { [SessionConfigKey.Mode]: initialModeId } : {}),
 			...(initialPullRequestUrl ? { [SessionConfigKey.PullRequestUrl]: initialPullRequestUrl } : {}),
 		};
+		const sourceWorkspace = workspace?.folders[0]?.root;
 		const activeClientScope = this._activeClientService.acquireScope(resourceScheme, workspace?.folders.map(folder => folder.root).filter(uri => !findDevContainerSample(uri)) ?? []);
 		let newSession: NewSession;
 		try {
@@ -6474,6 +6500,9 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				providerId: this.id,
 				icon: sessionType.icon,
 				resourceScheme,
+				rememberedAgentUri: !initialAutomationConfiguration && !(sourceWorkspace && findDevContainerSample(sourceWorkspace))
+					? this._storageService.get(agentHostAgentPickerStorageKey(resourceScheme), StorageScope.PROFILE)
+					: undefined,
 				// A quick chat has no workspace, and the host refuses its folders
 				supportsChatFolders: quickChat ? constObservable(false) : derived(reader => this._supportsChatFolders(sessionType.id, reader)),
 				backendSessionScheme: this._backendSessionScheme(sessionType.id),
@@ -6535,9 +6564,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			throw err;
 		}
 		this._newSessions.set(newSession.sessionId, newSession);
+		this._restoreRememberedAgent(newSession);
 		this._unpublishedDraftSessions.add(newSession.session.resource);
 		this._onDidChangeDraftSessions.fire();
 		newSession.observeClientCustomAgents(activeClientScope.customAgents, () => {
+			this._restoreRememberedAgent(newSession);
 			this._reconcileNewSessionAgent(newSession);
 			this._onDidChangeCustomAgents.fire();
 			this._onDidChangeCustomizations.fire();
@@ -8261,7 +8292,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			const previous = newSession.getSelectedAgent();
 			const source = sources.length === 1 ? sources[0]
 				: agent && previous && isEqual(URI.parse(agent.uri), URI.parse(previous.uri)) ? newSession.getSelectedAgentSource() : agent;
-			newSession.setSelectedAgent(agent, source);
+			transaction(tx => {
+				newSession.setSelectedAgent(agent, source, tx);
+				newSession.pendingAgentRestore.set(undefined, tx);
+			});
 			this._reconcileNewSessionAgent(newSession);
 			// _sendNewSessionRequest forwards the reconciled selection in modeInstructions.
 			return;
@@ -8306,6 +8340,23 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			}
 		}
 		return [...agentsByUri.values()].sort((a, b) => a.name.localeCompare(b.name) || a.uri.toString().localeCompare(b.uri.toString()));
+	}
+
+	isRestoringAgent(sessionId: string, reader?: IReader): boolean {
+		return !!this._newSessions.get(sessionId)?.pendingAgentRestore.read(reader);
+	}
+
+	private _restoreRememberedAgent(draft: NewSession): void {
+		const uri = draft.pendingAgentRestore.get();
+		if (!uri) {
+			return;
+		}
+		const { agents, toPickerUri } = getAgentHostAgentPickerState(draft.sessionId, this);
+		const agent = resolveAgentHostAgent(agents, undefined, toPickerUri(uri));
+		// An empty client catalog alone does not rule out host-provided agents.
+		if (agent || this._lastSessionStates.has(draft.sessionId)) {
+			this.setAgent(draft.sessionId, agent && { uri: agent.uri, name: agent.name });
+		}
 	}
 
 	/** The client-space identity the picker and chat modes use for a published, host-authored agent. */
@@ -10164,12 +10215,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		await newSession.waitForConfigurationReady(() => this._refreshNewSessionConfig(newSession, { strict: true }));
 		await newSession.waitForEagerCreate();
+		await newSession.waitForAgentRestore();
 		if (this._getNewSession(newSession.sessionId) !== newSession) {
 			throw new Error('Session was disposed before its configuration could be applied.');
 		}
 		if (!this.connection) {
 			throw new Error(this._notConnectedSendErrorMessage());
 		}
+		this._assertSessionAvailable(newSession.sessionId);
 		this._refreshSettingsDerivedNewSessionConfig(newSession);
 		const connection = this.connection;
 
@@ -11097,6 +11150,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		if (!previous || customizationsChanged(previous, state)) {
 			if (newSession) {
+				this._restoreRememberedAgent(newSession);
 				this._reconcileNewSessionAgent(newSession);
 			}
 			this._onDidChangeCustomAgents.fire();
