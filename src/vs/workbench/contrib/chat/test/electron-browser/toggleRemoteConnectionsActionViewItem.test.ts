@@ -10,6 +10,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { Action } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
+import { equals } from '../../../../../base/common/objects.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { CancellationError } from '../../../../../base/common/errors.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
@@ -38,7 +39,7 @@ import { IProductService } from '../../../../../platform/product/common/productS
 import { IInputOptions, IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, type ActiveTunnelMode, type TunnelMode, type TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { RemoteConnectionsActionViewItem, ToggleRemoteConnectionsActionViewItem } from '../../electron-browser/toggleRemoteConnectionsActionViewItem.js';
-import { getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState } from '../../electron-browser/remoteConnectionsSharing.js';
+import { getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsOfferDevTunnelSettingId, RemoteConnectionsSharing, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsState } from '../../electron-browser/remoteConnectionsSharing.js';
 import { executeToggleRemoteConnections, TUNNEL_HOST_SHARING_KEY, TunnelHostContribution } from '../../electron-browser/tunnelHost.contribution.js';
 import { IRemoteTunnelStartOptions, promptToRenameRemoteTunnel, RemoteTunnelCommandIds } from '../../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
@@ -203,13 +204,13 @@ suite('RemoteConnectionsActionViewItem', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	teardown(() => restore());
 
-	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; userSettings?: Record<string, unknown> } = { quality: 'insider' }) {
+	function fixture(backend: AgentHostRemoteConnectionsBackend = 'devTunnel', options: { quality?: IProductService['quality']; isChatInput?: boolean; precedingAction?: boolean; managementAction?: Action; compactMenu?: boolean; showConnectedDevices?: boolean; offerDevTunnel?: boolean; userSettings?: Record<string, unknown> } = { quality: 'insider' }) {
 		const instantiation = store.add(new TestInstantiationService());
 		const availability = observableValue('availability', true);
 		instantiation.stub(IMissionControlAvailabilityService, { available: availability });
 		const openSettings = stub().resolves(undefined);
 		instantiation.stub(IPreferencesService, { openSettings });
-		const configuration = new TestRemoteConnectionsConfigurationService({ [AgentHostRemoteConnectionsSettingId]: backend, [GitHubEnvironmentsEnabledSettingId]: true, [RemoteConnectionsCompactMenuSettingId]: options.compactMenu ?? false, [RemoteConnectionsShowConnectedDevicesSettingId]: options.showConnectedDevices ?? false }, options.userSettings);
+		const configuration = new TestRemoteConnectionsConfigurationService({ [AgentHostRemoteConnectionsSettingId]: backend, [GitHubEnvironmentsEnabledSettingId]: true, [RemoteConnectionsCompactMenuSettingId]: options.compactMenu ?? false, [RemoteConnectionsShowConnectedDevicesSettingId]: options.showConnectedDevices ?? false, [RemoteConnectionsOfferDevTunnelSettingId]: options.offerDevTunnel ?? true }, options.userSettings);
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		const update = stub(configuration, 'updateValue').callThrough();
 		const remoteTunnel = store.add(new TestRemoteTunnelService());
@@ -539,16 +540,92 @@ suite('RemoteConnectionsActionViewItem', () => {
 	for (const compactMenu of [false, true]) {
 		test(`logs the compact menu experiment trigger once when the menu opens (compact: ${compactMenu})`, () => {
 			const { openMenu, closeMenu, experimentTriggers } = fixture('devTunnel', { quality: 'insider', compactMenu });
-			const beforeOpen = experimentTriggers();
+			const compactTriggers = () => experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsCompactMenuSettingId}` }));
+			const beforeOpen = compactTriggers();
 			openMenu();
 			closeMenu();
 			openMenu();
-			assert.deepStrictEqual({ beforeOpen, afterOpen: experimentTriggers() }, {
+			assert.deepStrictEqual({ beforeOpen, afterOpen: compactTriggers() }, {
 				beforeOpen: [],
 				afterOpen: [{ treatmentName: `config.${RemoteConnectionsCompactMenuSettingId}` }],
 			});
 		});
 	}
+
+	for (const arm of [{ offerDevTunnel: true }, { offerDevTunnel: false }, { offerDevTunnel: true, userValue: false }, { offerDevTunnel: false, isChatInput: true }]) {
+		test(`offers Dev Tunnels next to GitHub Environments only while they share, or in their place (${JSON.stringify(arm)})`, async () => {
+			const open = async (scenario: 'off' | 'sharingDevTunnel' | 'switchedFromDevTunnel' | 'policyDisabled' | 'unavailable') => {
+				const { openMenu, closeMenu, listOptions, remoteTunnel, configuration, availability, experimentTriggers } = fixture('devTunnel', {
+					quality: 'insider',
+					isChatInput: arm.isChatInput,
+					offerDevTunnel: arm.offerDevTunnel,
+					userSettings: arm.userValue === undefined ? undefined : { [RemoteConnectionsOfferDevTunnelSettingId]: arm.userValue },
+				});
+				// Sharing through a Dev Tunnel reads as off until its state loads.
+				await timeout(0);
+				if (scenario === 'sharingDevTunnel' || scenario === 'switchedFromDevTunnel') {
+					remoteTunnel.fireStatus({ type: 'connected', info: { tunnelName: 'tunnel', isAttached: false }, serviceInstallFailed: false });
+				}
+				if (scenario === 'switchedFromDevTunnel') {
+					await openMenu().find(action => action.id === 'remoteConnections.githubEnvironment')!.run();
+					closeMenu();
+				} else if (scenario === 'policyDisabled') {
+					await configuration.updateValue(GitHubEnvironmentsEnabledSettingId, false);
+					stub(configuration, 'inspect').callThrough().withArgs(GitHubEnvironmentsEnabledSettingId).returns({ value: false, policyValue: false });
+				} else if (scenario === 'unavailable') {
+					availability.set(false, undefined);
+				}
+				const methods = openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', ');
+				const triggered = experimentTriggers().some(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` }));
+				return `${methods}${triggered ? ' (triggered)' : ''} | ${listOptions()?.headerText}`;
+			};
+			// The Chat input in editor windows isn't part of the experiment.
+			const offered = arm.isChatInput || (arm.userValue ?? arm.offerDevTunnel);
+			const choosable = offered ? 'off, githubEnvironment, devTunnel' : 'off, githubEnvironment';
+			const trigger = arm.userValue === undefined && !arm.isChatInput ? ' (triggered)' : '';
+			assert.deepStrictEqual({
+				off: await open('off'),
+				sharingDevTunnel: await open('sharingDevTunnel'),
+				switchedFromDevTunnel: await open('switchedFromDevTunnel'),
+				policyDisabled: await open('policyDisabled'),
+				unavailable: await open('unavailable'),
+			}, {
+				off: `${choosable}${trigger} | Will be shared as: ${offered ? 'test-tunnel' : 'Test Machine (VS Code Insiders)'}`,
+				sharingDevTunnel: 'off, githubEnvironment, devTunnel | Shared as Dev Tunnel: tunnel',
+				switchedFromDevTunnel: `${choosable}${trigger} | Registered as GitHub environment: Test Machine (VS Code Insiders)`,
+				policyDisabled: 'off, githubEnvironment, devTunnel | Will be shared as: test-tunnel',
+				unavailable: 'off, devTunnel | Will be shared as: test-tunnel',
+			});
+		});
+	}
+
+	for (const offerDevTunnel of [true, false]) {
+		test(`offers Dev Tunnels until their sharing state loads, then logs the trigger and closes a menu that no longer matches (offerDevTunnel: ${offerDevTunnel})`, async () => {
+			const { openMenu, closeMenu, isMenuOpen, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel });
+			const methods = () => openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', ');
+			const triggers = () => experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length;
+			const loading = { methods: methods(), triggers: triggers() };
+			await timeout(0);
+			const loaded = { open: isMenuOpen(), triggers: triggers() };
+			closeMenu();
+			assert.deepStrictEqual({ loading, loaded, reopened: methods() }, {
+				loading: { methods: 'off, githubEnvironment, devTunnel', triggers: 0 },
+				loaded: { open: offerDevTunnel, triggers: 1 },
+				reopened: offerDevTunnel ? 'off, githubEnvironment, devTunnel' : 'off, githubEnvironment',
+			});
+		});
+	}
+
+	test('closes the menu without logging the experiment trigger when GitHub Environments availability changes while it is open', async () => {
+		const { openMenu, isMenuOpen, availability, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		availability.set(false, undefined);
+		await timeout(0);
+		openMenu();
+		const opened = isMenuOpen();
+		availability.set(true, undefined);
+		const triggers = experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length;
+		assert.deepStrictEqual({ opened, open: isMenuOpen(), triggers }, { opened: true, open: false, triggers: 0 });
+	});
 
 	test('the compact menu shows single-line choices with explanations on hover and as accessible descriptions when it next opens', async () => {
 		const { configuration, openMenu, closeMenu, menuItems, listOptions } = fixture();
@@ -1168,6 +1245,34 @@ suite('RemoteConnectionsActionViewItem', () => {
 		await listOptions()?.headerAction?.run();
 		assert.deepStrictEqual({ title: quickInput.options?.title, name: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, {
 			title: 'Rename Tunnel', name: 'renamed-tunnel',
+		});
+	});
+
+	test('the name link renames the GitHub environment while Dev Tunnels are not offered', async () => {
+		const { quickInput, sharing, configuration, openMenu, listOptions } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		await timeout(0);
+		quickInput.result = 'Renamed workstation';
+		openMenu();
+		await listOptions()?.headerAction?.run();
+		assert.deepStrictEqual({ title: quickInput.options?.title, environment: sharing.environmentName.get(), tunnel: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, {
+			title: 'Change Sharing Name', environment: 'Renamed workstation', tunnel: undefined,
+		});
+	});
+
+	test('a tunnel rename entered after Dev Tunnels stop being offered changes nothing', async () => {
+		const { quickInput, remoteTunnel, configuration, openMenu, listOptions } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		await timeout(0);
+		remoteTunnel.fireStatus({ type: 'connected', info: { tunnelName: 'tunnel', isAttached: false }, serviceInstallFailed: false });
+		stub(quickInput, 'input').callsFake(async () => {
+			// Another window stops sharing through the Dev Tunnel while the prompt is open.
+			remoteTunnel.fireStatus({ type: 'disconnected' });
+			return 'renamed-tunnel';
+		});
+		openMenu();
+		const header = listOptions()?.headerText;
+		await listOptions()?.headerAction?.run();
+		assert.deepStrictEqual({ header, tunnel: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, {
+			header: 'Shared as Dev Tunnel: tunnel', tunnel: undefined,
 		});
 	});
 
