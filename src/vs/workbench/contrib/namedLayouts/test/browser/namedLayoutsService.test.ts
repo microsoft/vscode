@@ -537,6 +537,30 @@ suite('NamedLayoutsService', () => {
 		}, { switched: false, active: 'Default', activeLayoutStored: undefined, layouts: ['Default'], groups: 2 });
 	});
 
+	test('a switch from a layout that another window deletes while the editors of the other layout move back makes the other layout active, and keeps the stored state of the default layout', async () => {
+		const { service, window, storageService, removeFromOtherWindow, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		window.groups[0].add(b);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		await service.switchLayout(service.layouts[0]);
+		const focus = (await service.createLayout('Focus'))!;
+
+		window.onWillOpenEditor = () => removeFromOtherWindow(focus.id);
+		const switched = await service.switchLayout(review);
+		window.onWillOpenEditor = undefined;
+		const onReview = { switched, active: service.activeLayout.name, groups: window.groups.length, defaultEditorGroups: defaultLayoutState(storageService)?.editorGroups };
+		await service.switchLayout(service.layouts[0]);
+
+		assert.deepStrictEqual({ onReview, groupsOnDefault: window.groups.length }, {
+			onReview: { switched: true, active: 'Review', groups: 2, defaultEditorGroups: singleGroup },
+			groupsOnDefault: 1,
+		});
+	});
+
 	test('a layout applies its parts only once its editors moved back, as showing an editor shows the editor area again over a maximized panel, and the editors do not take the focus back while it is hidden, also as the active layout is deleted, and what changes meanwhile is not saved into the layout that was active', async () => {
 		const { service, window, storageService, storedLayouts, createGroup } = createWindow();
 		const [a, b] = ['/a', '/b'].map(fileEditor);

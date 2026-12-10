@@ -141,6 +141,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	/** Switches and other changes of the layouts run one after another. */
 	private readonly sequencer = new Sequencer();
 
+	/** Whether a layout is applied to become the active layout, which waits for its editors to move back (see {@link activateLayout}). */
+	private activatingLayout = false;
+
 	/** Resolves once the parts restored their view containers and the editor groups their editors, as the window starts, and the window applied its active layout. */
 	private readonly whenRestored: Promise<void>;
 
@@ -282,15 +285,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			this.storeEditorPlacement();
 
 			const editorHadFocus = this.hasMainEditorFocus();
-			let switched = true;
-			if (layout.id === DEFAULT_NAMED_LAYOUT_ID) {
-				await this.applyDefaultLayout();
-			} else {
-				await this.applyLayoutState(layout.id, this.readLayoutState(layout.id));
-				// Another window can delete the layout while its editors move back: the window keeps its arrangement as its default layout
-				switched = this.hasStoredLayout(layout.id);
-				this.setActiveLayout(switched ? layout.id : DEFAULT_NAMED_LAYOUT_ID);
-			}
+			const switched = await this.activateLayout(layout.id);
 			this.restoreEditorFocus(editorHadFocus);
 
 			return switched;
@@ -336,7 +331,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			if (layout.id === this.activeLayoutId) {
 				this.showFullArrangement();
 				const editorHadFocus = this.hasMainEditorFocus();
-				await this.applyDefaultLayout();
+				await this.activateLayout(DEFAULT_NAMED_LAYOUT_ID);
 				this.restoreEditorFocus(editorHadFocus);
 			}
 
@@ -356,12 +351,15 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private onDidChangeStoredLayouts(): void {
 		const layouts = this.layouts;
 		this.storedLayouts = this.readStoredLayouts();
-		if (!this.storedLayouts.some(layout => layout.id === this.activeLayoutId) && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
-			// The active layout was deleted in another window: the window keeps its arrangement as its default layout
-			this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
-		} else {
-			// Another window can have renamed the active layout or changed its settings
-			this.applyLayoutSettings();
+		// A layout that becomes active gets its settings as it does, also when the layout that was active was deleted meanwhile
+		if (!this.activatingLayout) {
+			if (!this.storedLayouts.some(layout => layout.id === this.activeLayoutId) && this.activeLayoutId !== DEFAULT_NAMED_LAYOUT_ID) {
+				// The active layout was deleted in another window: the window keeps its arrangement as its default layout
+				this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
+			} else {
+				// Another window can have renamed the active layout or changed its settings
+				this.applyLayoutSettings();
+			}
 		}
 		if (!equals(layouts, this.layouts)) {
 			this._onDidChangeLayouts.fire();
@@ -517,6 +515,29 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			...(changes.panelPinnedViewContainers ? { panelPinnedViewContainers: bars.panelPinnedViewContainers } : {}),
 			...(changes.auxiliaryBarPinnedViewContainers ? { auxiliaryBarPinnedViewContainers: bars.auxiliaryBarPinnedViewContainers } : {}),
 		};
+	}
+
+	/**
+	 * Applies a layout and makes it the active layout once its editors moved back (see {@link applyLayoutState}). Until then, the layout
+	 * that was active, which is saved, stays the active layout, also when another window deletes it: making the default layout active
+	 * meanwhile would drop the stored state of the default layout, and take what the window shows midway as its baseline.
+	 * @returns whether the layout is active, which it is not when another window deleted it meanwhile: the window then keeps its
+	 * arrangement as its default layout.
+	 */
+	private async activateLayout(layoutId: string): Promise<boolean> {
+		this.activatingLayout = true;
+		try {
+			if (layoutId === DEFAULT_NAMED_LAYOUT_ID) {
+				await this.applyDefaultLayout();
+				return true;
+			}
+			await this.applyLayoutState(layoutId, this.readLayoutState(layoutId));
+			const exists = this.hasStoredLayout(layoutId);
+			this.setActiveLayout(exists ? layoutId : DEFAULT_NAMED_LAYOUT_ID);
+			return exists;
+		} finally {
+			this.activatingLayout = false;
+		}
 	}
 
 	/**
