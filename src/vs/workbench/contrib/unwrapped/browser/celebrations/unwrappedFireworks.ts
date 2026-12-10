@@ -204,7 +204,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 			this.wake();
 		}));
 		this._register(DOM.addDisposableListener(this.stage, DOM.EventType.KEY_DOWN, (e: KeyboardEvent) => {
-			if (e.ctrlKey || e.metaKey || e.altKey) {
+			if (e.ctrlKey || e.metaKey || e.altKey || this.context.isChordPending()) {
 				return;
 			}
 			switch (e.key) {
@@ -256,7 +256,7 @@ class UnwrappedFireworks extends Disposable implements IUnwrappedExperience {
 		}));
 		// Typing on the finale's buttons goes to the launch line, so Enter then runs it.
 		this._register(DOM.addDisposableListener(this.board, DOM.EventType.KEY_DOWN, (e: KeyboardEvent) => {
-			if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || !e.key.trim() || e.key === '[' || e.key === ']') {
+			if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1 || !e.key.trim() || e.key === '[' || e.key === ']' || this.context.isChordPending()) {
 				return;
 			}
 			this.stage.focus();

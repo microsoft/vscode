@@ -137,6 +137,8 @@ export interface IUnwrappedExperienceContext {
 	readonly logoImage: HTMLImageElement;
 	/** Speaks a short update to screen readers. */
 	announce(text: string): void;
+	/** True while a keybinding chord, such as Cmd+K Z, waits for its next key. That key belongs to the workbench, so let it pass. */
+	isChordPending(): boolean;
 	/** Opens a chapter's learn-more link in the browser. */
 	openLink(link: string): void;
 	copyImage(poster?: UnwrappedPoster): void;

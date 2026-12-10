@@ -336,7 +336,7 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 	}
 
 	private onKeyDown(e: KeyboardEvent): void {
-		if (e.ctrlKey || e.metaKey || e.altKey) {
+		if (e.ctrlKey || e.metaKey || e.altKey || this.context.isChordPending()) {
 			return;
 		}
 		const onButton = DOM.isHTMLButtonElement(e.target) || DOM.isHTMLAnchorElement(e.target);

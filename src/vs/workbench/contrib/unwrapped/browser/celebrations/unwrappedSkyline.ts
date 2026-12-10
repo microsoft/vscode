@@ -1214,7 +1214,7 @@ class UnwrappedSkyline extends Disposable implements IUnwrappedExperience {
 	}
 
 	private onKey(e: KeyboardEvent): void {
-		if (e.ctrlKey || e.metaKey || e.altKey) {
+		if (e.ctrlKey || e.metaKey || e.altKey || this.context.isChordPending()) {
 			return;
 		}
 		let handled = true;

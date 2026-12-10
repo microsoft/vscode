@@ -13,6 +13,7 @@ import { localize } from '../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { AbstractCustomView } from '../../sessions/browser/customView.js';
 import { getUnwrappedExperience, unwrappedExperienceIds, unwrappedExperienceSetting, UnwrappedExperienceId } from '../common/unwrappedConfiguration.js';
 import { getUnwrappedCelebration } from './celebrations/unwrappedCelebrations.js';
@@ -44,6 +45,7 @@ export class UnwrappedHost extends AbstractCustomView {
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IKeybindingService private readonly keybindingService: IKeybindingService,
 	) {
 		super();
 	}
@@ -60,7 +62,7 @@ export class UnwrappedHost extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(switcher, DOM.EventType.CLICK, () => this.showMenu()));
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => {
 			// Some keyboard layouts type brackets with Option or AltGr, which reports Ctrl as well.
-			if ((e.key !== '[' && e.key !== ']') || e.metaKey || (e.ctrlKey && !e.getModifierState('AltGraph')) || DOM.isHTMLInputElement(e.target) || DOM.isHTMLTextAreaElement(e.target)) {
+			if ((e.key !== '[' && e.key !== ']') || e.metaKey || (e.ctrlKey && !e.getModifierState('AltGraph')) || this.keybindingService.inChordMode || DOM.isHTMLInputElement(e.target) || DOM.isHTMLTextAreaElement(e.target)) {
 				return;
 			}
 			DOM.EventHelper.stop(e, true);

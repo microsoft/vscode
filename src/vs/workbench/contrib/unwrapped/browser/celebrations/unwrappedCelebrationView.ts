@@ -200,6 +200,7 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 			logoUrl: this.logoUrl(),
 			logoImage: logo,
 			announce: text => status(text),
+			isChordPending: () => this.keybindingService.inChordMode,
 			openLink: link => {
 				this.openerService.open(URI.parse(link), { openExternal: true }).catch(error => this.logService.error(error));
 			},

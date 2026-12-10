@@ -141,10 +141,16 @@ class UnwrappedCrowd extends Disposable implements IUnwrappedExperience {
 			this.started = true;
 			this.restart();
 		} else {
-			// The composition follows the new size at once; autoplay carries on where it was in the beat.
+			// The composition follows the new size at once; autoplay carries on where it was in the beat, and a share
+			// button with focus keeps it.
 			const elapsed = this.scene.time - this.beatStartedAt;
+			const shareFocus = this.shareButtonIndex();
 			this.enter(this.beat, true);
 			this.beatStartedAt = this.scene.time - elapsed;
+			const button = shareFocus >= 0 ? this.shareHost.firstElementChild?.children[shareFocus] : undefined;
+			if (DOM.isHTMLElement(button)) {
+				button.focus();
+			}
 			this.wake();
 		}
 	}
@@ -326,8 +332,8 @@ class UnwrappedCrowd extends Disposable implements IUnwrappedExperience {
 	}
 
 	private onKeyDown(e: StandardKeyboardEvent): void {
-		// Keys on the share buttons belong to the buttons.
-		if (e.ctrlKey || e.metaKey || e.altKey || e.target !== this.element) {
+		// Keys on the share buttons belong to the buttons, and the second key of a chord belongs to the workbench.
+		if (e.ctrlKey || e.metaKey || e.altKey || e.target !== this.element || this.context.isChordPending()) {
 			return;
 		}
 		const scene = this.scene;
@@ -1586,7 +1592,9 @@ class UnwrappedCrowd extends Disposable implements IUnwrappedExperience {
 			? localize('unwrapped.crowd.hint.still', "Type a word and your crowd spells it. Click to open the flags nearby.")
 			: localize('unwrapped.crowd.hint', "Type a word and your crowd spells it. Click for a wave.");
 		const hintY = Math.min(this.height - 14 * unit, calendar.rect.y + calendar.rect.height + 30 * unit);
-		this.show(scene.addLine(hint, hintStyle, margin, hintY), at + 1600);
+		if (this.cursors.length) {
+			this.show(scene.addLine(hint, hintStyle, margin, hintY), at + 1600);
+		}
 		// One last cheer as everyone lands back in the year, January to December.
 		const bySeat = [...this.cursors].sort((a, b) => a.homeX - b.homeX || a.homeY - b.homeY);
 		scene.at(at + 900, () => scene.waveAlong(bySeat, 1500));
@@ -1620,6 +1628,13 @@ class UnwrappedCrowd extends Disposable implements IUnwrappedExperience {
 				default: return middle;
 			}
 		});
+	}
+
+	/** Which share button has focus, by position, or -1. */
+	private shareButtonIndex(): number {
+		const active = DOM.getActiveElement();
+		const bar = this.shareHost.firstElementChild;
+		return active && bar ? Array.prototype.indexOf.call(bar.children, active) : -1;
 	}
 
 	private showShare(): void {

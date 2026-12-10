@@ -597,7 +597,7 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	}
 
 	private onKey(e: KeyboardEvent): void {
-		if (e.target !== this.stage || e.ctrlKey || e.metaKey || e.altKey) {
+		if (e.target !== this.stage || e.ctrlKey || e.metaKey || e.altKey || this.context.isChordPending()) {
 			return;
 		}
 		const direction = this.directionOf(e);

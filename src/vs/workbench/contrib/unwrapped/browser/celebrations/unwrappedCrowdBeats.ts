@@ -76,12 +76,10 @@ export function crowdFlagLabels(day: IUnwrappedDay): ICrowdFlagLabels {
 	return { date, day: new Date(day.date).toLocaleDateString(undefined, { day: 'numeric' }), turns: withCount(day.turns), saves: withCount(day.saves), commits: withCount(day.commits) };
 }
 
-/** What screen readers hear about a day. */
+/** What screen readers hear about a day: its date and each count it has, such as "Oct 22: 3 chat turns, 1 save". */
 export function crowdDayAnnouncement(day: IUnwrappedDay, chat: boolean): string {
-	const n = formatUnwrappedNumber;
-	return chat
-		? localize('unwrapped.crowd.day.announce', "{0}: {1} chat turns, {2} saves, {3} commits", crowdDate(day.date), n(day.turns), n(day.saves), n(day.commits))
-		: localize('unwrapped.crowd.day.announceEditor', "{0}: {1} saves, {2} commits", crowdDate(day.date), n(day.saves), n(day.commits));
+	const details = crowdDayDetails(chat ? day : { ...day, turns: 0 });
+	return details.length ? localize('unwrapped.crowd.day.announce', "{0}: {1}", crowdDate(day.date), details.join(', ')) : crowdDate(day.date);
 }
 
 /** The days that count as showing up: with a chat turn, or with a save when the year has no chat. */
@@ -185,8 +183,8 @@ export function crowdBeats(year: IUnwrappedYear, active: readonly IUnwrappedDay[
 	if (busiest && active.length > 2) {
 		const count = chat ? busiest.turns : busiest.saves;
 		const title = chat
-			? localize('unwrapped.crowd.busiest.title', "{0} chat turns in one day.", n(count))
-			: localize('unwrapped.crowd.busiest.titleEditor', "{0} saves in one day.", n(count));
+			? count === 1 ? localize('unwrapped.crowd.busiest.titleOne', "1 chat turn in one day.") : localize('unwrapped.crowd.busiest.title', "{0} chat turns in one day.", n(count))
+			: count === 1 ? localize('unwrapped.crowd.busiest.titleEditorOne', "1 save in one day.") : localize('unwrapped.crowd.busiest.titleEditor', "{0} saves in one day.", n(count));
 		const eyebrow = localize('unwrapped.crowd.busiest.eyebrow', "Your busiest day");
 		const caption = localize('unwrapped.crowd.busiest.caption', "The whole crowd came out for it.");
 		beats.push({
