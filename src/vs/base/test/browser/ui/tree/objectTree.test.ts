@@ -603,8 +603,21 @@ suite('ObjectTree', function () {
 			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
 			assert.strictEqual(tree.getAnchor(), 1);
 			tree.setFocus([0]);
+			tree.setSelection([0]);
 			tree.setChildren(null, [{ element: 0 }]);
-			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus() }, { anchor: undefined, focus: [0] });
+			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: undefined, focus: [0], selection: [0] });
+		});
+
+		test('keeps an identity-tracked anchor when a diff splice moves it down', () => {
+			const identityProvider = new IdentityProvider();
+			const tree = createTree(identityProvider);
+			const set = (elements: number[]) => tree.setChildren(null, elements.map(element => ({ element })), { diffIdentityProvider: identityProvider });
+			set([0, 1, 2, 3]);
+			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
+			tree.setFocus([0]);
+			tree.setSelection([2]);
+			set([0, 2, 3, 101]);
+			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus(), selection: tree.getSelection() }, { anchor: 101, focus: [0], selection: [2] });
 		});
 
 		test('preserves an anchor when an unrelated child list changes or its parent collapses', () => {
