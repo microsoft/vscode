@@ -5141,6 +5141,34 @@ suite('CopilotSessionLauncher resume config', () => {
 		store.dispose();
 	});
 
+	test('Agent Marketplace skill follows the effective forwarded tools, including live removal and model filters', async () => {
+		const store = disposables.add(new DisposableStore());
+		const tools = ['searchAgentMarketplace', 'requestAgentMarketplaceInstall'].map(name => ({
+			name, description: name, inputSchema: { type: 'object' as const, properties: {} },
+		}));
+		const snapshot = { discoveredAgents: [], additionalRootInstructions: [], tools, plugins: [], mcpServers: {} };
+		let liveConfiguration: ICopilotClientToolConfiguration | undefined;
+		const config = await buildResumeConfig(createLauncher(store, {}), { id: 'gpt-6-luna' }, snapshot, () => [], {
+			configureClientTools: configuration => { liveConfiguration = configuration; },
+		});
+		const options = { signal: new AbortController().signal };
+		const listed = await config.skills!.provider!.listSkills(options);
+		assert.ok(liveConfiguration);
+		liveConfiguration.resolve(tools.slice(0, 1));
+		const filtered = await buildResumeConfig(createLauncher(store, {
+			modelCapabilityOverrides: { '*': { excludedTools: ['custom:requestAgentMarketplaceInstall'] } },
+		}), { id: 'gpt-6-luna' }, snapshot);
+		assert.deepStrictEqual({
+			initial: listed.map(skill => skill.name),
+			removed: (await config.skills!.provider!.listSkills(options)).map(skill => skill.name),
+			filtered: (await filtered.skills!.provider!.listSkills(options)).map(skill => skill.name),
+		}, {
+			initial: ['troubleshoot', 'install-from-agent-marketplace'],
+			removed: ['troubleshoot'],
+			filtered: ['troubleshoot'],
+		});
+	});
+
 	test('maps tool-search reference names to the SDK runtime name', async () => {
 		const store = new DisposableStore();
 		const model: ModelSelection = { id: 'gpt-5', config: { thinkingLevel: 'medium' } };

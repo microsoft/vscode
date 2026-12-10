@@ -126,6 +126,8 @@ export class ClientToolSetsContribution extends Disposable implements IWorkbench
 			members: [
 				...(workspaceService.isSessionsWindow ? [] : ['runTests', 'testFailure', 'rename', 'usages']),
 				'toolSearch',
+				'searchAgentMarketplace',
+				'requestAgentMarketplaceInstall',
 			],
 		}));
 

@@ -590,10 +590,12 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 
 		const page = await provider.query(frontendSession, { query: 'demo', pageSize: 12 }, CancellationToken.None);
 		const browse = await provider.query(frontendSession, {}, CancellationToken.None);
+		const discovery = await provider.queryForDiscovery(frontendSession, {}, CancellationToken.None);
 
 		assert.deepStrictEqual({
 			calls,
 			browse,
+			discoveryInstallation: discovery?.items[0].installation,
 			page: page && {
 				...page,
 				items: page.items.map(item => ({
@@ -606,7 +608,11 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			calls: [
 				{ provider: 'copilotcli', session: backendSession.toString(), query: 'demo' },
 				{ provider: 'copilotcli', session: backendSession.toString(), query: '' },
+				{ provider: 'copilotcli', session: backendSession.toString(), query: '' },
 			],
+			discoveryInstallation: {
+				kind: 'providerCatalog', resourceKind: 'plugin', selectionId: 'featured-plugin:awesome-copilot:azure', itemUrl: undefined, installable: true,
+			},
 			browse: {
 				items: [{
 					identifier: '["GitHub: github/awesome-copilot","awesome-copilot","azure"]',

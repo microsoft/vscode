@@ -261,6 +261,13 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return this.queryCatalog(sessionResource, options, token);
 	}
 
+	async queryForDiscovery(sessionResource: URI, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage | undefined> {
+		if (this.target) {
+			throw new Error(localize('agentHost.customizationDiscovery.remoteUnsupported', "Resource discovery installation is only available for the local Agent Host."));
+		}
+		return this.queryCatalog(sessionResource, options, token, undefined, true);
+	}
+
 	async getFeed(sessionResource: URI, feedId: string, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
 		const page = await this.queryCatalog(sessionResource, {}, token, feedId);
 		if (!page) {
@@ -269,7 +276,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return page;
 	}
 
-	private async queryCatalog(sessionResource: URI, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken, feedId?: string): Promise<ICustomizationMarketplaceSourcePage | undefined> {
+	private async queryCatalog(sessionResource: URI, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken, feedId?: string, retainCatalogSelection = false): Promise<ICustomizationMarketplaceSourcePage | undefined> {
 		this.throwIfCancelled(token);
 		const query = options.query?.trim() ?? '';
 		if (!this.agentHostService.searchCustomizationMarketplace) {
@@ -319,7 +326,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 				}
 				const publisher = getGitHubPublisher(item.publisher);
 				const registryIcon = item.kind === 'mcp' ? getGitHubMcpRegistryIcon(item.itemUrl) : undefined;
-				const providerPlugin = !item.unavailableMessage && item.kind === 'plugin' && item.pluginName && item.marketplace && item.marketplaceSource
+				const providerPlugin = !retainCatalogSelection && !item.unavailableMessage && item.kind === 'plugin' && item.pluginName && item.marketplace && item.marketplaceSource
 					? { kind: 'providerPlugin' as const, name: item.pluginName, marketplace: item.marketplace, marketplaceSource: item.marketplaceSource }
 					: undefined;
 				return {

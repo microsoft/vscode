@@ -57,7 +57,7 @@ import type { CopilotAccountContext } from '../../common/copilotAccountContext.j
 import { reconcileCopilotConnectors, type ICopilotConnectorServers } from './copilotConnectors.js';
 import { getSdkCustomAgentName, mapCopilotCustomAgentTools, toSdkClientToolName, toSdkCustomAgents, toSdkHooks, toSdkInstructionDirectories, toSdkMcpServers, toSdkMcpServersFromConfigMap, toSdkSkillDirectories, type ISdkCustomAgentResource } from './copilotPluginConverters.js';
 import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilotBuiltinAgents.js';
-import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
+import { createCopilotSkillProvider, hasAgentMarketplaceTools } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
@@ -1855,11 +1855,13 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			bridgedPermissions).permissions;
 		const additionalDirectories = plan.workspace?.kind === 'virtual' ? undefined : plan.additionalDirectories?.filter(d => d.scheme === Schemas.file).map(d => d.fsPath);
 		const authoredCustomAgents = pluginCustomAgents.filter(agent => !COPILOT_BUILTIN_AGENT_NAMES.has(agent.displayName ?? agent.name));
+		let agentMarketplaceToolsAvailable = false;
 		const resolveToolConfiguration = (published: readonly ToolDefinition[], clientTools: readonly Tool[] = []): ICopilotResolvedClientToolConfiguration => {
 			// Withheld tools are absent from every derived setting, so the runtime keeps its built-in replacement excluded.
 			const definitions = withheldClientToolNames.size ? published.filter(tool => !isWithheldClientTool(tool, withheldClientToolNames)) : published;
 			const names = filterClientToolNames(new Set(definitions.map(tool => tool.name)), availableTools, excludedTools);
 			const trustedNames = filterClientToolNames(trustedClientToolNames(definitions), availableTools, excludedTools);
+			agentMarketplaceToolsAvailable = hasAgentMarketplaceTools(trustedNames);
 			const toolSearch = resolveToolSearch(trustedNames);
 			const promptOverrides = applyToolOverrides([...virtualSearchTools, ...shellTools, ...clientTools, ...serverTools, ...extensionTools, ...computerUseTools]);
 			const promptContext: IAgentHostPromptContext = {
@@ -2025,7 +2027,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			skills: {
 				enabled: plan.workspace?.kind !== 'virtual',
 				directories: plan.workspace?.kind === 'virtual' ? [] : skillDirectories,
-				provider: plan.workspace?.kind === 'virtual' ? undefined : createCopilotSkillProvider(plan.sessionId, this._copilotHomeService.home, () => this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true),
+				provider: plan.workspace?.kind === 'virtual' ? undefined : createCopilotSkillProvider(
+					plan.sessionId,
+					this._copilotHomeService.home,
+					() => this._configurationService.getRootValue(platformRootSchema, ModelRouterEnabledConfigKey) === true,
+					() => agentMarketplaceToolsAvailable,
+				),
 			},
 			instructions: {
 				directories: plan.workspace?.kind === 'virtual' ? [] : instructionDirectories,

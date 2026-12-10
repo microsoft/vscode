@@ -11,7 +11,7 @@ import { hasReadableCustomizationContent, isAgentBuiltinCustomizationUri } from 
 import type { IAgentModelInfo } from '../../common/agent.js';
 import { parseModelRouter, resolveModelRouter } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
-import { buildCopilotBuiltinSkillsContainer, CopilotBuiltinSkillResourceProvider, createCopilotSkillProvider } from '../../node/copilot/copilotBuiltinSkills.js';
+import { buildCopilotBuiltinSkillsContainer, CopilotBuiltinSkillResourceProvider, createCopilotSkillProvider, hasAgentMarketplaceTools } from '../../node/copilot/copilotBuiltinSkills.js';
 import { AhpErrorCodes, ContentEncoding } from '../../common/state/sessionProtocol.js';
 
 suite('Copilot builtin troubleshoot skill', () => {
@@ -100,6 +100,32 @@ suite('Copilot builtin troubleshoot skill', () => {
 			off: { listed: ['troubleshoot'], readable: false },
 			on: { listed: ['troubleshoot', 'model-router'], readable: true },
 			container: [['troubleshoot'], ['troubleshoot', 'model-router']],
+		});
+	});
+
+	test('offers the Agent Marketplace skill only while both client tools are available', async () => {
+		const names = new Set<string>();
+		const provider = createCopilotSkillProvider('sdk-id', URI.file('/copilot-home'), () => false, () => hasAgentMarketplaceTools(names));
+		const options = { signal: new AbortController().signal };
+		const snapshot = async () => ({
+			listed: (await provider.listSkills(options)).map(skill => skill.name),
+			readable: !!await provider.readSkill('install-from-agent-marketplace', options),
+		});
+		const disabled = await snapshot();
+		names.add('searchAgentMarketplace');
+		const searchOnly = await snapshot();
+		names.add('requestAgentMarketplaceInstall');
+		const enabled = await snapshot();
+		names.delete('searchAgentMarketplace');
+		assert.deepStrictEqual({
+			disabled, searchOnly, enabled, removed: await snapshot(),
+			published: buildCopilotBuiltinSkillsContainer(false, true).children!.map(skill => skill.name),
+		}, {
+			disabled: { listed: ['troubleshoot'], readable: false },
+			searchOnly: { listed: ['troubleshoot'], readable: false },
+			enabled: { listed: ['troubleshoot', 'install-from-agent-marketplace'], readable: true },
+			removed: { listed: ['troubleshoot'], readable: false },
+			published: ['troubleshoot', 'install-from-agent-marketplace'],
 		});
 	});
 

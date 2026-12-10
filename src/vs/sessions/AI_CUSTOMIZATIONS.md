@@ -25,6 +25,8 @@ Shared workbench code owns reusable discovery and management behavior. Sessions 
 
 Harness-specific built-in skills belong to their provider. Copilot Agent Host supplies `troubleshoot` through the SDK skill provider on both create and resume, enriching its Markdown lazily with the exact host-local SDK conversation log and session-state directory. Explicit session-reference attachments take precedence over the current conversation. The extension troubleshooting skill handles extension debug logs and is registered only for Local sessions. SDK-provided invocation names take precedence over same-named disk skills under the SDK catalog contract. Virtual-workspace Copilot sessions retain their disabled skill discovery.
 
+Copilot also supplies `install-from-agent-marketplace` when the client forwards both Agent Marketplace tools. The optional harness search-provider method `queryForDiscovery` preserves exact, installable catalogue selections rather than replacing them with marketplace-source identities. Model-visible references are bounded, expiring, single-use, and scoped to the originating chat and harness. The owning install provider still requires explicit review; connector results instead open the existing connector details and leave Connect and OAuth consent to the user.
+
 The host-owned troubleshooting Markdown is defined in code and loaded through the SDK skill provider, without a separate packaged skill asset. Its customization entry is discovery-only, like Claude's built-in skills, and has no openable source. Session-reference trajectory attachments retain their existing Copilot CLI path handling; this skill does not change how referenced sessions are resolved.
 
 ## Service boundary

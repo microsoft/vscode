@@ -170,6 +170,8 @@ SDK-discovered plugin agents retain their SDK selection `id`, which can differ f
 
 ### Customization installation (Skills, MCP servers, catalog plugins)
 
+Copilot's host-owned `install-from-agent-marketplace` skill is available when both deferred workbench tools, `searchAgentMarketplace` and `requestAgentMarketplaceInstall`, are forwarded. Catalogue discovery uses the authenticated installation search and preserves its exact selection, including for plugins. The workbench retains bounded, four-minute, single-use references scoped to the originating session/chat and harness; the model cannot supply an installation source. Installation still passes through the provider's review/configuration and runtime confirmation. Settings and strict marketplace policy are checked before search and review. Connector discovery uses the existing connector catalogue; review only opens the exact connector's details, leaving Connect and OAuth consent to the user. There is no model-facing connect operation.
+
 Installation is local-only: the workbench calls `IAgentHostService`, which routes through Management IPC to `CopilotCustomizationInstallations`. Remote Agent Hosts expose no installation methods.
 
 Prepare returns a review, or a configuration request when values or secrets are needed. Records are bound to a host generation, an expiry and a random ownership token; a mismatch behaves like an unknown ID. The client sends any `answers` once on `apply`, which is one-shot and never resent. There is no client cancel; unused records expire.
