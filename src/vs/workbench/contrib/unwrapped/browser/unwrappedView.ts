@@ -968,6 +968,7 @@ export class UnwrappedView extends AbstractCustomView implements IUnwrappedAcces
 			localize('unwrapped.help.features', "Some pages play a VS Code feature. Press Tab to accept a number shown as an inline suggestion, and use Keep to accept the proposed edit on the verdict page."),
 			localize('unwrapped.help.view', "Read the current page in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.help.share', "On the last page, use Copy Image or Save Image to share your year as a picture, Copy Text for a short post, or Replay to start over."),
+			localize('unwrapped.help.switch', "Press [ or ] to switch to a celebration of your year, or use the switcher in the top left corner."),
 		].join('\n\n') : this.current?.page.text ?? this.root?.textContent ?? '';
 		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {
 			if (DOM.isHTMLElement(previous) && previous.isConnected) {

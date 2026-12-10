@@ -6,6 +6,7 @@
 import './media/unwrappedCelebration.css';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
+import { DEFAULT_FONT_FAMILY } from '../../../../../base/browser/fonts.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../base/common/errors.js';
@@ -100,6 +101,10 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		this._register(autorun(reader => {
 			const state = this.state.read(reader);
 			root.setAttribute('aria-busy', String(state.kind === 'loading'));
+			// Rebuilding the stage removes whatever had focus in it, so focus waits on the root for what comes next.
+			if (DOM.isAncestorOfActiveElement(this.stage)) {
+				root.focus();
+			}
 			this.experience.clear();
 			this.messageStore.clear();
 			DOM.clearNode(this.stage);
@@ -107,11 +112,11 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 			if (state.kind === 'loading') {
 				this.showMessage(localize('unwrapped.loading.title', "Wrapping up your year…"), localize('unwrapped.scanning', "Reading history on this device…"));
 			} else if (state.kind === 'error') {
-				this.showMessage(localize('unwrapped.error.heading', "We couldn't read your history."), localize('unwrapped.error.detail', "Nothing was changed. Use Refresh to try again."), true);
+				this.showMessage(localize('unwrapped.error.heading', "We couldn't read your history."), localize('unwrapped.error.detail', "Nothing was changed. Use Refresh to try again."), this.refreshAction());
 			} else if (!hasUnwrappedActivity(state.history.snapshot)) {
 				this.showMessage(state.history.failedRecords || state.history.unavailableSources.length
 					? localize('unwrapped.empty.partial', "No readable activity to recap yet.")
-					: localize('unwrapped.empty', "Your story is still ahead of you."), localize('unwrapped.empty.detail', "We didn't find any activity from {0} on this device. Chats from other devices, deleted chats and cloud sessions aren't included.", state.history.snapshot.year), true);
+					: localize('unwrapped.empty', "Your story is still ahead of you."), localize('unwrapped.empty.detail', "We didn't find any activity from {0} on this device. Chats from other devices, deleted chats and cloud sessions aren't included.", state.history.snapshot.year), this.refreshAction());
 			} else {
 				this.mount(state.history);
 			}
@@ -155,18 +160,27 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		return { ...history, snapshot: { ...aggregateUnwrapped([], year, asOf), editor } };
 	}
 
-	/** The loading, empty and error states: the logo, a title and a line of status. */
-	private showMessage(title: string, caption: string, refresh = false): void {
+	/** Reads the history again, from the start. */
+	refresh(): void {
+		void this.load(true);
+	}
+
+	private refreshAction(): { readonly label: string; readonly run: () => void } {
+		return { label: localize('unwrapped.refresh', "Refresh"), run: () => this.refresh() };
+	}
+
+	/** The loading, empty and error states: the logo, a title, a line of status and an action to try again. */
+	private showMessage(title: string, caption: string, action?: { readonly label: string; readonly run: () => void }): void {
 		const message = DOM.append(this.stage, DOM.$('.unwrapped-celebration-message'));
 		const logo = DOM.append(message, DOM.$<HTMLImageElement>('img.unwrapped-celebration-logo', { alt: '' }));
 		logo.src = this.logoUrl();
 		DOM.append(message, DOM.$('h2')).textContent = title;
 		this.caption = DOM.append(message, DOM.$('p'));
 		this.caption.textContent = caption;
-		if (refresh) {
+		if (action) {
 			const button = this.messageStore.add(new Button(message, { ...defaultButtonStyles, secondary: true }));
-			button.label = localize('unwrapped.refresh', "Refresh");
-			this.messageStore.add(button.onDidClick(() => void this.load(true)));
+			button.label = action.label;
+			this.messageStore.add(button.onDidClick(() => action.run()));
 		}
 	}
 
@@ -182,7 +196,7 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 			reducedMotion: this.reduced,
 			screenReader: this.accessibilityService.isScreenReaderOptimized(),
 			codeFont: this.configurationService.getValue<string>('editor.fontFamily') || EDITOR_FONT_DEFAULTS.fontFamily,
-			uiFont: DOM.getWindow(root).getComputedStyle(root).fontFamily,
+			uiFont: this.uiFont(root),
 			logoUrl: this.logoUrl(),
 			logoImage: logo,
 			announce: text => status(text),
@@ -200,7 +214,11 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		} catch (error) {
 			this.logService.error('[Unwrapped] Celebration failed to start.', error);
 			host.remove();
-			this.showMessage(localize('unwrapped.error.heading', "We couldn't read your history."), localize('unwrapped.error.detail', "Nothing was changed. Use Refresh to try again."), true);
+			// The history is fine, so trying again only starts the celebration again.
+			this.showMessage(localize('unwrapped.celebration.failed', "This celebration couldn't start."), localize('unwrapped.celebration.failed.detail', "Pick another one from the switcher, or try this one again."), {
+				label: localize('unwrapped.celebration.tryAgain', "Try Again"),
+				run: () => this.state.set({ kind: 'ready', history }, undefined),
+			});
 			return;
 		}
 		if (this.size) {
@@ -281,6 +299,11 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		this._register(toDisposable(reset));
 	}
 
+	/** The workbench's UI font. A hidden editor's element is out of the document and has no style, so the platform's default stands in. */
+	private uiFont(root: HTMLElement): string {
+		return DOM.getWindow(root).getComputedStyle(root).fontFamily || DEFAULT_FONT_FAMILY;
+	}
+
 	private logoUrl(): string {
 		return FileAccess.asBrowserUri('vs/workbench/contrib/unwrapped/browser/media/vscode-icon.svg').toString(true);
 	}
@@ -356,14 +379,15 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 
 	createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider {
 		const previous = DOM.getActiveElement();
-		const content = type === AccessibleViewType.Help ? [
+		const content = () => type === AccessibleViewType.Help ? [
 			localize('unwrapped.celebration.help.orientation', "VS Code Unwrapped celebrates your year as {0}. {1}", this.descriptor.label, this.descriptor.description),
 			...(this.experience.value?.help ?? []),
 			localize('unwrapped.celebration.help.view', "Read every number from your year in Accessible View with {0}.", '<keybinding:editor.action.accessibleView>'),
 			localize('unwrapped.celebration.help.switch', "Press [ or ] to switch to another celebration, or use the switcher in the top left corner."),
 		].join('\n\n') : this.year?.text ?? this.root?.textContent ?? '';
-		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {
-			if (DOM.isHTMLElement(previous) && previous.isConnected) {
+		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, content, () => {
+			// The root only holds focus while the year loads; if the year arrived meanwhile, the celebration takes it.
+			if (DOM.isHTMLElement(previous) && previous.isConnected && previous !== this.root) {
 				previous.focus();
 			}
 			// The control may have gone inert or hidden while the dialog was open.

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as DOM from '../../../../base/browser/dom.js';
-import { toAction } from '../../../../base/common/actions.js';
+import { Separator, toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../base/common/observable.js';
@@ -31,6 +31,7 @@ export class UnwrappedHost extends AbstractCustomView {
 	readonly title = constObservable(localize('unwrapped.title', "VS Code Unwrapped"));
 	override readonly maxWidth = 4096;
 	private readonly view = this._register(new MutableDisposable<UnwrappedView | UnwrappedCelebrationView>());
+	private readonly viewportObserver = this._register(new MutableDisposable<DOM.DisposableResizeObserver>());
 	private root!: HTMLElement;
 	private body!: HTMLElement;
 	private switcher!: HTMLButtonElement;
@@ -58,7 +59,8 @@ export class UnwrappedHost extends AbstractCustomView {
 		DOM.append(switcher, DOM.$(ThemeIcon.asCSSSelector(Codicon.chevronDown), { 'aria-hidden': 'true' }));
 		this._register(DOM.addDisposableListener(switcher, DOM.EventType.CLICK, () => this.showMenu()));
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => {
-			if ((e.key !== '[' && e.key !== ']') || e.ctrlKey || e.metaKey || e.altKey || DOM.isHTMLInputElement(e.target) || DOM.isHTMLTextAreaElement(e.target)) {
+			// Some keyboard layouts type brackets with Option or AltGr, which reports Ctrl as well.
+			if ((e.key !== '[' && e.key !== ']') || e.metaKey || (e.ctrlKey && !e.getModifierState('AltGraph')) || DOM.isHTMLInputElement(e.target) || DOM.isHTMLTextAreaElement(e.target)) {
 				return;
 			}
 			DOM.EventHelper.stop(e, true);
@@ -66,9 +68,16 @@ export class UnwrappedHost extends AbstractCustomView {
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(unwrappedExperienceSetting)) {
-				this.mount(true);
+				// A change from the switcher keeps focus here; a change from anywhere else leaves focus where it is.
+				this.mount(DOM.isAncestorOfActiveElement(this.root));
 			}
 		}));
+		const viewport = container.parentElement;
+		if (viewport?.classList.contains('custom-view-scroll-content')) {
+			// A restored view can render before the Agents window lays it out.
+			const observer = this.viewportObserver.value = new DOM.DisposableResizeObserver('unwrappedHost', () => this.layout(viewport.clientWidth, viewport.clientHeight), DOM.getWindow(viewport));
+			observer.observe(viewport);
+		}
 		this.mount(false);
 	}
 
@@ -112,12 +121,20 @@ export class UnwrappedHost extends AbstractCustomView {
 	private showMenu(): void {
 		this.contextMenuService.showContextMenu({
 			getAnchor: () => this.switcher,
-			getActions: () => unwrappedExperienceIds.map(id => toAction({
-				id: `unwrapped.experience.${id}`,
-				label: experienceLabel(id),
-				checked: id === this.current,
-				run: () => this.choose(id),
-			})),
+			getActions: () => {
+				const actions = unwrappedExperienceIds.map(id => toAction({
+					id: `unwrapped.experience.${id}`,
+					label: experienceLabel(id),
+					checked: id === this.current,
+					run: () => this.choose(id),
+				}));
+				// The story has its own Refresh; a celebration fills the editor, so it lives here.
+				const view = this.view.value;
+				if (view instanceof UnwrappedCelebrationView) {
+					return [...actions, new Separator(), toAction({ id: 'unwrapped.refresh', label: localize('unwrapped.switcher.refresh', "Refresh"), run: () => view.refresh() })];
+				}
+				return actions;
+			},
 			onHide: didCancel => {
 				if (didCancel) {
 					this.switcher.focus();
@@ -141,7 +158,14 @@ export class UnwrappedHost extends AbstractCustomView {
 	}
 
 	layout(width: number, height: number): void {
-		this.size = { width, height };
-		this.view.value?.layout(width, height);
+		// The Agents window pads its views, so the experience gets the space inside the padding.
+		const parent = this.root?.parentElement;
+		if (parent) {
+			const style = DOM.getWindow(parent).getComputedStyle(parent);
+			width -= parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) || 0;
+			height -= parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) || 0;
+		}
+		this.size = { width: Math.max(0, width), height: Math.max(0, height) };
+		this.view.value?.layout(this.size.width, this.size.height);
 	}
 }
