@@ -62,6 +62,54 @@ suite('agentHostAgentPicker', () => {
 	const beta: AgentCustomization = { type: CustomizationType.Agent, id: 'agent://b', uri: 'agent://b', name: 'beta', description: 'b desc' };
 	const agents: readonly AgentCustomization[] = [alpha, beta];
 
+	test('intercepts only a bare /agent of a Copilot chat, leaving /agent <name> to the host', async () => {
+		const configuration = new TestConfigurationService();
+		disposables.add(configuration.onDidChangeConfigurationEmitter);
+		const context = disposables.add(new ContextKeyService(configuration));
+		const resource = URI.parse('agent-host-copilotcli:/draft');
+		const mode = observableValue<ReturnType<IChat['mode']['get']>>('agent', undefined);
+		const chat = upcastPartial<IChat>({ resource, mode, harness: 'copilot' });
+		const session = upcastPartial<ITestSessionWithChat>({
+			resource, sessionId: 'draft', providerId: LOCAL_AGENT_HOST_PROVIDER_ID,
+			status: constObservable(SessionStatus.Untitled), activeChat: constObservable(chat),
+		});
+		const provider = upcastPartial<IAgentHostSessionsProvider>({
+			id: LOCAL_AGENT_HOST_PROVIDER_ID,
+			getCustomAgents: () => [], getCustomizations: () => [], onDidChangeCustomAgents: Event.None,
+		});
+		const providers = disposables.add(new SessionsProvidersService(upcastPartial<ILifecycleService>({ willShutdown: false })));
+		disposables.add(providers.registerProvider(provider));
+		const storage = disposables.add(new TestStorageService());
+		const handlers = new ChatSubmitRequestHandlerService();
+		const other = resource.with({ fragment: 'claude-peer' });
+		disposables.add(new AgentHostAgentPickerContribution(
+			new NullActionViewItemService(), focusedSessionHostServiceOf(constObservable(session)), providers,
+			upcastPartial<IChatService>({ getSession: () => undefined }),
+			upcastPartial<IChatWidgetService>({ getWidgetBySessionResource: () => undefined, onDidAddWidget: Event.None, onDidChangeFocusedSession: Event.None }),
+			storage, new NullLogService(), configuration, context,
+			upcastPartial<IChatContextPickService>({ registerChatContextItem: () => Disposable.None }),
+			new TestExperimentTriggerTelemetryService(),
+			upcastPartial<INewSessionComposerService>({ notifyUserAgentSelection: () => { } }),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: false }), TestProductService, handlers,
+			upcastPartial<ISessionsManagementService>({
+				getSessionForChatResource: resource => isEqual(resource, other)
+					? { session, chat: { ...chat, resource: other, harness: 'claude' } } : undefined
+			}),
+			new TestNotificationService(),
+		));
+
+		const request = { sessionResource: resource, sessionId: session.sessionId, providerId: session.providerId };
+		const named = await handlers.tryHandle({ ...request, input: '/agent alpha' });
+		const nonCopilot = await handlers.tryHandle({ ...request, sessionResource: other, input: '/agent' });
+		// No picker is rendered here, so the bare command is consumed with a warning instead of being sent.
+		const bare = await handlers.tryHandle({ ...request, input: '/agent' });
+		assert.deepStrictEqual({ named: named.outcome, nonCopilot: nonCopilot.outcome, bare: bare.outcome }, {
+			named: ChatSubmitRequestOutcome.Continue,
+			nonCopilot: ChatSubmitRequestOutcome.Continue,
+			bare: ChatSubmitRequestOutcome.Cancelled,
+		});
+	});
+
 	for (const status of [SessionStatus.Untitled, SessionStatus.Completed]) {
 		test(`offers the shared spotlight for an eligible Agents-window composer (${status})`, async () => {
 			const configuration = new TestConfigurationService({ [AGENTS_PICKER_IN_ATTACH_CONTEXT_MENU_SETTING]: true });

@@ -5,10 +5,11 @@
 
 import assert from 'assert';
 import sinon from 'sinon';
+import { timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-import { constObservable, autorun, observableValue } from '../../../../base/common/observable.js';
+import { constObservable, autorun, observableValue, waitForState } from '../../../../base/common/observable.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -23,8 +24,9 @@ import { INotificationService } from '../../../notification/common/notification.
 import { TestNotificationService } from '../../../notification/test/common/testNotificationService.js';
 import { ITelemetryData } from '../../../telemetry/common/telemetry.js';
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
+import { IWorkspaceContextService, Workspace, WorkspaceFolder } from '../../../workspace/common/workspace.js';
 import { AgentHostClientState, AgentHostProtocolClient } from '../../browser/agentHostProtocolClient.js';
-import { IMcpNotification, isFatalAgentHostStartError, toFatalAgentHostStartError } from '../../common/agent.js';
+import { type IAgentCreateSessionConfig, IMcpNotification, isFatalAgentHostStartError, toFatalAgentHostStartError } from '../../common/agent.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL } from '../../common/agentHostClientProxyChannel.js';
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL } from '../../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from '../../common/agentHostClientByokLmChannel.js';
@@ -39,7 +41,10 @@ import { MessageAttachmentKind, MessageKind, ROOT_STATE_URI } from '../../common
 import { LocalAgentHostManagementConnection, LocalAgentHostServiceClient, registerAgentHostClientChannels } from '../../electron-browser/localAgentHostService.js';
 import { getConnectionDiagnosticError } from '../../common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../common/connectionTelemetry.js';
-import { AgentHostPluginManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AgentHostNativeImplementationMetaKey, AgentHostSessionUrisCapabilityMetaKey } from '../../common/meta/agentHostSessionUrisMeta.js';
+import type { IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
+import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
 
 class CapturingNotificationService extends TestNotificationService {
@@ -79,6 +84,7 @@ suite('LocalAgentHostServiceClient events', () => {
 		readiness: IAgentHostOTelPolicyReadiness = { isReady: () => true, onDidChange: Event.None },
 		sendOTelPolicy?: (policy: IAgentHostOTelSettings, ready: boolean) => void,
 		protocolOverrides?: Partial<AgentHostProtocolClient>,
+		workspace = new Workspace('test', [], false, null, () => false),
 	) {
 		const onDidAction = disposables.add(new Emitter<ActionEnvelope>());
 		const onDidNotification = disposables.add(new Emitter<INotification>());
@@ -111,10 +117,12 @@ suite('LocalAgentHostServiceClient events', () => {
 				request: async () => { throw new Error('Artifact requests are not used by this test.'); },
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
+			registerRecentFoldersProvider: () => Disposable.None,
 			createChat: async (session: URI, chat: URI, options?: IAgentCreateChatRequestOptions) => {
 				createdChats.push({ session, chat, options });
 			},
 			prepareSessionWorktreeCleanup,
+			trackSessionCreate: () => { },
 			dispose: () => { },
 			...protocolOverrides,
 		};
@@ -124,6 +132,10 @@ suite('LocalAgentHostServiceClient events', () => {
 		disposables.add(configurationService.onDidChangeConfigurationEmitter);
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, new TestNotificationService());
+		instantiationService.stub(IWorkspaceContextService, {
+			getWorkspace: () => workspace,
+			getWorkspaceFolder: (directory: URI) => workspace.getFolder(directory),
+		});
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, {
 			protocolConnected: () => { },
@@ -160,6 +172,46 @@ suite('LocalAgentHostServiceClient events', () => {
 		const beforeStart = service.clientConnectionKind;
 		service.startAgentHost();
 		assert.deepStrictEqual([beforeStart, service.clientConnectionKind], [AgentHostClientConnectionKind.Local, AgentHostClientConnectionKind.Local]);
+	});
+
+	test('sends the owning workspace and negotiates the session URI for local management creation', async () => {
+		const folder = URI.file('/workspace/source');
+		const configPath = URI.file('/workspace/team.code-workspace');
+		const workspace = new Workspace('test', [new WorkspaceFolder({ uri: folder, name: 'source', index: 0 })], false, configPath, () => false);
+		const tracked: URI[] = [];
+		const { service } = createService(undefined, undefined, undefined, {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			initializeResult: constObservable({
+				protocolVersion: '1.0.0', serverSeq: 0, snapshots: [],
+				_meta: { [AgentHostNativeImplementationMetaKey]: true, [AgentHostSessionUrisCapabilityMetaKey]: true },
+			}),
+			trackSessionCreate: session => { tracked.push(session); },
+		}, workspace);
+		const requests: IAgentCreateSessionConfig[] = [];
+		const managementService = new class extends mock<IAgentHostManagementService>() {
+			override async createSessionWithExtensions(config: IAgentCreateSessionConfig): Promise<URI> {
+				requests.push(config);
+				return config.session!;
+			}
+		}();
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').returns(managementService);
+		service.startAgentHost();
+
+		const created = await service.createSession({ provider: 'copilotcli', workingDirectories: [URI.file('/workspace/source/subdirectory')] });
+		const quickChat = await service.createSession({ provider: 'copilotcli' });
+
+		assert.deepStrictEqual({
+			schemes: [created.scheme, quickChat.scheme],
+			requests: requests.map(request => ({ session: request.session, workspace: request.sessionSyncWorkspace })),
+			tracked,
+		}, {
+			schemes: ['ahp-session', 'ahp-session'],
+			requests: [
+				{ session: created, workspace: { kind: 'workspace', uri: configPath } },
+				{ session: quickChat, workspace: { kind: 'workspaceless' } },
+			],
+			tracked: [created, quickChat],
+		});
 	});
 
 	test('waits for cold startup and routes all nine plugin operations through AHP', async () => {
@@ -208,6 +260,41 @@ suite('LocalAgentHostServiceClient events', () => {
 				['refresh', 'copilotcli', session, 'test', chat],
 			],
 		});
+	});
+
+	test('routes catalog operations through connected AHP rather than administrative IPC', async () => {
+		const calls: unknown[][] = [];
+		const management: IAgentHostCatalogManagementService = {
+			searchCustomizationMarketplace: async (...args) => { calls.push(['search', ...args]); return { kind: 'page', items: [] }; },
+			listCustomizationInstallations: async (...args) => { calls.push(['list', ...args]); return []; },
+			prepareCustomizationInstallation: async (...args) => { calls.push(['prepare', ...args]); throw new Error('Review refused'); },
+			applyCustomizationInstallation: async (...args) => { calls.push(['apply', ...args]); return undefined; },
+			recoverCustomizationInstallations: async (...args) => { calls.push(['recover', ...args]); return []; },
+			addMcpServerConfiguration: async (...args) => { calls.push(['mcp', ...args]); },
+		};
+		const { service, setConnectionState } = createService(undefined, undefined, undefined, {
+			...management,
+			initializeResult: constObservable({ protocolVersion: '1.0.0', serverSeq: 0, snapshots: [], _meta: { [AgentHostCatalogManagementCapability]: true } }),
+		});
+		sinon.stub(Object.getPrototypeOf(service), '_getManagementService').throws(new Error('Catalog operations must not use management IPC'));
+		const session = URI.parse('ahp-session:/opaque');
+		const search = { query: '', limit: 30 };
+		const handle = { hostGeneration: 'generation', ownershipToken: 'token', operationId: 'operation' };
+		const config = { type: McpServerType.REMOTE, url: 'https://example.com' } as const;
+		const pending = service.searchCustomizationMarketplace('copilotcli', session, search);
+		assert.deepStrictEqual(calls, []);
+		setConnectionState(AgentHostClientState.Connected);
+		await pending;
+		await service.listCustomizationInstallations('copilotcli', session);
+		await assert.rejects(service.prepareCustomizationInstallation('copilotcli', session, { installationId: 'receipt' }), /Review refused/);
+		await service.applyCustomizationInstallation('copilotcli', handle);
+		await service.recoverCustomizationInstallations('copilotcli', session);
+		await service.addMcpServerConfiguration('copilotcli', 'docs', config);
+		assert.deepStrictEqual(calls, [
+			['search', 'copilotcli', session, search], ['list', 'copilotcli', session],
+			['prepare', 'copilotcli', session, { installationId: 'receipt' }], ['apply', 'copilotcli', handle],
+			['recover', 'copilotcli', session], ['mcp', 'copilotcli', 'docs', config],
+		]);
 	});
 
 	test('local plugin management follows recovery rather than a rejected startup promise', async () => {
@@ -277,6 +364,33 @@ suite('LocalAgentHostServiceClient events', () => {
 			});
 		});
 	}
+
+	test('follows the remote device count of the connected host over Management IPC', async () => {
+		const { service, setConnectionState } = createService();
+		const toClient = disposables.add(new Emitter<VSBuffer>());
+		const toServer = disposables.add(new Emitter<VSBuffer>());
+		const client = disposables.add(new ChannelClient({ onMessage: toClient.event, send: buffer => toServer.fire(buffer) }));
+		const server = disposables.add(new ChannelServer({ onMessage: toServer.event, send: buffer => toClient.fire(buffer) }, undefined));
+		const onDidChangeRemoteDeviceCount = disposables.add(new Emitter<number>());
+		server.registerChannel('agentHostManagement', ProxyChannel.fromService({
+			onDidChangeRemoteDeviceCount: onDidChangeRemoteDeviceCount.event,
+			getRemoteDeviceCount: async () => 2,
+		}, disposables.add(new DisposableStore())));
+		sinon.stub(LocalAgentHostManagementConnection.prototype, 'client').resolves(client);
+		const counts: number[] = [];
+		disposables.add(autorun(reader => { counts.push(service.remoteDeviceCount.read(reader)); }));
+
+		service.startAgentHost();
+		setConnectionState(AgentHostClientState.Connected);
+		await waitForState(service.remoteDeviceCount, count => count === 2);
+		// Lets the channel deliver live events, which it buffers until shortly after the first listener.
+		await timeout(0);
+		onDidChangeRemoteDeviceCount.fire(3);
+		setConnectionState(AgentHostClientState.Reconnecting);
+		onDidChangeRemoteDeviceCount.fire(4);
+
+		assert.deepStrictEqual({ counts, listening: onDidChangeRemoteDeviceCount.hasListeners() }, { counts: [0, 2, 3, 0], listening: false });
+	});
 
 	test('forwards worktree cleanup preparation to the protocol client and propagates failures', async () => {
 		const { service, prepareSessionWorktreeCleanup } = createService();
@@ -592,6 +706,7 @@ suite('registerAgentHostClientChannels', () => {
 				request: async () => { throw new Error('Artifact requests are not used by this test.'); },
 			},
 			registerMcpAuthenticationHandler: () => Disposable.None,
+			registerRecentFoldersProvider: () => Disposable.None,
 			initializeResult: constObservable(undefined),
 			rootState: {
 				value: undefined,
@@ -612,6 +727,7 @@ suite('registerAgentHostClientChannels', () => {
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IEnvironmentService, { logsHome: URI.file('/logs') } as Partial<IEnvironmentService>);
 		instantiationService.stub(INotificationService, notifications);
+		instantiationService.stub(IWorkspaceContextService, new class extends mock<IWorkspaceContextService>() { }());
 		instantiationService.stubInstance(AgentHostProtocolClient, protocolClient);
 		instantiationService.stubInstance(AgentHostStartupTelemetry, startupTelemetry);
 		instantiationService.set(IInstantiationService, instantiationService);

@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getErrorCode } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import type { IAgentModelInfo, IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey, createContextSizeConfigSchemaPropertyFromLimits } from '../../common/agentModelConfiguration.js';
+import { readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { toToolCallMeta } from '../../common/meta/agentToolCallMeta.js';
 import { ModelRouterDiagnosticSeverity, parseModelRouter } from '../../common/modelRouter.js';
 import type { IModelRouterSituation } from '../../common/modelRouterSituation.js';
@@ -16,7 +18,8 @@ import { ReasoningEffortConfigKey } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, ToolCallConfirmationReason, ToolCallStatus, TurnState, type IModelRoutedInfo, type ResponsePart, type Turn } from '../../common/state/sessionState.js';
 import { applyPersistedTurnUsage } from '../../node/chatContributions/persistedTurnUsage/persistedTurnUsageContribution.js';
 import { CopilotModelRouter, decideModelRouterSwitch, ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from '../../node/copilot/copilotModelRouter.js';
-import type { IModelRouterFile } from '../../node/copilot/copilotModelRouterCatalog.js';
+import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
+import { modelRouterFileModelId } from '../../node/copilot/copilotModelRouterCatalog.js';
 
 function model(id: string, efforts?: string[]): IAgentModelInfo {
 	return {
@@ -56,8 +59,8 @@ suite('CopilotModelRouter', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	const engine = new CopilotModelRouter(new NullLogService());
-	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: Turn[]; text?: string }) => engine.resolve({
-		chat: 'chat-1', modelId: 'model-router:daily', file: options.file, text: options.text ?? 'plan the migration', models, previousTurns: options.previousTurns ?? [], picker: options.picker,
+	const resolve = (options: { file?: IModelRouterFile; picker?: IModelRouterPicker; previousTurns?: Turn[]; text?: string; modelId?: string; models?: readonly IAgentModelInfo[] }) => engine.resolve({
+		chat: 'chat-1', modelId: options.modelId ?? 'model-router:daily', file: options.file, text: options.text ?? 'plan the migration', models: options.models ?? models, previousTurns: options.previousTurns ?? [], picker: options.picker,
 	});
 
 	test('keeps the chat\'s model when the router is missing or invalid', async () => {
@@ -132,35 +135,136 @@ suite('CopilotModelRouter', () => {
 			label: decision.label, outcome: decision.outcome, failed: decision.failed, message: decision.turn.message.text,
 			reply: decision.turn.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown : ''),
 		}));
-		assert.deepStrictEqual({ stayed: shown(stayed), failed: shown(failed)?.map(decision => ({ ...decision, reply: decision.reply.at(-1) })) }, {
+		assert.deepStrictEqual({ stayed: shown(stayed), failed: shown(failed)?.map(decision => ({ ...decision, reply: decision.reply.at(0) })) }, {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
-					'Earlier turns (1)\n\n1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
-					'Routes offered (2)\n\n- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
-					'Instructions: model\n\nPick a model.\n',
-					'Instructions: effort\n\nHow much effort?\n',
+					'**Stayed on OPUS** · Medium effort\n\nThis message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
 					[
-						'**Stayed on opus**',
-						'',
-						'decider answered in 1.2s:',
-						'',
-						'Carries on with earlier work on **opus**: 0.80',
-						'',
-						'| Route | Score |  |',
-						'| --- | --- | --- |',
-						'| haiku | `\u2588\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591`\u00a00.55 |  |',
-						'| **opus** | `\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591`\u00a00.45 | This turn |',
-						'',
-						'Effort: 1.2 on a scale from 0 (low) to 4 (max). The turn runs on Medium effort.',
-						'',
-						'The chat stayed on opus: the message carries on with earlier work there, so the routes\' scores were not used.',
-					].join('\n'),
+						'What the router was sent, and how long it took',
+						'Decided by decider in 1.2s.',
+						'Does it continue earlier work? Yes, the **opus** work (80%).',
+						'How well each route matched the message on its own, which was not used because the message continues earlier work:',
+						[
+							'| Route | Model | Match |  |',
+							'| --- | --- | --- | --- |',
+							'| haiku | HAIKU | `██████░░░░`\u00a055% |  |',
+							'| **opus** | OPUS | `█████░░░░░`\u00a045% | Used |',
+						].join('\n'),
+						'Effort: Medium, from the router\'s estimate of 1.2 out of 4.',
+						'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
+						'**Earlier turns (1)**',
+						'1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
+						'**Routes offered (2)**',
+						'- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
+						'**Instructions: model**',
+						'Pick a model.',
+						'**Instructions: effort**',
+						'How much effort?',
+					].join('\n\n'),
 				],
 			}],
-			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Used haiku, the first route**\n\ndecider gave no answer after 1.2s.' }],
+			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Sent to HAIKU, your first route**\n\nThe router got no answer from decider after 1.2s, so it used the first route in your list, **haiku**.' }],
 		});
+	});
+
+	test('a decision leads with the model, quotes the start of the route\'s wording, and folds away the routes that did not match', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'fix the crash', facts: [], recentTurns: [], routes: [], questions: [] };
+		const long = 'Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing checks on a pull request.';
+		const content = `version: 1\ndescription: Test.\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    effort: high\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: '${long} Examples: "why is this test failing?"'\n  - name: quick\n    model: haiku\n    when: Lookups.\n  - name: write\n    model: haiku\n    when: Prose.\n`;
+		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
+		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97, quick: 0.03, feature: 0.004, write: 0 }, call });
+		const answer = async (previousTurns: Turn[], asked: IModelRouterPicker = picker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			// The decision itself is the last part, which a client's buttons go by.
+			return (decisions?.[0].turn.responseParts.slice(0, -1) ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n') : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? ['(folded)', ...part.content.markdown.split('\n')] : []);
+		};
+		const details = async (previousTurns: Turn[], asked: IModelRouterPicker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			const part = decisions?.[0].turn.responseParts.at(-1);
+			return part?.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown.split('\n\n')[2] : undefined;
+		};
+		const onFeature = [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })];
+		// An earlier turn's work the decision is not sure of is not a continuation, and the chat moves.
+		const unsure = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'feature', probability: 0.4 }, call });
+		// A chat stays on a named route by its name, and the route can by now run on another model.
+		const continues = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'bug-fix', probability: 0.9 }, call });
+		assert.deepStrictEqual({
+			first: await answer([]),
+			moved: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })])).slice(0, 1),
+			stayed: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			stayedOnAnotherModel: (await answer([routedTurn({ router: 'daily', chosenModel: 'haiku', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			continues: await details([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues),
+			unsure: [(await answer(onFeature, unsure))[0], await details(onFeature, unsure)],
+		}, {
+			first: [
+				'**Sent to OPUS**',
+				'',
+				'Your message matched the **bug-fix** route: "Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing…"',
+				'',
+				'How well each route matched:',
+				'',
+				'| Route | Model | Match |  |',
+				'| --- | --- | --- | --- |',
+				'| **bug-fix** | OPUS | `██████████`\u00a097% | Used |',
+				'| quick | HAIKU | `░░░░░░░░░░`\u00a03% |  |',
+				'(folded)',
+				'2 other routes didn\'t match',
+				'',
+				'| Route | Model | Match |  |',
+				'| --- | --- | --- | --- |',
+				'| feature | OPUS | `░░░░░░░░░░`\u00a00% |  |',
+				'| write | HAIKU | `░░░░░░░░░░`\u00a00% |  |',
+			],
+			moved: ['**Moved to the bug-fix route, still on OPUS**'],
+			stayed: ['**Stayed on OPUS**'],
+			stayedOnAnotherModel: ['**Stayed on the bug-fix route, now on OPUS**'],
+			continues: 'Does it continue earlier work? Yes, the **bug-fix** work (90%).',
+			unsure: ['**Moved to the bug-fix route, still on OPUS**', 'Does it continue earlier work? Not clearly: the **feature** work came closest (40%), which is too unsure to go by.'],
+		});
+	});
+
+	test('a decision is marked with what the router did and why, for each way a turn is routed', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'hi', facts: [], recentTurns: [], routes: [], questions: [] };
+		const noAnswer: IModelRouterPicker = { pick: async () => { throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'timeout', call); } };
+		const scores = (haiku: number, opus: number, more?: Partial<IModelRouterPick>) => new FakePicker({ model: haiku > opus ? 'haiku' : 'opus', confidence: Math.max(haiku, opus), probabilities: { haiku, opus }, call, ...more });
+		const file = routerFile('switching: auto\n');
+		const onOpus = [routedTurn({ router: 'daily', chosenModel: 'opus' })];
+		const marked = async (picker: IModelRouterPicker, previousTurns?: Turn[]) => {
+			const { decisions } = await resolve({ file, picker, previousTurns });
+			const marker = decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision : undefined).find(found => found);
+			const reply = decisions?.[0].turn.responseParts[0];
+			return `${marker?.router} ${marker?.route}: ${marker?.action}, ${marker?.reason}. ${reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : ''}`;
+		};
+		assert.deepStrictEqual([
+			await marked(scores(0.1, 0.9)),
+			await marked(scores(0.3, 0.2)),
+			await marked(scores(0.5, 0.5, { model: '' })),
+			await marked(noAnswer),
+			await marked(scores(0.9, 0.1, { carriesOn: { route: 'opus', probability: 0.9 } }), onOpus),
+			await marked(scores(0.1, 0.9, { carriesOn: { route: 'haiku', probability: 0.9 } }), onOpus),
+			await marked(scores(0.9, 0.1), onOpus),
+			await marked(scores(0.1, 0.9), onOpus),
+			await marked(scores(0.5, 0.5, { model: '' }), onOpus),
+			await marked(scores(0.3, 0.2), onOpus),
+			await marked(scores(0.28, 0.3), onOpus),
+			await marked(scores(0.1, 0.1, { model: 'sonnet', confidence: 0.8, probabilities: { sonnet: 0.8, haiku: 0.1, opus: 0.1 } }), onOpus),
+			await marked(noAnswer, onOpus),
+		], [
+			'model-router:daily opus: picked, freshPick. Your message matched the **opus** route: "Planning."',
+			'model-router:daily haiku: usedFirst, noClearFit. No route clearly matched this message, so the router used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No single route stood out for this message, so the router used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noAnswer. The router got no answer from decider after 1ms, so it used the first route in your list, **haiku**.',
+			'model-router:daily opus: stayed, carriedOn. This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
+			'model-router:daily haiku: moved, wentBack. This message continues earlier **haiku** work, so the chat went back to it.',
+			'model-router:daily haiku: moved, newWork. This message starts new work, and it matches the **haiku** route: "Small edits."',
+			'model-router:daily opus: stayed, sameRouteWon. This message starts new work, and it matches the route the chat is already on, **opus**.',
+			'model-router:daily opus: stayed, noRouteWon. No single route stood out for this message, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**. **haiku** came closest.',
+			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, routeUnavailable. The route this message matched can\'t be used, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, noAnswer. The router got no answer from decider after 1ms, so the chat stayed on **opus**.',
+		]);
 	});
 
 	test('the switch policy keeps a chat on the route of the turn its message carries on with, and moves it for new work', () => {
@@ -203,6 +307,32 @@ suite('CopilotModelRouter', () => {
 			switchedFrom: [fromOtherRouter.routed?.switchedFrom, fromHandPicked.routed?.switchedFrom],
 			followUps: picker.requests.map(r => !!r.followUp),
 		}, { selections: ['opus', 'opus'], switchedFrom: ['haiku', 'haiku'], followUps: [false, false] });
+	});
+
+	test('a router a client registered is not the router in the host\'s folders that has its name', async () => {
+		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
+		const registered: IModelRouterFile = { ...routerFile('switching: first-turn\n'), uri: undefined, scope: 'client', modelSourceId: 'routers/daily' };
+		const modelId = modelRouterFileModelId(registered);
+		const key = modelId.slice('model-router:'.length);
+		// The chat's last turn was routed by the host's own `daily`, so this router routes afresh. Its own pick it keeps.
+		const afterHostRouter = await resolve({ file: registered, modelId, picker, previousTurns: [routedTurn({ router: 'daily', chosenModel: 'haiku' })] });
+		const afterOwnPick = await resolve({ file: registered, modelId, picker, previousTurns: [routedTurn({ router: key, chosenModel: 'haiku' })] });
+		assert.deepStrictEqual({
+			keyIsNoName: key !== 'daily' && !/^[a-z0-9-]+$/.test(key),
+			selections: [afterHostRouter.selection?.id, afterOwnPick.selection?.id],
+			recordedAs: [afterHostRouter.routed?.router === key, afterHostRouter.routed?.routerLabel],
+			picks: picker.requests.length,
+		}, { keyIsNoName: true, selections: ['opus', 'haiku'], recordedAs: [true, 'daily'], picks: 1 });
+	});
+
+	test('a router with none of its models on the host keeps the chat\'s model, and fails the turn when a client registered it', async () => {
+		const registered: IModelRouterFile = { ...routerFile(), uri: undefined, scope: 'client', modelSourceId: 'routers/daily' };
+		const hostRouter = await resolve({ file: routerFile(), models: [] });
+		const registeredRouter = await resolve({ file: registered, modelId: modelRouterFileModelId(registered), models: [] }).then(() => 'routed', (error: Error) => getErrorCode(error));
+		assert.deepStrictEqual({ hostRouter, registeredRouter }, {
+			hostRouter: { selection: undefined, notices: ['None of the models in the model router daily are available, so this chat kept its current model.'] },
+			registeredRouter: 'modelSourceUnavailable',
+		});
 	});
 
 	test('a pick stays its router\'s only while no other router was selected after it', async () => {

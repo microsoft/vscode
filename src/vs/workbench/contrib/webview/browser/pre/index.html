@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-97WXP4i2DCe9NvOvmdswZ6mW9H6FFmvxaldj0ljQcrs=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-zF/4Petz5KOqNoKwzhNOcYCVksE1kUEQm7q3y14NaE0=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -211,9 +211,11 @@
 			}
 			::highlight(find-highlight) {
 				background-color: var(--vscode-editor-findMatchHighlightBackground);
+				color: var(--vscode-editor-findMatchHighlightForeground);
 			}
 			::highlight(current-find-highlight) {
 				background-color: var(--vscode-editor-findMatchBackground);
+				color: var(--vscode-editor-findMatchForeground);
 			}
 		}`;
 

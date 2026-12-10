@@ -30,6 +30,7 @@ export const enum SessionServerToolName {
 	GetSessionContext = 'get_session_context',
 	DeleteSession = 'delete_session',
 	MoveSession = 'move_session',
+	CheckoutPullRequestSession = 'checkout_pr_session',
 }
 
 /**

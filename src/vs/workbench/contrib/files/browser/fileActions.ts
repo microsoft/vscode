@@ -927,8 +927,9 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 		return commandService.executeCommand(NEW_UNTITLED_FILE_COMMAND_ID);
 	}
 
-	const stats = explorerService.getContext(false);
-	const stat = stats.length > 0 ? stats[0] : undefined;
+	// A placeholder is never part of the context. While a new item is named, create the next one next to it.
+	const editing = explorerService.getEditable()?.stat;
+	const stat = editing instanceof NewExplorerItem ? editing.parent : explorerService.getContext(false).at(0);
 	let folder: ExplorerItem;
 	if (stat) {
 		folder = stat.isDirectory ? stat : (stat.parent || explorerService.roots[0]);
@@ -971,7 +972,10 @@ async function openExplorerAndCreate(accessor: ServicesAccessor, isFolder: boole
 	await explorerService.setEditable(newStat, {
 		validationMessage: value => validateFileName(pathService, newStat, value, os),
 		onFinish: async (value, success) => {
-			folder.removeChild(newStat);
+			// A placeholder created in the same folder since has the same empty name and must stay
+			if (folder.getChild(newStat.name) === newStat) {
+				folder.removeChild(newStat);
+			}
 			await explorerService.setEditable(newStat, null);
 			if (success) {
 				onSuccess(value);

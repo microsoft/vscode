@@ -38,18 +38,34 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	readonly canCreateAutomation = derived(this, reader => this.currentStore.read(reader)?.canCreateAutomation.read(reader) ?? false);
 	readonly supportsOneTimeAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsOneTimeAutomation.read(reader) ?? false);
 	readonly supportsExistingChatAutomation = derived(this, reader => this.currentStore.read(reader)?.supportsExistingChatAutomation.read(reader) ?? false);
+	/**
+	 * A host that does not offer Automations is omitted from Automation surfaces rather than reported as unavailable.
+	 * A provider behind its own opt-in is omitted the same way while opted out.
+	 */
+	readonly enabled = derived(this, reader => {
+		if (this.connectionState.read(reader) === 'unsupported') {
+			return false;
+		}
+		if (this.additionalEnablementSetting === undefined) {
+			return true;
+		}
+		this.configurationChanged.read(reader);
+		return this._isEnabled();
+	});
 	readonly unavailableReasonCode = derived(this, reader => {
 		const state = this.connectionState.read(reader);
 		return state === 'connected' ? undefined : state;
 	});
 	readonly unavailableReason = derived(this, reader => {
+		this.configurationChanged.read(reader);
 		switch (this.connectionState.read(reader)) {
 			case 'disconnected':
 				return localize('automationHostDisconnected', "The Agent Host is disconnected. Reconnect to the host and try again.");
 			case 'initializing':
 				return localize('automationHostInitializing', "The Agent Host is still connecting. Wait for the connection to finish, then try again.");
 			case 'disabled':
-				return localize('automationFeatureDisabled', "Automations are disabled. Enable the {0} setting and try again.", CHAT_AUTOMATIONS_ENABLED_SETTING);
+				return localize('automationFeatureDisabled', "Automations are disabled. Enable the {0} setting and try again.", this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
+					? this.additionalEnablementSetting ?? CHAT_AUTOMATIONS_ENABLED_SETTING : CHAT_AUTOMATIONS_ENABLED_SETTING);
 			case 'unsupported':
 				return localize('automationHostUnsupported', "This Agent Host does not support automations. Update the host or use an Agent Host with Automation support.");
 			case 'incompatible':
@@ -62,11 +78,17 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 	constructor(
 		private readonly providerId: string,
 		private readonly boundaryMapper: IAgentHostAutomationBoundaryMapper | undefined,
+		private readonly additionalEnablementSetting: string | undefined,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 	) {
 		super();
 		this.configurationChanged = observableSignalFromEvent(this, this.configurationService.onDidChangeConfiguration);
+	}
+
+	private _isEnabled(): boolean {
+		return this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true
+			&& (this.additionalEnablementSetting === undefined || this.configurationService.getValue<boolean>(this.additionalEnablementSetting) === true);
 	}
 
 	/**
@@ -82,7 +104,7 @@ export class ReconnectableAgentHostAutomationStore extends Disposable implements
 		this.boundConnection = connection;
 		this.connectionBinding.add(autorun(reader => {
 			this.configurationChanged.read(reader);
-			const enabled = this.configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true;
+			const enabled = this._isEnabled();
 			const capabilities = connection.initializeResult.read(reader);
 			const current = this.currentStore.read(reader);
 			let state: AutomationConnectionState;

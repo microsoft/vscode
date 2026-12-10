@@ -42,6 +42,7 @@ import { IAgentHostProviderService } from './agentHostProviderService.js';
 import { ProtocolServerHandler, type IProtocolServerGitHubEnvironment } from './protocolServerHandler.js';
 import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, MissionControlHost } from './missionControl/missionControlHost.js';
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
+import { AgentHostDevTunnelSharing } from './agentHostDevTunnelSharing.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
 import { cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
@@ -244,7 +245,7 @@ async function startAgentHost(): Promise<void> {
 			}, heartbeat => parentPort.postMessage(toAgentHostHeartbeatMessage(heartbeat)), { heapLimitBytes: getHeapStatistics().heap_size_limit }));
 		}
 		markStartupPhase('providers');
-		providerService.registerProvider(instantiationService.createInstance(CopilotAgent));
+		providerService.registerProvider(instantiationService.createInstance(CopilotAgent, hostLaunchKind === AgentHostLaunchKind.VSCodeMainProcess));
 		// Claude and Codex providers are gated on two things:
 		//  1. The user-facing enable toggle (`chat.agentHost.<x>Agent.enabled`,
 		//     forwarded as an env var by the starters). Claude defaults to on.
@@ -336,11 +337,16 @@ async function startAgentHost(): Promise<void> {
 	// management IPC channel.
 	const connectionCountEmitter = disposables.add(new Emitter<number>());
 	const githubEnvironmentRegisteredEmitter = disposables.add(new Emitter<boolean>());
+	const githubEnvironmentPolicyWithdrawnEmitter = disposables.add(new Emitter<string>());
 	let dynamicSocketInfo: IAgentHostSocketInfo | undefined;
 	const configuredWebSocketServer = new DeferredPromise<void>();
+	const clientConnections = instantiationService.invokeFunction(accessor => accessor.get(IAgentHostClientConnectionService));
 	const connectionTrackerService: IConnectionTrackerService = {
 		onDidChangeConnectionCount: connectionCountEmitter.event,
 		onDidChangeGitHubEnvironmentRegistered: githubEnvironmentRegisteredEmitter.event,
+		onDidWithdrawGitHubEnvironmentForPolicy: githubEnvironmentPolicyWithdrawnEmitter.event,
+		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
+		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
 		waitForConfiguredWebSocketServer: () => configuredWebSocketServer.p,
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
@@ -434,6 +440,10 @@ async function startAgentHost(): Promise<void> {
 		},
 	};
 	markStartupPhase('management');
+	// On desktop, the application's windows own its Dev Tunnel and the sign-in it uses.
+	const devTunnelSharing = server instanceof UtilityProcessServer
+		? protocolIngressDisposables.add(new AgentHostDevTunnelSharing((): string | undefined => missionControl.environment.isEnabled ? missionControl.environment.accountId : undefined))
+		: undefined;
 	const missionControl = protocolIngressDisposables.add(instantiationService.createInstance(MissionControlHost, {
 		hostLaunchKind,
 		clientFileSystemProvider,
@@ -444,6 +454,7 @@ async function startAgentHost(): Promise<void> {
 				handler.dispose();
 			});
 		},
+		devTunnel: devTunnelSharing,
 	}));
 	const management = instantiationService.createInstance(
 		AgentHostManagementService,
@@ -460,9 +471,12 @@ async function startAgentHost(): Promise<void> {
 		},
 	);
 	management.setMissionControl(missionControl.environment);
+	management.setDevTunnelSharing(devTunnelSharing);
+	protocolIngressDisposables.add(missionControl.environment.onDidWithdrawForPolicy(reason => githubEnvironmentPolicyWithdrawnEmitter.fire(reason)));
 	server.registerChannel(AgentHostIpcChannels.Management, ProxyChannel.fromService(management, disposables));
 	if (!(server instanceof UtilityProcessServer)) {
-		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables));
+		// No client of this channel watches the device count, so emissions must not accumulate before one listens.
+		server.registerChannel(AgentHostIpcChannels.ConnectionTracker, ProxyChannel.fromService(connectionTrackerService, disposables, { unbufferedEvents: ['onDidChangeRemoteDeviceCount'] }));
 	}
 
 	if (server instanceof UtilityProcessServer) {
@@ -478,7 +492,7 @@ async function startAgentHost(): Promise<void> {
 			terminalCommandPrefix: BANG_COMMAND_PREFIX,
 			otlpLogEmitter,
 			allowExtensionMethods: false,
-			allowPluginManagement: true,
+			allowCustomizationManagement: true,
 		};
 		try {
 			// Handler for the renderer's MessagePort data plane.

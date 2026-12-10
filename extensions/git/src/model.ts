@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions } from 'vscode';
+import { workspace, WorkspaceFoldersChangeEvent, Uri, window, Event, EventEmitter, QuickPickItem, Disposable, SourceControl, SourceControlResourceGroup, TextEditor, Memento, commands, LogOutputChannel, l10n, ProgressLocation, WorkspaceFolder, ThemeIcon, ResourceTrustRequestOptions, ConfigurationChangeEvent } from 'vscode';
 import TelemetryReporter from '@vscode/extension-telemetry';
 import { IRepositoryResolver, Repository, RepositoryState } from './repository';
 import { memoize, sequentialize, debounce } from './decorators';
@@ -581,7 +581,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 		}
 	}
 
-	private onDidChangeConfiguration(): void {
+	private onDidChangeConfiguration(e: ConfigurationChangeEvent): void {
+		// Opening the repositories runs git for each workspace folder that has none, so only git settings trigger it
+		if (!e.affectsConfiguration('git')) {
+			return;
+		}
+
 		const possibleRepositoryFolders = (workspace.workspaceFolders || [])
 			.filter(folder => workspace.getConfiguration('git', folder.uri).get<boolean>('enabled') === true)
 			.filter(folder => !this.getOpenRepository(folder.uri));
@@ -1074,7 +1079,12 @@ export class Model implements IRepositoryResolver, IBranchProtectionProviderRegi
 
 			return openRepositoryRealPath?.repository;
 		} catch (err) {
-			this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			// A path that does not exist (ex: a folder that was renamed or deleted) is not the path of any repository
+			if (err.code === 'ENOENT') {
+				this.logger.trace(`[Model][getRepositoryExact] Path does not exist: "${repoPath}"`);
+			} else {
+				this.logger.warn(`[Model][getRepositoryExact] Failed to get repository realpath for: "${repoPath}". Error:${err}`);
+			}
 			return undefined;
 		}
 	}

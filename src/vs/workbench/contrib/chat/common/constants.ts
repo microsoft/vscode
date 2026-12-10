@@ -163,6 +163,7 @@ export enum ChatConfiguration {
 	ExplainChangesEnabled = 'chat.editing.explainChanges.enabled',
 	RevealNextChangeOnResolve = 'chat.editing.revealNextChangeOnResolve',
 	OpenChangedFileInDiffEditor = 'chat.editing.openChangedFileInDiffEditor',
+	ReviewInDiffEditor = 'chat.editing.reviewInDiffEditor',
 	EditorWorkingSetEnabled = 'chat.editor.workingSet.enabled',
 	GrowthNotificationEnabled = 'chat.growthNotification.enabled',
 	ChatClosedPromoNotification = 'chat.closedPromoNotification',
@@ -257,6 +258,14 @@ export const enum WelcomeSignInStyle {
 	GitHubCard = 'githubCard',
 	/** A card at the bottom of the page that sums up what signing in brings in one sentence. */
 	CompactCard = 'compactCard',
+	/** A card at the bottom of the page that leads with the AI models that GitHub Copilot offers, then agents and GitHub. */
+	ModelsCard = 'modelsCard',
+	/** Like {@link GitHubCard}, but its GitHub Copilot benefit names the AI models that GitHub Copilot offers. */
+	GitHubModelsCard = 'githubModelsCard',
+	/** Like {@link CopilotCard}, but it names the AI models that GitHub Copilot offers instead of its free features. */
+	CopilotModelsCard = 'copilotModelsCard',
+	/** Like {@link CompactCard}, but its sentence names the AI models that GitHub Copilot offers. */
+	CompactModelsCard = 'compactModelsCard',
 }
 
 /** Reads the sign-in style, falling back to the setting's default, {@link WelcomeSignInStyle.Button}. */
@@ -266,6 +275,10 @@ export function getWelcomeSignInStyle(configurationService: IConfigurationServic
 		case WelcomeSignInStyle.CopilotCard:
 		case WelcomeSignInStyle.GitHubCard:
 		case WelcomeSignInStyle.CompactCard:
+		case WelcomeSignInStyle.ModelsCard:
+		case WelcomeSignInStyle.GitHubModelsCard:
+		case WelcomeSignInStyle.CopilotModelsCard:
+		case WelcomeSignInStyle.CompactModelsCard:
 			return style;
 		default:
 			return WelcomeSignInStyle.Button;
@@ -865,6 +878,8 @@ export { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, getAgentHostSessionResource } from 
 
 export const OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openWorkspaceInAgentsWindow';
 export const OPEN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openAgentsWindow';
+/** Points out the title bar button that opens the Agents window, then opens it. */
+export const SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID = 'workbench.action.chat.showAgentsWindowEntryPoint';
 /** Shows the Agents Launcher, a small floating composer that starts agent sessions in the background. */
 export const AGENTS_LAUNCHER_COMMAND_ID = 'workbench.action.agentsLauncher';
 /** The arguments of {@link AGENTS_LAUNCHER_COMMAND_ID}, an `IAgentsLauncherOptions`, for completion in `keybindings.json`. */

@@ -23,6 +23,7 @@ import { readAgentPluginManifest } from '../../../../../platform/agentPlugins/co
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
 import { FileOperationResult, IFileService, toFileOperationResult } from '../../../../../platform/files/common/files.js';
+import { isGitObjectId } from '../../../../../platform/git/common/gitObjectId.js';
 import { toRepositoryRef } from '../../../../../platform/github/common/client/routing.js';
 import { GitHubRequestError } from '../../../../../platform/github/common/githubTypes.js';
 import { RequestError, RequestPriority } from '../../../../../platform/github/common/types.js';
@@ -141,23 +142,6 @@ export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugi
 	}
 }
 
-export function getMarketplacePluginSourceUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
-	const repository = getMarketplacePluginRepositoryUri(plugin);
-	if (!repository) {
-		return undefined;
-	}
-	switch (plugin.sourceDescriptor.kind) {
-		case PluginSourceKind.GitHub:
-		case PluginSourceKind.GitUrl:
-			return getGitHubRepositorySourceUri(repository, plugin.sourceDescriptor.sha ?? plugin.sourceDescriptor.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.RelativePath:
-			return getGitHubRepositorySourceUri(repository, plugin.marketplaceReference.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.Npm:
-		case PluginSourceKind.Pip:
-			return undefined;
-	}
-}
-
 export function getGitHubRepositoryUri(repository: string | URI | undefined): URI | undefined {
 	if (!repository) {
 		return undefined;
@@ -182,19 +166,6 @@ export function getGitHubRepositoryUri(repository: string | URI | undefined): UR
 		return undefined;
 	}
 	return URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${segments[0]}/${segments[1]}` });
-}
-
-export function getGitHubRepositorySourceUri(repository: string | URI | undefined, ref: string | undefined, path: string | undefined): URI | undefined {
-	const repositoryUri = getGitHubRepositoryUri(repository);
-	if (!repositoryUri) {
-		return undefined;
-	}
-	const sourceRef = ref?.trim();
-	const sourcePath = path?.replace(/^\/+|\/+$/g, '');
-	if (!sourceRef && !sourcePath) {
-		return repositoryUri;
-	}
-	return repositoryUri.with({ path: `${repositoryUri.path}/tree/${sourceRef || 'HEAD'}${sourcePath ? `/${sourcePath}` : ''}` });
 }
 
 /** Raw JSON shape of a remote plugin source object in marketplace.json. */
@@ -1398,7 +1369,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (!isOptionalString(rawSource.path)) {
@@ -1434,7 +1405,7 @@ export function parsePluginSource(
 				return undefined;
 			}
 			if (!isOptionalGitSha(rawSource.sha)) {
-				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40-character commit hash when provided`);
+				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': ${rawSource.source} source 'sha' must be a full 40 or 64 character commit hash when provided`);
 				return undefined;
 			}
 			if (rawSource.source === 'git-subdir') {
@@ -1504,7 +1475,7 @@ function isOptionalString(value: unknown): value is string | undefined {
 }
 
 function isOptionalGitSha(value: unknown): value is string | undefined {
-	return value === undefined || (typeof value === 'string' && /^[0-9a-fA-F]{40}$/.test(value));
+	return value === undefined || (typeof value === 'string' && isGitObjectId(value));
 }
 
 function isValidGitHubRepo(repo: string): boolean {

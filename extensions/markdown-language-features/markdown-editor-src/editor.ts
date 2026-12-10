@@ -577,7 +577,11 @@ class Editor extends Disposable {
 				));
 			},
 			onOpenLink: (url, event) => {
-				this.#send('openLink', this.#host.openLink({ href: url, openToSide: event.altKey }));
+				this.#send('openLink', this.#host.openLink({
+					href: url,
+					openToSide: event.altKey,
+					middleClick: event.button === 1,
+				}));
 			},
 			onToggleCheckbox: (item, newChecked) => {
 				if (this.#documentReadonly) {

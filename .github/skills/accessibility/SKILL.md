@@ -267,6 +267,7 @@ Every interactive UI element must be fully operable via the keyboard.
 - **Tab order**: All interactive elements must be reachable via `Tab` / `Shift+Tab` in a logical order.
 - **Arrow key navigation**: Lists, trees, grids, and toolbars must support arrow key navigation following WAI-ARIA patterns.
 - **Focus visibility**: Focused elements must have a visible focus indicator (VS Code's theme system provides this via `focusBorder`).
+- **Focus restoration**: Before hiding or disposing a focused widget, move focus to a meaningful surviving action. Only move focus when the outgoing widget owns it; preserve external focus and user visibility preferences through empty/populated transitions.
 - **No mouse-only interactions**: Every action reachable by click or hover must also be reachable via keyboard (context menus, buttons, toggles, etc.).
 - **Escape to dismiss**: Overlays, dialogs, and popups must be dismissable with `Escape`, returning focus to the previous element.
 - **Focus trapping**: Modal dialogs must trap focus within the dialog until dismissed.
@@ -282,6 +283,15 @@ Every interactive UI element must be fully operable via the keyboard.
 - Native `<details>/<summary>` already exposes disclosure semantics to assistive technology, but `<summary>` does not receive an `aria-expanded` attribute. Use the native `open` state for visual styling rather than adding redundant ARIA.
 
 For deterministic component fixtures, focus the actual element through the fixture focus API and render any focus-triggered tooltip/hover through the production hover service. Do not replace the service with a no-op merely to simplify a screenshot; the omitted content may be part of the keyboard experience.
+
+### Scrollable Regions
+
+- **Keyboard access**: Test wide, text-only content without links. Browser engines differ in whether overflow containers become focusable automatically; use the widget's supported keyboard-scrolling behavior.
+- **Accessible state**: Give custom scroll regions a localized name, appropriate role and tab stop when needed for overflow. Update that state after layout, content changes and resizing.
+- **Key handling**: Verify Tab entry, horizontal navigation and exit. Handle scrolling keys without stealing them from nested inputs or links.
+- **Scroll synchronization**: Keep native focus-induced scrolling and custom scrollbar positions synchronized. Verify keyboard and wheel scrolling after focusing an offscreen link.
+
+See [Nested Scroll Regions](../ux-css-layout/SKILL.md#nested-scroll-regions) for layout and wheel-event handling.
 
 ### Explaining unavailable options
 
