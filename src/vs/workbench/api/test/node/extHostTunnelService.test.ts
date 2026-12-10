@@ -281,6 +281,30 @@ suite('ExtHostTunnelService', () => {
 		assert.strictEqual(result[0].detail, 'http-server');
 	});
 
+	test('findPorts excludes VS Code processes regardless of command line length or install location', async function () {
+		const commit = 'a717861c07586a53d83b80d742cd3f59b20a6273';
+		const codespacesBin = `/vscode/bin/linux-x64/${commit}`;
+		const sshServer = `/home/user/.vscode-server/cli/servers/Stable-${commit}/server`;
+		const classpath = Array.from({ length: 20 }, (_, i) => `/home/codespace/.m2/repository/org/example/lib${i}/1.0/lib${i}-1.0.jar`).join(':');
+		const candidates: { pid: number; cwd: string; cmd: string }[] = [
+			// Codespaces server, command line is over 500 characters
+			{ pid: 100, cwd: '/', cmd: [`${codespacesBin}/node`, `${codespacesBin}/out/server-main.js`, '--log', 'trace', '--force-disable-user-env', '--server-data-dir', '/home/codespace/.vscode-remote', '--connection-token-file', `/home/codespace/.vscode-remote/data/Machine/.connection-token-${commit}`, '--extensions-download-dir', '/home/codespace/.vscode-remote/extensionsCache', '--start-server', '--enable-remote-auto-shutdown', '--skip-requirements-check', '--host', '127.0.0.1', '--port', '0', '--accept-server-license-terms', '--telemetry-level', 'all'].join('\0') },
+			// Codespaces agent host
+			{ pid: 101, cwd: '/', cmd: [`${codespacesBin}/node`, `${codespacesBin}/out/bootstrap-fork`, '--type=agentHost', '--logsPath', '/home/codespace/.vscode-remote/data/logs/20261210T100000'].join('\0') },
+			// Other process using the Codespaces bundled node
+			{ pid: 102, cwd: '/', cmd: [`${codespacesBin}/node`, `${codespacesBin}/extensions/json-language-features/server/dist/node/jsonServerMain`, '--node-ipc'].join('\0') },
+			// Agent host from an install location without a known path pattern
+			{ pid: 103, cwd: '/', cmd: [`${sshServer}/node`, `${sshServer}/out/bootstrap-fork`, '--type=agentHost'].join('\0') },
+			// User processes, including one with a long command line
+			{ pid: 200, cwd: '/workspaces/app', cmd: ['/usr/bin/java', '-cp', classpath, 'com.example.Main'].join('\0') },
+			{ pid: 201, cwd: '/workspaces/vscode', cmd: ['node', '/workspaces/vscode/bin/www'].join('\0') },
+		];
+		const connections = candidates.map((_, index) => ({ socket: 1000 + index, ip: '127.0.0.1', port: 8000 + index }));
+		const socketMap = Object.fromEntries(connections.map((connection, index) => [connection.socket, { pid: candidates[index].pid, socket: connection.socket }]));
+		const result = await findPorts(connections, socketMap, candidates);
+		assert.deepStrictEqual(result.map(port => port.pid), [200, 201]);
+	});
+
 	test('parseIpAddress', function () {
 		assert.strictEqual(parseIpAddress('00000000000000000000000001000000'), '0:0:0:0:0:0:0:1');
 		assert.strictEqual(parseIpAddress('0000000000000000FFFF0000040510AC'), '0:0:0:0:0:ffff:ac10:504');
