@@ -532,6 +532,10 @@ export class AcpAgent extends Disposable implements IAgent {
 	private async _sendMessage(chat: URI, prompt: string, attachments: readonly MessageAttachment[] | undefined, turnId: string | undefined, workingDirectories?: readonly URI[]): Promise<void> {
 		const key = chat.toString();
 		const pending = this._provisional.get(key);
+		// Snapshot the user's choice before any native creation or rebind; later edits belong to the next turn.
+		const owner = pending ? pending.owner.get() : this._requireChat(chat).owner();
+		const config = this._configuration.getChatConfigValues({ session: owner.toString(), chat: key });
+		const selected = selectedAcpMode(config ?? pending?.options?.config, this._modeHints);
 		if (pending) {
 			if (pending.preparing) {
 				throw new Error(localize('acp.busy', "{0} is still working on the previous turn.", this._displayName));
@@ -545,7 +549,7 @@ export class AcpAgent extends Disposable implements IAgent {
 					throw new Error(localize('acp.pendingWorkspace', "The chat workspace is not ready yet."));
 				}
 				if (!preparing.token.isCancellationRequested) {
-					const result = await this._createNativeChat(chat, pending.owner, pending.options, directory?.fsPath ?? os.homedir(), shared, servers);
+					const result = await this._createNativeChat(chat, pending.owner, { ...pending.options, config: undefined }, directory?.fsPath ?? os.homedir(), shared, servers);
 					if (this._provisional.get(key) !== pending) {
 						await this._closeChat(chat);
 						return;
@@ -567,9 +571,6 @@ export class AcpAgent extends Disposable implements IAgent {
 		if (state.preparingTurn || (state.turn && !state.turn.ended)) {
 			throw new Error(localize('acp.busy', "{0} is still working on the previous turn.", this._displayName));
 		}
-		// Capture the submitted choice before rebinding; later UI changes belong to the next turn.
-		const target = { session: state.owner().toString(), chat: chat.toString() };
-		const selected = selectedAcpMode(this._configuration.getChatConfigValues(target), this._modeHints);
 		const previousConnection = state.connection;
 		const preparingTurn = new CancellationTokenSource();
 		state.preparingTurn = preparingTurn;
