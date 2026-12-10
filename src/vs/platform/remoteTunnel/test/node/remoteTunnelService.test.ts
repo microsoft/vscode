@@ -408,8 +408,14 @@ suite('Remote tunnel', () => {
 		const keptStarting = await service.getMode();
 		coordinator.setRemoteAccessStatus(TunnelStates.disconnected());
 		await service.stopSecondaryTunnel({ onlyIfDisconnected: true });
+		const stoppedDisconnected = await service.getMode();
+		// Also while the replacement waits to start, when the status is still the failed tunnel's.
+		const replacement = service.startSecondaryTunnel(session('sixth'));
+		await service.stopSecondaryTunnel({ onlyIfDisconnected: true });
+		const keptPending = await service.getMode();
+		await replacement;
 
-		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected, keptStarting, stoppedDisconnected: await service.getMode() }, {
+		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected, keptStarting, stoppedDisconnected, keptPending }, {
 			started: { active: true, asService: false, secondary: true, session: session('first') },
 			restartedAfterPromotion: { active: true, asService: false, secondary: false, session: session('second') },
 			keptRunning: { status: TunnelStates.connecting(), mode: { active: true, asService: false, secondary: false, session: session('second') } },
@@ -417,6 +423,7 @@ suite('Remote tunnel', () => {
 			stoppedConnected: { active: false },
 			keptStarting: { active: true, asService: false, secondary: true, session: session('fifth') },
 			stoppedDisconnected: { active: false },
+			keptPending: { active: true, asService: false, secondary: true, session: session('sixth') },
 		});
 	});
 });
