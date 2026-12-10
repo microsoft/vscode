@@ -319,6 +319,36 @@ suite('Container wrapper', () => {
 		});
 	});
 
+	test('escapes container label values with an \'=\', which Apple\'s run and create reject, and reads them back unescaped', async () => {
+		const metadata = '[{"postCreateCommand":"a=b && echo %3D"}]';
+		const apple = toAppleRunCommand('create', [
+			'-l', `devcontainer.metadata=${metadata}`, '-l', 'devcontainer.local_folder=/Users/me/project', '-l', 'trailing=x=', '-l', 'repeated=a=b', '-l', 'repeated=100%25', 'alpine',
+		], resources);
+		// Apple's CLI stores what follows the first '=' as the value, and the last value of a repeated label.
+		const labels = Object.fromEntries(apple.args.flatMap((arg, i) => apple.args[i - 1] === '--label' ? [[arg.slice(0, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]] : []));
+		const host = new TestHost();
+		// Containers that the wrapper didn't create keep their labels.
+		const otherLabels = { 'devcontainer.metadata': '[{"postCreateCommand":"a%3Db"}]' };
+		host.containers = [[container('project', 'running', labels), container('other', 'running', otherLabels)]];
+		assert.deepStrictEqual({
+			labels,
+			ps: await run(host, 'ps', '-q', '--filter', `label=devcontainer.metadata=${metadata}`),
+			inspected: JSON.parse((await run(host, 'inspect', '--format', '{{json .Config.Labels}}', 'project')).stdout),
+			other: JSON.parse((await run(host, 'inspect', '--format', '{{json .Config.Labels}}', 'other')).stdout),
+		}, {
+			labels: {
+				'devcontainer.metadata': '[{"postCreateCommand":"a%3Db && echo %253D"}]',
+				'devcontainer.local_folder': '/Users/me/project',
+				'trailing': 'x%3D',
+				'repeated': '100%25',
+				'vscode.container-wrapper.escaped-labels': '["devcontainer.metadata","trailing"]',
+			},
+			ps: { code: 0, stdout: 'project\n', stderr: '' },
+			inspected: { 'devcontainer.metadata': metadata, 'devcontainer.local_folder': '/Users/me/project', 'trailing': 'x=', 'repeated': '100%25' },
+			other: otherLabels,
+		});
+	});
+
 	test('runs and execs with the wrapper\'s standard input and output, detached containers without', async () => {
 		const host = new TestHost();
 		await run(host, 'run', '--sig-proxy=false', '-a', 'STDOUT', 'alpine', 'true');

@@ -41,7 +41,7 @@ const runOptions = devContainersCliOptions('run', [
 ]);
 
 /** Options that Apple's CLI takes with the same name and meaning. */
-const sameRunOptions = new Set(['--cap-add', '--cap-drop', '--cidfile', '--dns', '--dns-option', '--dns-search', '--entrypoint', '--env', '--env-file', '--label', '--memory',
+const sameRunOptions = new Set(['--cap-add', '--cap-drop', '--cidfile', '--dns', '--dns-option', '--dns-search', '--entrypoint', '--env', '--env-file', '--memory',
 	'--name', '--platform', '--publish', '--shm-size', '--ulimit', '--user', '--workdir']);
 
 /** Boolean options that Apple's CLI takes with the same name and meaning. */
@@ -153,6 +153,52 @@ export function toAppleVolume(volume: string): string {
 }
 
 /**
+ * The label that lists, as a JSON array, the keys of the container labels whose values {@link toAppleLabel} escaped, so
+ * {@link fromAppleLabels} unescapes only those, and not the labels of containers that the wrapper didn't create.
+ */
+const escapedLabelsKey = 'vscode.container-wrapper.escaped-labels';
+
+/**
+ * Converts a Docker `--label` of a container. Apple's `run` and `create` reject a label whose value contains `=`, and drop
+ * a trailing one, so such a value is escaped, e.g. the Dev Containers CLI's `devcontainer.metadata`, which has the
+ * configuration's commands and mounts.
+ */
+function toAppleLabel(label: string): { readonly key: string; readonly label: string; readonly escaped: boolean } {
+	const separator = label.indexOf('=');
+	const key = separator === -1 ? label : label.slice(0, separator);
+	const value = label.slice(separator + 1);
+	if (separator === -1 || !value.includes('=')) {
+		return { key, label, escaped: false };
+	}
+	return { key, label: `${key}=${value.replace(/%/g, '%25').replace(/=/g, '%3D')}`, escaped: true };
+}
+
+function parseEscapedLabelKeys(value: string | undefined): readonly string[] | undefined {
+	try {
+		const keys: unknown = value !== undefined ? JSON.parse(value) : undefined;
+		return Array.isArray(keys) && keys.every(key => typeof key === 'string') ? keys : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/** The labels of a container as Docker's `--label`s gave them, unescaping the values that the wrapper escaped. */
+export function fromAppleLabels(labels: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+	const escapedKeys = parseEscapedLabelKeys(labels[escapedLabelsKey]);
+	if (!escapedKeys) {
+		return labels;
+	}
+	const unescaped = { ...labels };
+	delete unescaped[escapedLabelsKey];
+	for (const key of escapedKeys) {
+		if (Object.prototype.hasOwnProperty.call(unescaped, key)) {
+			unescaped[key] = unescaped[key].replace(/%3D|%25/g, escape => escape === '%3D' ? '=' : '%');
+		}
+	}
+	return unescaped;
+}
+
+/**
  * Converts the arguments of `docker run` or `docker create` to those of `container run` or `container create`. Options that
  * Apple's CLI lacks are left out and reported; a container that asks for no memory or CPUs gets {@link getDefaultResources}.
  */
@@ -164,6 +210,8 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 	}
 	const args: string[] = [command];
 	const ignored: string[] = [];
+	/** Whether the last value of each label was escaped, which Apple's CLI keeps of a repeated label. */
+	const escapedLabels = new Map<string, boolean>();
 	for (const { name, value } of withLastFlags(parsed)) {
 		if (consumedRunOptions.has(name)) {
 			continue;
@@ -191,6 +239,12 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 			case '--volume':
 				args.push('--volume', toAppleVolume(value!));
 				break;
+			case '--label': {
+				const converted = toAppleLabel(value!);
+				escapedLabels.set(converted.key, converted.escaped);
+				args.push('--label', converted.label);
+				break;
+			}
 			case '--tmpfs':
 				// Apple's CLI takes Docker's mount options after the path, e.g. `ro,noexec,size=64m`.
 				args.push('--tmpfs', value!);
@@ -234,6 +288,11 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 			default:
 				ignored.push(name);
 		}
+	}
+	const escapedKeys = [...escapedLabels].filter(([, escaped]) => escaped).map(([key]) => key);
+	if (escapedKeys.length) {
+		// Label keys have no '=', so neither has their JSON.
+		args.push('--label', `${escapedLabelsKey}=${JSON.stringify(escapedKeys)}`);
 	}
 	if (getValue(parsed, '--memory') === undefined || getValue(parsed, '--cpus') === undefined) {
 		const defaults = getDefaultResources(host);
