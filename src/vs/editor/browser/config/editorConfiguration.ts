@@ -26,7 +26,7 @@ import { MenuId } from '../../../platform/actions/common/actions.js';
 import { InputMode } from '../../common/inputMode.js';
 
 export interface IEditorConstructionOptions extends IEditorOptions {
-	/** Allow the device keyboard to correct words in a prose input. Defaults to false for code. */
+	/** @internal Allow the device keyboard to correct words in a prose input. */
 	nativeAutocorrect?: boolean;
 	/**
 	 * The initial editor dimension (to avoid measuring the container).

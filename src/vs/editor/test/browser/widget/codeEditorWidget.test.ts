@@ -45,7 +45,7 @@ suite('CodeEditorWidget', () => {
 
 		const input = container.querySelector('textarea.inputarea');
 		assert.ok(input instanceof HTMLTextAreaElement);
-		assert.deepStrictEqual([input.getAttribute('autocorrect'), input.value], ['on', 'helo']);
+		assert.deepStrictEqual([input.getAttribute('autocorrect'), input.getAttribute('autocomplete'), input.value], ['on', null, 'helo']);
 		input.value = 'hello ';
 		input.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText', data: 'hello ' }));
 		assert.strictEqual(editor.getValue(), 'Say hello ');
@@ -58,7 +58,9 @@ suite('CodeEditorWidget', () => {
 			const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { nativeAutocorrect, editContext: true }, { contributions: [] }));
 			editor.setModel(disposables.add(createTextModel('')));
 			const selector = editor.getOption(EditorOption.effectiveEditContext) ? '.native-edit-context' : 'textarea.inputarea';
-			assert.strictEqual(container.querySelector(selector)?.getAttribute('autocorrect'), nativeAutocorrect ? 'on' : 'off');
+			const input = container.querySelector(selector);
+			assert.ok(input);
+			assert.deepStrictEqual([input.getAttribute('autocorrect'), input.getAttribute('autocomplete')], nativeAutocorrect ? ['on', null] : ['off', 'off']);
 		}
 	});
 
