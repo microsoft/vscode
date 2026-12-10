@@ -31,6 +31,7 @@ import { Emitter, Event as VSCodeEvent } from '../../../../../../../base/common/
 import { IContextMenuService } from '../../../../../../../platform/contextview/browser/contextView.js';
 import { INotificationService } from '../../../../../../../platform/notification/common/notification.js';
 import { toAgentHostUri, fromAgentHostUri } from '../../../../../../../platform/agentHost/common/agentHostUri.js';
+import { IChatInputSuggestionService } from '../../../../common/sessionObserver/chatSessionObserver.js';
 
 function createMockReview(overrides?: Partial<IChatPlanReview>): IChatPlanReview {
 	return {
@@ -102,8 +103,9 @@ suite('ChatPlanReviewPart', () => {
 	let fileChangesEmitter: Emitter<FileChangesEvent> | undefined;
 	const notificationErrors: string[] = [];
 
-	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void): ChatPlanReviewPart {
+	function createWidget(review: IChatPlanReview, dialogService?: TestDialogService, onSubmit?: () => void, setup?: (inst: TestInstantiationService) => void): ChatPlanReviewPart {
 		const instantiationService = workbenchInstantiationService(undefined, store);
+		setup?.(instantiationService);
 		sinon.stub(instantiationService.get(INotificationService), 'error').callsFake(message => {
 			notificationErrors.push(String(message));
 		});
@@ -1333,6 +1335,72 @@ suite('ChatPlanReviewPart', () => {
 				used: true,
 				buttonCount: 0,
 			});
+		});
+	});
+
+	suite('Suggested decision (Next Action Prediction)', () => {
+		function suggesting(decision: 'approve' | 'reject' | undefined, freeform?: string) {
+			const interactions: string[] = [];
+			const service = {
+				claimAnswerSurface: (_session, kind, requestId) => ({
+					answer: kind === 'planDecision' && requestId === 'r1' ? { reviewId: 'r1', decision, ...(decision === 'approve' ? { approveInstead: { exit_only: 'interactive' } } : {}), freeform } : undefined,
+					onDidChangeAnswer: VSCodeEvent.None,
+					dispose() { },
+					submit() { },
+					reportInteraction: state => interactions.push(state),
+					bindAnswerBox: () => toDisposable(() => { }),
+					focusAnswer() { },
+				}),
+			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
+			return { interactions, setup: (inst: TestInstantiationService) => inst.stub(IChatInputSuggestionService, service) };
+		}
+		const starred = () => [...widget.domNode.querySelectorAll('.chat-plan-review-footer .chat-plan-review-suggested-action')].map(b => b.textContent?.trim());
+
+		test('an approving suggestion stars the review\'s own action, never choosing it', () => {
+			const s = suggesting('approve');
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ label: 'Implement Plan', default: true }, { label: 'Autopilot' }] }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+			assert.strictEqual(submitCount, 0);
+		});
+
+		test('an approving suggestion stars the action it takes in place of the review\'s selected one', () => {
+			const s = suggesting('approve');
+			const actions = [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'autopilot', label: 'Implement with Autopilot' }, { id: 'interactive', label: 'Implement Plan' }];
+			createWidget(createMockReview({ resolveId: 'r1', actions }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Implement Plan']);
+			getFooterButtons(widget).find(b => b.textContent?.trim() === 'Implement Plan')!.click();
+			assert.deepStrictEqual(lastSubmitResult, { action: 'Implement Plan', actionId: 'interactive', rejected: false });
+			assert.strictEqual(s.interactions.at(-1), 'accepted');
+		});
+
+		test('without a suggestion to approve, the agent\'s recommendation stays the primary action', () => {
+			const s = suggesting('reject');
+			createWidget(createMockReview({ resolveId: 'r1', actions: [{ id: 'exit_only', label: 'Approve Plan Only', default: true }, { id: 'interactive', label: 'Implement Plan' }] }), undefined, undefined, s.setup);
+			assert.ok(getFooterButtons(widget).some(b => b.textContent?.trim() === 'Approve Plan Only'));
+		});
+
+		test('a suggestion to request changes stars Reject', () => {
+			const s = suggesting('reject');
+			createWidget(createMockReview({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			assert.deepStrictEqual(starred(), ['Reject']);
+			assert.deepStrictEqual([...new Set(s.interactions)], ['shown']);
+		});
+
+		test('suggested feedback is reported shown once the feedback box opens', async () => {
+			const s = suggesting(undefined, 'Split step two');
+			createWidget(createMockReviewWithPlan({ resolveId: 'r1' }), undefined, undefined, s.setup);
+			getReviewButton(widget)!.click();
+			await tick();
+			assert.deepStrictEqual(s.interactions, ['shown']);
+		});
+
+		test('a different review cannot show or insert the suggested decision and feedback', () => {
+			const s = suggesting('approve', 'Split step two');
+			createWidget(createMockReview({ resolveId: 'r2', canProvideFeedback: true }), undefined, undefined, s.setup);
+			const textarea = widget.domNode.querySelector<HTMLTextAreaElement>('.chat-plan-review-feedback-textarea')!;
+			textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', keyCode: 9, bubbles: true }));
+			assert.deepStrictEqual([starred(), textarea.placeholder.includes('Split step two'), textarea.value, s.interactions], [[], false, '', []]);
 		});
 	});
 

@@ -25,7 +25,7 @@ import { createMatches, FuzzyScore, IMatch } from '../../../../../base/common/fi
 import { DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { IMarkdownString, MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { escapeControlAndFormatCharacters } from '../../../../../base/common/strings.js';
-import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableValue } from '../../../../../base/common/observable.js';
+import { constObservable, IObservable, IReader, ISettableObservable, autorun, derived, observableSignalFromEvent, observableValue } from '../../../../../base/common/observable.js';
 import { Color } from '../../../../../base/common/color.js';
 import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon, isCustomSessionWorkspaceColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 import { getAppearanceIconKind } from '../../../../common/appearanceCustomization/appearanceValue.js';
@@ -68,6 +68,7 @@ import { ISessionChangesStats, readChatChangesStats } from '../../../../services
 import { AgentSessionApprovalModel, agentSessionApprovalId, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
 import { getTerminalExecutionTargetDescription, getTerminalExecutionTargetMessage } from '../../../chat/common/chat.js';
 import { IVoicePlaybackService } from '../../../chat/common/voicePlaybackService.js';
+import { IChatSessionAttentionService } from '../../../chat/common/sessionObserver/chatSessionObserver.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -392,6 +393,15 @@ export interface ISessionRowConfig {
 	readonly scheduledRequests?: IObservable<ReadonlyMap<string, readonly IChatScheduledRequest[]>>;
 }
 
+function sessionAttentionResources(session: ISession, rowConfig: ISessionRowConfig, reader?: IReader): URI[] {
+	const collapsed = rowConfig.collapsedSessionIds?.read(reader).has(session.sessionId) ?? true;
+	return [session.resource, session.mainChat.read(reader).resource, ...(collapsed ? session.chats.read(reader).map(chat => chat.resource) : [])];
+}
+
+function attentionChanged(owner: object, attentionService: IChatSessionAttentionService, resources: () => readonly URI[]): IObservable<void> {
+	return observableSignalFromEvent(owner, Event.filter(attentionService.onDidChangeAttention, resource => resources().some(candidate => isEqual(candidate, resource))));
+}
+
 export interface ISessionsTreeDelegateLayoutOptions {
 	readonly isPhone?: () => boolean;
 	readonly useInsetRowSpacing?: boolean;
@@ -582,6 +592,7 @@ export class SessionsTreeDelegate implements IListVirtualDelegate<SessionListIte
 
 interface ISessionChatItemTemplate {
 	readonly container: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	scheduledIndicator?: HTMLElement;
 	readonly statusIcon: SessionStatusIcon;
 	readonly inlineStatusIcon: SessionStatusIcon;
@@ -683,6 +694,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	renderTemplate(container: HTMLElement): ISessionChatItemTemplate {
@@ -699,6 +711,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		const inlineStatusIcon = disposables.add(this.instantiationService.createInstance(SessionStatusIcon, inlineStatusContainer));
 		const titleContainer = DOM.append(titleRow, $('.session-chat-title'));
 		const title = disposables.add(new HighlightedLabel(titleContainer));
+		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention', { 'aria-hidden': 'true' }));
 		// The row's ARIA label names the search hint.
 		const titleSearchHint = DOM.append(titleRow, $('span.session-search-hint.session-search-hint-title', { 'aria-hidden': 'true' }));
 		const titleInputContainer = DOM.append(titleRow, $('.session-chat-title-input.session-inline-rename-input'));
@@ -735,7 +748,7 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 		disposables.add(Gesture.ignoreTarget(approvalRow));
 
-		return { container, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
+		return { container, attentionIndicator, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleContainer, titleSearchHint, titleInputContainer, compactHoverDescription, folderRow, titleToolbar, approvalRow, approvalLabel, approvalButtonContainer, canArchiveContext, canDeleteContext, isUntitledContext, isArchivedContext, isStandaloneContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionChatItemTemplate): void {
@@ -745,6 +758,16 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		}
 
 		template.elementDisposables.clear();
+		const attentionSignal = attentionChanged(this, this.attentionService, () => [element.chat.resource]);
+		template.elementDisposables.add(autorun(reader => {
+			attentionSignal.read(reader);
+			const attention = this.attentionService.getAttention(element.chat.resource);
+			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+		}));
+		template.elementDisposables.add(this.hoverService.setupManagedHover(
+			getDefaultHoverDelegate('element'), template.attentionIndicator,
+			() => this.attentionService.getAttention(element.chat.resource)?.tooltip ?? '',
+		));
 		this.options.scheduledIndicatorRenderer?.render(() => element.chat.resource, template, () => this.options.focusChat?.(element));
 		template.titleToolbar.context = element;
 		const groupDepth = this.options.getGroupDepth?.(element) ?? 0;
@@ -1383,6 +1406,7 @@ export interface ISessionItemTemplate {
 	readonly titleToolbar: MenuWorkbenchToolBar | undefined;
 	readonly renderedSession: ISettableObservable<ISession | undefined>;
 	readonly pendingVoiceIndicator: HTMLElement;
+	readonly attentionIndicator: HTMLElement;
 	readonly comparisonAttemptStatus: HTMLElement;
 	readonly comparisonAttemptStatusLabel: HTMLElement;
 	readonly detailsRow: HTMLElement;
@@ -1514,6 +1538,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		@IVoicePlaybackService private readonly _voicePlaybackService: IVoicePlaybackService,
 		@ISessionAgentMergeService private readonly sessionAgentMergeService: ISessionAgentMergeService,
 		@INotificationService notificationService: INotificationService,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) {
 		this.scheduledIndicatorRenderer = new ScheduledRequestsIndicatorRenderer(hoverService, notificationService, rowConfig.scheduledRequests);
 	}
@@ -1556,6 +1581,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 		// Shown when a voice response arrived while this session was unfocused and
 		// is held until it is (mirrors the main window's sessions viewer).
 		const pendingVoiceIndicator = DOM.append(titleRow, $('.session-pending-voice-indicator'));
+		const attentionIndicator = DOM.append(titleRow, $('.session-nap-attention', { 'aria-hidden': 'true' }));
 		const comparisonAttemptStatus = DOM.append(titleRow, $('span.session-comparison-attempt-status'));
 		const comparisonAttemptStatusLabel = DOM.append(comparisonAttemptStatus, $('span.session-comparison-attempt-status-label'));
 		// The list opens a session on click and on Gesture `tap` (touch).
@@ -1640,7 +1666,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			}));
 		}
 
-		return { container, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleRow, hoverDelegate, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
+		return { container, statusIcon, inlineStatusIcon, inlineStatusContainer, title, titleRow, hoverDelegate, externalApplicationBadge, externalApplicationBadgeLabel, titleSearchHint, titleInputContainer, compactHoverDescription, titleToolbar, renderedSession, pendingVoiceIndicator, attentionIndicator, comparisonAttemptStatus, comparisonAttemptStatusLabel, detailsRow, approvalRow, approvalLabel, approvalButtonContainer, inputNeededRow, inputNeededLabel, ciRow, ciLabel, ciButtonContainer, contextKeyService, statusContext, isReadContext, isArchivedContext, isQuickChatContext, supportsMultipleChatsContext, supportsDeleteContext, disposables, elementDisposables };
 	}
 
 	renderElement(node: ITreeNode<SessionListItem, FuzzyScore>, _index: number, template: ISessionItemTemplate): void {
@@ -1841,6 +1867,18 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			this._voicePlaybackService.pendingResponseVersion.read(reader);
 			template.pendingVoiceIndicator.classList.toggle('visible', this._voicePlaybackService.hasPendingResponse(pendingVoiceResource));
 		}));
+
+		const attentionSignal = attentionChanged(this, this.attentionService, () => sessionAttentionResources(element, this.rowConfig));
+		template.elementDisposables.add(autorun(reader => {
+			attentionSignal.read(reader);
+			const attention = this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig, reader));
+			template.attentionIndicator.className = 'session-nap-attention' + (attention ? ` visible ${ThemeIcon.asClassName(attention.icon)}` : '');
+		}));
+		template.elementDisposables.add(this.hoverService.setupManagedHover(
+			getDefaultHoverDelegate('element'),
+			template.attentionIndicator,
+			() => this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig))?.tooltip ?? '',
+		));
 
 		// Toolbar context
 		if (template.titleToolbar) {
@@ -3840,8 +3878,9 @@ export interface ISessionsAccessibilityProviderOptions {
 export class SessionsAccessibilityProvider {
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,
-		private readonly automationStatus?: IObservable<SessionStatus | undefined>,
-		private readonly options?: ISessionsAccessibilityProviderOptions,
+		private readonly automationStatus: IObservable<SessionStatus | undefined> | undefined,
+		private readonly options: ISessionsAccessibilityProviderOptions | undefined,
+		@IChatSessionAttentionService private readonly attentionService: IChatSessionAttentionService,
 	) { }
 
 	getWidgetAriaLabel(): string {
@@ -3853,7 +3892,9 @@ export class SessionsAccessibilityProvider {
 			return getPendingSessionAriaLabel(element);
 		}
 		if (isSessionChatItem(element)) {
+			const attentionSignal = attentionChanged(this, this.attentionService, () => [element.chat.resource]);
 			return derived(this, reader => {
+				attentionSignal.read(reader);
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
@@ -3887,6 +3928,10 @@ export class SessionsAccessibilityProvider {
 				}
 				if (this.rowConfig.scheduledRequests?.read(reader).get(getComparisonKey(element.chat.resource))?.length) {
 					label = localize('scheduledSessionAria', "{0}, has scheduled messages", label);
+				}
+				const attention = this.attentionService.getAttention(element.chat.resource);
+				if (attention) {
+					label = localize('sessionChatAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
 				}
 				const isArchived = element.chat.isArchived.read(reader);
 				const readLabel = !nestedEnabled && !isArchived && !element.chat.isRead.read(reader)
@@ -3992,7 +4037,9 @@ export class SessionsAccessibilityProvider {
 				? localize('sessionPlaceholderAria', "{0}. {1}", element.label, element.hover)
 				: element.label;
 		}
+		const attentionSignal = attentionChanged(this, this.attentionService, () => sessionAttentionResources(element, this.rowConfig));
 		return derived(this, reader => {
+			attentionSignal.read(reader);
 			const title = this.rowConfig.getComparisonAttemptLabel?.(element) ?? element.title.read(reader);
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
@@ -4006,6 +4053,10 @@ export class SessionsAccessibilityProvider {
 				label = updatedAt ? localize('sessionItemAria', "{0}, updated {1}", title, fromNow(updatedAt, true)) : title;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			const attention = this.attentionService.getAttention(...sessionAttentionResources(element, this.rowConfig, reader));
+			if (attention) {
+				label = localize('sessionAttentionAria', "{0}, suggested action: {1}", label, attention.tooltip);
+			}
 			if (this.rowConfig.highPrioritySessionIds?.read(reader)?.has(element.sessionId)) {
 				label = localize('sessionItemHighPriorityAria', "{0}, high priority", label);
 			}

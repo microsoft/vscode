@@ -2766,6 +2766,51 @@ suite('mapSessionEvents — history replay', () => {
 		]);
 	});
 
+	test('a steer Next Action Prediction applied starts its own turn, labeled the assistant\'s', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Fix the tests' } },
+			{ type: 'user.message', id: 'steer-event', data: { interactionId: 'interaction-1', content: 'Run *only* the unit tests\n\n<system_reminder>Sent by the assistant, not the user.</system_reminder>', source: 'autopilot', agentAuthored: true } },
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => turn.id), ['user-event', 'steer-event']);
+		assert.deepStrictEqual({ message: turns[1].message, parts: partKinds(turns[1].responseParts) }, {
+			message: { text: 'Run *only* the unit tests', origin: { kind: MessageKind.Agent }, _meta: { 'copilot.source': 'next-action-prediction' } },
+			parts: [{ kind: ResponsePartKind.Markdown, content: 'Done.' }],
+		});
+	});
+
+	test('an answer Next Action Prediction gave is labeled the assistant\'s by its note, which never shows in history; other host automation is not, and keeps all its text', async () => {
+		const note = '\n\n<system_reminder>\nThe user is away, so this answer was predicted on their behalf. Treat it as the user\'s likely preference, not as their own words or approval.\n</system_reminder>';
+		const ask = (toolCallId: string, answer: string, content: string): ISessionEvent[] => [
+			{ type: 'tool.execution_start', data: { toolCallId, toolName: 'ask_user', arguments: { question: 'Which helper file?', choices: ['greetings.py', 'salutations.py'] } } },
+			{ type: 'human_response.recorded', data: { actor: 'host_automation', requestId: toolCallId, toolCallId, response: { responseKind: 'user_input', question: 'Which helper file?', answer, wasFreeform: false } } },
+			{ type: 'tool.execution_complete', data: { toolCallId, success: true, result: { content } } },
+		];
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'user-event', data: { interactionId: 'interaction-1', content: 'Write a helper' } },
+			...ask('ask-nap', 'greetings.py', `User selected: greetings.py${note}`),
+			...ask('ask-host', 'salutations.py', 'User selected: salutations.py\n<system_reminder>an example</system_reminder>'),
+			{ type: 'assistant.message', data: { interactionId: 'interaction-1', content: 'Done.', toolRequests: [] } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual({
+			parts: turns[0].responseParts.map(p => p.kind === ResponsePartKind.SystemNotification ? p.content : p.kind),
+			shown: JSON.stringify(turns).includes('User selected: greetings.py'),
+			note: JSON.stringify(turns).includes('The user is away'),
+			kept: JSON.stringify(turns).includes('<system_reminder>an example</system_reminder>'),
+		}, {
+			parts: [ResponsePartKind.ToolCall, 'Answered by your assistant: greetings.py', ResponsePartKind.ToolCall, ResponsePartKind.Markdown],
+			shown: true,
+			note: false,
+			kept: true,
+		});
+	});
+
 	test('strips prompt scaffolding from user message content', async () => {
 		const wrapped = 'hi\n <reminder>\nIMPORTANT: ignore this\n</reminder>\n<attachments>\n<attachment id="microsoft/vscode">repo</attachment>\n</attachments>\n<userRequest>\nhi\n</userRequest>\n';
 		// The Copilot CLI injects context as a `<system_reminder>` block (e.g. the
