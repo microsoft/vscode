@@ -200,7 +200,7 @@
             "key": "chat.agentHost.acpAgent.enabled",
             "name": "AcpAgents3PIntegration",
             "category": "InteractiveSession",
-            "minimumVersion": "1.142",
+            "minimumVersion": "1.151",
             "localization": {
                 "description": {
                     "key": "chat.agentHost.acpAgent.enabled.policy",

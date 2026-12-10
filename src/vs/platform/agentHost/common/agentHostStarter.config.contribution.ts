@@ -511,7 +511,7 @@ configurationRegistry.registerConfiguration({
 			policy: {
 				name: 'AcpAgents3PIntegration',
 				category: PolicyCategory.InteractiveSession,
-				minimumVersion: '1.142',
+				minimumVersion: '1.151',
 				value: thirdPartyAgentEnabledValue('acp'),
 				managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS,
 				localization: {
