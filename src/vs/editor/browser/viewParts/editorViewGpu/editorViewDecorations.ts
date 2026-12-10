@@ -8,6 +8,7 @@ import type { ITextDecorationLines } from './editorViewTextStyles.js';
 import { Color, RGBA } from '../../../../base/common/color.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { mainWindow } from '../../../../base/browser/window.js';
+import { MOUSE_CURSOR_TEXT_CSS_CLASS_NAME } from '../../../../base/browser/ui/mouseCursor/mouseCursor.js';
 import type { BareFontInfo } from '../../../common/config/fontInfo.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 
@@ -198,10 +199,12 @@ export class EditorViewDecorationResolver {
 		this._container.append(line);
 
 		// Mirrors a rendered token span, `.view-lines > .view-line > span > span.mtkN`,
-		// so view-line-scoped decoration selectors match. Hidden with opacity, not
-		// visibility, because probes read their own `visibility`.
+		// so view-line-scoped decoration selectors match, and the view lines'
+		// cursor class, so the cursor a span inherits is theirs wherever the
+		// editor sits. Hidden with opacity, not visibility, because probes read
+		// their own `visibility`.
 		this._inlineContainer = document.createElement('div');
-		this._inlineContainer.className = 'view-lines';
+		this._inlineContainer.className = `view-lines ${MOUSE_CURSOR_TEXT_CSS_CLASS_NAME}`;
 		this._inlineContainer.style.position = 'absolute';
 		this._inlineContainer.style.opacity = '0';
 		this._inlineContainer.style.pointerEvents = 'none';

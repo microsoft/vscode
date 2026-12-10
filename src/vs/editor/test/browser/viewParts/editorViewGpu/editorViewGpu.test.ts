@@ -44,7 +44,7 @@ suite('inlineDecorationMouseCursors', () => {
 		editorRoot.className = 'monaco-editor';
 		const style = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
 		style.textContent = `
-			.monaco-editor .view-lines { cursor: text; }
+			.monaco-mouse-cursor-text { cursor: text; }
 			.monaco-editor .detected-link-active { cursor: pointer; }
 			.monaco-editor .detected-link-active.plain-link { cursor: inherit; }
 			.monaco-editor .hint-with-edits { cursor: default; }

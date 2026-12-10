@@ -396,8 +396,10 @@ suite('EditorViewDecorationResolver', () => {
 	});
 
 	test('resolves the mouse cursor inline decorations set on token spans', () => {
+		// As in a notebook cell, whose row sets `cursor: default` around the editor.
+		editorRoot.style.cursor = 'default';
 		const cursorResolver = resolver(`
-			.monaco-editor .view-lines { cursor: text; }
+			.monaco-mouse-cursor-text { cursor: text; }
 			.monaco-editor .mtk1 { color: rgb(200, 200, 200); }
 			.monaco-editor .goto-definition-link { text-decoration: underline; cursor: pointer; }
 			.monaco-editor .detected-link-active { cursor: pointer; }
