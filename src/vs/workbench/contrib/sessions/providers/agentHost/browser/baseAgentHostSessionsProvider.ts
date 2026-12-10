@@ -45,7 +45,7 @@ import { supportsAgentHostSessionImport } from '../../../../../../platform/agent
 import { supportsAgentHostSessionMove } from '../../../../../../platform/agentHost/common/meta/agentHostSessionMoveMeta.js';
 import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeCleanupMeta.js';
-import { getCustomizationDisabledReason, isCustomizationEnabled, withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { getCustomizationDisabledReason, isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCodexAccountInfo } from '../../../../../../platform/agentHost/common/codexAccount.js';
 import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
@@ -108,7 +108,7 @@ import { getAgentHostApprovalDefault, getChatDefaultConfiguration, isAutoApprove
 import { ILanguageModelsService } from '../../../../chat/common/languageModels.js';
 import { getRegisteredLanguageModels, getVisibleLanguageModelsForTarget, resolveConfiguredModel, resolveModelIdentifier, resolveModelIdentifierFromLanguageModels } from '../../../../chat/common/modelSelection.js';
 import { canInitializeCodexWithoutGitHub } from '../../../../../services/agentHost/browser/codexAccountService.js';
-import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvider, IAgentMergeClientState, resolvedConfigsEqual } from '../../../common/agentHostSessionsProvider.js';
+import { buildMutableConfigSchema, IAgentHostMcpServer, IAgentHostSessionsProvider, IAgentMergeClientState, resolvedConfigsEqual, setSessionMcpServerEnabled } from '../../../common/agentHostSessionsProvider.js';
 import { agentHostSessionWorkspaceKey, buildAgentHostChatWorkspaceWithScratchFolders, type IFolderGitHubInfoResolver, withoutScratchFolders } from '../../../common/agentHostSessionWorkspace.js';
 import { USE_WORKTREE_SETTING, isSessionConfigComplete } from '../../../common/sessionConfig.js';
 import { linkKey } from '../../../common/sessionLinks.js';
@@ -8554,8 +8554,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				disabledReason: getCustomizationDisabledReason(server, plugin),
 				status: server.state.kind,
 				state: server.state,
-				setEnabled: enabled => this._setMcpServerEnablement(sessionId, server.id,
-					withCustomizationEnablement(server.enablement, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled })),
+				setEnabled: async enabled => {
+					this._assertSessionAvailable(sessionId);
+					await setSessionMcpServerEnabled(this.connection, sessionUri, server, enabled);
+				},
 				start: async () => {
 					this._assertSessionAvailable(sessionId);
 					const connection = this.connection;
@@ -8608,30 +8610,6 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				? { ...entry, uri: connection.resourceUris.toAgentHost(URI.parse(entry.uri)).toString() }
 				: entry),
 		});
-	}
-
-	private async _setMcpServerEnablement(sessionId: string, customizationId: string, enablement: readonly CustomizationEnablement[]): Promise<void> {
-		this._assertSessionAvailable(sessionId);
-		const sessionUri = this._getBackendSessionUri(sessionId);
-		const connection = this.connection;
-		if (!sessionUri || !connection) {
-			throw new Error(localize('agentHost.mcpEnablementUnavailable', "Connect to this session's host to change MCP server enablement."));
-		}
-		const subscription = connection.getSubscription(StateComponents.Session, sessionUri, 'mcpServerEnablement');
-		try {
-			const result = await connection.dispatchConfirmed(sessionUri.toString(), subscription.object, {
-				type: ActionType.SessionCustomizationToggled,
-				id: customizationId,
-				enablement: enablement.map(entry => entry.kind === CustomizationEnablementKind.Workspace
-					? { ...entry, uri: connection.resourceUris.toAgentHost(URI.parse(entry.uri)).toString() }
-					: entry),
-			}, CancellationToken.None);
-			if (result.rejectionReason) {
-				throw new Error(result.rejectionReason);
-			}
-		} finally {
-			subscription.dispose();
-		}
 	}
 
 	getAgentConnection(): IAgentConnection | undefined {

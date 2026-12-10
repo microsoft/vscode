@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { createChatUriError } from '../common/agentHostChatMinting.js';
-import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, addPluginMarketplaceParamsValidator, browsePluginMarketplaceParamsValidator, installPluginParamsValidator, isPluginManagementMethod, pluginManagementScopeValidator, refreshPluginMarketplacesParamsValidator, removePluginMarketplaceParamsValidator, setPluginEnabledParamsValidator, uninstallPluginParamsValidator, type IAgentHostCustomizationManagementCommandMap } from '../common/agentHostCustomizationManagement.js';
-import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, SetSessionMcpServerEnabledMethod, UninstallPluginExtensionMethod, addPluginMarketplaceParamsValidator, browsePluginMarketplaceParamsValidator, installPluginParamsValidator, isPluginManagementMethod, pluginManagementScopeValidator, refreshPluginMarketplacesParamsValidator, removePluginMarketplaceParamsValidator, setPluginEnabledParamsValidator, setSessionMcpServerEnabledParamsValidator, uninstallPluginParamsValidator, type IAgentHostCustomizationManagementCommandMap } from '../common/agentHostCustomizationManagement.js';
+import { AgentHostPluginManagementCapability, AgentHostCatalogManagementCapability, AgentHostSessionMcpEnablementCapability } from '../common/meta/agentHostCustomizationManagementMeta.js';
 import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, addMcpConfigurationParamsValidator, applyCatalogParamsValidator, catalogScopeValidator, isCatalogManagementMethod, prepareCatalogParamsValidator, searchCatalogParamsValidator, type IAgentHostCatalogManagementCommandMap } from '../common/agentHostCatalogManagement.js';
 import type { IValidator } from '../../../base/common/validation.js';
 import { sandboxCertificateInstallationCapability, sandboxCertificateRefreshCapability, sandboxCertificateRemovalCapability, sandboxCertificateRotationCapability } from '../common/meta/agentSandboxCertificate.js';
@@ -1364,6 +1364,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(!this._config.relayRoots && !this._config.scopedRelayCredentials && this._agentService.automationsSupportExistingConversation
 							? { [AgentHostScheduledChatExistingConversationCapabilityMetaKey]: true } : {}),
 						...(this._supportsPluginManagement(transport) ? { [AgentHostPluginManagementCapability]: true } : {}),
+						...(this._allowsCustomizationManagement(transport) && this._agentService.setSessionMcpServerEnabled ? { [AgentHostSessionMcpEnablementCapability]: true } : {}),
 						...(this._supportsCatalogManagement(transport) ? { [AgentHostCatalogManagementCapability]: true } : {}),
 						...(transport.relayClientId === undefined && !transport.relayPassive ? { [AgentHostWorktreeDiskUsageCapabilityMetaKey]: true } : {}),
 						...(this._servesDecisions(transport) ? { [AgentHostDecisionsCapabilityMetaKey]: true } : {}),
@@ -4639,10 +4640,23 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return chat;
 	}
 
-	private _supportsCatalogManagement(transport: IProtocolTransport): boolean {
+	private async _handleSetSessionMcpServerEnabledRequest(params: unknown): Promise<void> {
+		const validated = setSessionMcpServerEnabledParamsValidator.validate(params);
+		if (validated.error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, validated.error.message);
+		}
+		const { session, id, enabled } = validated.content;
+		await this._agentService.setSessionMcpServerEnabled!(this._parseSessionUri(session), id, enabled);
+	}
+
+	private _allowsCustomizationManagement(transport: IProtocolTransport): boolean {
 		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
 			&& transport.relayClientId === undefined && !transport.relayPassive
-			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
+			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials;
+	}
+
+	private _supportsCatalogManagement(transport: IProtocolTransport): boolean {
+		return this._allowsCustomizationManagement(transport)
 			&& !!this._agentService.searchCustomizationMarketplace && !!this._agentService.listCustomizationInstallations
 			&& !!this._agentService.prepareCustomizationInstallation && !!this._agentService.applyCustomizationInstallation
 			&& !!this._agentService.recoverCustomizationInstallations && !!this._agentService.addMcpServerConfiguration;
@@ -4685,9 +4699,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _supportsPluginManagement(transport: IProtocolTransport): boolean {
-		return (this._config.allowCustomizationManagement ?? this._config.allowExtensionMethods !== false)
-			&& transport.relayClientId === undefined && !transport.relayPassive
-			&& !this._config.relayRoots && !this._config.relayRootMeta && !this._config.scopedRelayCredentials
+		return this._allowsCustomizationManagement(transport)
 			&& !!this._agentService.installPlugin && !!this._agentService.listPluginInstallations
 			&& !!this._agentService.uninstallPlugin && !!this._agentService.setPluginEnabled
 			&& !!this._agentService.listPluginMarketplaces && !!this._agentService.addPluginMarketplace
@@ -5068,6 +5080,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 		if (method === CompleteSavedChatContinuationExtensionMethod) {
 			return this._handleCompleteSavedChatContinuationRequest(client, params);
+		}
+		if (method === SetSessionMcpServerEnabledMethod && this._allowsCustomizationManagement(client.transport) && this._agentService.setSessionMcpServerEnabled) {
+			return this._handleSetSessionMcpServerEnabledRequest(params);
 		}
 		if (isCatalogManagementMethod(method) && this._config.allowCustomizationManagement === true) {
 			return this._handleCatalogManagementRequest(client, method, params);

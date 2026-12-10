@@ -27,6 +27,7 @@ import { readRuntimePluginEnablement, withRuntimePluginEnablement } from '../../
 import { IAgentHostMcpOAuthMetadataService } from '../../../../../../platform/agentHost/common/agentHostMcpOAuthMetadataService.js';
 import { withMcpServerConnectorNameMeta, withMcpServerControllingSettingMeta, withMcpServerDisplayNameMeta, withMcpServerSourceMeta, withMcpServerSourcePluginMeta } from '../../../../../../platform/agentHost/common/meta/mcpCustomizationMeta.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
+import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerCustomization, McpServerStatus, type Customization, type CustomizationEnablement, type PluginCustomization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, identityAgentHostResourceUriMapper, IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
@@ -117,6 +118,8 @@ class FakeTarget implements IAgentHostCustomizationTarget {
 
 function confirmEnablementChanges(target: FakeTarget): void {
 	target.connection = upcastPartial<IAgentConnection>({
+		initializeResult: observableValue('initialize', { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [] }),
+		rootState: upcastPartial<IAgentSubscription<RootState>>({ value: undefined }),
 		getSubscription: <T extends StateComponents>() => ({ object: upcastPartial<IAgentSubscription<ComponentToState[T]>>({}), dispose: () => { } }),
 		dispatchConfirmed: async (_channel, _subscription, action) => {
 			if (action.type !== ActionType.SessionCustomizationToggled) {

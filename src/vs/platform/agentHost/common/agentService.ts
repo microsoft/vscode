@@ -1224,6 +1224,7 @@ export interface IAgentService {
 	deleteDetachedWorktree?(handle: string): Promise<void>;
 	reconcileDetachedWorktrees?(scope: string, activeHandles: readonly string[]): Promise<void>;
 	refreshCopilotConnectorSessions?(forceConnectorName?: string): Promise<void>;
+	setSessionMcpServerEnabled?(session: URI, id: string, enabled: boolean): Promise<void>;
 	/** See {@link IAgentHostManagementService.willResumeWorkingChatsAfterShutdown}. */
 	willResumeWorkingChatsAfterShutdown?(turnIds: readonly string[], restart: boolean): Promise<boolean>;
 	listPluginInstallations?(provider: AgentProvider, session?: URI, chat?: URI): Promise<readonly IAgentPluginInstallation[]>;
@@ -1547,6 +1548,8 @@ export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver
  * management and optimistic write-ahead on top.
  */
 export interface IAgentConnection extends Partial<IAgentHostCustomizationManagementService>, Partial<IAgentHostCatalogManagementService> {
+	/** Changes only the session decision, even if the server's inherited decisions have not loaded. */
+	setSessionMcpServerEnabled?(session: URI, id: string, enabled: boolean): Promise<void>;
 	readonly onDidReceiveOtlpLogs?: Event<OtlpExportLogsParams>;
 	subscribeStateless?(resource: URI): Promise<void>;
 	unsubscribe?(resource: URI): void;

@@ -133,8 +133,8 @@ import { EmptyOwnershipDatabase, createTestChatOwnershipService } from './chatOw
 import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmentIsolatedAgentHostProxyResolver } from './agentServiceTestUtils.js';
 import { createNoopGitService, createSessionDataService } from '../common/sessionTestHelpers.js';
 import { FileSystemResources } from '../../node/resourceProviders/fileSystemResources.js';
-import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
-import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
+import { AddPluginMarketplaceExtensionMethod, BrowsePluginMarketplaceExtensionMethod, InstallPluginExtensionMethod, ListPluginInstallationsExtensionMethod, ListPluginMarketplacesExtensionMethod, RefreshPluginMarketplacesExtensionMethod, RemovePluginMarketplaceExtensionMethod, SetPluginEnabledExtensionMethod, SetSessionMcpServerEnabledMethod, UninstallPluginExtensionMethod, type IAgentHostCustomizationManagementService } from '../../common/agentHostCustomizationManagement.js';
+import { supportsAgentHostPluginManagement, supportsAgentHostCatalogManagement, supportsSessionMcpEnablement } from '../../common/meta/agentHostCustomizationManagementMeta.js';
 import { AddMcpServerConfigurationMethod, ApplyCustomizationInstallationMethod, ListCustomizationInstallationsMethod, PrepareCustomizationInstallationMethod, RecoverCustomizationInstallationsMethod, SearchCustomizationMarketplaceMethod, type IAgentHostCatalogManagementService } from '../../common/agentHostCatalogManagement.js';
 
 // ---- Mock helpers -----------------------------------------------------------
@@ -3403,6 +3403,44 @@ suite('ProtocolServerHandler', () => {
 		return { calls, marketplace };
 	}
 
+	test('validates scoped MCP writes and returns host failures without accepting a replacement list', async () => {
+		const calls: { session: string; id: string; enabled: boolean }[] = [];
+		Object.assign(agentService, {
+			setSessionMcpServerEnabled: async (session: URI, id: string, enabled: boolean) => {
+				calls.push({ session: session.toString(), id, enabled });
+				if (id === 'missing') {
+					throw new Error('MCP server no longer available');
+				}
+			},
+		});
+		const transport = connectClient('session-mcp');
+		const initialized = findResponse(transport.sent, 1);
+		assert.ok(initialized && hasKey(initialized, { result: true }));
+		const session = 'ahp-session:/opaque-mcp-session';
+		const params = [
+			{ session, id: 'server', enabled: false },
+			{ session, id: 'server', enabled: true },
+			{ session, id: 'server', enabled: 'false' },
+			{ session: '', id: 'server', enabled: false },
+			{ session: 'not a URI', id: 'server', enabled: false },
+			{ session, id: '', enabled: false },
+			{ session, id: 'server', enablement: [{ kind: 'session', enabled: false }] },
+			{ session, id: 'missing', enabled: false },
+		];
+		const responses = [];
+		for (const [index, value] of params.entries()) {
+			const response = waitForResponse(transport, index + 20);
+			transport.simulateMessage(request(index + 20, SetSessionMcpServerEnabledMethod, value));
+			const message = await response;
+			responses.push(hasKey(message, { error: true }) ? message.error?.code : null);
+		}
+		assert.deepStrictEqual({ supported: supportsSessionMcpEnablement(initialized.result as InitializeResult), calls, responses }, {
+			supported: true,
+			calls: [{ session, id: 'server', enabled: false }, { session, id: 'server', enabled: true }, { session, id: 'missing', enabled: false }],
+			responses: [null, null, ...Array(5).fill(JsonRpcErrorCodes.InvalidParams), JsonRpcErrorCodes.InternalError],
+		});
+	});
+
 	test('advertises and routes all nine plugin management extension requests', async () => {
 		const { calls, marketplace } = enablePluginManagement();
 		const transport = connectClient('plugin-management');
@@ -3483,6 +3521,8 @@ suite('ProtocolServerHandler', () => {
 	test('local ingress enables customization management without enabling general host administration', async () => {
 		const { calls } = enablePluginManagement();
 		const catalog = enableCatalogManagement();
+		const scopedCalls: boolean[] = [];
+		Object.assign(agentService, { setSessionMcpServerEnabled: async (_session: URI, _id: string, enabled: boolean) => { scopedCalls.push(enabled); } });
 		const localServer = disposables.add(new MockProtocolServer());
 		disposables.add(new ProtocolServerHandler(
 			agentService, stateManager, localServer,
@@ -3505,7 +3545,12 @@ suite('ProtocolServerHandler', () => {
 		const catalogResponse = waitForResponse(transport, 23);
 		transport.simulateMessage(request(23, ListCustomizationInstallationsMethod, { provider: 'copilotcli', session: 'ahp-session:/local' }));
 		await catalogResponse;
+		const scopedResponse = waitForResponse(transport, 24);
+		transport.simulateMessage(request(24, SetSessionMcpServerEnabledMethod, { session: 'ahp-session:/local', id: 'server', enabled: false }));
+		await scopedResponse;
 		assert.deepStrictEqual({
+			scopedSupported: supportsSessionMcpEnablement(initialized.result as InitializeResult),
+			scopedCalls,
 			supported: supportsAgentHostPluginManagement(initialized.result as InitializeResult),
 			installed: await installed,
 			calls,
@@ -3514,6 +3559,7 @@ suite('ProtocolServerHandler', () => {
 			catalogSupported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult),
 			catalogCalls: catalog.calls.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
 		}, {
+			scopedSupported: true, scopedCalls: [false],
 			supported: true, installed: { jsonrpc: '2.0', id: 20, result: null },
 			calls: [['install', 'copilotcli', { source: 'sample@test' }, undefined, undefined]],
 			errors: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound],
@@ -3527,6 +3573,10 @@ suite('ProtocolServerHandler', () => {
 		test(`does not advertise or execute plugin management for ${mode} connections`, async () => {
 			const { calls } = enablePluginManagement();
 			const catalog = enableCatalogManagement();
+			const scopedCalls: string[] = [];
+			Object.assign(agentService, {
+				setSessionMcpServerEnabled: mode === 'unavailable' ? undefined : async () => { scopedCalls.push('write'); },
+			});
 			if (mode === 'unavailable') {
 				Object.assign(agentService, { installPlugin: undefined });
 				Object.assign(agentService, { prepareCustomizationInstallation: undefined });
@@ -3561,6 +3611,17 @@ suite('ProtocolServerHandler', () => {
 				assert.ok(hasKey(message, { error: true }));
 			}
 			assert.deepStrictEqual({ supported: supportsAgentHostCatalogManagement(initialized.result as InitializeResult), calls: catalog.calls }, { supported: false, calls: [] });
+			const response = waitForResponse(transport, 60);
+			transport.simulateMessage(request(60, SetSessionMcpServerEnabledMethod, { session: 'ahp-session:/scope', id: 'server', enabled: false }));
+			const message = await response;
+			assert.deepStrictEqual({
+				supported: supportsSessionMcpEnablement(initialized.result as InitializeResult),
+				calls: scopedCalls,
+				code: hasKey(message, { error: true }) ? message.error?.code : undefined,
+			}, {
+				supported: false, calls: [],
+				code: mode === 'passive' || mode === 'local-passive' ? JsonRpcErrorCodes.InvalidRequest : JsonRpcErrorCodes.MethodNotFound,
+			});
 		});
 	}
 

@@ -52,7 +52,7 @@ import type { IAgentFileToolInventoryEntry } from '../../../common/customization
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostActiveClientService } from './agentHostActiveClientService.js';
-import { IAgentHostMcpServer } from '../../../../sessions/common/agentHostSessionsProvider.js';
+import { IAgentHostMcpServer, setSessionMcpServerEnabled } from '../../../../sessions/common/agentHostSessionsProvider.js';
 import { resolveMcpServerAuthentication, agentHostMcpServerId, autoAuthenticateMcpServer, authenticateCopilotConnectorCredential, type IAgentHostAuthenticateRequest } from './agentHostAuth.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
 import { IMcpService } from '../../../../../contrib/mcp/common/mcpTypes.js';
@@ -396,35 +396,13 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 					sourceUri: source.scheme === 'mcp-top-level' || !hasReadableCustomizationContent(source) ? undefined : target.resourceUris.fromAgentHost(source),
 					sourceRange: source.scheme === 'mcp-top-level' || !hasReadableCustomizationContent(source) ? undefined : server.range,
 					logOutputChannelId: channelIdForMcpServer(sessionResource.toString(), server.id),
-					setEnabled: enabled => this._setMcpServerEnablement(target, server.id, withCustomizationEnablement(server.enablement, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled })),
+					setEnabled: enabled => setSessionMcpServerEnabled(target.connection, target.backendSession, server, enabled),
 					start: () => target.startMcpServer(server.id),
 					stop: () => target.stopMcpServer(server.id),
 					...(server.state.kind === McpServerStatus.Starting && server.state.blocking ? { background: () => target.backgroundMcpServer(server.id) } : {}),
 					...(channel && handleMcpRequest ? { listTools: () => listMcpServerTools(handleMcpRequest, channel) } : {}),
 				};
 			});
-	}
-
-	private async _setMcpServerEnablement(target: IAgentHostCustomizationTarget, serverId: string, enablement: readonly CustomizationEnablement[]): Promise<void> {
-		const connection = target.connection;
-		if (!connection) {
-			throw new Error(localize('agentHost.mcpEnablementUnavailable', "The Agent Host connection is unavailable."));
-		}
-		const subscription = connection.getSubscription(StateComponents.Session, target.backendSession, 'mcpServerEnablement');
-		try {
-			const result = await connection.dispatchConfirmed(target.backendSession.toString(), subscription.object, {
-				type: ActionType.SessionCustomizationToggled,
-				id: serverId,
-				enablement: enablement.map(entry => entry.kind === CustomizationEnablementKind.Workspace
-					? { ...entry, uri: connection.resourceUris.toAgentHost(URI.parse(entry.uri)).toString() }
-					: entry),
-			}, CancellationToken.None);
-			if (result.rejectionReason) {
-				throw new Error(result.rejectionReason);
-			}
-		} finally {
-			subscription.dispose();
-		}
 	}
 
 	private _isAutoAuthenticatingMcpServer(sessionResource: URI, target: IAgentHostCustomizationTarget, server: McpServerCustomization): boolean {

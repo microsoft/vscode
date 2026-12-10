@@ -837,6 +837,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client.setPluginEnabled!(provider, plugin, enabled, scope, session, chat);
 	}
 
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
+
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
 		return this._getManagementService().listAgentExtensions(session, chat);
 	}
