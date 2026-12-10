@@ -18,6 +18,8 @@ export interface IAppleContainerInstallation {
 	readonly macOSVersion?: string;
 	/** The version of the `container` CLI that Dev Containers use. */
 	readonly installedVersion?: string;
+	/** Whether there is a `container` CLI that Dev Containers use, but its version could not be read. */
+	readonly versionUnknown?: boolean;
 	/** The `container` CLI that Dev Containers use, when it is not the one that Apple's installer package installs, e.g. one from Homebrew. */
 	readonly otherExecutable?: string;
 }
@@ -56,7 +58,8 @@ export interface IAppleContainerInstallerService {
 	 * stops Apple's container services when they run, and opens the package with macOS Installer, which asks for an
 	 * administrator password. Resolves with the installation once Installer quits, also when the user cancelled it there,
 	 * or right away when the CLI that Dev Containers use has the version or a newer one. Rejects when that CLI is an
-	 * {@link IAppleContainerInstallation.otherExecutable}, and with a cancellation error after {@link cancelInstall}, which
+	 * {@link IAppleContainerInstallation.otherExecutable} or has an {@link IAppleContainerInstallation.versionUnknown unknown
+	 * version}, and with a cancellation error after {@link cancelInstall}, which
 	 * leaves Installer open; other installations are rejected until it quits.
 	 */
 	install(installId: string, version: string): Promise<IAppleContainerInstallation>;

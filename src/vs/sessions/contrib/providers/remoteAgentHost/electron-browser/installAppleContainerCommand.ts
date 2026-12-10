@@ -80,6 +80,10 @@ registerAction2(class InstallAppleContainerAction extends Action2 {
 					: localize('installAppleContainer.otherExecutable', "Dev Containers use Apple container at {0}, which Apple's installer package doesn't update. Update it the way you installed it, for example with Homebrew.", installation.otherExecutable));
 				return;
 			}
+			if (installation.versionUnknown) {
+				notifyError(localize('installAppleContainer.versionUnknown', "Could not read the version of the installed Apple container. Check that `container --version` works, or uninstall it with uninstall-container.sh, then try again."));
+				return;
+			}
 			latest = await progressService.withProgress({
 				location: ProgressLocation.Notification,
 				telemetry: NotificationTelemetryId.AppleContainerInstall,

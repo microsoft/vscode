@@ -62,9 +62,11 @@ const acceptedPackage = [
 /** Installs from fake releases with fake commands, on a supported Mac. */
 class TestAppleContainerInstallerService extends AppleContainerInstallerService {
 	readonly commands: string[] = [];
-	/** The `container` CLI that Dev Containers use. */
-	executable: string | undefined = '/usr/local/bin/container';
+	/** The `container` CLI that Dev Containers use, when installed. */
+	executable: string | undefined;
 	installedVersion: string | undefined;
+	/** What `container --version` prints, when not the output of {@link installedVersion}. */
+	versionOutput: ICommandResult | undefined;
 	/** macOS Installer of the next installations; later ones quit right away. */
 	readonly installers: Promise<ICommandResult>[] = [];
 	readonly installerOpened = new DeferredPromise<void>();
@@ -97,6 +99,9 @@ class TestAppleContainerInstallerService extends AppleContainerInstallerService 
 			case '/usr/bin/open':
 				this.installerOpened.complete();
 				return this.installers.shift() ?? { code: 0, stdout: '', stderr: '' };
+		}
+		if (args[0] === '--version' && this.versionOutput) {
+			return this.versionOutput;
 		}
 		if (args[0] === '--version' && this.installedVersion) {
 			return { code: 0, stdout: `container CLI version ${this.installedVersion} (build: release, commit: a15b460)\n`, stderr: '' };
@@ -131,10 +136,12 @@ suite('Apple container installer', () => {
 	});
 
 	test('installs only a newer version of the CLI that Dev Containers use, and only the CLI of Apple\'s installer package', async () => {
-		const run = async (executable: string | undefined, installedVersion?: string) => {
+		const versionUnknownError = 'Could not read the version of Apple container at /usr/local/bin/container. Check that `/usr/local/bin/container --version` works, or uninstall it with uninstall-container.sh, then try again.';
+		const run = async (executable: string | undefined, installedVersion?: string, versionOutput?: ICommandResult) => {
 			const service = store.add(new TestAppleContainerInstallerService());
 			service.executable = executable;
 			service.installedVersion = installedVersion;
+			service.versionOutput = versionOutput;
 			const installation = await service.getInstallation();
 			const outcome = await getOutcome(service.install('install', '1.7.1'));
 			return { installation, outcome, installerOpened: service.installerOpened.isSettled };
@@ -146,6 +153,9 @@ suite('Apple container installer', () => {
 			same: await run('/usr/local/bin/container', '1.7.1'),
 			newer: await run('/usr/local/bin/container', '1.8.0'),
 			homebrew: await run('/opt/homebrew/bin/container', '1.6.0'),
+			// Could be a downgrade, and its services would not be stopped.
+			failedVersion: await run('/usr/local/bin/container', undefined, { code: 1, stdout: '', stderr: 'dyld: Library not loaded\n' }),
+			unrecognizedVersion: await run('/usr/local/bin/container', undefined, { code: 0, stdout: 'container CLI\n', stderr: '' }),
 		}, {
 			notInstalled: { installation: { macOSVersion: '26.1' }, outcome: 'resolved', installerOpened: true },
 			older: { installation: { macOSVersion: '26.1', installedVersion: '1.6.0' }, outcome: 'resolved', installerOpened: true },
@@ -156,6 +166,8 @@ suite('Apple container installer', () => {
 				outcome: 'Dev Containers use Apple container at /opt/homebrew/bin/container, which its installer package doesn\'t update.',
 				installerOpened: false,
 			},
+			failedVersion: { installation: { macOSVersion: '26.1', versionUnknown: true }, outcome: versionUnknownError, installerOpened: false },
+			unrecognizedVersion: { installation: { macOSVersion: '26.1', versionUnknown: true }, outcome: versionUnknownError, installerOpened: false },
 		});
 	});
 

@@ -164,6 +164,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 			...(unsupported ? { unsupported } : {}),
 			...(macOSVersion ? { macOSVersion } : {}),
 			...(cli?.version ? { installedVersion: cli.version } : {}),
+			...(cli && !cli.version ? { versionUnknown: true } : {}),
 			...(cli && cli.executable !== containerCliPath ? { otherExecutable: cli.executable } : {}),
 		};
 	}
@@ -201,6 +202,10 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 		}
 		if (installation.otherExecutable) {
 			throw new Error(localize('appleContainerInstaller.otherExecutable', "Dev Containers use Apple container at {0}, which its installer package doesn't update.", installation.otherExecutable));
+		}
+		// Without its version, the installation could be a downgrade, and it would not stop the CLI's services first.
+		if (installation.versionUnknown) {
+			throw new Error(localize('appleContainerInstaller.versionUnknown', "Could not read the version of Apple container at {0}. Check that `{0} --version` works, or uninstall it with uninstall-container.sh, then try again.", containerCliPath));
 		}
 		// Another window may have installed it since the user confirmed, or the user installed a newer version.
 		if (installation.installedVersion && compareAppleContainerVersions(installation.installedVersion, version) >= 0) {
