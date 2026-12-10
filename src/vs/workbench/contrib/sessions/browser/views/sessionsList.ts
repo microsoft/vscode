@@ -2319,14 +2319,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const appliesScopeFilters = this.appliesScopeFilters();
 		const appliesScopeBarPick = this.appliesScopeBarPick();
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
-		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
+		// The user's workspaces list without sessions unless a search or a scope narrows the list, not merely as its scope
+		// filters show; both layouts of Group by Workspace list the same ones
 		const narrowed = this.isListNarrowedByScope();
-		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed) : undefined;
-		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
-		const listedWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
-			? this.workspacesService.managedWorkspaces.get().map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri }))
-			: [];
-		const labelWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() ? this.createLabelWorkspaces() : undefined;
+		const listed = this.hasFindPattern || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
+		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(listed) : undefined;
+		const listsByLabel = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get();
+		const listedWorkspaces = listsByLabel ? listed.map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri })) : [];
+		const labelWorkspaces = listsByLabel ? this.createLabelWorkspaces() : undefined;
 		const scopedProviderIds = this._agentHostFilterService.selectedHost?.providerIds;
 		const scheduledOnly = !!(this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly());
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
@@ -4694,7 +4694,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * that all sessions listing under it are in, whether the list shows them or not, and all workspaces listing under it are.
 	 */
 	private createLabelWorkspaces(): ISessionLabelWorkspaces {
-		const { getWorkspace, getKey } = this.createListWorkspaces(true);
+		const { getWorkspace, getKey } = this.createListWorkspaces();
 		const inventory = this.getWorkspaceKeyInventory();
 		return {
 			getWorkspace,
@@ -4709,9 +4709,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/**
 	 * The workspaces that the separate Workspaces header lists sessions under, for one rebuild: each workspace is looked up once.
-	 * The Agents window's own workspaces list even without sessions, unless a search or scope narrows the list.
+	 * @param listed The workspaces that list even without sessions.
 	 */
-	private createListWorkspaces(scoped: boolean): ISessionListWorkspaces {
+	private createListWorkspaces(listed: readonly IRecentSessionWorkspace[] = []): ISessionListWorkspaces {
 		const workspaces = new ResourceMap<IRecentSessionWorkspace | undefined>(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 		return {
 			getWorkspace: uri => {
@@ -4721,7 +4721,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				return workspaces.get(uri);
 			},
 			getKey: uri => this.uriIdentityService.extUri.getComparisonKey(uri),
-			listed: this.hasFindPattern || scoped ? [] : this.workspacesService.managedWorkspaces.get(),
+			listed,
 		};
 	}
 
@@ -6203,7 +6203,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this._workspaceKeyInventory?.sessions === this.sessions && this._workspaceKeyInventory.workspaces === workspacesValue) {
 			return this._workspaceKeyInventory.inventory;
 		}
-		const lookup = this.createListWorkspaces(false);
+		const lookup = this.createListWorkspaces();
 		const labelLookup = this._workspacesEnabled.get() ? lookup : undefined;
 		const rowsByLabel = new Map<string, Set<string>>();
 		const labelsByRow = new Map<string, Set<string>>();

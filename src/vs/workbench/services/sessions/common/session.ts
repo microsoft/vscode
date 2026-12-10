@@ -1362,7 +1362,8 @@ export function getUntitledSessionTitle(isQuickChat: boolean): string {
 }
 
 export interface ISessionWorkspaceBrowseOptions {
-	readonly recentFolders: readonly URI[];
+	/** Reads this target's current suggestions after authentication, without fetching session history. */
+	getRecentFolders(): readonly URI[];
 	readonly token: CancellationToken;
 }
 
