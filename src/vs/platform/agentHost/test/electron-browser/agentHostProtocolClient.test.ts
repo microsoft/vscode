@@ -30,7 +30,8 @@ import { ClientForwardingDataNotification, ClientGitConfigExtensionMethod, Clien
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
-import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification, DevTunnelChangedNotification, StopDevTunnelExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostDevTunnelCapabilityMetaKey } from '../../common/meta/agentHostDevTunnelMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
 import { AgentPolicyError, AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
@@ -522,15 +523,19 @@ suite('AgentHostProtocolClient', () => {
 				},
 			};
 			const sent = Event.toPromise(Event.filter(transport.onDidSend, () => transport.sentMessages.some(message => hasKey(message, { method: true }) && message.method === 'completions')));
-			const completion = client.completions({ kind: CompletionItemKind.UserMessage, channel: 'custom-session:/session', text: '/', offset: 1 });
+			const chat = URI.parse('ahp-chat:/session-chat');
+			const completion = client.completions(chat, { kind: CompletionItemKind.UserMessage, text: '/', offset: 1 });
 			await sent;
 			const request = transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { id: true, method: true }) && message.method === 'completions')!;
 			transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: { items: [legacy, resource] } });
-			assert.deepStrictEqual(await completion, {
-				items: [nativeHost ? {
-					...legacy,
-					attachment: { ...legacy.attachment, type: MessageAttachmentKind.Resource, displayKind: 'skill', uri: legacy.attachment._meta.uri },
-				} : legacy, resource],
+			assert.deepStrictEqual({ params: request.params, result: await completion }, {
+				params: { kind: CompletionItemKind.UserMessage, channel: chat.toString(), text: '/', offset: 1 },
+				result: {
+					items: [nativeHost ? {
+						...legacy,
+						attachment: { ...legacy.attachment, type: MessageAttachmentKind.Resource, displayKind: 'skill', uri: legacy.attachment._meta.uri },
+					} : legacy, resource],
+				},
 			});
 		});
 	}
@@ -581,6 +586,26 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual({ statuses, errors: errors.args.length }, {
 			statuses: [undefined, { instanceId: 'instance' }, registered, registered],
 			errors: 1,
+		});
+	});
+
+	test('stops a Dev Tunnel the host reports as shared, also while it reconnects', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostDevTunnelCapabilityMetaKey]: {} });
+		const stopRequests = () => transport.sentMessages.filter((message): message is JsonRpcRequest => hasKey(message, { method: true, id: true }) && message.method === StopDevTunnelExtensionMethod);
+		await client.stopDevTunnel();
+		const whileNotShared = stopRequests().length;
+		transport.fireExtensionNotification({ jsonrpc: '2.0', method: DevTunnelChangedNotification, params: { shared: true } });
+		const stopping = client.stopDevTunnel();
+		await flushMicrotasks();
+		const request = stopRequests().at(-1);
+		assert.ok(request);
+		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+		await stopping;
+		assert.deepStrictEqual({ whileNotShared, status: client.devTunnel.get(), whileReconnecting: stopRequests().length }, {
+			whileNotShared: 0,
+			status: { shared: true },
+			whileReconnecting: 1,
 		});
 	});
 
@@ -4871,7 +4896,7 @@ suite('AgentHostProtocolClient', () => {
 		const session = URI.parse('vendor-session://host/opaque');
 		const chat = URI.parse('vendor-chat://host/peer');
 		const scope = { provider: 'copilotcli', session: session.toString(), chat: chat.toString() };
-		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true, autoUpdate: true };
 		const operations = [
 			{ method: 'vscode/installPlugin', invoke: () => client.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat), params: { ...scope, source: 'sample@test' }, result: null },
 			{ method: 'vscode/listPluginInstallations', invoke: () => client.listPluginInstallations!('copilotcli', session, chat), params: scope, result: [] },

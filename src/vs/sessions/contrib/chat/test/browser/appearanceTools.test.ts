@@ -24,6 +24,7 @@ import { ContextKeyService } from '../../../../../platform/contextkey/browser/co
 import { FileService } from '../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IAllowedMcpServersService } from '../../../../../platform/mcp/common/mcpManagement.js';
 import { IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
@@ -117,6 +118,15 @@ suite('Sessions - Appearance tools', () => {
 		instantiationService.stub(IPromptsService, service);
 		instantiationService.stub(IMcpService, upcastPartial<IMcpService>({ servers: constObservable([]) }));
 		instantiationService.stub(IConfigurationResolverService, upcastPartial<IConfigurationResolverService>({}));
+		instantiationService.stub(IAllowedMcpServersService, {
+			_serviceBrand: undefined,
+			onDidChangeAllowedMcpServers: Event.None,
+			hasManagedAllowlist: false,
+			isAllowed: () => true,
+			isServerAllowedBeforeResolution: () => true,
+			isServerAllowed: () => true,
+			getServerPolicyVariableValues: () => [],
+		});
 		const clientCustomizations = instantiationService.createInstance(AgentHostClientCustomizationsService);
 		const setSetting = async (key: string, value: boolean) => {
 			const skillsChanged = Event.toPromise(service.onDidChangeSkills);

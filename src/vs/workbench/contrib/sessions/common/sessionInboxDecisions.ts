@@ -15,7 +15,7 @@ export const ISessionInboxDecisionsService = createDecorator<ISessionInboxDecisi
 
 /** What a decision model answered about a session, for its current activity. */
 export interface ISessionInboxDecision {
-	/** The last message of a finished session without a notification likely needs the user, such as a question. */
+	/** The last message of a finished session without a notification ends in a question for the user. */
 	readonly needsYou: boolean;
 	/** The name of the `inbox.md` priority the session likely matches. */
 	readonly focusArea?: string;
@@ -130,10 +130,11 @@ export interface IInboxDecisionQuestions {
 
 /** Builds the request for one session, or `undefined` when there is nothing to ask. */
 export function buildInboxDecisionsRequest(context: IInboxDecisionContext, questions: IInboxDecisionQuestions): IAgentDecisionsRequest | undefined {
-	if (!questions.needsYou && !questions.areas.length) {
+	const needsYou = questions.needsYou && /[?\uFF1F\u061F][\s*_'"\u2019\u201d)\]]*$/.test(context.lastMessage);
+	if (!needsYou && !questions.areas.length) {
 		return undefined;
 	}
-	// A question or request to review usually ends the message, so keep its end.
+	// Keep the ending being classified, even for long responses.
 	const lastMessage = context.lastMessage.length > MAX_LAST_MESSAGE_LENGTH
 		? `…${context.lastMessage.slice(-MAX_LAST_MESSAGE_LENGTH)}`
 		: context.lastMessage;
@@ -142,12 +143,12 @@ export function buildInboxDecisionsRequest(context: IInboxDecisionContext, quest
 		model: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
 		context: { kind: 'json', value: { title: context.title, lastMessage } },
 		questions: [
-			...(questions.needsYou ? [{
+			...(needsYou ? [{
 				kind: 'boolean' as const,
 				name: NEEDS_YOU_QUESTION,
-				instructions: 'A user delegated a task to a coding agent, which has finished its turn. This is the session title and the agent\'s last message. Does the message need the user to act before the work can continue, such as answering a question, choosing between options, approving a plan, reviewing or testing something specific, or unblocking the agent?',
-				whenTrue: 'The message asks, proposes or reports something the user must respond to.',
-				whenFalse: 'The message only reports finished work, or offers optional follow-ups.',
+				instructions: 'A coding agent has finished its turn. Does its last message end with an unanswered question directed at the user? Consider only the ending of lastMessage, not the session title or questions earlier in the response. A report of completed work, a review or testing suggestion, or a blocker is not enough.',
+				whenTrue: 'The response ends with a question asking the user for an answer or decision, such as "Which branch should I use?" or "Should I also update the tests?"',
+				whenFalse: 'The response does not end with a question for the user, or the ending question is only quoted, an example, rhetorical, or a generic offer such as "Anything else?"',
 			}] : []),
 			...(questions.areas.length ? [{
 				kind: 'choice' as const,

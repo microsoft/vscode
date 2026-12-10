@@ -3,14 +3,17 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore } from './sessionsListCommon.js';
-import { IReader } from '../../../../../base/common/observable.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem } from './sessionsListCommon.js';
+import { IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
+import { IDisposable } from '../../../../../base/common/lifecycle.js';
+import { IObservable, IReader } from '../../../../../base/common/observable.js';
 import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { basename, IExtUri, isEqual } from '../../../../../base/common/resources.js';
 import { localize } from '../../../../../nls.js';
 import { isSideChat } from '../sideChatPlacement.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
+import { RawContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ChatSessionArchiveActionWording, getChatSessionArchivedSectionLabel } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { ChatInteractivity, ChatOriginKind, getGitHubRepositoryOfUrl, getSessionFolderGitHubRepository, getSessionPresentationWorkspace, getUntitledSessionTitle, GITHUB_REMOTE_FILE_SCHEME, IChat, ISession, ISessionEnvironment, ISessionWorkspace, SessionStatus } from '../../../../services/sessions/common/session.js';
 import { AgentSessionApprovalModel, IAgentSessionApprovalInfo } from '../../../chat/browser/agentSessions/agentSessionApprovalModel.js';
@@ -35,6 +38,7 @@ export const DATE_SECTION_IDS: readonly string[] = ['recent', 'older'];
 export const GROUPS_SECTION_ID = 'groups';
 /** The header whose rows are the workspaces, while Group by Workspace separates groups and workspaces. */
 export const WORKSPACES_SECTION_ID = 'workspaces';
+export const SessionsListNestedStatusEnabledContext = new RawContextKey<boolean>('sessionsListNestedStatusEnabled', false);
 
 export function getChatTitle(chat: IChat, reader?: IReader): string {
 	if (chat.status.read(reader) === SessionStatus.Untitled) {
@@ -57,6 +61,156 @@ export function getSessionListChats(session: ISession, reader?: IReader, showArc
 		(!chat.isArchived.read(reader) || showArchived) &&
 		chat.interactivity.read(reader) !== ChatInteractivity.Hidden
 	);
+}
+
+/** Status categories in descending order of attention. */
+export const enum NestedStatusCategory {
+	NeedsInput = 0,
+	Failed = 1,
+	PullRequestAttention = 2,
+	Unread = 3,
+	Working = 4,
+	Idle = 5,
+}
+
+export interface INestedStatusSummary {
+	readonly total: number;
+	readonly counts: ReadonlyMap<NestedStatusCategory, number>;
+	readonly ranked: readonly { readonly chat: IChat; readonly category: NestedStatusCategory }[];
+	readonly unacknowledged: readonly { readonly category: NestedStatusCategory; readonly count: number }[];
+	readonly top: { readonly category: NestedStatusCategory; readonly count: number } | undefined;
+}
+
+/** List-owned capabilities shared by the session and header renderers. */
+export interface ISessionNestedStatusConfig {
+	readonly enabled: IObservable<boolean>;
+	readonly eligibleChats: (session: ISession, reader: IReader | undefined) => readonly IChat[];
+	readonly isAcknowledged: (chat: IChat, category: NestedStatusCategory) => boolean;
+	readonly ackVersion: IObservable<number>;
+	readonly isCollapsed: (session: ISession, reader: IReader | undefined) => boolean;
+	readonly expandSession: (session: ISession) => void;
+	readonly openChat: (session: ISession, chat: IChat) => void;
+	readonly openSession: (session: ISession) => void;
+	readonly revealNested: (session: ISession, chatResource: URI) => void;
+	/** `groupId` is the header's `getSessionListItemId` identity. */
+	readonly revealGroupMember: (groupId: string, sessionResource: URI) => void;
+	readonly failingCI: IObservable<ReadonlySet<string>>;
+	readonly mainChatFailingCI: IObservable<ReadonlySet<string> | undefined>;
+	readonly failingCIChatResources: IObservable<ReadonlySet<string>>;
+	readonly registerRowHover: (element: SessionListItem, row: HTMLElement, factory: () => IDelayedHoverOptions) => IDisposable;
+}
+
+export function getChatStatusCategory(chat: IChat, reader: IReader | undefined, failingCIChatResources?: ReadonlySet<string>): NestedStatusCategory {
+	let category: NestedStatusCategory;
+	switch (chat.status.read(reader)) {
+		case SessionStatus.NeedsInput: category = NestedStatusCategory.NeedsInput; break;
+		case SessionStatus.Error: category = NestedStatusCategory.Failed; break;
+		case SessionStatus.InProgress: category = NestedStatusCategory.Working; break;
+		case SessionStatus.Untitled: category = NestedStatusCategory.Idle; break;
+		default: category = chat.isRead.read(reader) ? NestedStatusCategory.Idle : NestedStatusCategory.Unread; break;
+	}
+	return category > NestedStatusCategory.PullRequestAttention && failingCIChatResources?.has(chat.resource.toString())
+		? NestedStatusCategory.PullRequestAttention
+		: category;
+}
+
+export function getSessionOwnStatusCategory(session: ISession, reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined): NestedStatusCategory {
+	const category = getChatStatusCategory(session.mainChat.read(reader), reader);
+	return category !== NestedStatusCategory.NeedsInput && category !== NestedStatusCategory.Failed && category !== NestedStatusCategory.Working && failingCI?.has(session.sessionId)
+		? NestedStatusCategory.PullRequestAttention
+		: category;
+}
+
+export function getEligibleNestedChats(session: ISession, reader: IReader | undefined, hideSideChats: boolean, isPendingMove?: (chat: IChat) => boolean): readonly IChat[] {
+	const chats = getSessionListChats(session, reader, false, hideSideChats);
+	return isPendingMove ? chats.filter(chat => !isPendingMove(chat)) : chats;
+}
+
+export function isSummarizedNestedStatus(category: NestedStatusCategory): boolean {
+	return category === NestedStatusCategory.NeedsInput || category === NestedStatusCategory.Failed || category === NestedStatusCategory.PullRequestAttention || category === NestedStatusCategory.Unread;
+}
+
+export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader | undefined, isAcknowledged: (chat: IChat, category: NestedStatusCategory) => boolean, failingCIChatResources?: ReadonlySet<string>): INestedStatusSummary {
+	const counts = new Map<NestedStatusCategory, number>();
+	const unacknowledgedCounts = new Map<NestedStatusCategory, number>();
+	const ranked = chats.map(chat => {
+		const category = getChatStatusCategory(chat, reader, failingCIChatResources);
+		if (category !== NestedStatusCategory.Idle) {
+			counts.set(category, (counts.get(category) ?? 0) + 1);
+		}
+		if (isSummarizedNestedStatus(category) && !isAcknowledged(chat, category)) {
+			unacknowledgedCounts.set(category, (unacknowledgedCounts.get(category) ?? 0) + 1);
+		}
+		return { chat, category };
+	}).sort((a, b) => a.category - b.category);
+	const unacknowledged = [...unacknowledgedCounts]
+		.sort(([a], [b]) => a - b)
+		.map(([category, count]) => ({ category, count }));
+	return { total: chats.length, counts, ranked, unacknowledged, top: unacknowledged[0] };
+}
+
+export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
+	switch (category) {
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} input needed", count);
+		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PR needs attention", count);
+		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
+		case NestedStatusCategory.Working: return localize('nestedStatusWorking', "{0} working", count);
+		case NestedStatusCategory.Idle: return localize('nestedStatusIdle', "{0} idle", count);
+	}
+}
+
+/** Names the nested sessions in a category, so a collapsed parent's summary can't be mistaken for the parent's own status. */
+export function getNestedStatusSummaryLabel(category: NestedStatusCategory, count: number): string {
+	switch (category) {
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusSummaryNeedsInput', "{0} nested sessions need input", count);
+		case NestedStatusCategory.Failed: return localize('nestedStatusSummaryFailed', "{0} nested sessions failed", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusSummaryPullRequestAttention', "{0} nested sessions have PRs that need attention", count);
+		case NestedStatusCategory.Unread: return localize('nestedStatusSummaryUnread', "{0} nested sessions ready to review", count);
+		case NestedStatusCategory.Working: return localize('nestedStatusSummaryWorking', "{0} nested sessions working", count);
+		case NestedStatusCategory.Idle: return localize('nestedStatusSummaryIdle', "{0} nested sessions idle", count);
+	}
+}
+
+export function getNestedStatusCategoryName(category: NestedStatusCategory): string {
+	switch (category) {
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusCategoryNeedsInput', "Needs input");
+		case NestedStatusCategory.Failed: return localize('nestedStatusCategoryFailed', "Failed");
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusCategoryPullRequestAttention', "PR needs attention");
+		case NestedStatusCategory.Unread: return localize('nestedStatusCategoryUnread', "Unread");
+		case NestedStatusCategory.Working: return localize('nestedStatusCategoryWorking', "Working");
+		case NestedStatusCategory.Idle: return localize('nestedStatusCategoryIdle', "Idle");
+	}
+}
+
+export function getSessionsAggregateStatus(sessions: readonly ISession[], reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined, hideSideChats: boolean, eligibleChats?: (session: ISession, reader: IReader | undefined) => readonly IChat[]): NestedStatusCategory | undefined {
+	let highest: NestedStatusCategory | undefined;
+	for (const session of sessions) {
+		if (session.isArchived.read(reader)) {
+			continue;
+		}
+		let category = getChatStatusCategory(session.mainChat.read(reader), reader);
+		if (failingCI?.has(session.sessionId) && category > NestedStatusCategory.PullRequestAttention) {
+			category = NestedStatusCategory.PullRequestAttention;
+		}
+		highest = highest === undefined ? category : Math.min(highest, category);
+		if (highest === NestedStatusCategory.NeedsInput) {
+			return highest;
+		}
+		for (const chat of eligibleChats?.(session, reader) ?? getEligibleNestedChats(session, reader, hideSideChats)) {
+			highest = Math.min(highest, getChatStatusCategory(chat, reader));
+			if (highest === NestedStatusCategory.NeedsInput) {
+				return highest;
+			}
+		}
+	}
+	return highest;
+}
+
+/** `potentialPullRequests` comes from existing PR discovery, which remains independent of the experiment arm. */
+export function couldShowSessionHeaderStatus(sessions: readonly ISession[], reader: IReader | undefined, hideSideChats: boolean, potentialPullRequests?: ReadonlySet<string>, eligibleChats?: (session: ISession, reader: IReader | undefined) => readonly IChat[]): boolean {
+	const category = getSessionsAggregateStatus(sessions, reader, potentialPullRequests, hideSideChats, eligibleChats);
+	return category !== undefined && category !== NestedStatusCategory.Idle;
 }
 
 export function isShortcutSection(sectionId: string): boolean {

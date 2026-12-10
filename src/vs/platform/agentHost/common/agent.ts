@@ -780,6 +780,37 @@ export interface IAgentPluginMarketplace {
 	readonly available: boolean;
 	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
 	readonly team?: boolean;
+	/**
+	 * Whether installed plugins from this marketplace auto-update. Absent when unknown or owned elsewhere (built-in
+	 * marketplaces unless policy turns auto-update off, and Team marketplaces).
+	 */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
+}
+
+/**
+ * Update availability for one installed marketplace plugin, compared against the cached catalog.
+ * When `error` is set, availability is unknown and must not be presented as up to date.
+ */
+export interface IAgentPluginUpdateCheck {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly updateAvailable: boolean;
+	readonly installedVersion?: string;
+	readonly latestVersion?: string;
+	readonly error?: string;
+}
+
+export interface IAgentPluginUpdateResult {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly success: boolean;
+	readonly previousVersion?: string;
+	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
+	readonly error?: string;
 }
 
 export interface IAgentPluginMarketplaceItem {
@@ -978,10 +1009,9 @@ export function protectedResourcesRequireGitHubCopilotSignIn(resources: readonly
 		resource.resource === GITHUB_COPILOT_PROTECTED_RESOURCE.resource && resource.required !== false);
 }
 
-export interface IAgentSessionSyncWorkspace {
-	readonly kind: 'folder' | 'workspace';
-	readonly uri: URI;
-}
+export type IAgentSessionSyncWorkspace =
+	| { readonly kind: 'folder' | 'workspace'; readonly uri: URI }
+	| { readonly kind: 'workspaceless' };
 
 export interface IAgentCreateSessionConfig {
 	readonly credentials?: IAgentHostCredentialSource;
@@ -1009,7 +1039,7 @@ export interface IAgentCreateSessionConfig {
 	 */
 	readonly workingDirectories?: readonly URI[];
 	readonly config?: Record<string, unknown>;
-	/** Owning workspace for local session sync; sent over the desktop management channel only. */
+	/** Settings scope for local session sync; sent over the desktop management channel only. */
 	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace;
 	/**
 	 * Eagerly claim the active client role for the new session. When provided,
@@ -2419,11 +2449,11 @@ export interface IAgent {
 	resolveTurnModel?(chat: URI, request: IAgentTurnModelRequest, context: IAgentChatContext, token: CancellationToken): Promise<IAgentTurnModelResolution>;
 
 	/**
-	 * Asks a decision model one-off yes/no, choice or score questions, as the given account (the
-	 * host's own when omitted). Calls are deduplicated and paused after failures, per account.
-	 * Rejects with typed error data (`agentDecisionErrorData`) when decisions are unavailable.
+	 * Asks a decision model one-off yes/no, choice or score questions as the given account (the
+	 * host's own when omitted), rejecting with typed error data (`agentDecisionErrorData`) when unavailable.
+	 * Gates are kept per account and origin so a background client's failures never pause model routing.
 	 */
-	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
+	askDecisions?(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 
 	/** Refresh live Connector state, optionally reinitializing only the named Connector. */
 	refreshConnectorSessions?(forceConnectorName?: string): Promise<void>;
@@ -2479,6 +2509,15 @@ export interface IAgent {
 
 	/** Refresh one or all plugin marketplaces through the provider that owns marketplace state. */
 	refreshPluginMarketplaces?(session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+
+	/** Compare installed marketplace plugins with their cached catalogs in a live chat, without fetching. */
+	checkPluginUpdates?(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+
+	/** Update the given plugin specs, or every installed plugin when `plugins` is omitted, then reload live chats. */
+	updatePlugins?(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+
+	/** Persist the user's auto-update preference for a marketplace registered in their settings. */
+	setPluginMarketplaceAutoUpdate?(name: string, enabled: boolean): Promise<void>;
 
 	/** Search the provider-native customization catalog for an exact session. */
 	searchCustomizationMarketplace?(session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;

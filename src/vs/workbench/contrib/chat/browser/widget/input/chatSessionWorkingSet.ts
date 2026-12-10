@@ -262,7 +262,11 @@ export class ChatSessionWorkingSet extends Disposable {
 		const fileMenuChanged = observableSignalFromEvent(this, fileMenu.onDidChange);
 		this._fileList = this._register(renderChangesSummaryFileList(listContainer, this._diffs, scopedInstantiationService, {
 			openEditor: (diff, _inDiffEditor, options, sideBySide) => {
-				void this._openFile(diff, options, sideBySide).catch(onUnexpectedError);
+				if (configurationService.getValue<boolean>(ChatConfiguration.ReviewInDiffEditor) && !diff.isDeleted) {
+					void this._openFileDiff(diff, options, sideBySide).catch(onUnexpectedError);
+				} else {
+					void this._openFile(diff, options, sideBySide).catch(onUnexpectedError);
+				}
 			},
 			ariaLabel: localize('chat.sessionWorkingSet.list', "Session changes"),
 			rowActionIcons: true,

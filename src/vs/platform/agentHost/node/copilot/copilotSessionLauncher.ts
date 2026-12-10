@@ -33,7 +33,7 @@ import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrus
 import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
 import { getCopilotApprovalPolicy, isManagedWorkspaceRetrievalWithheld, isWithheldClientTool, MANAGED_WORKSPACE_RETRIEVAL_CLIENT_TOOLS } from './copilotApprovalPolicy.js';
-import { AGENT_HOST_COPILOT_CLIENT_NAME, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
+import { AGENT_HOST_COPILOT_CLIENT_NAME, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, type CopilotManagedSettingsActivityReporter, type CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from './copilotManagedSettings.js';
 import { omitCopilotManagedModelDefaults, type CopilotManagedModelPolicy } from './copilotManagedModelConfiguration.js';
 import { CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, normalizeModelFamilyAlias, resolveModelCapabilityOverrideField } from '../../common/copilotCliConfig.js';
 import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js';
@@ -60,7 +60,7 @@ import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilo
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
-import { getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
+import { getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
 import { isAutoModel, isGpt56Model } from './modelIdentifiers.js';
 import { CopilotToolName, EPHEMERAL_DISABLED_COPILOT_TOOLS } from './copilotToolDisplay.js';
@@ -643,7 +643,7 @@ export function resolveCopilotSessionManagedSettings(plan: CopilotSessionLaunchP
 	const workingDirectory = plan.workspace?.kind === 'virtual' ? undefined : plan.workingDirectory?.fsPath;
 	return plan.managedSettingsResolver
 		? plan.managedSettingsResolver.resolve(plan.client.rpc.managedSettings, plan.githubCredentials.token, workingDirectory, token, reportActivity)
-		: resolveCopilotManagedSettings(plan.client.rpc.managedSettings, plan.githubCredentials.token, 30_000, workingDirectory, token);
+		: resolveCopilotManagedSettings(plan.client.rpc.managedSettings, plan.githubCredentials.token, COPILOT_MANAGED_SETTINGS_TIMEOUT_MS, workingDirectory, token);
 }
 
 export function isCopilotReasoningEffort(value: unknown): value is AgentHostReasoningEffort {
@@ -1264,7 +1264,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			state: { enableCrossSessionStore: false, infiniteSessions: { enabled: false }, memory: { enabled: false } },
 			git: { enableHostGitOperations: false },
 			tools: { availableTools: [], excludedTools: ['builtin:*', 'mcp:*', 'custom:*'] },
-			policy: { managedSettings: { permissions: this._managedSettingsService.permissions } },
+			policy: { managedSettings: { permissions: this._managedSettingsService.policy.get().permissions } },
 			experiments: {
 				flags: {
 					...catalogInstallationFeatureFlags,
@@ -1449,7 +1449,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			model: isSelectableAtLaunch(plan.model?.id, config) ? plan.model?.id : undefined,
 			inference: {
 				...openConfig.inference,
-				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId),
+				reasoningEffort: resolveCopilotReasoningEffort(model, this._configurationService, this._logService, plan.sessionId) ?? getModelSourceDefaultReasoningEffort(model?.id, openConfig.inference ?? {}),
 				contextTier: omittedContextDefault ? undefined : getCopilotContextTier(model, plan.longContextWindow, plan.freeLongContext),
 			},
 			// The SDK caches instruction discovery across sessions; refresh it for every new chat.
@@ -1665,6 +1665,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
+		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1695,6 +1696,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			// Runs the fine-tuned secret detection model in /security-review. Always explicit, so runtime
 			// defaults cannot turn it on without the VS Code opt-in.
 			SECURITY_REVIEW_FINE_TUNED_MODEL: securityReviewSecretDetectionEnabled,
+			// Hands /review off to the runtime's built-in `code-review:main` agent. Always explicit, so the
+			// runtime's own rollout cannot change /review in VS Code without the VS Code setting.
+			CODE_REVIEW_PLUGIN: codeReviewAgentEnabled,
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
 		};
@@ -1847,7 +1851,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
-		const bridgedPermissions = this._managedSettingsService.permissions;
+		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
 		const resolved = await resolveCopilotSessionManagedSettings(plan, runtime.cancellationToken, runtime.reportManagedSettingsActivity);
 		runtime.setApprovalPolicy?.(resolved.resolved, bridgedPermissions);
 		const permissionMode = runtime.resolveInitialPermissionMode?.();

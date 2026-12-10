@@ -12,6 +12,7 @@ import { Event } from '../../../../../base/common/event.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { NullOpenerService } from '../../../../../platform/opener/test/common/nullOpenerService.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -121,7 +122,7 @@ suite('Content Hover', () => {
 		await withAsyncTestCodeEditor('some text', {}, async (editor, _viewModel, instantiationService) => {
 			const disposables = new DisposableStore();
 			try {
-				instantiationService.set(IMarkdownRendererService, new MarkdownRendererService(NullOpenerService));
+				instantiationService.set(IMarkdownRendererService, new MarkdownRendererService(NullOpenerService, new TestConfigurationService()));
 				const range = new Range(1, 1, 1, 5);
 				disposables.add(instantiationService.get(ILanguageFeaturesService).hoverProvider.register('*', {
 					provideHover: (_model, _position, _token, context) => {

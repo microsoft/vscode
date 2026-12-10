@@ -758,6 +758,11 @@
 	}
 }
 
+.scm-repositories-view .monaco-list .monaco-list-row.focused .scm-artifact .timestamp-container.duplicate,
+.scm-repositories-view .monaco-list .monaco-list-row.selected .scm-artifact .timestamp-container.duplicate {
+	border-left: 0;
+}
+
 .scm-repositories-view .monaco-list .monaco-list-row:hover .scm-artifact .timestamp-container.duplicate {
 	border-left: 0;
 	opacity: 0.5;

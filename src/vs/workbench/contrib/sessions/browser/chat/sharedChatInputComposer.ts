@@ -1257,8 +1257,10 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 		let disabledInputFocus = targetWindow.document.activeElement;
 		const canRestoreInputFocus = () => {
 			const activeElement = targetWindow.document.activeElement;
+			// The editor's own focus state lags behind the DOM and would let the input take focus back from
+			// another control the send focused, such as the workspace picker.
 			return this.options.inputVisible?.get() !== false && this.options.hostVisible?.get() !== false
-				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || widget.input.hasFocus());
+				&& (activeElement === targetWindow.document.body || activeElement === disabledInputFocus || dom.isAncestor(activeElement, widget.inputEditor.getDomNode()));
 		};
 		// The request is captured before it waits for its session or the host's confirmation, during which the input is read-only.
 		// It can still be replaced programmatically, such as by Run Prompt, and sending would then clear the newer draft.

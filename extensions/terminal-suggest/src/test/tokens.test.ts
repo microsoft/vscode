@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import { strictEqual } from 'node:assert';
 import { getTokenType, TokenType } from '../tokens';
 import { TerminalShellType } from '../constants';

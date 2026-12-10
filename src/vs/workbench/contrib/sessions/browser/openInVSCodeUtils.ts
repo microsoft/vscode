@@ -19,6 +19,10 @@ import { Schemas } from '../../../../base/common/network.js';
 import { ISessionsProvider } from '../common/sessionsProvider.js';
 import { findDevContainerSample } from '../../../../platform/agentHost/common/devContainerSamples.js';
 import { localize } from '../../../../nls.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 
 export { resolveRemoteAgentHostEntryAuthority, sshAuthorityString };
 
@@ -156,4 +160,49 @@ export function notifyEditorWindowSessionUnsupported(notificationService: INotif
 	notificationService.info(reason === 'differentAgentHost'
 		? localize('openInVSCode.differentAgentHostSessionUnsupported', "The session's folder was opened in a new editor window, but the session can't be opened there. This window is connected to a different agent host on the remote machine than the one its editor windows use.")
 		: localize('openInVSCode.sessionUnsupported', "The session's folder was opened in a new editor window, but editor windows can't open sessions from this kind of remote."));
+}
+
+export interface IGitHubEnvironmentTunnelAuthorityServices {
+	readonly sessionsProvidersService: ISessionsProvidersService;
+	readonly devTunnelService: IGitHubEnvironmentDevTunnelService;
+	readonly dialogService: IDialogService;
+	readonly progressService: IProgressService;
+	readonly notificationService: INotificationService;
+}
+
+/**
+ * The remote authority of a Dev Tunnel through which editor windows can reach the computer a session's provider reaches
+ * through its GitHub environment, which editor windows cannot connect through. Asks to share the computer through a
+ * Dev Tunnel if it isn't yet. Resolves to `unavailable` when the provider does not reach a computer that can be shared
+ * that way, and to `canceled` when the user declines or sharing fails, which this reports.
+ */
+export async function resolveGitHubEnvironmentTunnelAuthority(providerId: string, services: IGitHubEnvironmentTunnelAuthorityServices): Promise<string | 'unavailable' | 'canceled'> {
+	const provider = services.sessionsProvidersService.getProvider(providerId);
+	const address = provider && isAgentHostProvider(provider) ? provider.remoteAddress : undefined;
+	if (!provider || !address || !services.devTunnelService.canShare(address)) {
+		return 'unavailable';
+	}
+	const existing = services.devTunnelService.getTunnel(address);
+	if (existing) {
+		return `tunnel+${existing.name}`;
+	}
+	const name = provider.label;
+	const { confirmed } = await services.dialogService.confirm({
+		message: localize('openInVSCode.shareDevTunnel', "Share '{0}' through a Dev Tunnel?", name),
+		detail: localize('openInVSCode.shareDevTunnelDetail', "Editor windows can't connect through GitHub environments, but they can connect through Dev Tunnels. '{0}' stays shared as a GitHub environment and is also shared through a Dev Tunnel, using its own Dev Tunnels sign-in.", name),
+		primaryButton: localize({ key: 'openInVSCode.shareDevTunnelButton', comment: ['&& denotes a mnemonic'] }, "&&Share and Open"),
+	});
+	if (!confirmed) {
+		return 'canceled';
+	}
+	try {
+		const tunnel = await services.progressService.withProgress({
+			location: ProgressLocation.Notification,
+			title: localize('openInVSCode.sharingDevTunnel', "Sharing '{0}' through a Dev Tunnel...", name),
+		}, () => services.devTunnelService.share(address));
+		return `tunnel+${tunnel.name}`;
+	} catch (error) {
+		services.notificationService.error(localize('openInVSCode.shareDevTunnelFailed', "Couldn't share '{0}' through a Dev Tunnel: {1}", name, toErrorMessage(error)));
+		return 'canceled';
+	}
 }
