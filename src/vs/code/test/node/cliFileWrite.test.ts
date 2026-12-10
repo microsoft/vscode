@@ -204,7 +204,7 @@ suite('cliFileWrite', () => {
 				},
 				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
-				stat: () => ({ mode: readOnlyMode, isFile: () => true }),
+				stat: () => ({ mode: readOnlyMode, isFile: () => true, isSymbolicLink: () => false }),
 				truncate: () => { },
 				writeFile: () => { throw new Error('simulated write failure'); },
 			};
@@ -224,7 +224,7 @@ suite('cliFileWrite', () => {
 				},
 				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
-				stat: () => ({ mode: 0o644, isFile: () => true }),
+				stat: () => ({ mode: 0o644, isFile: () => true, isSymbolicLink: () => false }),
 				truncate: () => { },
 				writeFile: () => { },
 			};
@@ -245,7 +245,7 @@ suite('cliFileWrite', () => {
 				},
 				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
-				stat: () => ({ mode: 0o444, isFile: () => true }),
+				stat: () => ({ mode: 0o444, isFile: () => true, isSymbolicLink: () => false }),
 				truncate: () => { },
 				writeFile: () => { },
 			};
@@ -264,7 +264,7 @@ suite('cliFileWrite', () => {
 				},
 				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
-				stat: () => ({ mode: 0o444, isFile: () => true }),
+				stat: () => ({ mode: 0o444, isFile: () => true, isSymbolicLink: () => false }),
 				truncate: () => { },
 				writeFile: () => { throw new Error('simulated write failure'); },
 			};
