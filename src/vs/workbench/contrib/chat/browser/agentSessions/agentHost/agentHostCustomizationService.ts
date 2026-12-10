@@ -137,12 +137,8 @@ export interface IAgentHostCustomizationService {
 	 */
 	authenticateMcpServer(sessionResource: URI, serverId: string): Promise<boolean>;
 
-	/**
-	 * Changes one scope while preserving all other explicit decisions. `undefined`
-	 * removes that scope's decision so the customization inherits the next less
-	 * specific scope.
-	 */
-	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean | undefined): void;
+	/** Changes one scope while preserving all other explicit decisions. */
+	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean): void;
 	canSetRuntimePluginEnablement?(sessionResource: URI): boolean;
 	setRuntimePluginEnablement?(sessionResource: URI, customizationId: string, scope: 'global' | 'repository', enabled: boolean | null): Promise<void>;
 
@@ -205,7 +201,7 @@ export class NullAgentHostCustomizationService implements IAgentHostCustomizatio
 	authenticateMcpServer(_sessionResource: URI, _serverId: string): Promise<boolean> {
 		return Promise.resolve(false);
 	}
-	setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: readonly CustomizationEnablement[] | undefined, _kind: CustomizationEnablementKind, _enabled: boolean | undefined): void {
+	setCustomizationEnablement(_sessionResource: URI, _customizationId: string, _currentEnablement: readonly CustomizationEnablement[] | undefined, _kind: CustomizationEnablementKind, _enabled: boolean): void {
 		// no-op
 	}
 	async showMcpServerLog(_sessionResource: URI, _serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
@@ -722,7 +718,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		};
 	}
 
-	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean | undefined): void {
+	setCustomizationEnablement(sessionResource: URI, customizationId: string, currentEnablement: readonly CustomizationEnablement[] | undefined, kind: CustomizationEnablementKind, enabled: boolean): void {
 		const target = this._resolveTarget(sessionResource);
 		if (!target) {
 			this._logService.warn(`[AgentHostCustomizationService] Cannot change enablement for '${customizationId}' because its session is unavailable.`);
@@ -735,10 +731,6 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		}
 		if (readRuntimePluginEnablement(customization)) {
 			throw new Error(localize('runtimePluginEnablementRequired', "Change this plugin through its owning runtime."));
-		}
-		if (enabled === undefined) {
-			target.setCustomizationEnablement(customization.id, withCustomizationEnablement(currentEnablement, kind, undefined));
-			return;
 		}
 		const entry = kind === CustomizationEnablementKind.Workspace
 			? this._workspaceEnablementEntry(target, enabled)

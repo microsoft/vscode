@@ -39378,6 +39378,35 @@ Use the attached image as context.
 				});
 			});
 
+			test('keeps a Connector that the inventory omits after it reported having no live configuration', async () => {
+				const { session, mockSession } = await createAgentSession(disposables, { rootValues });
+				mockSession.onConnectorReconcile = async () => {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: [{ name: 'mail', displayName: 'Work Mail', status: 'error', runtimeServerIds: ['connector-mail'] }] },
+						runtimeServers: [{ connectorName: 'mail', runtimeServerId: 'connector-mail', status: 'not_configured' }],
+					};
+					mockSession.mcpListResult = { servers: [] };
+				};
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-mail', status: 'not_configured' });
+				const reported = session.topLevelMcpCustomizations().map(server => server.name);
+
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					reported,
+					afterRefresh: session.topLevelMcpCustomizations().map(server => ({
+						name: server.name, displayName: readMcpServerDisplayName(server), state: server.state.kind,
+					})),
+				}, {
+					reported: ['connector-mail'],
+					afterRefresh: [{ name: 'connector-mail', displayName: 'Work Mail', state: McpServerStatus.Stopped }],
+				});
+			});
+
 			test('opens without waiting for launch-time reconciliation, then publishes it before sends and MCP controls run', async () => {
 				const launchReconcile = new DeferredPromise<ICopilotConnectorServers | undefined>();
 				const { session, mockSession } = await createAgentSession(disposables, {

@@ -13,7 +13,6 @@
 .customizations-panel-tree {
 	flex: 1;
 	min-height: 0;
-	padding-block-start: var(--vscode-spacing-size40);
 }
 
 .customizations-panel .monaco-list-row {
@@ -27,7 +26,7 @@
 	}
 }
 
-/* Plugins render their own chevrons at the end of the row. */
+/* This tree is a flat list. */
 .customizations-panel .monaco-tl-twistie.force-no-twistie {
 	display: none !important;
 }
@@ -44,11 +43,6 @@
 	box-sizing: border-box;
 }
 
-.customizations-panel-row.child {
-	gap: var(--vscode-spacing-size80);
-	padding-inline-start: var(--vscode-spacing-size360);
-}
-
 .customizations-panel-row-icon {
 	display: flex;
 	flex: none;
@@ -57,11 +51,6 @@
 	width: var(--vscode-spacing-size200);
 	height: var(--vscode-spacing-size200);
 	color: var(--vscode-icon-foreground);
-}
-
-.customizations-panel-row.child .customizations-panel-row-icon {
-	width: var(--vscode-spacing-size160);
-	height: var(--vscode-spacing-size160);
 }
 
 .customizations-panel-row-icon img {
@@ -169,7 +158,37 @@
 	white-space: nowrap;
 }
 
-/* ---- Empty list ---- */
+/* ---- The Needs attention header ---- */
+
+/* A label, not an item: it has no pointer, hover, focus, or selection styling. */
+.customizations-panel .monaco-list-row.customizations-panel-heading-row {
+	cursor: default;
+	/* Overrides the list's generated hover, focus, and selection rules. */
+	background-color: transparent !important;
+	outline: none !important;
+}
+
+/* Not collapsible, so the shared group header's pointer, hover background, and chevron don't apply. */
+.customizations-panel .ai-customization-group-header {
+	height: 100%;
+	box-sizing: border-box;
+	padding: 0 var(--vscode-spacing-size60);
+	cursor: default;
+
+	&:hover {
+		background-color: transparent;
+	}
+
+	&.has-previous-group {
+		padding-top: var(--vscode-spacing-size40);
+	}
+
+	> .group-chevron {
+		display: none;
+	}
+}
+
+/* ---- Notes about the whole list ---- */
 
 .customizations-panel-note {
 	display: flex;
@@ -178,4 +197,11 @@
 	padding: 0 var(--vscode-spacing-size60);
 	color: var(--vscode-descriptionForeground);
 	font-size: var(--vscode-fontSize-label1);
+
+	> span {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 }
