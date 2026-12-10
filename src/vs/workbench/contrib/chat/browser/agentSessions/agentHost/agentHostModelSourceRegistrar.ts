@@ -84,16 +84,26 @@ function couldEnableByokModelSources(configurationService: IConfigurationService
  */
 const ANY_MICROSOFT_ACCOUNT: AuthenticationSessionAccount = { id: '', label: '' };
 
-/** The sources with only the models a remote agent host can reach. */
+/** The sources a remote agent host gets, without the models it must not get (see {@link isSentToRemoteHosts}). */
 function getRemoteSources(sources: readonly IByokModelSource[]): IByokModelSource[] {
 	return sources.flatMap(source => {
-		const models = source.definition.models.filter(model => isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+		const models = source.definition.models.filter(model => isSentToRemoteHosts(source, model));
 		if (!models.length) {
 			return [];
 		}
 		const definition = { ...source.definition, models };
 		return [{ ...source, definition, definitionKey: getByokEndpointsDefinitionKey(definition) }];
 	});
+}
+
+/**
+ * Whether a remote agent host gets `model` of `source`. The host calls the endpoint from its own machine, so a
+ * loopback or private address names a server there. A group that signs in with a Microsoft account gets only its
+ * models at public https endpoints: the account's token is good for every Azure resource the user can use, so it must
+ * not reach a server on the host's machine or network, or travel over plain http.
+ */
+function isSentToRemoteHosts(source: IByokModelSource, model: IByokEndpointModel): boolean {
+	return !source.microsoftAccount || isPublicHttpsUrl(model.endpoint.baseUrl);
 }
 
 /** Maps one vendor's provider groups to model sources. */
@@ -123,7 +133,7 @@ type IByokVendorModelResolution =
 type ByokModelRoute =
 	/** A host that takes the window's sources gets the model, and hasn't declined its group. */
 	| 'direct'
-	/** Only remote hosts take the window's sources, and the model's endpoint is one they can't reach. */
+	/** Only remote hosts take the window's sources, and the model signs in with a Microsoft account at an endpoint that isn't public https. */
 	| 'privateEndpoint'
 	/** Every host that got the model's group reported an error for it, as a host that can't read its definition does. */
 	| 'hostDeclined'
@@ -355,11 +365,10 @@ function signsInWithMicrosoft(group: ILanguageModelsProviderGroup): boolean {
 }
 
 /**
- * Whether a remote agent host can reach `baseUrl` as this window means it: an
- * https URL on a public name or address. A loopback, private, or single-label
- * host would resolve on the agent host's machine or network instead.
+ * Whether `baseUrl` is an https URL on a public name or address, rather than a
+ * plain http URL or one on a loopback, private, link-local or single-label host.
  */
-export function isReachableFromRemoteAgentHost(baseUrl: string): boolean {
+export function isPublicHttpsUrl(baseUrl: string): boolean {
 	let url: URL;
 	try {
 		url = new URL(baseUrl);
@@ -427,7 +436,7 @@ type ByokModelRouteEvent = {
 
 type ByokModelRouteClassification = {
 	vendor: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in BYOK vendor: customendpoint, customoai, azure, openai, anthropic, gemini, xai, openrouter or ollama.' };
-	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when a connected agent host\'s runtime calls the models at their endpoints; privateEndpoint when only remote hosts are connected and none can reach them; hostDeclined when every host that got their group reported an error for it; else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, responsesReasoning, thinkingBudget, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
+	route: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'direct when a connected agent host\'s runtime calls the models at their endpoints; privateEndpoint when only remote hosts are connected and the models sign in with a Microsoft account at endpoints that aren\'t public https; hostDeclined when every host that got their group reported an error for it; else why they keep using the window\'s BYOK bridge: a model setting the runtime can\'t reproduce (apiType, streaming, modelOptions, requestHeaders, url, apiPath, query, responsesReasoning, thinkingBudget, thinking, reasoningEffortFormat), notConfigured, noCredential, unsupported, duplicate, tooManyModels, apiKeyNotInSecretStorage or microsoftAccountNotSignedIn.' };
 	modelCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of the vendor\'s models with this route.' };
 	owner: 'lramos15';
 	comment: 'Reports, for each BYOK vendor, how many of a window\'s models agent hosts call directly and why the others keep using the bridge, once that has settled after a change, while direct endpoints are on and a host would serve them.';
@@ -446,10 +455,12 @@ type ByokModelRouteClassification = {
  * source, by the group's ID and its definition. A window removes a
  * source only when the user removes it from the configuration.
  *
- * A remote agent host gets only the endpoints it can reach the same way this
- * machine does. A relayed connection is used only when it seals each key to
- * the host's own key, verified apart from the relay, so that the relay never
- * reads the keys.
+ * A remote agent host calls the endpoints from its own machine, so a loopback
+ * or private address names a server on that machine's network. It gets every
+ * model, except a Microsoft account's at an endpoint that isn't public https
+ * (see {@link isSentToRemoteHosts}). A relayed connection is used only when it
+ * seals each key to the host's own key, verified apart from the relay, so that
+ * the relay never reads the keys.
  */
 export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbenchContribution {
 
@@ -709,8 +720,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const routes = new ByokModelRoutes(bridgeRoutes);
 		for (const source of this._sources) {
 			for (const model of source.definition.models) {
-				// A remote host gets only the endpoints it can reach (see `getRemoteSources`).
-				const reached = hosts.filter(host => host.isLocal || isReachableFromRemoteAgentHost(model.endpoint.baseUrl));
+				// A remote host doesn't get every model (see `getRemoteSources`).
+				const reached = hosts.filter(host => host.isLocal || isSentToRemoteHosts(source, model));
 				routes.add(source.vendor, !reached.length ? 'privateEndpoint' : reached.every(host => host.registrar.declines(source)) ? 'hostDeclined' : 'direct');
 			}
 		}
