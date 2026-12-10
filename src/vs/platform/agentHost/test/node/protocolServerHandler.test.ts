@@ -2111,16 +2111,21 @@ suite('ProtocolServerHandler', () => {
 			},
 		};
 		const results = [];
-		for (const connection of ['direct', 'relay roots', 'passive relay', 'relay'] as const) {
+		for (const connection of ['direct', 'relay roots', 'passive relay', 'relay', 'GitHub environment relay'] as const) {
 			const connectionServer = disposables.add(new MockProtocolServer());
 			disposables.add(new ProtocolServerHandler(
 				agentService, stateManager, connectionServer,
-				{ devTunnel, ...(connection === 'relay roots' ? { relayRoots: ['/workspace'] } : {}) },
+				{
+					devTunnel,
+					...(connection === 'relay roots' ? { relayRoots: ['/workspace'] } : {}),
+					// Mission Control's relay for a GitHub environment, which seals credentials.
+					...(connection === 'GitHub environment relay' ? { relayRootMeta: { 'copilot.encryptionKeys': [] } } : {}),
+				},
 				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
 				new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
-			const clientId = `client-dev-tunnel-${connection.replace(' ', '-')}`;
+			const clientId = `client-dev-tunnel-${connection.replaceAll(' ', '-')}`;
 			const transport = disposables.add(connection === 'direct'
 				? new MockProtocolTransport()
 				: new MockProtocolTransport(AgentHostTransportKind.WebSocket, clientId, connection === 'passive relay'));
@@ -2150,17 +2155,16 @@ suite('ProtocolServerHandler', () => {
 			});
 		}
 		const unserved = { status: undefined, order: ['response 2', 'response 3'] };
+		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3'] };
 		assert.deepStrictEqual({ results, calls }, {
 			results: [
 				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
 				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
 				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
-				{
-					connection: 'relay', status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null],
-					order: ['changed laptop', 'response 2', 'changed none', 'response 3'],
-				},
+				{ connection: 'relay', ...served },
+				{ connection: 'GitHub environment relay', ...served },
 			],
-			calls: ['share', 'stop'],
+			calls: ['share', 'stop', 'share', 'stop'],
 		});
 	});
 
