@@ -210,6 +210,8 @@ interface IRouteContext {
 	readonly situation: readonly string[] | undefined;
 	/** The chat already runs on a long context window, which a later turn must not take away. */
 	readonly keepLongContext: boolean;
+	/** The model the chat's last turn ran on, which a route the chat stays on can have left since. */
+	readonly lastModel: string | undefined;
 }
 
 /**
@@ -253,6 +255,7 @@ export class CopilotModelRouter {
 			}),
 			situation: situation.length ? situation : undefined,
 			keepLongContext: isOnLongContext(request.previousTurns),
+			lastModel: last?.model,
 		};
 		// Only this router's own pick is a model to keep: picking a router, or another one, asks for a fresh route.
 		const current = last?.router === routerKey ? currentRouteOf(routes, last) : undefined;
@@ -391,12 +394,14 @@ interface IAskedDecision {
 }
 
 /** The asked decision for the chat to show, when the picker reported the call it made. */
-function decisionsOf({ router, routerKey, request }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
+function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
 	const call = asked.pick?.call ?? (asked.error instanceof ModelRouterPickerError ? asked.error.call : undefined);
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, reason: asked.reason })] };
+	const carriesOn = asked.pick?.carriesOn;
+	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, routeEffort: route.effort, reason: asked.reason })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {

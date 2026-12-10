@@ -43,7 +43,7 @@ import { IContextKey, IContextKeyService } from '../../../../../platform/context
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { SessionProviderIdContext, SessionSupportsDeleteContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionHasWebUrlContext, SessionTypeContext, IsPhoneLayoutContext, IsQuickChatSessionContext, SessionIsArchivedContext, SessionIsReadContext, SessionHasPullRequestContext, SessionItemIsHighPriorityContext, SessionItemIsMultiSelectionContext } from '../../common/contextkeys.js';
 import { ACKNOWLEDGE_INBOX_SESSION_COMMAND_ID, ARCHIVE_SESSIONS_WITH_UNDO_COMMAND_ID, DELETE_SESSION_GROUP_WITH_UNDO_COMMAND_ID, HOLD_INBOX_SESSION_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, RESUME_INBOX_SESSION_COMMAND_ID } from '../../common/sessionCommands.js';
-import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, observableSessionsListNestedStatusEnabled, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
+import { ExternalSessionApplicationBadgeMode, InboxPriorityOrder, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SHOW_FROM_SETTING, SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, SESSIONS_LIST_INBOX_AUTO_ADVANCE_SETTING, SESSIONS_LIST_INBOX_HIGH_PRIORITY_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_HINT_SETTING, SESSIONS_LIST_INBOX_PRIORITIES_SETTING, SESSIONS_LIST_INBOX_PRIORITY_ORDER_SETTING, SESSIONS_LIST_INBOX_TABS_SETTING, SESSIONS_LIST_NESTED_STATUS_SETTING, observableSessionWorkspacesEnabled } from '../../common/sessionConfig.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
@@ -1171,7 +1171,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		this._register(runOnChange(this._inboxHighPriorityIds, () => this.scheduleListUpdate()));
 		const showUnreadInCollapsedSections = observableConfigValue(SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, false, this.configurationService);
 		const nestedStatusAvailable = observableFromEvent(this, contextKeyService.onDidChangeContext, () => !!options.enableNestedStatus && !IsPhoneLayoutContext.getValue(contextKeyService));
-		const nestedStatusSetting = observableSessionsListNestedStatusEnabled(this.configurationService, productService);
+		const nestedStatusSetting = observableConfigValue(SESSIONS_LIST_NESTED_STATUS_SETTING, false, this.configurationService);
 		const nestedStatusEnabled = derived(this, reader => nestedStatusAvailable.read(reader) && nestedStatusSetting.read(reader));
 		const nestedStatusEnabledContext = SessionsListNestedStatusEnabledContext.bindTo(listContextKeyService);
 		this._register(autorun(reader => {
@@ -2301,14 +2301,14 @@ export class SessionsList extends Disposable implements ISessionsList {
 		const appliesScopeFilters = this.appliesScopeFilters();
 		const appliesScopeBarPick = this.appliesScopeBarPick();
 		const ignoreEnvironmentExclusions = this.ignoresEnvironmentExclusions();
-		// The user's workspaces list without sessions unless a scope narrows the list, not merely as its scope filters show
+		// The user's workspaces list without sessions unless a search or a scope narrows the list, not merely as its scope
+		// filters show; both layouts of Group by Workspace list the same ones
 		const narrowed = this.isListNarrowedByScope();
-		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(narrowed) : undefined;
-		// The user's own workspaces list even without sessions, as the separate Workspaces header lists them
-		const listedWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() && !this.hasFindPattern && !narrowed
-			? this.workspacesService.managedWorkspaces.get().map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri }))
-			: [];
-		const labelWorkspaces = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get() ? this.createLabelWorkspaces() : undefined;
+		const listed = this.hasFindPattern || narrowed ? [] : this.workspacesService.managedWorkspaces.get();
+		const listWorkspaces = separateGroupsAndWorkspaces ? this.createListWorkspaces(listed) : undefined;
+		const listsByLabel = grouping === SessionsGrouping.Workspace && !listWorkspaces && this._workspacesEnabled.get();
+		const listedWorkspaces = listsByLabel ? listed.map(workspace => ({ label: this.getListedWorkspaceLabel(workspace), uri: workspace.uri })) : [];
+		const labelWorkspaces = listsByLabel ? this.createLabelWorkspaces() : undefined;
 		const scopedProviderIds = this._agentHostFilterService.selectedHost?.providerIds;
 		const scheduledOnly = !!(this.options.schedulingEnabled?.get() && this.filters.isScheduledOnly());
 		const draftsSection = this.options.pendingSections?.get().find(section => section.id === 'drafts');
@@ -4662,7 +4662,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 	 * that all sessions listing under it are in, whether the list shows them or not, and all workspaces listing under it are.
 	 */
 	private createLabelWorkspaces(): ISessionLabelWorkspaces {
-		const { getWorkspace, getKey } = this.createListWorkspaces(true);
+		const { getWorkspace, getKey } = this.createListWorkspaces();
 		const inventory = this.getWorkspaceKeyInventory();
 		return {
 			getWorkspace,
@@ -4677,9 +4677,9 @@ export class SessionsList extends Disposable implements ISessionsList {
 
 	/**
 	 * The workspaces that the separate Workspaces header lists sessions under, for one rebuild: each workspace is looked up once.
-	 * The Agents window's own workspaces list even without sessions, unless a search or scope narrows the list.
+	 * @param listed The workspaces that list even without sessions.
 	 */
-	private createListWorkspaces(scoped: boolean): ISessionListWorkspaces {
+	private createListWorkspaces(listed: readonly IRecentSessionWorkspace[] = []): ISessionListWorkspaces {
 		const workspaces = new ResourceMap<IRecentSessionWorkspace | undefined>(uri => this.uriIdentityService.extUri.getComparisonKey(uri));
 		return {
 			getWorkspace: uri => {
@@ -4689,7 +4689,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 				return workspaces.get(uri);
 			},
 			getKey: uri => this.uriIdentityService.extUri.getComparisonKey(uri),
-			listed: this.hasFindPattern || scoped ? [] : this.workspacesService.managedWorkspaces.get(),
+			listed,
 		};
 	}
 
@@ -6169,7 +6169,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 		if (this._workspaceKeyInventory?.sessions === this.sessions && this._workspaceKeyInventory.workspaces === workspacesValue) {
 			return this._workspaceKeyInventory.inventory;
 		}
-		const lookup = this.createListWorkspaces(false);
+		const lookup = this.createListWorkspaces();
 		const labelLookup = this._workspacesEnabled.get() ? lookup : undefined;
 		const rowsByLabel = new Map<string, Set<string>>();
 		const labelsByRow = new Map<string, Set<string>>();

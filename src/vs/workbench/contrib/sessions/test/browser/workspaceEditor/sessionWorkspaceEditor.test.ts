@@ -27,7 +27,6 @@ import { TestColorTheme, TestThemeService } from '../../../../../../platform/the
 import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Emitter, Event as BaseEvent } from '../../../../../../base/common/event.js';
-import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { createEditorPart, workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { EditorInputCapabilities } from '../../../../../common/editor.js';
@@ -49,6 +48,7 @@ import { SessionSectionToolbarMenuId, SessionSectionTypeContext, SessionSectionW
 import { GROUPS_SECTION_ID, WORKSPACES_SECTION_ID } from '../../../browser/views/sessionsListHelpers.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../browser/sessionGroupsService.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUpdate, SessionWorkspaceError } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { findWorkspaceWithSameFolders, SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionGroupEditorAccessibilityHelp } from '../../../browser/workspaceEditor/sessionWorkspaceEditorAccessibilityHelp.js';
@@ -176,9 +176,32 @@ suite('SessionWorkspaceEditor', () => {
 		instantiationService.stub(ITelemetryService, telemetryService);
 		let failure = updateError;
 		let current: IRecentSessionWorkspace | undefined = target.kind === 'edit' ? target.workspace : undefined;
-		const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', current ? [current] : []);
 		/** The workspaces listed after the one the editor edits or creates, such as ones created in another window. */
 		let others: readonly IRecentSessionWorkspace[] = [];
+		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
+		const workspacesService = new TestSessionWorkspacesService(current ? [current] : [], true, {
+			createWorkspace: async (name, folders, appearance) => {
+				calls.push(`create ${describe({ name, folders, ...appearance })}`);
+				await whenCreated;
+				return setWorkspace({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance });
+			},
+			updateWorkspace: async (uri, update) => {
+				calls.push(`update ${uri.path} ${describe(update)}`);
+				await whenUpdated;
+				if (failure) {
+					throw failure;
+				}
+				// Saving writes the workspace's file, also one that was missing
+				const { missing: _missing, unreadable: _unreadable, ...saved } = current!;
+				return setWorkspace({ ...saved, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
+			},
+			restoreWorkspaceFile: async uri => {
+				calls.push(`restore ${uri.path}`);
+				const { missing: _missing, unreadable: _unreadable, ...restored } = current!;
+				return setWorkspace(restored);
+			},
+		});
+		const workspaces = workspacesService.managedWorkspaces;
 		const setOtherWorkspaces = (list: readonly IRecentSessionWorkspace[]) => {
 			const listed = workspaces.get().filter(workspace => !others.includes(workspace));
 			others = list;
@@ -192,7 +215,6 @@ suite('SessionWorkspaceEditor', () => {
 		};
 		/** Removes the workspace, as another window can, which then neither lists it nor finds it. */
 		const removeWorkspace = () => workspaces.set([...others], undefined);
-		const describe = (update: ISessionWorkspaceUpdate) => JSON.stringify({ ...update, folders: update.folders?.map(folder => folder.path) });
 		// The groups as the groups service has them, as the editor saves them
 		const groups = new Map<string, ISessionGroup>(target.kind === 'group' ? [[target.group.id, target.group]] : []);
 		const updateGroup = (id: string, change: Partial<ISessionGroup>) => {
@@ -214,30 +236,7 @@ suite('SessionWorkspaceEditor', () => {
 			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); updateGroup(id, { icon }); },
 			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); updateGroup(id, { color }); },
 		}));
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			createWorkspace: async (name, folders, appearance) => {
-				calls.push(`create ${describe({ name, folders, ...appearance })}`);
-				await whenCreated;
-				return setWorkspace({ uri: URI.file(`/user/AgentsWorkspaces/${name}.code-workspace`), name, folders, owned: true, ...appearance });
-			},
-			updateWorkspace: async (uri, update) => {
-				calls.push(`update ${uri.path} ${describe(update)}`);
-				await whenUpdated;
-				if (failure) {
-					throw failure;
-				}
-				// Saving writes the workspace's file, also one that was missing
-				const { missing: _missing, unreadable: _unreadable, ...saved } = current!;
-				return setWorkspace({ ...saved, name: update.name ?? current!.name, folders: update.folders ?? current!.folders, color: update.color === undefined ? current!.color : update.color ?? undefined });
-			},
-			restoreWorkspaceFile: async uri => {
-				calls.push(`restore ${uri.path}`);
-				const { missing: _missing, unreadable: _unreadable, ...restored } = current!;
-				return setWorkspace(restored);
-			},
-			workspaces,
-			getWorkspace: uri => workspaces.get().find(workspace => [workspace.uri, ...workspace.previousUris ?? []].some(candidate => candidate.toString() === uri.toString())),
-		}));
+		instantiationService.stub(ISessionWorkspacesService, workspacesService);
 		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async (id: string, ...args: unknown[]) => { calls.push(`command ${id} ${args.map(arg => URI.isUri(arg) ? arg.path : String(arg)).join(' ')}`); return undefined; } }));
 		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		disposables.add(toDisposable(() => container.remove()));
@@ -2245,21 +2244,22 @@ suite('SessionWorkspaceEditor', () => {
 			// An open editor whose rename is still being saved, which moves the workspace to another file
 			const input = new SessionWorkspaceEditorInput({ kind: 'edit', workspace: current }, extUriIgnorePathCase);
 			const rename = new DeferredPromise<void>();
-			if (pendingRename) {
-				input.trackApply(rename.p.then(() => {
-					calls.push('renamed');
-					current = { ...current, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri, ...current.previousUris!] };
-				}));
-			}
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-				getWorkspace: () => current,
+			const workspacesService = new TestSessionWorkspacesService([current], true, {
 				removeWorkspace: async (uri, options) => {
 					calls.push(`remove ${uri.path} deleteFile=${options?.deleteFile}`);
 					if (removeError) {
 						throw removeError;
 					}
 				},
-			}));
+			});
+			if (pendingRename) {
+				input.trackApply(rename.p.then(() => {
+					calls.push('renamed');
+					current = { ...current, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri, ...current.previousUris!] };
+					workspacesService.managedWorkspaces.set([current], undefined);
+				}));
+			}
+			instantiationService.stub(ISessionWorkspacesService, workspacesService);
 			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
 				detachSessionsFromWorkspace: async files => {
 					calls.push(`detach ${files.map(file => file.path).join(', ')}`);
@@ -2273,6 +2273,7 @@ suite('SessionWorkspaceEditor', () => {
 					if (renameWhileAsked) {
 						// The open editor saves a rename while the user is asked, and has another save still to make
 						current = { ...current, uri: URI.file('/user/AgentsWorkspaces/Agents 2.code-workspace'), name: 'Agents 2', previousUris: [agents.uri, ...current.previousUris!] };
+						workspacesService.managedWorkspaces.set([current], undefined);
 						input.didApply(current);
 						calls.push('renamed while asked');
 						input.trackApply(rename.p.then(() => calls.push('saved')));
@@ -2336,7 +2337,7 @@ suite('SessionWorkspaceEditor', () => {
 		const prompt = async (workspace: IRecentSessionWorkspace) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			let shown: { buttons: string[] | undefined; detail: string | undefined } | undefined;
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => workspace }));
+			instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([workspace]));
 			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
 				prompt: async prompt => {
 					shown = { buttons: prompt.buttons?.map(button => button.label), detail: typeof prompt.detail === 'string' ? posixLabel(prompt.detail) : undefined };
@@ -2364,7 +2365,7 @@ suite('SessionWorkspaceEditor', () => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const telemetryService = new WorkspaceActionTelemetryService();
 			instantiationService.stub(ITelemetryService, telemetryService);
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => agents, removeWorkspace: async () => { } }));
+			instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([agents]));
 			instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({ detachSessionsFromWorkspace: async () => { } }));
 			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({ prompt: async () => ({ result: choice }) as never }));
 			instantiationService.stub(IEditorService, upcastPartial<IEditorService>({ getEditors: () => [] }));
@@ -2533,7 +2534,7 @@ suite('SessionWorkspaceEditor', () => {
 		const opened: unknown[] = [];
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		// The rows' workspaces are not known to the workspaces service: they open as themselves
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => undefined }));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(ICommandService, upcastPartial<ICommandService>({ executeCommand: async <R>(id: string, ...args: unknown[]) => instantiationService.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor, ...args)) as R }));
 		instantiationService.stub(IHostService, upcastPartial<IHostService>({
 			openWindow: async (toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions) => {
@@ -2559,7 +2560,7 @@ suite('SessionWorkspaceEditor', () => {
 		const open = async (workspace: IRecentSessionWorkspace) => {
 			const instantiationService = workbenchInstantiationService(undefined, disposables);
 			const opened: (string | { toOpen: string[]; forceNewWindow: boolean | undefined })[] = [];
-			instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => workspace }));
+			instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([workspace]));
 			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { opened.push(`info ${message}`); } }));
 			instantiationService.stub(IHostService, upcastPartial<IHostService>({
 				openWindow: (async (toOpen?: IWindowOpenable[] | IOpenEmptyWindowOptions, options?: IOpenWindowOptions) => {
@@ -2593,7 +2594,7 @@ suite('SessionWorkspaceEditor', () => {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const offered: string[] = [];
 		const remoteFolder = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+host', path: '/work/remote' });
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ workspaces: constObservable([agents, { ...agents, uri: URI.file('/work/gone.code-workspace'), name: 'Gone', missing: true }, { ...agents, uri: remoteFolder, folders: [remoteFolder], name: 'Remote', owned: false }]) }));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([agents, { ...agents, uri: URI.file('/work/gone.code-workspace'), name: 'Gone', missing: true }, { ...agents, uri: remoteFolder, folders: [remoteFolder], name: 'Remote', owned: false }]));
 		instantiationService.stub(IQuickInputService, upcastPartial<IQuickInputService>({
 			pick: (async (items: readonly IQuickPickItem[]) => {
 				offered.push(...items.map(item => item.label));

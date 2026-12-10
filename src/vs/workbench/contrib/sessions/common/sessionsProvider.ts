@@ -646,6 +646,9 @@ export interface ISessionsProvider {
 	/** An alternate creation context for New Session gestures from an existing session. */
 	getNewSessionTarget?(sessionResource: URI): ISessionCreationTarget | undefined;
 
+	/** Creation targets from cached sessions, most recently active first, without refreshing or connecting. */
+	getRecentSessionTargets?(): readonly ISessionCreationTarget[];
+
 	/**
 	 * Returns the canonical URI for a workspace represented by this provider.
 	 * Providers may use this to collapse alternate execution environments onto
