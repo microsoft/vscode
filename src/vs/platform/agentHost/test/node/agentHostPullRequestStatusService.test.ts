@@ -25,6 +25,7 @@ import type { IAgentHostGitStateService } from '../../common/agentHostGitStateSe
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey } from '../../common/agentHostSchema.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../common/agentHostWorkingDirectories.js';
 import { buildBranchChangesetUri, buildFolderChangesetOwnerUri } from '../../common/changesetUri.js';
+import { SessionArtifactType, withSessionArtifacts } from '../../common/sessionArtifacts.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { SessionStatus, buildChatUri, buildDefaultChatUri, readSessionGitHubState, withSessionGitHubState, withSessionGitState, type ISessionGitHubState, type ISessionGitState, type SessionSummary, withFolderScopeGitState } from '../../common/state/sessionState.js';
@@ -33,6 +34,7 @@ import { AgentHostAuthenticationService, type IAgentHostAuthenticationService } 
 import { AgentHostGitHubService, IAgentHostGitHubService } from '../../node/agentHostGitHubService.js';
 import { AgentHostPullRequestStatusService } from '../../node/agentHostPullRequestStatusService.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import type { IAgentHostPullRequestStateChangedReport } from '../../node/agentHostTelemetryReporter.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestGitHubEndpointService } from './testGitHubEndpointService.js';
 import { createTestGitHubService } from './testGitHubService.js';
@@ -311,6 +313,7 @@ suite('AgentHostPullRequestStatusService', () => {
 			}
 		}();
 		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
+		const pullRequestStates: IAgentHostPullRequestStateChangedReport[] = [];
 		const service = disposables.add(new AgentHostPullRequestStatusService(
 			stateManager,
 			subscriptions,
@@ -319,6 +322,7 @@ suite('AgentHostPullRequestStatusService', () => {
 			logService,
 			createTestChatOwnershipService(stateManager),
 			configurationService,
+			{ pullRequestStateChanged: report => pullRequestStates.push(report) },
 		));
 
 		const session = 'copilot:/pr-status';
@@ -331,7 +335,7 @@ suite('AgentHostPullRequestStatusService', () => {
 			{ pullRequestUrls: [pullRequestUrl], pullRequestBranchName: 'feature' },
 		));
 
-		return { service, stateManager, subscriptions, credentials, resources, gitHubStates, publishedStateKeys, chatGitStates, session, observedTokens, statusLogs, errors, configurationService };
+		return { service, stateManager, subscriptions, credentials, resources, gitHubStates, publishedStateKeys, chatGitStates, session, observedTokens, statusLogs, errors, configurationService, pullRequestStates };
 	}
 
 	test('logs unavailable real background sponsorship without creating a legacy watcher', async () => {
@@ -821,6 +825,28 @@ suite('AgentHostPullRequestStatusService', () => {
 				pullRequestStateUrl: pullRequestUrl,
 			},
 		});
+	});
+
+	test('reports each new pull request state the host records once, with how the session recorded the pull request', async () => {
+		const { service, stateManager, subscriptions, resources, session, pullRequestStates } = createHarness();
+		subscriptions.addSubscription(session, `${session}/changes`);
+		await waitForWatch(resources);
+		await pump();
+		stateManager.setSessionMeta(session, withSessionArtifacts(stateManager.getSessionState(session)?._meta, [
+			{ id: 'pr', type: SessionArtifactType.PullRequest, label: 'PR', isArtifact: true, link: pullRequestUrl, isGitHub: true },
+		]));
+
+		service.markPullRequestMerged(session, pullRequestUrl);
+		await pump();
+		// Already recorded, so it isn't reported again.
+		service.markPullRequestMerged(session, pullRequestUrl);
+		await pump();
+
+		const reported = pullRequestStates.map(({ state, previousState, source, recordedAs, artifactIntegrationsEnabled, agentMergeEnabled }) => ({ state, previousState, source, recordedAs, artifactIntegrationsEnabled, agentMergeEnabled }));
+		assert.deepStrictEqual(reported, [
+			{ state: 'open', previousState: 'unknown', source: 'visibleWatch', recordedAs: 'none', artifactIntegrationsEnabled: false, agentMergeEnabled: false },
+			{ state: 'merged', previousState: 'open', source: 'mergeAction', recordedAs: 'artifact', artifactIntegrationsEnabled: false, agentMergeEnabled: false },
+		]);
 	});
 
 	test('records a successful merge after its pull request watch was disposed', async () => {
