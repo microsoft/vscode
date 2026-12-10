@@ -1782,14 +1782,6 @@ export class PluginListWidget extends Disposable {
 			hoverDelegate: getDefaultHoverDelegate('element'),
 		}));
 		button.element.classList.add('plugin-card-icon-button', 'plugin-card-ghost-button', 'plugin-update-button');
-		const setIcon = (icon: ThemeIcon) => {
-			if (this.workspaceService.isSessionsWindow) {
-				button.icon = icon;
-			} else {
-				button.label = `$(${icon.id})`;
-			}
-		};
-		setIcon(Codicon.refresh);
 		disposables.add(button.onDidClick(() => this.runUpdatePluginsAction(button)));
 		disposables.add(autorun(reader => {
 			const commandRunning = this.updateCommandRunning.read(reader);
@@ -1797,7 +1789,8 @@ export class PluginListWidget extends Disposable {
 			const state = this.pluginUpdatesService.state.read(reader);
 			const busy = commandRunning || updating;
 			button.enabled = !busy && !state.loading;
-			setIcon(busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh);
+			const icon = busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh;
+			button.label = `$(${icon.id})`;
 		}));
 	}
 
