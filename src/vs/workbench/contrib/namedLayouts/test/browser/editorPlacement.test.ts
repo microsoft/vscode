@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -11,7 +12,8 @@ import { mock } from '../../../../../base/test/common/mock.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry } from '../../../../common/editor.js';
+import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorInputWithDiffResources } from '../../../../common/editor.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { EditorGroupLayout, GroupOrientation, GroupsOrder, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { captureEditorPlacement, restoreEditorPlacement } from '../../browser/editorPlacement.js';
@@ -21,9 +23,27 @@ suite('Named layouts: editor placement', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const TYPE_ID = 'namedLayoutsEditorPlacementInput';
+	const OTHER_TYPE_ID = 'namedLayoutsEditorPlacementOtherInput';
 	const singleGroup: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{}] };
 	const twoGroups: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{}, {}] };
 	const threeGroups: EditorGroupLayout = { orientation: GroupOrientation.HORIZONTAL, groups: [{}, {}, {}] };
+
+	/** An editor without a resource, such as the preview of a notebook output. */
+	class PreviewEditorInput extends EditorInput {
+		constructor(private readonly name: string) { super(); }
+		override get typeId(): string { return OTHER_TYPE_ID; }
+		override get resource(): undefined { return undefined; }
+		override getName(): string { return this.name; }
+	}
+
+	/** An editor that compares two resources, such as the diff of a custom editor, with the modified one as its resource. */
+	class ComparisonEditorInput extends EditorInput implements IEditorInputWithDiffResources {
+		constructor(private readonly original: URI, private readonly modified: URI) { super(); }
+		override get typeId(): string { return OTHER_TYPE_ID; }
+		override get resource(): URI { return this.modified; }
+		get diffResources() { return { original: this.original, modified: this.modified }; }
+		override getName(): string { return `${this.original.path.slice(1)}-${this.modified.path.slice(1)}`; }
+	}
 
 	/** Creates the main editor part of a window, which records the errors that it shows, such as when an editor refuses to move. */
 	async function createPart(disposables: DisposableStore): Promise<{ part: IEditorPart; errors: string[] }> {
@@ -32,7 +52,7 @@ suite('Named layouts: editor placement', () => {
 		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
 			override async error(message: string): Promise<void> { errors.push(message); }
 		}());
-		disposables.add(registerTestEditor('namedLayoutsEditorPlacementEditor', [new SyncDescriptor(TestFileEditorInput)], TYPE_ID));
+		disposables.add(registerTestEditor('namedLayoutsEditorPlacementEditor', [new SyncDescriptor(TestFileEditorInput), new SyncDescriptor(PreviewEditorInput), new SyncDescriptor(ComparisonEditorInput)], TYPE_ID));
 		instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
 		const parts = await createEditorParts(instantiationService, disposables);
 		instantiationService.stub(IEditorGroupsService, parts);
@@ -47,7 +67,7 @@ suite('Named layouts: editor placement', () => {
 	/** The editors of each group in their order, with the groups in the order in which they appear, and what is active. */
 	function getPlacement(part: IEditorPart) {
 		const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
-		const name = (editor: { readonly resource?: URI } | null) => editor?.resource?.path.slice(1);
+		const name = (editor: EditorInput | null) => editor instanceof TestFileEditorInput ? editor.resource.path.slice(1) : editor?.getName();
 		return {
 			groups: groups.map(group => group.getEditors(EditorsOrder.SEQUENTIAL).map(editor => `${name(editor)}${group.isSticky(editor) ? ' (sticky)' : ''}`)),
 			activeEditors: groups.map(group => name(group.activeEditor)),
@@ -73,7 +93,7 @@ suite('Named layouts: editor placement', () => {
 		part.applyLayout(singleGroup);
 		await part.activeGroup.openEditor(editors.e, { pinned: true });
 		part.applyLayout(twoGroups);
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 
 		assert.deepStrictEqual(getPlacement(part), {
 			groups: [['a', 'b', 'e'], ['c', 'd']],
@@ -100,7 +120,7 @@ suite('Named layouts: editor placement', () => {
 		await part.activeGroup.closeEditor(editors.closed);
 		editors.vetoed.setMoveDisabled('Cannot move.');
 		part.applyLayout(threeGroups);
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 
 		assert.deepStrictEqual({ groups: getPlacement(part).groups, errors }, { groups: [['a', 'shared', 'vetoed'], ['shared'], ['c']], errors: [] });
 	});
@@ -121,7 +141,7 @@ suite('Named layouts: editor placement', () => {
 		right.moveEditor(editors.sticky, left);
 		left.moveEditor(editors.c, right);
 		const moved = getPlacement(part).groups;
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 
 		assert.deepStrictEqual({ moved, restored: getPlacement(part).groups }, {
 			moved: [['sticky (sticky)', 'a'], ['b', 'c']],
@@ -140,21 +160,76 @@ suite('Named layouts: editor placement', () => {
 		const placement = captureEditorPlacement(part);
 
 		part.applyLayout(singleGroup);
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 		const withFewerGroups = getPlacement(part).groups;
 		part.applyLayout(threeGroups);
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 		const withMoreGroups = getPlacement(part).groups;
 
 		// The editor of the second group is the only one left in the first
 		await part.activeGroup.closeEditor(editors.a);
 		part.applyLayout(twoGroups);
-		await restoreEditorPlacement(part, placement, false);
+		await restoreEditorPlacement(part, placement);
 
 		assert.deepStrictEqual({ withFewerGroups, withMoreGroups, lastEditor: getPlacement(part).groups }, {
 			withFewerGroups: [['a', 'b']],
 			withMoreGroups: [['a', 'b'], [], []],
 			lastEditor: [['b'], []],
+		});
+	});
+
+	test('an editor without a resource, such as the preview of a notebook output, stays where it is, as others of its type cannot be told apart from it, and editors that compare resources are told apart by both', async () => {
+		const disposables = store.add(new DisposableStore());
+		const { part } = await createPart(disposables);
+		part.applyLayout(twoGroups);
+		const [left, right] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+		const editors = createEditors(disposables, 'a', 'b');
+		const [first, second] = ['first output', 'second output'].map(name => disposables.add(new PreviewEditorInput(name)));
+		const [withOriginal, withOther] = ['original', 'other'].map(original => disposables.add(new ComparisonEditorInput(URI.file(`/${original}`), URI.file('/modified'))));
+		for (const editor of [first, editors.a, withOriginal]) {
+			await left.openEditor(editor, { pinned: true });
+		}
+		for (const editor of [second, editors.b, withOther]) {
+			await right.openEditor(editor, { pinned: true });
+		}
+		const placement = captureEditorPlacement(part);
+
+		part.applyLayout(singleGroup);
+		part.applyLayout(twoGroups);
+		await restoreEditorPlacement(part, placement);
+
+		assert.deepStrictEqual(getPlacement(part).groups, [
+			['first output', 'a', 'original-modified', 'second output'],
+			['b', 'other-modified'],
+		]);
+	});
+
+	test('resolves once each group shows its active editor, also a group that shows another editor as its active editor moved out of it', async () => {
+		const disposables = store.add(new DisposableStore());
+		const { part } = await createPart(disposables);
+		part.applyLayout(twoGroups);
+		const [left, right] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+		const editors = createEditors(disposables, 'a', 'b');
+		await left.openEditor(editors.a, { pinned: true });
+		await right.openEditor(editors.b, { pinned: true });
+		part.activateGroup(right);
+		const placement = captureEditorPlacement(part);
+
+		// Merging makes the editor of the second group the active editor of the first, so that it moves out of it as it is active
+		part.applyLayout(singleGroup);
+		part.applyLayout(twoGroups);
+		const shown: string[] = [];
+		for (const group of part.getGroups(GroupsOrder.GRID_APPEARANCE)) {
+			disposables.add(group.onDidActiveEditorChange(({ editor }) => shown.push(editor?.resource?.path.slice(1) ?? 'none')));
+		}
+		await restoreEditorPlacement(part, placement);
+		const whenRestored = [...shown].sort();
+		await timeout(0);
+
+		assert.deepStrictEqual({ whenRestored, later: shown.slice(whenRestored.length), groups: getPlacement(part).groups }, {
+			whenRestored: ['a', 'b'],
+			later: [],
+			groups: [['a'], ['b']],
 		});
 	});
 });

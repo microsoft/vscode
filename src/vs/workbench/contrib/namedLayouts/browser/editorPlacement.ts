@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { EditorActivation } from '../../../../platform/editor/common/editor.js';
-import { EditorsOrder, isSideBySideEditorInput } from '../../../common/editor.js';
+import { EditorsOrder, isEditorInputWithDiffResources, isSideBySideEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { GroupsOrder, IEditorGroup, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 
@@ -21,7 +21,10 @@ export interface IEditorPlacement {
 
 interface IEditorGroupPlacement {
 
-	/** The editors of the group in their order, each as its key (see {@link getEditorKey}). */
+	/**
+	 * The editors of the group in their order, each as its key (see {@link getEditorKey}), without those that have none, which stay
+	 * where they are.
+	 */
 	readonly editors: readonly string[];
 
 	/** The index of the active editor of the group in {@link editors}. */
@@ -33,9 +36,12 @@ export function captureEditorPlacement(part: IEditorPart): IEditorPlacement {
 
 	return {
 		groups: groups.map(group => {
-			const editors = group.getEditors(EditorsOrder.SEQUENTIAL);
-			const activeEditor = group.activeEditor ? editors.indexOf(group.activeEditor) : -1;
-			return { editors: editors.map(getEditorKey), ...(activeEditor !== -1 ? { activeEditor } : {}) };
+			const editors = group.getEditors(EditorsOrder.SEQUENTIAL).flatMap(editor => {
+				const key = getEditorKey(editor);
+				return key !== undefined ? [{ editor, key }] : [];
+			});
+			const activeEditor = editors.findIndex(({ editor }) => editor === group.activeEditor);
+			return { editors: editors.map(({ key }) => key), ...(activeEditor !== -1 ? { activeEditor } : {}) };
 		}),
 		activeGroup: groups.indexOf(part.activeGroup),
 	};
@@ -47,10 +53,10 @@ export function captureEditorPlacement(part: IEditorPart): IEditorPlacement {
  * appear in the grid, so nothing moves when the part has another number of groups. An editor that was in more than one group is
  * copied into the groups that it is missing from. An editor that was closed since is skipped, and an editor that was opened since
  * stays where it is. So does an editor that refuses to move, and the last editor of a group, as the group could close without it.
- * A sticky editor stays sticky.
- * @param focus whether to focus the active group, as when the editors had focus before the part changed its groups.
+ * A sticky editor stays sticky. Resolves once each group shows its active editor, also one that a group shows as another editor
+ * moved out of it, so that what changes as an editor shows, such as the editor area showing again, has happened.
  */
-export async function restoreEditorPlacement(part: IEditorPart, placement: IEditorPlacement, focus: boolean): Promise<void> {
+export async function restoreEditorPlacement(part: IEditorPart, placement: IEditorPlacement): Promise<void> {
 	const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
 	if (groups.length !== placement.groups.length) {
 		return;
@@ -79,11 +85,12 @@ export async function restoreEditorPlacement(part: IEditorPart, placement: IEdit
 		}
 	});
 
+	// Opening the editor that a group shows waits for it to show, also when the group still opens it as another editor moved out
 	await Promise.all(placement.groups.map(async ({ editors, activeEditor }, index) => {
 		const group = groups[index];
 		const key = activeEditor !== undefined ? editors[activeEditor] : undefined;
-		const editor = key !== undefined ? findEditor(group, key) : undefined;
-		if (editor && group.activeEditor !== editor) {
+		const editor = (key !== undefined ? findEditor(group, key) : undefined) ?? group.activeEditor;
+		if (editor) {
 			await group.openEditor(editor, { preserveFocus: true, activation: EditorActivation.PRESERVE });
 		}
 	}));
@@ -91,9 +98,6 @@ export async function restoreEditorPlacement(part: IEditorPart, placement: IEdit
 	const activeGroup: IEditorGroup | undefined = groups[placement.activeGroup];
 	if (activeGroup && activeGroup !== part.activeGroup) {
 		part.activateGroup(activeGroup);
-	}
-	if (focus) {
-		part.activeGroup.focus();
 	}
 }
 
@@ -136,19 +140,26 @@ type EditorIdentity = (string | null | EditorIdentity)[];
 
 /**
  * Returns a key that is the same for editors of the same type, opened with the same editor, on the same resource, and for side by side
- * editors, such as diff editors, on the same sides. It does not depend on the editor instance, so it stays the same when the window
- * restores the editor.
+ * editors, such as diff editors, on the same sides, and for editors that compare resources, on the same resources. It does not depend
+ * on the editor instance, so it stays the same when the window restores the editor. An editor without a resource, such as the preview
+ * of a notebook output, has none, as other editors of its type would have the same.
  */
-function getEditorKey(editor: EditorInput): string {
-	return JSON.stringify(getEditorIdentity(editor));
+function getEditorKey(editor: EditorInput): string | undefined {
+	const identity = getEditorIdentity(editor);
+	return identity ? JSON.stringify(identity) : undefined;
 }
 
-function getEditorIdentity(editor: EditorInput): EditorIdentity {
-	const identity: EditorIdentity = [editor.typeId, editor.editorId ?? null, editor.resource?.toString() ?? null];
+function getEditorIdentity(editor: EditorInput): EditorIdentity | undefined {
+	const identity: EditorIdentity = [editor.typeId, editor.editorId ?? null];
 	if (isSideBySideEditorInput(editor)) {
-		identity.push(getEditorIdentity(editor.secondary), getEditorIdentity(editor.primary));
+		const secondary = getEditorIdentity(editor.secondary);
+		const primary = getEditorIdentity(editor.primary);
+		return secondary && primary ? [...identity, secondary, primary] : undefined;
 	}
-	return identity;
+	if (isEditorInputWithDiffResources(editor)) {
+		return [...identity, editor.diffResources.original.toString(), editor.diffResources.modified.toString()];
+	}
+	return editor.resource ? [...identity, editor.resource.toString()] : undefined;
 }
 
 /** Whether a value, read from storage, is an editor placement. */

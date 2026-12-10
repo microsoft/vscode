@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { getActiveElement, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { mainWindow } from '../../../../base/browser/window.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -279,18 +281,14 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			}
 			this.storeEditorPlacement();
 
-			// Applying the editor grid can move the focus out of the editors, as it merges the group that has it
-			const editorHadFocus = this.layoutService.hasFocus(Parts.EDITOR_PART);
-			let editorGroupsApplied: boolean;
+			const editorHadFocus = this.hasMainEditorFocus();
 			if (layout.id === DEFAULT_NAMED_LAYOUT_ID) {
-				editorGroupsApplied = this.applyDefaultLayout();
+				await this.applyDefaultLayout();
 			} else {
-				editorGroupsApplied = this.applyState(this.readLayoutState(layout.id));
+				await this.applyLayoutState(layout.id, this.readLayoutState(layout.id));
 				this.setActiveLayout(layout.id);
 			}
-			if (editorGroupsApplied) {
-				await this.restoreEditorPlacement(editorHadFocus);
-			}
+			this.restoreEditorFocus(editorHadFocus);
 
 			return true;
 		});
@@ -334,10 +332,9 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			if (layout.id === this.activeLayoutId) {
 				this.showFullArrangement();
-				const editorHadFocus = this.layoutService.hasFocus(Parts.EDITOR_PART);
-				if (this.applyDefaultLayout()) {
-					await this.restoreEditorPlacement(editorHadFocus);
-				}
+				const editorHadFocus = this.hasMainEditorFocus();
+				await this.applyDefaultLayout();
+				this.restoreEditorFocus(editorHadFocus);
 			}
 
 			// Other windows stop listing a layout once it has no name, so the name is removed first
@@ -520,19 +517,17 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * Applies the stored state of the default layout and makes it the active layout. While it is active, its state is what the
-	 * window shows, except for an editor grid that does not apply, as an editor cannot move into fewer editor groups: the
-	 * default layout keeps that grid until its editor groups change.
-	 * @returns whether the editor grid of the default layout applied, or the default layout has none stored.
+	 * Applies the stored state of the default layout, with where the editors were when the window left it, and makes it the active
+	 * layout. While it is active, its state is what the window shows, except for an editor grid that does not apply, as an editor
+	 * cannot move into fewer editor groups: the default layout keeps that grid until its editor groups change.
 	 */
-	private applyDefaultLayout(): boolean {
+	private async applyDefaultLayout(): Promise<void> {
 		const state = this.readDefaultLayoutState();
-		const applied = state ? this.applyState(state) : true;
+		const applied = await this.applyLayoutState(DEFAULT_NAMED_LAYOUT_ID, state ?? {});
 		this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
 		if (!applied && state?.editorGroups) {
 			this.storeDefaultLayoutState({ editorGroups: state.editorGroups });
 		}
-		return applied;
 	}
 
 	/**
@@ -694,8 +689,34 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 */
 	private applyState(state: INamedLayoutState): boolean {
 		// Changing the editor groups can restore a maximized part, so the parts apply last
-		const editorGroupsApplied = state.editorGroups ? this.editorGroupService.mainPart.applyLayout(state.editorGroups) : true;
+		const editorGroupsApplied = this.applyEditorGroups(state);
+		this.applyParts(state);
+		return editorGroupsApplied;
+	}
 
+	/**
+	 * Applies the state of a layout that becomes active: its editor grid, then where the editors of the main window were when the
+	 * window left the layout last, if the grid applied, and then its parts, as showing an editor shows the editor area again, such
+	 * as over a maximized panel. The editors show before the parts apply, so until the layout is active, the window has no baseline:
+	 * what changes meanwhile is a change of neither the layout that was active, which is saved, nor of this one.
+	 * @returns whether the editor groups of the state applied, which they do not when an editor cannot move into fewer groups.
+	 */
+	private async applyLayoutState(layoutId: string, state: INamedLayoutState): Promise<boolean> {
+		this.baseline = undefined;
+		const editorGroupsApplied = this.applyEditorGroups(state);
+		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
+		if (placement) {
+			await restoreEditorPlacement(this.editorGroupService.mainPart, placement);
+		}
+		this.applyParts(state);
+		return editorGroupsApplied;
+	}
+
+	private applyEditorGroups(state: INamedLayoutState): boolean {
+		return state.editorGroups ? this.editorGroupService.mainPart.applyLayout(state.editorGroups) : true;
+	}
+
+	private applyParts(state: INamedLayoutState): void {
 		// Zen mode hides the parts: a window that starts in Zen mode applies them when it ends
 		const parts = this.layoutService.isZenModeActive() ? undefined : this.layoutService.getPartsLayoutState();
 		if (parts && (state.sideBar || state.panel || state.auxiliaryBar)) {
@@ -712,8 +733,6 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.setWindowPinnedViewContainers(location, pinnedViewContainers);
 			}
 		}
-
-		return editorGroupsApplied;
 	}
 
 	/**
@@ -822,13 +841,22 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * Moves the editors of the main window back to where they were when the window left the active layout, after its editor grid applied.
-	 * @param focus whether to focus the active editor group, as the editors had focus before the editor grid applied.
+	 * Whether the focus is in the editors of the main window. Layouts arrange the main window, so the editors of a detached
+	 * editor window do not count.
 	 */
-	private async restoreEditorPlacement(focus: boolean): Promise<void> {
-		const placement = this.readEditorPlacements().get(this.activeLayoutId);
-		if (placement) {
-			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, focus);
+	private hasMainEditorFocus(): boolean {
+		const container = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART);
+		return !!container && isAncestorOfActiveElement(container);
+	}
+
+	/**
+	 * Focuses the active editor group of the main window when its editors had the focus before the window switched layouts, unless
+	 * the focus moved elsewhere meanwhile: applying an editor grid that merges the group that has the focus leaves it on the window.
+	 * Not while the layout hides the editor area, such as with a maximized panel, as focusing a group would show it again.
+	 */
+	private restoreEditorFocus(editorHadFocus: boolean): void {
+		if (editorHadFocus && this.layoutService.isVisible(Parts.EDITOR_PART, mainWindow) && (this.hasMainEditorFocus() || getActiveElement() === mainWindow.document.body)) {
+			this.editorGroupService.mainPart.activeGroup.focus();
 		}
 	}
 

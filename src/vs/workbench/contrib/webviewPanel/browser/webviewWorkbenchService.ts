@@ -53,7 +53,7 @@ export interface IWebviewWorkbenchService {
 	): WebviewInput;
 
 	/**
-	 * Open a webview that is being restored from serialization.
+	 * Open a webview that is being restored from serialization. With `resourceId`, it keeps the resource that it had.
 	 */
 	openRevivedWebview(options: {
 		webviewInitInfo: WebviewInitInfo;
@@ -62,6 +62,7 @@ export interface IWebviewWorkbenchService {
 		iconPath: WebviewIconPath | undefined;
 		state: any;
 		group: number | undefined;
+		resourceId?: string;
 	}): WebviewInput;
 
 	/**
@@ -332,6 +333,7 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 		iconPath: WebviewIconPath | undefined;
 		state: any;
 		group: number | undefined;
+		resourceId?: string;
 	}): WebviewInput {
 		const webview = this._webviewService.createWebviewOverlay(options.webviewInitInfo);
 		webview.state = options.state;
@@ -340,7 +342,8 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
 			viewType: options.viewType,
 			providedId: options.webviewInitInfo.providedViewType,
 			name: options.title,
-			iconPath: options.iconPath
+			iconPath: options.iconPath,
+			resourceId: options.resourceId,
 		}, webview);
 		webviewInput.iconPath = options.iconPath;
 
