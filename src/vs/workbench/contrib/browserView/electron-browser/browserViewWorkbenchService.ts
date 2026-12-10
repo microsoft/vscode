@@ -34,7 +34,7 @@ import { editorWidgetBackground, editorWidgetBorder, editorWidgetForeground, too
 import { DEFAULT_FONT_FAMILY } from '../../../../base/browser/fonts.js';
 import { findGroup, handOffFromSelfTitledEditor } from '../../../services/editor/common/editorGroupFinder.js';
 import { ChatEditorInput } from '../../chat/browser/widgetHosts/editor/chatEditorInput.js';
-import { IChatWidgetService } from '../../chat/browser/chat.js';
+import { IChatWidget, IChatWidgetService } from '../../chat/browser/chat.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { URI } from '../../../../base/common/uri.js';
 import { extUri, isEqual } from '../../../../base/common/resources.js';
@@ -44,6 +44,7 @@ import { ICopilotHomeService } from '../../../services/environment/common/copilo
 import { localChatSessionType } from '../../chat/common/chatSessionsService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-browser/environmentService.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
+import { getAgentHostSessionResource } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { ITunnelProxyInfo } from '../../../../platform/tunnel/common/tunnelProxy.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
@@ -903,7 +904,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		} else {
 			// Keep the browser docked in the main editor area even when editors
 			// are forced modal via `workbench.editor.useModal: 'all'`.
-			const widget = owner.type === 'agent' ? this.chatWidgetService.getWidgetBySessionResource(URI.parse(owner.sessionId)) : undefined;
+			const widget = this._getOwnerWidget(owner);
 			targetGroup = await this.getPreferredGroup(undefined, widget ? getWindow(widget.domNode).vscodeWindowId : undefined);
 		}
 
@@ -921,11 +922,10 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		// and not the active editor in the target group.
 		const [group] = await this.instantiationService.invokeFunction(findGroup, { editor: view, options: editorOptions }, targetGroup);
 		if (owner.type === 'agent') {
-			const sessionResource = URI.parse(owner.sessionId);
-			const widget = this.chatWidgetService.getWidgetBySessionResource(sessionResource);
+			const widget = this._getOwnerWidget(owner);
 			const isWidgetVisible = !!widget && widget.domNode.offsetParent !== null;
 			const activeIsSameSession = group.activeEditor instanceof ChatEditorInput
-				&& isEqual(group.activeEditor.sessionResource, sessionResource);
+				&& isEqual(group.activeEditor.sessionResource, widget?.viewModel?.sessionResource);
 			if (!isWidgetVisible || activeIsSameSession) {
 				editorOptions.inactive = true;
 			}
@@ -937,6 +937,15 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		}
 
 		void this.editorService.openEditor(view, editorOptions, group);
+	}
+
+	private _getOwnerWidget(owner: IBrowserViewOwner): IChatWidget | undefined {
+		if (owner.type !== 'agent') {
+			return undefined;
+		}
+		const resource = URI.parse(owner.sessionId);
+		// A subagent's chat has no widget of its own; its session's chat shows its calls.
+		return this.chatWidgetService.getWidgetBySessionResource(resource) ?? this.chatWidgetService.getWidgetBySessionResource(getAgentHostSessionResource(resource));
 	}
 
 	private _shouldOpenEditor(view: BrowserEditorInput, owner: IBrowserViewOwner, options: IBrowserViewEditorOpenOptions): boolean {
