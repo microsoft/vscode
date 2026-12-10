@@ -11,7 +11,7 @@ import * as os from 'os';
 import { dirname, join } from '../../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { IAgentHostEndpointIdentity, IAgentHostEndpointMetadata, getAgentHostEndpointIdentityHashInput } from '../../common/agentHostEndpointRegistry.js';
-import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts } from '../../node/localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, ILocalAgentHostEndpointMetadata, cleanupLocalAgentHostEndpointMetadataSync, createLocalAgentHostEndpointMetadata, isPidAlive, prepareLocalAgentHostEndpointMetadataDirectory, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, readLocalAgentHostEndpointRegistry, readLocalAgentHostEndpoint, readLocalAgentHostEndpointReplacingAutomationOnlyHosts, setAgentHostAutomationOnly } from '../../node/localAgentHostMetadata.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
 
@@ -305,6 +305,31 @@ suite('Local Agent Host Endpoint Metadata', () => {
 			{ marked: false, published: undefined },
 			{ marked: true, published: true },
 		]);
+	});
+
+	test('applies automation-only requests only through a live published marker', async () => {
+		const own = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token');
+		await publishLocalAgentHostEndpointMetadata(userDataPath, own);
+		const marker = new AgentHostAutomationOnlyRegistryMarker(userDataPath, own, new NullLogService());
+		const published = async () => (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.automationOnly);
+
+		const withoutEndpoint = await setAgentHostAutomationOnly(Promise.resolve(undefined), true);
+		const failedStart = await setAgentHostAutomationOnly(Promise.reject(new Error('listen failed')), true);
+		const forwarded = await setAgentHostAutomationOnly(Promise.resolve(marker), true);
+		const forwardedEntries = await published();
+		marker.dispose();
+		cleanupLocalAgentHostEndpointMetadataSync(userDataPath, own);
+		const afterShutdown = await setAgentHostAutomationOnly(Promise.resolve(marker), false);
+
+		assert.deepStrictEqual({ withoutEndpoint, failedStart, forwarded, forwardedEntries, afterShutdown, afterShutdownEntries: await published() }, {
+			withoutEndpoint: false,
+			failedStart: false,
+			forwarded: true,
+			forwardedEntries: [true],
+			afterShutdown: false,
+			// A late request must not recreate the entry that shutdown removed.
+			afterShutdownEntries: [],
+		});
 	});
 
 	test('ends shareable automation-only hosts of other servers instead of sharing them', async () => {

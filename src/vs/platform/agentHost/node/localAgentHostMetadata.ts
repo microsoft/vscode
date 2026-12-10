@@ -8,6 +8,7 @@ import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import { Sequencer, timeout } from '../../../base/common/async.js';
+import { IDisposable } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { ILogService } from '../../log/common/log.js';
 import {
@@ -207,9 +208,10 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
  * the only reason it stays alive. The marker is only set while no other live
  * host shares the registry, and that is checked again before every set.
  */
-export class AgentHostAutomationOnlyRegistryMarker {
+export class AgentHostAutomationOnlyRegistryMarker implements IDisposable {
 	private readonly _sequencer = new Sequencer();
 	private _marked = false;
+	private _disposed = false;
 
 	constructor(
 		private readonly _userDataPath: string,
@@ -220,8 +222,14 @@ export class AgentHostAutomationOnlyRegistryMarker {
 	/** Resolves with whether the published entry carries the marker. */
 	set(automationOnly: boolean): Promise<boolean> {
 		return this._sequencer.queue(async () => {
+			if (this._disposed) {
+				return false;
+			}
 			try {
 				const mark = automationOnly && await this._isOnlyLiveHost();
+				if (this._disposed) {
+					return false;
+				}
 				if (mark !== this._marked) {
 					await publishLocalAgentHostEndpointMetadata(this._userDataPath, mark ? { ...this._entry, automationOnly: true } : this._entry, this._logService);
 					this._marked = mark;
@@ -238,6 +246,26 @@ export class AgentHostAutomationOnlyRegistryMarker {
 		const entries = await readLocalAgentHostEndpointRegistry(this._userDataPath, this._logService);
 		return entries.every(entry => isSameAgentHostEndpointIdentity(entry, this._entry));
 	}
+
+	/** Stops publishing, so a late request cannot recreate an entry that shutdown removed. */
+	dispose(): void {
+		this._disposed = true;
+	}
+}
+
+/**
+ * Applies a parent server's automation-only request to the host's registry
+ * marker once its endpoint is published. Resolves `false` when the host has no
+ * published endpoint (for example under the CLI, which publishes its own).
+ */
+export async function setAgentHostAutomationOnly(marker: Promise<Pick<AgentHostAutomationOnlyRegistryMarker, 'set'> | undefined>, automationOnly: boolean): Promise<boolean> {
+	let resolved: Pick<AgentHostAutomationOnlyRegistryMarker, 'set'> | undefined;
+	try {
+		resolved = await marker;
+	} catch {
+		return false;
+	}
+	return resolved ? resolved.set(automationOnly) : false;
 }
 
 /**

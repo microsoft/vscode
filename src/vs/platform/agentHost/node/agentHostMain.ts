@@ -45,7 +45,7 @@ import { formatMissionControlEnvironmentName, getMissionControlEnvironmentName, 
 import { MissionControlClientRegistration } from './missionControl/missionControlClientRegistration.js';
 import { WebSocketProtocolServer } from './webSocketTransport.js';
 import { MessagePortProtocolServer } from './messagePortProtocolServer.js';
-import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
+import { AgentHostAutomationOnlyRegistryMarker, cleanupLocalAgentHostEndpointMetadataSync, cleanupLocalAgentHostEndpointSocketSync, createLocalAgentHostEndpointMetadata, prepareLocalAgentHostEndpointSocketDirectory, publishLocalAgentHostEndpointMetadata, setAgentHostAutomationOnly, type ILocalAgentHostEndpointMetadata } from './localAgentHostMetadata.js';
 import { AgentHostManagementService } from './agentHostManagementService.js';
 import { NativeEnvironmentService } from '../../environment/node/environmentService.js';
 import { parseArgs, OPTIONS } from '../../environment/node/argv.js';
@@ -350,18 +350,7 @@ async function startAgentHost(): Promise<void> {
 		onDidChangeRemoteDeviceCount: clientConnections.onDidChangeRemoteDeviceCount,
 		getRemoteDeviceCount: async () => clientConnections.getRemoteDeviceCount(),
 		waitForConfiguredWebSocketServer: async () => { await configuredWebSocketServer.p; },
-		async setAutomationOnly(automationOnly: boolean): Promise<boolean> {
-			let marker: AgentHostAutomationOnlyRegistryMarker | undefined;
-			try {
-				marker = await configuredWebSocketServer.p;
-			} catch {
-				return false;
-			}
-			if (!marker || protocolIngressDisposables.isDisposed) {
-				return false;
-			}
-			return marker.set(automationOnly);
-		},
+		setAutomationOnly: automationOnly => setAgentHostAutomationOnly(configuredWebSocketServer.p, automationOnly),
 		async startWebSocketServer(): Promise<IAgentHostSocketInfo> {
 			if (protocolIngressDisposables.isDisposed) {
 				throw new Error('Agent Host is shutting down.');
@@ -814,8 +803,9 @@ async function startWebSocketServer(
 		};
 		try {
 			await publishLocalAgentHostEndpointMetadata(registryUserDataPath, metadata, logService);
+			// Disposed before the cleanup below, so a late marker update cannot republish the entry.
+			automationOnlyMarker = disposables.add(new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService));
 			disposables.add(toDisposable(() => cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService)));
-			automationOnlyMarker = new AgentHostAutomationOnlyRegistryMarker(registryUserDataPath, metadata, logService);
 		} catch (error) {
 			cleanupLocalAgentHostEndpointMetadataSync(registryUserDataPath, metadata, logService);
 			logService.error('[AgentHost] Failed to publish standalone protocol endpoint; continuing without discovery', error);
