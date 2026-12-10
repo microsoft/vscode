@@ -29,6 +29,7 @@ import { getSingletonServiceDescriptors } from '../../../../../../platform/insta
 import { createFileSystemProviderError, FileOperationError, FileOperationResult, FileSystemProviderErrorCode, IFileService, IFileStatWithMetadata, IFileStatWithPartialMetadata } from '../../../../../../platform/files/common/files.js';
 import { IPathService } from '../../../../../../platform/path/common/pathService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { COPILOT_REMOTE_CONTROL_MODE_KEY, normalizeManagedSettings, pickManagedSettings, projectManagedSettings } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
@@ -341,6 +342,38 @@ suite('Mission Control sharing service', () => {
 			},
 			credentials: { default: true, experiment: { mode: 'auto' } },
 			backend: { default: 'devTunnel', enum: ['devTunnel', 'githubEnvironment'], scope: ConfigurationScope.APPLICATION, restricted: true, tags: ['preview', 'advanced'], dataHandling: true },
+		});
+	});
+
+	test('remote-control policy can disable GitHub environments but cannot force them on', () => {
+		const { value, managedSettings: declarations } = configurationProperties[GitHubEnvironmentsEnabledSettingId].policy!;
+		assert.ok(value && declarations);
+		const resolve = (native?: string, server?: string, file?: string, preview = true) => {
+			const pick = pickManagedSettings(
+				native === undefined ? undefined : { 'remoteControl.mode': native },
+				normalizeManagedSettings(server === undefined ? {} : { remoteControl: { mode: server } }),
+				normalizeManagedSettings(file === undefined ? {} : { remoteControl: { mode: file } }),
+			);
+			const managedSettings = projectManagedSettings(pick.values, declarations);
+			const lock = value({ managedSettings, chat_preview_features_enabled: preview });
+			return { lock, source: pick.resolutions.get(COPILOT_REMOTE_CONTROL_MODE_KEY)?.source };
+		};
+		assert.deepStrictEqual({
+			deviceDenial: resolve('disabled', 'enabled'),
+			accountDenial: resolve('requireSSO', 'disabled', 'disabled'),
+			fileDenial: resolve('enabled', 'requireSSO', 'disabled'),
+			denialRemoved: resolve('enabled', 'requireSSO'),
+			ssoOnly: resolve(undefined, 'requireSSO'),
+			unmanaged: resolve(),
+			previewDisabled: resolve(undefined, 'enabled', undefined, false),
+		}, {
+			deviceDenial: { lock: false, source: 'nativeMdm' },
+			accountDenial: { lock: false, source: 'server' },
+			fileDenial: { lock: false, source: 'file' },
+			denialRemoved: { lock: undefined, source: 'nativeMdm' },
+			ssoOnly: { lock: undefined, source: 'server' },
+			unmanaged: { lock: undefined, source: undefined },
+			previewDisabled: { lock: false, source: 'server' },
 		});
 	});
 
