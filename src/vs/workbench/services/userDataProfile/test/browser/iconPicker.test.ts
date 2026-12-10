@@ -13,10 +13,11 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickWidget, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { defaultInputBoxStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { getIconRegistry } from '../../../../../platform/theme/common/iconRegistry.js';
+import { getIconRegistry, IconContribution } from '../../../../../platform/theme/common/iconRegistry.js';
 import { TerminalIconPicker } from '../../../../contrib/terminal/browser/terminalIconPicker.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-import { IconPicker } from '../../browser/iconPicker.js';
+import { ProductIconThemeData } from '../../../themes/browser/productIconThemeData.js';
+import { getPickableIcons, IconPicker, resolvePickableIcon } from '../../browser/iconPicker.js';
 import { WorkbenchIconSelectBox } from '../../browser/iconSelectBox.js';
 import { DEFAULT_ICON } from '../../common/userDataProfileIcons.js';
 import '../../../../../platform/quickinput/browser/media/quickInput.css';
@@ -66,6 +67,57 @@ suite('Shared IconPicker', () => {
 		harness.hidden.fire({ reason: QuickInputHideReason.Gesture });
 		await result;
 		assert.deepStrictEqual(['blank', 'rocket', 'test-pickable-glyph', 'test-pickable-alias', 'test-pickable-reference'].map(id => ids.has(id)), [false, true, true, false, false]);
+	});
+
+	test('excludes small and compact codicon variants and their aliases while keeping standard icons', () => {
+		const icons = [
+			'add', 'add-small', 'add-compact',
+			'arrow-down', 'arrow-small-down',
+			'circle-filled', 'circle-filled-compact', 'circle-small-filled', 'circle-small-filled-compact',
+			'debug-stackframe-dot', 'terminal-decoration-mark',
+			'close', 'close-small',
+			'layout-density-compact',
+		];
+		assert.deepStrictEqual(
+			getPickableIcons().map(icon => icon.id).filter(id => icons.includes(id)).sort(),
+			['add', 'arrow-down', 'circle-filled', 'close', 'layout-density-compact'],
+		);
+	});
+
+	test('keeps custom font icons even when their name or codepoint matches a variant', () => {
+		const registry = getIconRegistry();
+		const smallLogoId = 'test-small-logo';
+		const compactLogoId = 'test-compact-logo';
+		const font = { id: 'test-picker-font', definition: { src: [] } };
+		disposables.add(toDisposable(() => [smallLogoId, compactLogoId].forEach(id => registry.deregisterIcon(id))));
+		registry.registerIcon(smallLogoId, { font, fontCharacter: '\\ea60' });
+		registry.registerIcon(compactLogoId, { font, fontCharacter: '\\ec9f' });
+		const expected = ['add', compactLogoId, smallLogoId];
+		assert.deepStrictEqual(getPickableIcons().map(icon => icon.id).filter(id => expected.includes(id)).sort(), expected);
+	});
+
+	test('exact lookup honors a themed glyph when the fallback is excluded or unavailable', () => {
+		const registry = getIconRegistry();
+		const alias = registry.registerIcon('test-picker-compact-reference', Codicon.addCompact);
+		const indirect = registry.registerIcon('test-picker-indirect-reference', alias);
+		const missingFallback = registry.registerIcon('test-picker-missing-reference', { id: 'test-picker-unregistered' });
+		const cyclic = registry.registerIcon('test-picker-cycle', { id: 'test-picker-cycle' });
+		disposables.add(toDisposable(() => [indirect, alias, missingFallback, cyclic].forEach(icon => registry.deregisterIcon(icon.id))));
+		const theme = ProductIconThemeData.createUnloadedTheme('test-picker');
+		for (const icon of [indirect, missingFallback, Codicon.addCompact]) {
+			theme.iconThemeDocument.iconDefinitions.set(icon.id, { fontCharacter: '\\ea60' });
+		}
+		const excludedDefinition = IconContribution.getDefinition(registry.getIcon(Codicon.addSmall.id)!, registry)!;
+		theme.iconThemeDocument.iconDefinitions.set(Codicon.add.id, excludedDefinition);
+		assert.deepStrictEqual([
+			resolvePickableIcon(indirect.id)?.id,
+			resolvePickableIcon(indirect.id, theme)?.id,
+			resolvePickableIcon(missingFallback.id)?.id,
+			resolvePickableIcon(missingFallback.id, theme)?.id,
+			resolvePickableIcon(cyclic.id, theme)?.id,
+			resolvePickableIcon(Codicon.addCompact.id, theme)?.id,
+			resolvePickableIcon(Codicon.add.id, theme)?.id,
+		], [undefined, indirect.id, undefined, missingFallback.id, undefined, undefined, undefined]);
 	});
 
 	test('terminal and session consumers share the original icon picker implementation', () => {

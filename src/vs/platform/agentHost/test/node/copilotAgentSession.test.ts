@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { PluginFormat, toParsedAgent } from '../../../agentPlugins/common/pluginParsers.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
+import { CopilotPluginMutationQueue } from '../../node/copilot/copilotPluginMutationQueue.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { DeferredPromise, raceTimeout, retry, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -77,7 +78,7 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { ActionType, isChatAction, type ChatDeltaAction, type ChatErrorAction, type ChatInputRequestedAction, type ChatResponsePartAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatTurnCompleteAction, type ChatUsageAction, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
-import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment } from '../../common/state/sessionState.js';
+import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolCallContributor, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment } from '../../common/state/sessionState.js';
 import { chatReducer, sessionReducer } from '../../common/state/sessionReducers.js';
 import { BackgroundWorkKind, TerminalClaimKind, type BackgroundWork, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { canStopBackgroundWork, toStoppableBackgroundWorkMeta } from '../../common/meta/agentHostBackgroundWorkStopMeta.js';
@@ -1465,6 +1466,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	appRoot?: string;
 	appBundleRoot?: string;
 	getSessionPathRoots?: () => readonly ISessionPathRoot[];
+	pluginMutations?: CopilotPluginMutationQueue;
 	clientSnapshot?: IActiveClientSnapshot;
 	builtinPluginDirectories?: readonly URI[];
 	activeClientToolSet?: ActiveClientToolSet;
@@ -2017,6 +2019,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			chatChannelUri,
 			rawSessionId: 'test-session-1',
 			getSessionPathRoots: options?.getSessionPathRoots,
+			pluginMutations: options?.pluginMutations,
 			pathMapper: options?.pathMapper ?? createCopilotSdkPathMapper(toCopilotWorkspace(options?.workingDirectory ?? URI.file(process.cwd()))),
 			onDidSessionProgress: progressEmitter,
 			sessionLauncher,
@@ -4289,6 +4292,25 @@ suite('CopilotAgentSession', () => {
 				[`${sourceR.name}/m3`, 'none'],
 				[`${sourceA.name}/m1`, 'detailed'],
 				['gpt-5.4', undefined],
+			]);
+		});
+
+		test('an adaptively thinking model with no efforts to choose from asks for high effort, unless the user chose one', async () => {
+			const modelB = { id: 'm2', provider: sourceB.name, modelId: 'm2', capabilities: { supports: { adaptive_thinking: 'required' as const } } };
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: selected => selected === `${sourceB.name}/m2` ? { providers: [sourceB], models: [modelB] } : selected === `${sourceA.name}/m1` ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			await session.setModel(`${sourceB.name}/m2`);
+			await session.setModel(`${sourceB.name}/m2`, 'low');
+			await session.setModel(`${sourceA.name}/m1`);
+
+			assert.deepStrictEqual(mockSession.setModelCalls.map(([model, options]) => [model, options?.reasoningEffort]), [
+				[`${sourceB.name}/m2`, 'high'],
+				[`${sourceB.name}/m2`, 'low'],
+				[`${sourceA.name}/m1`, undefined],
 			]);
 		});
 
@@ -12092,6 +12114,36 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession } = await createAgentSession(disposables);
 		mockSession.pluginReloadErrors = ['extension reload failed: provider unavailable'];
 		await assert.rejects(session.reloadPlugins('enablement'), /Plugin reload failed: extension reload failed: provider unavailable/);
+	});
+
+	test('sequences chat plugin commands and reloads behind host plugin mutations', async () => {
+		const queue = disposables.add(new CopilotPluginMutationQueue(new NullLogService()));
+		const { session, mockSession } = await createAgentSession(disposables, { pluginMutations: queue });
+		mockSession.commandListResult = {
+			commands: [{ name: 'plugin', kind: 'builtin', description: 'Manage plugins', allowDuringAgentExecution: true }],
+		};
+		const reloadCalls = spy(mockSession.rpc.plugins, 'reload');
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const hostUpdate = queue.run('update plugin', async () => {
+			started.complete();
+			await pending.p;
+		});
+		await started.p;
+		const command = session.send('/plugin install docs@mp', undefined, 'turn-plugin', 'interactive');
+		const reload = session.reloadPlugins('update');
+		await timeout(0);
+		const installsWhileUpdating = [...mockSession.pluginInstallCalls];
+		const reloadsWhileUpdating = reloadCalls.callCount;
+		pending.complete();
+		await Promise.all([hostUpdate, command, reload]);
+
+		assert.deepStrictEqual({ installsWhileUpdating, reloadsWhileUpdating, reloads: reloadCalls.callCount, installs: mockSession.pluginInstallCalls }, {
+			installsWhileUpdating: [],
+			reloadsWhileUpdating: 0,
+			reloads: 2,
+			installs: [{ source: 'docs@mp' }],
+		});
 	});
 
 	test('leaves post-uninstall reloads to the agent coordinator', async () => {
@@ -28104,6 +28156,32 @@ Use the attached image as context.
 			});
 		});
 
+		test('a phase chat answer committed with task_complete becomes the response, closed by its summary', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('fusion-turn');
+			const replay = (commitId?: string) => {
+				const options = commitId ? undefined : { ephemeral: true };
+				mockSession.fire('assistant.message', { messageId: 'm1', content: 'Final answer', model: 'model-a', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_start', { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_complete', { toolCallId: 'tc-done', success: true, result: { content: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+			};
+
+			mockSession.fire('assistant.fusion_phase_started', fusionTestData.started);
+			replay();
+			mockSession.fire('assistant.fusion_phase_completed', fusionTestData.phaseCompleted);
+			const beforeCommit = signals.length;
+			replay('commit-1');
+			mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+			mockSession.fire('session.fusion_completed', fusionTestData.completed);
+			mockSession.fire('session.idle', {});
+
+			assert.deepStrictEqual(fusionTranscript(signals.slice(beforeCommit)), [
+				'root: Final answer',
+				'root: \n\n**Task completed:**\n\nDone.',
+				'subagent_completed fusion:fusion-1:phase-1',
+			]);
+		});
+
 		test('a rejected main pass shows its work but not its answer; the repair phase keeps its work in its chat and its committed answer becomes the response', async () => {
 			const { session, mockSession, signals } = await createAgentSession(disposables);
 			session.resetTurnState('fusion-turn');
@@ -32411,6 +32489,171 @@ Use the attached image as context.
 			assert.deepStrictEqual(observations, [blocked, { description: definition.description, clients: [ToolCallContributorKind.Client], result: 'page title' }, blocked]);
 		});
 
+		const pullRequestTool: ToolDefinition = { ...snapshot.tools[0], name: 'create_pull_request' };
+		const runtimeView: CurrentToolMetadata = { name: 'view', description: 'Runtime view' };
+
+		async function createPullRequestSession(clientTools: readonly ToolDefinition[], ownerTools: readonly ToolDefinition[] = clientTools) {
+			const activeClientToolSet = new ActiveClientToolSet();
+			activeClientToolSet.set('test-client', ownerTools);
+			const rig = await createAgentSession(disposables, { clientSnapshot: { ...snapshot, tools: clientTools }, activeClientToolSet });
+			return {
+				...rig,
+				activeClientToolSet,
+				startPullRequest: (toolCallId: string) => rig.mockSession.fire('tool.execution_start', { toolCallId, toolName: 'create_pull_request', arguments: { title: 'Fix' } } as SessionEventPayload<'tool.execution_start'>['data']),
+				startTurn: async (turnId: string) => {
+					rig.mockSession.fire('assistant.turn_start', { turnId });
+					await timeout(0);
+				},
+				sdkTools: () => rig.mockSession.setToolsCalls.map(tools => tools.map(({ name, overridesBuiltInTool }) => ({ name, overridesBuiltInTool }))),
+				pullRequestCalls: () => getActions(rig.signals).flatMap((action): [string, ToolCallContributor | boolean | undefined][] =>
+					action.type === ActionType.ChatToolCallStart && action.toolName === 'create_pull_request' ? [[action.toolCallId, action.contributor]]
+						: action.type === ActionType.ChatToolCallComplete ? [[action.toolCallId, action.result.success]] : []),
+			};
+		}
+
+		const offeredPullRequestTools = [{ name: 'create_pull_request', overridesBuiltInTool: true }, { name: snapshot.tools[0].name, overridesBuiltInTool: undefined }];
+		const clientContributor = { kind: ToolCallContributorKind.Client, clientId: 'test-client' };
+
+		for (const runtimeTools of [['view', 'create_pull_request'], ['view']]) {
+			test(`a client create_pull_request is offered only once the runtime turns out to have none (runtime tools: ${runtimeTools.join(', ')})`, async () => {
+				const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+				startPullRequest('before-launch');
+				const atLaunch = runtime.createClientSdkTools(false).map(tool => tool.name);
+				runtime.configureClientTools!(clientToolConfiguration());
+				// Before it initializes its tools, the runtime lists only the host's.
+				mockSession.currentToolMetadata = [{ name: snapshot.tools[0].name, description: 'Client tool' }];
+				mockSession.fire('session.tools_updated', { model: 'claude-sonnet-4.5' });
+				await timeout(0);
+				startPullRequest('before-check');
+				mockSession.currentToolMetadata = [...mockSession.currentToolMetadata, ...runtimeTools.map(name => ({ name, description: `Runtime ${name}` }))];
+				await startTurn('sdk-initialized');
+				startPullRequest('after-check');
+				const fallback = !runtimeTools.includes('create_pull_request');
+				assert.deepStrictEqual({ atLaunch, updates: sdkTools(), calls: pullRequestCalls() }, {
+					atLaunch: [snapshot.tools[0].name],
+					updates: fallback ? [offeredPullRequestTools] : [],
+					calls: [
+						['before-launch', undefined],
+						['before-check', undefined],
+						['after-check', fallback ? clientContributor : undefined],
+					],
+				});
+			});
+		}
+
+		test('a rejected create_pull_request fallback fails the calls it held and is offered again at the next turn', async () => {
+			const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			mockSession.setToolsError = new Error('replacement rejected');
+			await startTurn('sdk-rejected');
+			startPullRequest('while-pending');
+			gate.complete();
+			await timeout(0);
+			mockSession.setToolsGate = undefined;
+			mockSession.setToolsError = undefined;
+			await startTurn('sdk-retry');
+			startPullRequest('after-retry');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls(), metadataReads: mockSession.currentToolMetadataReads }, {
+				updates: [offeredPullRequestTools, offeredPullRequestTools],
+				calls: [
+					['while-pending', undefined],
+					['while-pending', false],
+					['after-retry', clientContributor],
+				],
+				// Read once per launch: once a fallback may be registered, the runtime lists the client's tool too.
+				metadataReads: 1,
+			});
+		});
+
+		test('a create_pull_request fallback whose client tool update failed is offered at the next turn', async () => {
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			const readMetadata = mockSession.rpc.tools.getCurrentMetadata;
+			mockSession.rpc.tools.getCurrentMetadata = async () => { throw new Error('Metadata unavailable'); };
+			await startTurn('sdk-unread');
+			mockSession.rpc.tools.getCurrentMetadata = readMetadata;
+			// The update learns the runtime has no create_pull_request, but the SDK rejects the tools it offers.
+			mockSession.setToolsError = new Error('replacement rejected');
+			await assert.rejects(session.updateClientTools([pullRequestTool, ...snapshot.tools, { name: 'added' }]), /replacement rejected/);
+			mockSession.setToolsError = undefined;
+			await startTurn('sdk-retry');
+			startPullRequest('after-retry');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls(), metadataReads: mockSession.currentToolMetadataReads }, {
+				updates: [[...offeredPullRequestTools, { name: 'added', overridesBuiltInTool: undefined }], offeredPullRequestTools],
+				calls: [['after-retry', clientContributor]],
+				metadataReads: 1,
+			});
+		});
+
+		test('a create_pull_request the host reserves is never offered, nor retried at every turn', async () => {
+			const { runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			const hostToolNames = new Set(['create_pull_request']);
+			runtime.createClientSdkTools(false, hostToolNames);
+			runtime.configureClientTools!(clientToolConfiguration(false, hostToolNames));
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-first');
+			await startTurn('sdk-second');
+			startPullRequest('host-call');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, { updates: [], calls: [['host-call', undefined]] });
+		});
+
+		test('an offered create_pull_request keeps its client while an MCP App tool of that name replaces it', async () => {
+			const appPullRequestTool = withAgentToolOrigin(pullRequestTool, 'mcpApp');
+			const { session, runtime, mockSession, activeClientToolSet, startPullRequest, startTurn, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			activeClientToolSet.set('app-client', [appPullRequestTool, ...snapshot.tools]);
+			const gate = new DeferredPromise<void>();
+			mockSession.setToolsGate = gate.p;
+			const updating = session.updateClientTools([appPullRequestTool, ...snapshot.tools]);
+			// Until the SDK accepts the replacement, the runtime still runs the client's tool.
+			startPullRequest('during-replacement');
+			gate.complete();
+			await updating;
+			startPullRequest('after-replacement');
+			assert.deepStrictEqual(pullRequestCalls(), [
+				['during-replacement', clientContributor],
+				['after-replacement', undefined],
+			]);
+		});
+
+		test('a create_pull_request the client adds after the runtime initialized its tools is offered with that update', async () => {
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession(snapshot.tools, [pullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			await session.updateClientTools([pullRequestTool, ...snapshot.tools]);
+			startPullRequest('after-update');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, {
+				updates: [offeredPullRequestTools],
+				calls: [['after-update', clientContributor]],
+			});
+		});
+
+		test('an MCP App create_pull_request never takes the runtime-owned name, even when the runtime has none', async () => {
+			const appPullRequestTool = withAgentToolOrigin(pullRequestTool, 'mcpApp');
+			const { session, runtime, mockSession, startPullRequest, startTurn, sdkTools, pullRequestCalls } = await createPullRequestSession([pullRequestTool, ...snapshot.tools], [appPullRequestTool, ...snapshot.tools]);
+			runtime.createClientSdkTools(false);
+			runtime.configureClientTools!(clientToolConfiguration());
+			mockSession.currentToolMetadata = [runtimeView];
+			await startTurn('sdk-turn');
+			await session.updateClientTools([appPullRequestTool, ...snapshot.tools]);
+			startPullRequest('app-call');
+			assert.deepStrictEqual({ updates: sdkTools(), calls: pullRequestCalls() }, {
+				updates: [offeredPullRequestTools, [{ name: snapshot.tools[0].name, overridesBuiltInTool: undefined }]],
+				calls: [['app-call', undefined]],
+			});
+		});
+
 		test('a cached executable Playwright tool cannot forward a call across a sandbox toggle', async () => {
 			const name = 'runPlaywrightCode';
 			const toolCallId = 'playwright-mid-turn';
@@ -36298,6 +36541,8 @@ Use the attached image as context.
 			requiresConfirmation(_sessionUri: string, toolName: string): boolean { return this.sessionConfirmationToolNames.has(toolName); }
 			confirmationDisplay: IServerToolConfirmationDisplay | undefined;
 			getConfirmationDisplay(): IServerToolConfirmationDisplay | undefined { return this.confirmationDisplay; }
+			skippedResult: string | undefined;
+			getSkippedResult(): string | undefined { return this.skippedResult; }
 
 			executeTool(sessionUri: string, toolName: string, rawArgs: unknown): string {
 				this.executions.push({ sessionUri, toolName, rawArgs });
@@ -36693,6 +36938,40 @@ Use the attached image as context.
 
 			assert.deepStrictEqual(await permission, { kind: 'reject', feedback: 'The user denied permission.' });
 		});
+
+		const skipCases: readonly { readonly name: string; readonly context: IAgentPermissionResponseContext; readonly skipped: boolean }[] = [
+			{ name: 'Skip', context: { decisionSource: 'human_response', selectedOptionId: 'skip' }, skipped: true },
+			{ name: 'Skip All', context: { decisionSource: 'human_response' }, skipped: true },
+			{ name: 'an automatic denial', context: { decisionSource: 'unattended_fallback' }, skipped: false },
+		];
+		for (const { name, context, skipped } of skipCases) {
+			test(`${name} of a server tool with a skip result ${skipped ? 'completes the call with that result' : 'stays a denial'}`, async () => {
+				const serverToolHost = new FakeServerToolHost();
+				const toolName = serverToolHost.toolNames[0];
+				serverToolHost.confirmationToolNames.add(toolName);
+				serverToolHost.sessionConfirmationToolNames.add(toolName);
+				serverToolHost.skippedResult = 'Nothing was moved. Continue the task in place.';
+				const { session, runtime, waitForSignal } = await createAgentSession(disposables, { serverToolHost });
+
+				const permission = runtime.handlePermissionRequest({ kind: 'custom-tool', toolCallId: 'tc-skip', toolName, args: { folders: ['/work/backend'] } });
+				await waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.state.toolCallId === 'tc-skip');
+				session.respondToPermissionRequest('tc-skip', false, context);
+				const result = await permission;
+				const toolResult = result.kind === 'approve-once'
+					? await invokeClientToolHandler(runtime.createServerSdkTools()[0], 'tc-skip', { folders: ['/work/backend'] })
+					: undefined;
+
+				assert.deepStrictEqual({ result, toolResult, executions: serverToolHost.executions }, skipped ? {
+					result: { kind: 'approve-once' },
+					toolResult: { textResultForLlm: 'Nothing was moved. Continue the task in place.', resultType: 'success' },
+					executions: [],
+				} : {
+					result: { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' },
+					toolResult: undefined,
+					executions: [],
+				});
+			});
+		}
 
 		test('shows the confirmation the host builds for a server tool', async () => {
 			const serverToolHost = new FakeServerToolHost();

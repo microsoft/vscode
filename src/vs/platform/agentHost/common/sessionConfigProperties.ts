@@ -22,10 +22,11 @@ const copilotIsolationValues = new Set(['workspace', 'worktree']);
 
 /**
  * Properties that never get a picker of their own: Copilot creation-time integration options, and the host's
- * `worktreeFolders`, which is not shown as a separate choice.
+ * `worktreeFolders` and `worktreeFolderBranches`, which are not shown as separate choices.
  */
 export function isHiddenSessionConfigProperty(key: string): boolean {
 	return key === SessionConfigKey.WorktreeFolders
+		|| key === SessionConfigKey.WorktreeFolderBranches
 		|| key === 'remoteSession'
 		|| key === 'enableManagedSettings'
 		|| key === 'enableSessionStore'

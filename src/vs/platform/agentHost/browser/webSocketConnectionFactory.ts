@@ -30,6 +30,8 @@ export class WebSocketConnectionFactory extends Disposable implements IRemoteAge
 		readonly kind: RemoteAgentHostEntryType.WebSocket | RemoteAgentHostEntryType.Extension,
 		readonly entries: IObservable<readonly IRemoteAgentHostEntry[]>,
 		private readonly _clientInfo: () => Readonly<Implementation>,
+		/** All entries of this kind, including those the user disconnected, which {@link entries} omits. */
+		readonly knownEntries: IObservable<readonly IRemoteAgentHostEntry[]> | undefined,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IEnvironmentService private readonly _environmentService: IEnvironmentService,

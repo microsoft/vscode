@@ -12,7 +12,7 @@ import { ResourceMap } from '../../../../../../base/common/map.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
-import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
+import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationInstallationReview, IAgentPluginInstallation, IAgentPluginMarketplace, IAgentPluginMarketplaceItem, IAgentPluginUninstallRequest } from '../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { CustomizationMarketplaceMediaType, CustomizationMarketplaceRecoveryGroup, ICustomizationMarketplaceResource, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery, ICustomizationMarketplaceSourceRecoveryAction } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -24,11 +24,12 @@ import { IMcpGalleryManifestService } from '../../../../../../platform/mcp/commo
 import { IMcpGalleryService, McpGalleryResolveStatus } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import type { IMcpServerConfiguration } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
 import { IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
-import { ICustomizationMarketplaceInfo } from '../../../common/customizationHarnessService.js';
+import { ICustomizationMarketplaceInfo, ICustomizationPluginUpdateCheck, ICustomizationPluginUpdateProvider, ICustomizationPluginUpdateResult } from '../../../common/customizationHarnessService.js';
+import { ICustomizationMarketplacePluginEntry, ICustomizationMarketplacePluginPage } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { customizationSearchMatchesAny } from '../../../common/aiCustomizationSearch.js';
 import { IAgentHostCustomizationService } from './agentHostCustomizationService.js';
 import { ICustomizationInstallationConfigurationService } from './customizationInstallationConfigurationService.js';
-import { IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
+import { getVerifiedRepositoryUri, IAgentHostCustomizationInstallationsOptions, IAgentHostCustomizationManagement } from './agentHostCustomizationHarness.js';
 import { getGitHubMcpRegistryIcon } from '../../../common/githubMcpRegistryIcons.js';
 import { getCopilotCliPluginSourceId } from '../../../common/plugins/copilotCliPluginInstallation.js';
 
@@ -48,7 +49,7 @@ function formatCommandLine(parts: readonly string[]): string {
 }
 
 type AppliedPluginIdentity = Extract<IAgentCustomizationInstallationApplyResult, { readonly kind: 'plugin' }>;
-type MarketplaceConnection = Pick<IAgentHostService, 'installPlugin' | 'uninstallPlugin' | 'setPluginEnabled' | 'listPluginInstallations' | 'listPluginMarketplaces' | 'addPluginMarketplace' | 'browsePluginMarketplace' | 'removePluginMarketplace' | 'refreshPluginMarketplaces' | 'searchCustomizationMarketplace' | 'listCustomizationInstallations' | 'prepareCustomizationInstallation' | 'applyCustomizationInstallation' | 'recoverCustomizationInstallations' | 'addMcpServerConfiguration'>;
+type MarketplaceConnection = Pick<IAgentHostService, 'installPlugin' | 'uninstallPlugin' | 'setPluginEnabled' | 'listPluginInstallations' | 'listPluginMarketplaces' | 'addPluginMarketplace' | 'browsePluginMarketplace' | 'removePluginMarketplace' | 'refreshPluginMarketplaces' | 'searchCustomizationMarketplace' | 'listCustomizationInstallations' | 'prepareCustomizationInstallation' | 'applyCustomizationInstallation' | 'recoverCustomizationInstallations' | 'addMcpServerConfiguration'> & Partial<Pick<IAgentHostService, 'checkPluginUpdates' | 'updatePlugins' | 'setPluginMarketplaceAutoUpdate'>>;
 
 export interface IAgentHostCustomizationMarketplaceTarget {
 	readonly connection: IAgentConnection;
@@ -56,7 +57,7 @@ export interface IAgentHostCustomizationMarketplaceTarget {
 	readonly onDidChange: Event<void>;
 }
 
-export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement {
+export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement, ICustomizationPluginUpdateProvider {
 	private readonly agentHostService: MarketplaceConnection;
 	private readonly _onDidChange = this._register(new Emitter<void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
@@ -157,11 +158,14 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		await this.agentHostService.addMcpServerConfiguration(this.providerId, name, config);
 	}
 
-	async list(sessionResource: URI) {
+	async list(sessionResource: URI): Promise<readonly IAgentPluginMarketplace[]> {
 		if (!this.agentHostService.listPluginMarketplaces) {
 			throw new Error(localize('agentHost.marketplaceManagement.listUnavailable', "The selected agent does not support marketplace management."));
 		}
-		return this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+		const marketplaces = await this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+		return this.agentHostService.setPluginMarketplaceAutoUpdate
+			? marketplaces
+			: marketplaces.map(({ autoUpdate, autoUpdateManaged, ...marketplace }) => marketplace);
 	}
 
 	async add(sessionResource: URI | undefined, source: string) {
@@ -178,7 +182,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		return result;
 	}
 
-	async queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
+	async queryMarketplace(sessionResource: URI, marketplace: ICustomizationMarketplaceInfo, options: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage> {
 		this.throwIfCancelled(token);
 		if (options.mediaType && options.mediaType !== CustomizationMarketplaceMediaType.CopilotPlugin) {
 			return { items: [], total: 0 };
@@ -212,6 +216,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 					marketplaceSource: marketplace.source,
 					providerManaged: true,
 				},
+				...toOrganizationPluginInfo(plugin),
 			})),
 			total: matching.length,
 			nextCursor: end < matching.length ? String(end) : undefined,
@@ -236,6 +241,52 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		const result = await this.agentHostService.refreshPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), name, this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		this.fireMarketplacesChanged();
 		return result;
+	}
+
+	async setAutoUpdate(name: string, enabled: boolean): Promise<void> {
+		if (!this.agentHostService.setPluginMarketplaceAutoUpdate) {
+			throw new Error(localize('agentHost.marketplaceManagement.autoUpdateUnavailable', "The selected agent does not support marketplace auto-update."));
+		}
+		await this.agentHostService.setPluginMarketplaceAutoUpdate(this.providerId, name, enabled);
+		this.fireMarketplacesChanged();
+	}
+
+	get onDidChangeUpdates(): Event<void> {
+		return this.onDidChange;
+	}
+
+	async checkForUpdates(sessionResource: URI): Promise<readonly ICustomizationPluginUpdateCheck[]> {
+		if (!this.agentHostService.checkPluginUpdates) {
+			throw new Error(localize('agentHost.pluginUpdates.checkUnavailable', "The selected agent does not support checking for plugin updates."));
+		}
+		return this.agentHostService.checkPluginUpdates(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
+	}
+
+	async refreshAndCheckForUpdates(sessionResource: URI, marketplace?: string): Promise<readonly ICustomizationPluginUpdateCheck[]> {
+		const refreshed = await this.refresh(sessionResource, marketplace);
+		const failures = new Map(refreshed.filter(result => !result.success).map(result => [result.name, result.error ?? localize('agentHost.pluginUpdates.refreshFailed', "The marketplace could not be refreshed.")]));
+		if (marketplace && !refreshed.some(result => result.name === marketplace)) {
+			failures.set(marketplace, localize('agentHost.pluginUpdates.refreshMissing', "The marketplace refresh result is unavailable."));
+		}
+		const checks = await this.checkForUpdates(sessionResource);
+		return checks.map(check => {
+			const error = failures.get(check.marketplace);
+			return error !== undefined ? { ...check, updateAvailable: false, error } : check;
+		});
+	}
+
+	async update(plugins?: readonly string[], sessionResource?: URI): Promise<readonly ICustomizationPluginUpdateResult[]> {
+		if (!this.agentHostService.updatePlugins) {
+			throw new Error(localize('agentHost.pluginUpdates.updateUnavailable', "The selected agent does not support updating plugins."));
+		}
+		const results = await this.agentHostService.updatePlugins(
+			this.providerId,
+			plugins,
+			sessionResource ? this.getBackendSession(sessionResource) : undefined,
+			sessionResource ? this.agentHostCustomizationService.getBackendChatResource?.(sessionResource) : undefined,
+		);
+		this._onDidChange.fire();
+		return results;
 	}
 
 	getRecoveryAction(): ICustomizationMarketplaceSourceRecoveryAction | undefined {
@@ -918,8 +969,18 @@ function getAppliedPluginSourceId(identity: AppliedPluginIdentity): Promise<stri
 	return getCopilotCliPluginSourceId({ kind: 'github', repository: identity.repository, sha: identity.ref, path: identity.path });
 }
 
+/**
+ * What the organization's managed settings say about a marketplace plugin: a `defaultEnabled` assignment is a
+ * recommendation, and a required enabled state controls whether it can be installed. Other assignments are ignored.
+ */
+function toOrganizationPluginInfo(plugin: IAgentPluginMarketplaceItem): Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'> {
+	return {
+		...(plugin.assignment?.state === 'defaultEnabled' ? { recommendation: { source: 'organization', ...(plugin.assignment.reason ? { reason: plugin.assignment.reason } : {}) } } : {}),
+		...(plugin.managedDesiredEnabled !== undefined ? { organizationRequiredEnabled: plugin.managedDesiredEnabled } : {}),
+	};
+}
+
 function toPluginMarketplaceResource(installation: IAgentPluginInstallation, logService: ILogService): ICustomizationMarketplaceResource {
-	const source = installation.verifiedSource;
 	const configured = installation.marketplace
 		? { kind: 'configuredPlugin' as const, name: installation.name, marketplace: installation.marketplace }
 		: undefined;
@@ -934,9 +995,7 @@ function toPluginMarketplaceResource(installation: IAgentPluginInstallation, log
 		representativeQueries: [],
 		version: installation.version,
 		icon: getPluginIcon(installation.iconUrl, logService),
-		repository: source
-			? URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${source.repository}` })
-			: undefined,
+		repository: getVerifiedRepositoryUri(installation),
 		installation: configured,
 	};
 }

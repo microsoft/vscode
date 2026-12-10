@@ -524,6 +524,9 @@ export class BreadcrumbsControl {
 			};
 			this._breadcrumbsDisposables.add(this._modelService.onModelAdded(updateIfUntitledModel));
 			this._breadcrumbsDisposables.add(this._modelService.onModelLanguageChanged(e => updateIfUntitledModel(e.model)));
+			if (this._editorGroup.activeEditor) {
+				this._breadcrumbsDisposables.add(this._editorGroup.activeEditor.onDidChangeCapabilities(() => this._updateEditorTypeControl()));
+			}
 		}
 
 		const updateScrollbarSizing = () => {
@@ -778,7 +781,9 @@ export class BreadcrumbsControl {
 			}
 		} else {
 			this._editorGroup.focus();
-			element.outline.reveal(element, { pinned }, group === SIDE_GROUP, false);
+			if (element.element !== element.outline) {
+				element.outline.reveal(element.element, { pinned }, group === SIDE_GROUP, false);
+			}
 		}
 	}
 

@@ -10,7 +10,7 @@ import { agentHostConnectionKinds } from '../../../../../platform/agentHost/test
 import { Event } from '../../../../../base/common/event.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { Action } from '../../../../../base/common/actions.js';
+import { Action, ActionRunner } from '../../../../../base/common/actions.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IHoverLifecycleOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -22,13 +22,16 @@ import { PluginFormat } from '../../../../../platform/agentPlugins/common/plugin
 import { CustomizationEnablementKind, CustomizationType, type PluginCustomization } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceResource } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { createAgentHostEnablePluginAction, createPolicyManagedEnablementAction, createUninstallPluginAction, OrganizationRequiredUninstallActionViewItem, getAgentHostPluginEnablementActions, getPluginPolicyEnablement, isPluginPolicyBlocked, removePluginWithMarketplaceOwnership } from '../../browser/agentPluginActions.js';
+import { createAgentHostEnablePluginAction, createPolicyManagedEnablementAction, createUninstallPluginAction, InstallPluginAction, OrganizationRequiredUninstallActionViewItem, getAgentHostPluginEnablementActions, getPluginPolicyEnablement, isPluginPolicyBlocked, removePluginWithMarketplaceOwnership } from '../../browser/agentPluginActions.js';
+import { AgentPluginItemKind } from '../../browser/agentPluginEditor/agentPluginItems.js';
 import { IAgentHostCustomizationService } from '../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, emptyCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { ContributionEnablementState } from '../../common/enablement.js';
 import { getAgentHostCustomizationUri } from '../../common/agentHostSessionCustomizations.js';
 import { identityAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
+import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
+import { checkPluginSourceSupported, IMarketplacePlugin, MarketplaceType, parseMarketplaceReference, PluginSourceKind } from '../../common/plugins/pluginMarketplaceService.js';
 
 suite('AgentPluginActions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -81,6 +84,40 @@ suite('AgentPluginActions', () => {
 		assert.ok(action);
 		store.add(action);
 		assert.strictEqual(await action.runAndGetResult(), false);
+	});
+
+	test('Install shows why an archive plugin cannot be installed', async () => {
+		const errors: unknown[] = [];
+		const notificationService = new class extends mock<INotificationService>() {
+			override error(message: unknown): void {
+				errors.push(message);
+			}
+		}();
+		const pluginInstallService = new class extends mock<IPluginInstallService>() {
+			override async installPlugin(plugin: IMarketplacePlugin): Promise<void> {
+				checkPluginSourceSupported(plugin.sourceDescriptor.kind);
+			}
+		}();
+		const action = store.add(new InstallPluginAction({
+			kind: AgentPluginItemKind.Marketplace,
+			name: 'archive-plugin',
+			description: '',
+			source: '',
+			sourceDescriptor: { kind: PluginSourceKind.Archive },
+			marketplace: 'owner/catalog',
+			marketplaceReference: parseMarketplaceReference('owner/catalog')!,
+			marketplaceType: MarketplaceType.Copilot,
+		}, pluginInstallService, notificationService));
+		const runner = store.add(new ActionRunner());
+		const runErrors: unknown[] = [];
+		store.add(runner.onDidRun(e => runErrors.push(e.error)));
+
+		await runner.run(action);
+
+		assert.deepStrictEqual({ errors, runErrors }, {
+			errors: ['Unable to install plugin: Archive-based plugins cannot be installed by the Local harness. Switch to the Copilot harness to install this plugin.'],
+			runErrors: [undefined],
+		});
 	});
 
 	test('routes an exactly recorded plugin through marketplace uninstall', async () => {

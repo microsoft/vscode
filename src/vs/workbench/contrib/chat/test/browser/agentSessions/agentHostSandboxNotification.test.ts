@@ -16,7 +16,7 @@ import { isWeb } from '../../../../../../base/common/platform.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
-import { identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostAuthority, identityAgentHostResourceUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
@@ -25,13 +25,14 @@ import { withAgentSandboxCertificate, type IAgentSandboxCertificateStatus } from
 import { agentSandboxDiagnosticsMetaKey, agentSandboxLocalNetworkRequiredMetaKey } from '../../../../../../platform/agentHost/common/meta/agentSandboxDiagnostics.js';
 import { withSessionSandboxPolicy } from '../../../../../../platform/agentHost/common/meta/agentSandboxPolicyMeta.js';
 import { withChatSandboxState, withSessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
+import { AgentHostSandboxConfigKey, AgentHostSandboxKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { assignHostSandboxProfile, readHostSandboxProfile } from '../../../../../../platform/agentHost/common/sandboxProfiles.js';
 import { TestSandboxProfilesHost } from '../../../../../../platform/agentHost/test/common/sandboxProfilesTestUtils.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ActionType } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import type { InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
-import { createSessionState, SessionState, SessionStatus, StateComponents, type ChatState, type ComponentToState, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { createSessionState, ROOT_STATE_URI, SessionState, SessionStatus, StateComponents, type ChatState, type ComponentToState, type RootState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -45,7 +46,7 @@ import { IProductService } from '../../../../../../platform/product/common/produ
 import { readSandboxProfiles, writeSandboxProfiles } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
 import { ISandboxDependencyInstallOptions, ITerminalSandboxService } from '../../../../../../platform/sandbox/common/terminalSandboxService.js';
-import { IStorageService, InMemoryStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import type { IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../../../../../../platform/agentHost/common/agent.js';
 import { ITerminalInstance, ITerminalService, type ICreateTerminalOptions } from '../../../../terminal/browser/terminal.js';
 import { IAgentHostTerminalCreateOptions, IAgentHostTerminalService } from '../../../../terminal/browser/agentHostTerminalService.js';
@@ -55,6 +56,7 @@ import { workbenchInstantiationService } from '../../../../../test/browser/workb
 import { AgentHostSandboxNotification } from '../../../browser/agentSessions/agentHost/agentHostSandboxNotification.js';
 import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { TerminalAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
+import { CustomizationType, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstallTrustedCAAction, ManageTrustedCAAction, RemoveTrustedCAAction, RotateTrustedCAAction } from '../../../browser/actions/chatDeveloperActions.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -73,6 +75,7 @@ suite('AgentHostSandboxNotification', () => {
 	let localHost: IAgentHostService;
 	let remoteAuthority: string | undefined;
 	let focusedWidget: IChatWidget | undefined;
+	let liveWidgets: IChatWidget[];
 	let focusedSessionChanged: Emitter<void>;
 	let sentimentChanged: Emitter<void>;
 	let hiddenAI: boolean;
@@ -98,6 +101,7 @@ suite('AgentHostSandboxNotification', () => {
 		managedSandboxEnforced.set(false, undefined);
 		managedSandboxAllowsBypass.set(false, undefined);
 		focusedWidget = undefined;
+		liveWidgets = [];
 		hiddenAI = false;
 		confirmation = undefined;
 		confirmations = [];
@@ -123,6 +127,7 @@ suite('AgentHostSandboxNotification', () => {
 		instantiationService.stub(IProgressService, { withProgress: async (_options, task) => task({ report: () => { } }) });
 		instantiationService.stub(IChatWidgetService, {
 			get lastFocusedWidget() { return focusedWidget; },
+			getWidgetByInputUri: uri => liveWidgets.find(w => w.input.inputUri.toString() === uri.toString()),
 			onDidChangeFocusedSession: focusedSessionChanged.event,
 			onDidChangeWidgetVisibility: Event.None,
 		});
@@ -257,6 +262,10 @@ suite('AgentHostSandboxNotification', () => {
 			this.value = new Error('Disconnected');
 			this._onDidError.fire(this.value);
 		}
+		setCustomizations(customizations: SessionState['customizations']): void {
+			this.value = { ...this.verifiedValue, customizations };
+			this._onDidChange.fire(this.value);
+		}
 		setCertificate(certificate: IAgentSandboxCertificateStatus | undefined, chat = 'conversation://opaque/certificate?revision%3D3#entry'): void {
 			this.value = {
 				...this.verifiedValue,
@@ -304,6 +313,19 @@ suite('AgentHostSandboxNotification', () => {
 		}
 	}
 
+	test('MCP startup failures and retries do not notify chat', () => {
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		const service = new NotificationService();
+		createNotification(URI.parse('agent-host-copilotcli:///session-a'), subscription, service);
+		const server = { type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'example' } as const;
+		for (const message of ['Package not found', 'Package not found on retry']) {
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Starting } }]);
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }]);
+			assert.strictEqual(service.notifications.size, 0);
+		}
+	});
+
 	suite('sandbox certificate', () => {
 		const certificate: IAgentSandboxCertificateStatus = {
 			scopeId: 'host-runtime', state: 'notInstalled', canInstall: true, requiresRotation: false,
@@ -312,12 +334,31 @@ suite('AgentHostSandboxNotification', () => {
 		const inputUri = URI.parse('test-input:/certificate');
 
 		function focus(sessionResource: URI | undefined, uri = inputUri): void {
-			focusedWidget = sessionResource ? upcastPartial<IChatWidget>({
-				visible: true,
-				input: upcastPartial<IChatWidget['input']>({ inputUri: uri }),
-				viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource }),
-			}) : undefined;
+			if (sessionResource) {
+				const widget = upcastPartial<IChatWidget>({
+					visible: true,
+					input: upcastPartial<IChatWidget['input']>({ inputUri: uri }),
+					viewModel: upcastPartial<NonNullable<IChatWidget['viewModel']>>({ sessionResource }),
+				});
+				const index = liveWidgets.findIndex(w => w.input.inputUri.toString() === uri.toString());
+				if (index >= 0) {
+					liveWidgets[index] = widget;
+				} else {
+					liveWidgets.push(widget);
+				}
+				focusedWidget = widget;
+			} else {
+				focusedWidget = undefined;
+			}
 			focusedSessionChanged.fire();
+		}
+
+		function closeWidget(uri: URI): void {
+			liveWidgets = liveWidgets.filter(w => w.input.inputUri.toString() !== uri.toString());
+			if (focusedWidget?.input.inputUri.toString() === uri.toString()) {
+				focusedWidget = undefined;
+				focusedSessionChanged.fire();
+			}
 		}
 
 		function enableInstallation(install: (chat: string, scopeId: string) => Promise<void>, supported = true, local = true): void {
@@ -1263,7 +1304,7 @@ suite('AgentHostSandboxNotification', () => {
 				remote: rendered.element.textContent,
 				local: service.notifications.get(id)?.description,
 				actions: service.notifications.get(id)?.actions,
-			}, { updates: isWeb ? 1 : 3, remote: remoteGuidance, local: localDescription, actions: [] });
+			}, { updates: 3, remote: remoteGuidance, local: localDescription, actions: [] });
 		});
 
 		for (const timing of ['before confirmation', 'during confirmation'] as const) {
@@ -1618,7 +1659,8 @@ suite('AgentHostSandboxNotification', () => {
 			subscription.setCertificate({ ...certificate, detail: '[Install](command:evil)' });
 			const notice = service.notifications.get(id);
 			assert.ok(notice);
-			const { onDismiss, description, ...body } = notice;
+			const { onDismiss, onDidShow, mute, description, ...body } = notice;
+			assert.deepStrictEqual([typeof onDidShow, mute?.tooltip], ['function', 'Don\'t Show Again']);
 			assert.ok(isMarkdownString(description));
 			const openedLinks: string[] = [];
 			const rendered = store.add(renderMarkdown(description, { actionHandler: url => openedLinks.push(url) }));
@@ -1782,6 +1824,210 @@ suite('AgentHostSandboxNotification', () => {
 			assert.deepStrictEqual([afterClear, [...service.notifications.keys()]], Array(2).fill([`agentHost.sandboxUnsupported.${resource.toString()}`]));
 		});
 
+		function missingCertificate() {
+			const subscription = store.add(new TestSubscription());
+			subscription.setValue();
+			subscription.setCertificate(certificate);
+			focus(resource);
+			return subscription;
+		}
+
+		async function muteCertificate(service: NotificationService) {
+			const mute = service.notifications.get(id)?.mute;
+			assert.ok(mute);
+			const command = CommandsRegistry.getCommand(mute.commandId);
+			assert.ok(command);
+			await instantiationService.invokeFunction(command.handler, ...mute.commandArgs ?? []);
+		}
+
+		test('only the first rendered transcript owns the reminder for this host in the window', () => {
+			const subscription = missingCertificate();
+			const service = new NotificationService();
+			const other = resource.with({ path: '/session-b' });
+			instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResource: () => resolution });
+			createNotification(other, subscription, service);
+			focus(other);
+			focus(resource);
+			createNotification(resource, subscription, service);
+			renderWarning(service, [], inputUri, 'transcript');
+			focus(other);
+			subscription.setCertificate({ ...certificate, scopeId: 'restarted' });
+			const repeated = service.notifications.size;
+			focus(resource);
+			const original = service.notifications.has(id);
+			focus(other);
+			const nextWindow = new NotificationService();
+			createNotification(other, subscription, nextWindow);
+			assert.ok(resolution);
+			resolution = { ...resolution, connectionAuthority: 'another-host' };
+			subscription.setCertificate(certificate);
+			assert.deepStrictEqual({ repeated, original, nextWindow: nextWindow.notifications.size, otherHost: service.notifications.size }, {
+				repeated: 0, original: true, nextWindow: 1, otherHost: 1,
+			});
+		});
+
+		test('reopening the owning transcript retains the reminder after its previous widget closes', () => {
+			const subscription = missingCertificate();
+			const service = new NotificationService();
+			const other = resource.with({ path: '/session-b' });
+			const duplicateInput = URI.parse('test-input:/certificate-duplicate');
+			const reopenedInput = URI.parse('test-input:/certificate-reopened');
+			const thirdInput = URI.parse('test-input:/certificate-third');
+			instantiationService.stub(IAgentHostConnectionsService, { resolveSessionResource: () => resolution });
+			createNotification(resource, subscription, service);
+			createNotification(other, subscription, service);
+			renderWarning(service, [], inputUri, 'transcript');
+
+			// A second live view of the same chat does not steal the reminder while the original widget is open.
+			focus(resource, duplicateInput);
+			const duplicateLiveView = service.notifications.size;
+
+			// Closing the original widget lets a replacement widget for the same chat retain the reminder.
+			closeWidget(inputUri);
+			closeWidget(duplicateInput);
+			focus(resource, reopenedInput);
+			const reopened = service.notifications.size;
+			renderWarning(service, [], reopenedInput, 'transcript');
+
+			// Once the reopened widget renders, another live view of the same chat and other chats stay suppressed.
+			focus(resource, thirdInput);
+			const secondLiveView = service.notifications.size;
+			focus(other, URI.parse('test-input:/other-session'));
+			const otherChat = service.notifications.size;
+
+			assert.deepStrictEqual({ duplicateLiveView, reopened, secondLiveView, otherChat }, {
+				duplicateLiveView: 0, reopened: 1, secondLiveView: 0, otherChat: 0,
+			});
+		});
+
+		test('muting a WebSocket host with a query token stays machine-local and out of Settings Sync', async () => {
+			assert.ok(resolution);
+			resolution = { ...resolution, connectionAuthority: agentHostAuthority('wss://example.invalid/agent?token=secret-token') };
+			const storage = store.add(new InMemoryStorageService());
+			instantiationService.stub(IStorageService, storage);
+			const subscription = missingCertificate();
+			const first = new NotificationService();
+			createNotification(resource, subscription, first);
+			await muteCertificate(first);
+			subscription.setCertificate({ ...certificate, scopeId: 'restarted' });
+			const reloaded = new NotificationService();
+			createNotification(resource, subscription, reloaded);
+			assert.deepStrictEqual({
+				muted: first.notifications.size,
+				reloaded: reloaded.notifications.size,
+				syncedKeys: storage.keys(StorageScope.PROFILE, StorageTarget.USER),
+				machineKeys: storage.keys(StorageScope.PROFILE, StorageTarget.MACHINE).length,
+			}, {
+				muted: 0,
+				reloaded: 0,
+				syncedKeys: [],
+				machineKeys: 1,
+			});
+		});
+
+		for (const host of ['local', 'editor remote', 'remote'] as const) {
+			test(`muting a ${host} host updates open windows and survives a new runtime only in this profile`, async () => {
+				assert.ok(resolution);
+				resolution = { ...resolution, connectionAuthority: host === 'remote' ? 'custom-host' : 'local' };
+				remoteAuthority = host === 'editor remote' ? 'ssh-remote+one' : undefined;
+				const storage = store.add(new InMemoryStorageService());
+				instantiationService.stub(IStorageService, storage);
+				const subscription = missingCertificate();
+				const open = () => {
+					const service = new NotificationService();
+					createNotification(resource, subscription, service);
+					return service;
+				};
+				const first = open();
+				const second = open();
+				await muteCertificate(first);
+				const windows = [first.notifications.size, second.notifications.size];
+				subscription.setCertificate({ ...certificate, scopeId: 'restarted' });
+				const reloaded = open().notifications.size;
+				const original = resolution;
+				resolution = { ...resolution, connectionAuthority: 'local' };
+				remoteAuthority = 'ssh-remote+two';
+				const otherHost = open().notifications.size;
+				resolution = original;
+				remoteAuthority = host === 'editor remote' ? 'ssh-remote+one' : undefined;
+				instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+				assert.deepStrictEqual({
+					windows,
+					reloaded,
+					otherHost,
+					otherProfile: open().notifications.size,
+					stored: storage.keys(StorageScope.PROFILE, StorageTarget.MACHINE).length,
+					synced: storage.keys(StorageScope.PROFILE, StorageTarget.USER).length,
+				}, {
+					windows: [0, 0], reloaded: 0, otherHost: 1, otherProfile: 1, stored: 1, synced: 0,
+				});
+			});
+		}
+
+		for (const operation of ['install', 'rotate', 'remove'] as const) {
+			(isWeb ? test.skip : test)(`a muted host still shows ${operation} progress`, async () => {
+				const subscription = missingCertificate();
+				const service = new NotificationService();
+				let progress: IChatInputNotification | undefined;
+				const run = async () => { progress = service.notifications.get(id); };
+				const enable = operation === 'install' ? enableInstallation : operation === 'rotate' ? enableRotation : enableRemoval;
+				enable(run);
+				createNotification(resource, subscription, service);
+				await muteCertificate(service);
+				if (operation !== 'install') {
+					subscription.setCertificate({ ...certificate, state: 'installed' });
+				}
+				await AgentHostSandboxNotification.tryRunCertificateOperation(resource, service, operation);
+				assert.deepStrictEqual([progress?.progress, progress?.mute, service.notifications.size, installationErrors], [{}, undefined, 0, []]);
+			});
+		}
+
+		for (const key of ['Enter', ' '] as const) {
+			test(`activates Don't Show Again in the transcript with ${key === ' ' ? 'Space' : key}`, async () => {
+				const service = new NotificationService();
+				createNotification(resource, missingCertificate(), service);
+				const commands: Parameters<ICommandService['executeCommand']>[] = [];
+				const widget = renderWarning(service, commands, inputUri, 'transcript');
+				const button = widget.domNode.querySelector<HTMLElement>(`[aria-label="Don't Show Again"]`);
+				assert.ok(button);
+				document.body.appendChild(widget.domNode);
+				try {
+					button.focus();
+					assert.strictEqual(document.activeElement === button, true);
+					button.dispatchEvent(new KeyboardEvent('keyup', { key: 'Tab', keyCode: 9, bubbles: true }));
+					for (const type of ['keydown', 'keyup']) {
+						const event = new KeyboardEvent(type, { key, bubbles: true, cancelable: true });
+						Object.defineProperty(event, 'keyCode', { get: () => key === 'Enter' ? 13 : 32 });
+						button.dispatchEvent(event);
+					}
+					await timeout(0);
+					const mute = service.notifications.get(id)?.mute;
+					assert.deepStrictEqual(commands, [[mute?.commandId, 'custom-host']]);
+				} finally {
+					widget.domNode.remove();
+				}
+			});
+		}
+
+		test('a muted host still shows certificate errors and refresh progress without mute controls', async () => {
+			const subscription = missingCertificate();
+			const service = new NotificationService();
+			const pending = new DeferredPromise<void>();
+			enableRefresh(() => pending.p);
+			createNotification(resource, subscription, service);
+			await muteCertificate(service);
+			subscription.setCertificate({ ...certificate, state: 'error', canInstall: false });
+			const error = service.notifications.get(id);
+			const refreshing = instantiationService.invokeFunction(installCommand(service).handler);
+			const progress = service.notifications.get(id);
+			subscription.setCertificate(certificate);
+			await pending.complete();
+			await refreshing;
+			assert.deepStrictEqual([error?.message, error?.mute, progress?.progress, progress?.mute, service.notifications.size], [
+				'Sandbox certificate status is unavailable', undefined, {}, undefined, 0,
+			]);
+		});
+
 		test('shows only in the focused input and preserves host-scoped dismissal across sessions', () => {
 			const subscription = store.add(new TestSubscription());
 			subscription.setValue();
@@ -1871,7 +2117,7 @@ suite('AgentHostSandboxNotification', () => {
 			dismissible: true,
 			autoDismissOnMessage: false,
 			sessionResources: [resource],
-			dispatched: [],
+			dispatched: [[ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.AllowLocalNetwork]: true } } }]],
 		});
 	});
 

@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { FileAccess } from '../../../base/common/network.js';
 import { win32 } from '../../../base/common/path.js';
-import { devContainerEngineErrorCodePattern } from '../common/devContainerAgentHost.js';
+import { devContainerEngineErrorCodePattern, type DevContainerEngine } from '../common/devContainerAgentHost.js';
+import { containerWrapperContainerPathEnvironmentVariable, containerWrapperNodeEnvironmentVariable } from './containerWrapper/containerWrapperLaunch.js';
 import type { ICommandResult } from './devContainerSamples.js';
 
 /** Whether an executable path names WSLc: its file name is `wslc` or `wslc.exe`, in any case and with either path separator. */
@@ -25,6 +27,30 @@ export function getWslcErrorCode(output: string): string | undefined {
 		code = match.groups?.code;
 	}
 	return code;
+}
+
+/**
+ * The Docker CLI that runs Docker CLI commands with Apple's `container` CLI, for the Dev Containers CLI and this
+ * launcher, see `containerWrapper/README.md`.
+ */
+export function getContainerWrapperPath(): string {
+	return FileAccess.asFileUri('vs/platform/agentHost/node/containerWrapper/containerWrapper.sh').fsPath;
+}
+
+/**
+ * The environment that runs the Docker CLI wrapper with this process's runtime, which also runs the Dev Containers CLI, and
+ * with the Apple `container` CLI that this process found, so that both use the same one.
+ */
+export function getContainerWrapperEnvironment(environment: NodeJS.ProcessEnv, containerExecutable: string): NodeJS.ProcessEnv {
+	return { ...environment, [containerWrapperNodeEnvironmentVariable]: process.execPath, [containerWrapperContainerPathEnvironmentVariable]: containerExecutable };
+}
+
+/**
+ * Whether several running containers of the engine can mount a volume at once, as they do to share the server cache.
+ * Each of Apple's containers is a VM, and a volume is a disk image that only one of them can mount.
+ */
+export function canEngineShareVolumes(engine: DevContainerEngine): boolean {
+	return engine !== 'appleContainer';
 }
 
 /** A Docker CLI command converted for another container engine's CLI. */

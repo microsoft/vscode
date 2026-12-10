@@ -498,6 +498,7 @@ import './contrib/chat/browser/sideChatProvider.contribution.js';
 import './contrib/chat/browser/sideChatPane.contribution.js';
 import './contrib/chat/browser/newSideChatAction.js';
 import './contrib/chat/browser/sideChatActivityBar.contribution.js';
+import './browser/notificationsActivityBar.contribution.js';
 import './contrib/chatWindow/browser/chatWindow.contribution.js';
 import './contrib/sessionComparison/browser/sessionComparison.contribution.js';
 import './contrib/providers/agentHost/browser/exportDebugLogsAction.js';
@@ -539,6 +540,7 @@ import './contrib/customViewTest/browser/customViewTest.contribution.js';
 // the Agents window scenario data.
 import '../workbench/contrib/onboarding/browser/onboarding.contribution.js';
 import '../workbench/contrib/chat/browser/onboarding/modelPickerTryout.contribution.js';
+import '../workbench/contrib/chat/browser/onboarding/agentsWindowTryouts.contribution.js';
 import '../workbench/contrib/codeEditor/browser/diffEditorTryout.contribution.js';
 import './contrib/onboardingTours/browser/onboardingTours.contribution.js';
 import './contrib/getStarted/browser/getStarted.contribution.js';

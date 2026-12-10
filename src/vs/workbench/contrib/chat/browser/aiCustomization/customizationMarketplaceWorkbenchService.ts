@@ -28,11 +28,11 @@ import { ITelemetryService } from '../../../../../platform/telemetry/common/tele
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { ICustomizationHarnessService, ICustomizationMarketplaceInfo, ICustomizationMarketplaceManagementProvider, ICustomizationMarketplaceSearchProvider } from '../../common/customizationHarnessService.js';
-import { IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { IPluginMarketplaceService, parseMarketplaceReference } from '../../common/plugins/pluginMarketplaceService.js';
 import { CopilotConnectorsMarketplaceProvider, ICopilotConnectorsService } from './copilotConnectorsService.js';
 import { isAgentFinderPublicFeedAvailable } from './customizationMarketplaceConfiguration.js';
 import { isTeamProvidedVisible } from './customizationTeamProvenance.js';
-import { createPluginCustomizationMarketplaceProviders, getAllPluginCustomizationMarketplaceSourceInfos, getPluginCustomizationMarketplaceSourceInfos, isPluginMarketplaceAvailableInDiscover } from './pluginCustomizationMarketplaceProvider.js';
+import { createPluginCustomizationMarketplaceProviders, getAllPluginCustomizationMarketplaceSourceInfos, getPluginCustomizationMarketplaceNavigationSourceId, getPluginCustomizationMarketplaceSourceInfos, isPluginMarketplaceAvailableInDiscover } from './pluginCustomizationMarketplaceProvider.js';
 
 export function getProviderMarketplaceSourceId(name: string): string {
 	return `providerPluginMarketplace.${encodeURIComponent(name)}`;
@@ -435,6 +435,19 @@ export class CustomizationMarketplaceWorkbenchService extends Disposable impleme
 			], ['harness.githubFeed', CustomizationMarketplaceSources.CopilotConnectors.id]);
 		}
 		return this.service;
+	}
+
+	getPluginMarketplaceSourceId(sessionResource: URI, marketplace: { readonly id: string; readonly source: string }): string | undefined {
+		const descriptor = this.harnessService.getDescriptorForSession(sessionResource);
+		const githubFeedAvailable = isAgentFinderPublicFeedAvailable(this.pluginMarketplaceService, !!descriptor?.marketplaceSearchProvider);
+		if (!isPluginMarketplaceAvailableInDiscover(this.configurationService, marketplace.source, githubFeedAvailable)) {
+			return undefined;
+		}
+		if (descriptor?.marketplaceManagementProvider) {
+			return getProviderMarketplaceSourceId(marketplace.id);
+		}
+		const reference = parseMarketplaceReference(marketplace.source);
+		return reference && getPluginCustomizationMarketplaceNavigationSourceId(this.configurationService, reference, githubFeedAvailable);
 	}
 
 	getSourceRecoveryAction(sourceId: string): ICustomizationMarketplaceSourceRecoveryAction | undefined {
