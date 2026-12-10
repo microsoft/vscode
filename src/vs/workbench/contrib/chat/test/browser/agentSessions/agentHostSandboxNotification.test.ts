@@ -55,6 +55,7 @@ import { workbenchInstantiationService } from '../../../../../test/browser/workb
 import { AgentHostSandboxNotification } from '../../../browser/agentSessions/agentHost/agentHostSandboxNotification.js';
 import { IAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/agentHostSandboxRepairService.js';
 import { TerminalAgentHostSandboxRepairService } from '../../../browser/agentSessions/agentHost/terminalAgentHostSandboxRepairService.js';
+import { CustomizationType, McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { InstallTrustedCAAction, ManageTrustedCAAction, RemoveTrustedCAAction, RotateTrustedCAAction } from '../../../browser/actions/chatDeveloperActions.js';
 import { IPickOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { IProgressService } from '../../../../../../platform/progress/common/progress.js';
@@ -257,6 +258,10 @@ suite('AgentHostSandboxNotification', () => {
 			this.value = new Error('Disconnected');
 			this._onDidError.fire(this.value);
 		}
+		setCustomizations(customizations: SessionState['customizations']): void {
+			this.value = { ...this.verifiedValue, customizations };
+			this._onDidChange.fire(this.value);
+		}
 		setCertificate(certificate: IAgentSandboxCertificateStatus | undefined, chat = 'conversation://opaque/certificate?revision%3D3#entry'): void {
 			this.value = {
 				...this.verifiedValue,
@@ -303,6 +308,19 @@ suite('AgentHostSandboxNotification', () => {
 			this.notifications.delete(id);
 		}
 	}
+
+	test('MCP startup failures and retries do not notify chat', () => {
+		const subscription = store.add(new TestSubscription());
+		subscription.setValue();
+		const service = new NotificationService();
+		createNotification(URI.parse('agent-host-copilotcli:///session-a'), subscription, service);
+		const server = { type: CustomizationType.McpServer, id: 'server', uri: 'custom://source', name: 'example' } as const;
+		for (const message of ['Package not found', 'Package not found on retry']) {
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Starting } }]);
+			subscription.setCustomizations([{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }]);
+			assert.strictEqual(service.notifications.size, 0);
+		}
+	});
 
 	suite('sandbox certificate', () => {
 		const certificate: IAgentSandboxCertificateStatus = {

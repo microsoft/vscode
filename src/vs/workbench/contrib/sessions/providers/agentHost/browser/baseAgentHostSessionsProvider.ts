@@ -5000,7 +5000,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	protected readonly _onDidChangeCustomAgents = this._register(new Emitter<void>());
 	readonly onDidChangeCustomAgents = this._onDidChangeCustomAgents.event;
 
-	protected readonly _onDidChangeCustomizations = this._register(new Emitter<void>());
+	protected readonly _onDidChangeCustomizations = this._register(new Emitter<ISession | void>());
 	readonly onDidChangeCustomizations = this._onDidChangeCustomizations.event;
 	readonly onDidChangeModels: Event<void>;
 	protected readonly _onDidChangeProviderModels = this._register(new Emitter<void>());
@@ -10952,7 +10952,8 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		if (!previous || customizationsChanged(previous, state)) {
 			this._reconcileAgentFromState(sessionId, state);
 			this._onDidChangeCustomAgents.fire();
-			this._onDidChangeCustomizations.fire();
+			const key = this._sessionKeyFromChatId(sessionId);
+			this._onDidChangeCustomizations.fire(key ? this._sessionCache.get(key) : undefined);
 		}
 		this._seedRunningConfigFromState(sessionId, state);
 		if (!structuralEquals(readSessionSandboxPolicy(previous), readSessionSandboxPolicy(state)) || !sandboxStateEquals(previous, state)) {
@@ -11061,7 +11062,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				this._reconcileNewSessionAgent(newSession);
 			}
 			this._onDidChangeCustomAgents.fire();
-			this._onDidChangeCustomizations.fire();
+			this._onDidChangeCustomizations.fire(newSession?.session);
 		}
 	}
 

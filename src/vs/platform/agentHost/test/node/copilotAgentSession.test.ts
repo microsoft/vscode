@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { PluginFormat, toParsedAgent } from '../../../agentPlugins/common/pluginParsers.js';
 import { getSdkCustomAgentName } from '../../node/copilot/copilotPluginConverters.js';
+import { CopilotPluginMutationQueue } from '../../node/copilot/copilotPluginMutationQueue.js';
 import { isCustomizationEnabled } from '../../common/customizationEnablement.js';
 import { DeferredPromise, raceTimeout, retry, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
@@ -1471,6 +1472,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 	appRoot?: string;
 	appBundleRoot?: string;
 	getSessionPathRoots?: () => readonly ISessionPathRoot[];
+	pluginMutations?: CopilotPluginMutationQueue;
 	clientSnapshot?: IActiveClientSnapshot;
 	builtinPluginDirectories?: readonly URI[];
 	activeClientToolSet?: ActiveClientToolSet;
@@ -2027,6 +2029,7 @@ async function createAgentSession(disposables: DisposableStore, options?: {
 			chatChannelUri,
 			rawSessionId: 'test-session-1',
 			getSessionPathRoots: options?.getSessionPathRoots,
+			pluginMutations: options?.pluginMutations,
 			pathMapper: options?.pathMapper ?? createCopilotSdkPathMapper(toCopilotWorkspace(options?.workingDirectory ?? URI.file(process.cwd()))),
 			onDidSessionProgress: progressEmitter,
 			sessionLauncher,
@@ -4300,6 +4303,25 @@ suite('CopilotAgentSession', () => {
 				[`${sourceR.name}/m3`, 'none'],
 				[`${sourceA.name}/m1`, 'detailed'],
 				['gpt-5.4', undefined],
+			]);
+		});
+
+		test('an adaptively thinking model with no efforts to choose from asks for high effort, unless the user chose one', async () => {
+			const modelB = { id: 'm2', provider: sourceB.name, modelId: 'm2', capabilities: { supports: { adaptive_thinking: 'required' as const } } };
+			const { session, mockSession } = await createAgentSession(disposables, {
+				modelId: `${sourceA.name}/m1`,
+				launchByokConfig: { providers: [sourceA], models: [modelA] },
+				modelSources: selected => selected === `${sourceB.name}/m2` ? { providers: [sourceB], models: [modelB] } : selected === `${sourceA.name}/m1` ? { providers: [sourceA], models: [modelA] } : { providers: [], models: [] },
+			});
+
+			await session.setModel(`${sourceB.name}/m2`);
+			await session.setModel(`${sourceB.name}/m2`, 'low');
+			await session.setModel(`${sourceA.name}/m1`);
+
+			assert.deepStrictEqual(mockSession.setModelCalls.map(([model, options]) => [model, options?.reasoningEffort]), [
+				[`${sourceB.name}/m2`, 'high'],
+				[`${sourceB.name}/m2`, 'low'],
+				[`${sourceA.name}/m1`, undefined],
 			]);
 		});
 
@@ -12103,6 +12125,36 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession } = await createAgentSession(disposables);
 		mockSession.pluginReloadErrors = ['extension reload failed: provider unavailable'];
 		await assert.rejects(session.reloadPlugins('enablement'), /Plugin reload failed: extension reload failed: provider unavailable/);
+	});
+
+	test('sequences chat plugin commands and reloads behind host plugin mutations', async () => {
+		const queue = disposables.add(new CopilotPluginMutationQueue(new NullLogService()));
+		const { session, mockSession } = await createAgentSession(disposables, { pluginMutations: queue });
+		mockSession.commandListResult = {
+			commands: [{ name: 'plugin', kind: 'builtin', description: 'Manage plugins', allowDuringAgentExecution: true }],
+		};
+		const reloadCalls = spy(mockSession.rpc.plugins, 'reload');
+		const started = new DeferredPromise<void>();
+		const pending = new DeferredPromise<void>();
+		const hostUpdate = queue.run('update plugin', async () => {
+			started.complete();
+			await pending.p;
+		});
+		await started.p;
+		const command = session.send('/plugin install docs@mp', undefined, 'turn-plugin', 'interactive');
+		const reload = session.reloadPlugins('update');
+		await timeout(0);
+		const installsWhileUpdating = [...mockSession.pluginInstallCalls];
+		const reloadsWhileUpdating = reloadCalls.callCount;
+		pending.complete();
+		await Promise.all([hostUpdate, command, reload]);
+
+		assert.deepStrictEqual({ installsWhileUpdating, reloadsWhileUpdating, reloads: reloadCalls.callCount, installs: mockSession.pluginInstallCalls }, {
+			installsWhileUpdating: [],
+			reloadsWhileUpdating: 0,
+			reloads: 2,
+			installs: [{ source: 'docs@mp' }],
+		});
 	});
 
 	test('leaves post-uninstall reloads to the agent coordinator', async () => {
@@ -28217,6 +28269,32 @@ Use the attached image as context.
 					'subagent_completed fusion:fusion-1:phase-1',
 				],
 			});
+		});
+
+		test('a phase chat answer committed with task_complete becomes the response, closed by its summary', async () => {
+			const { session, mockSession, signals } = await createAgentSession(disposables);
+			session.resetTurnState('fusion-turn');
+			const replay = (commitId?: string) => {
+				const options = commitId ? undefined : { ephemeral: true };
+				mockSession.fire('assistant.message', { messageId: 'm1', content: 'Final answer', model: 'model-a', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_start', { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+				mockSession.fire('tool.execution_complete', { toolCallId: 'tc-done', success: true, result: { content: 'Done.' }, fusion: liveFusion('phase-1', commitId) }, options);
+			};
+
+			mockSession.fire('assistant.fusion_phase_started', fusionTestData.started);
+			replay();
+			mockSession.fire('assistant.fusion_phase_completed', fusionTestData.phaseCompleted);
+			const beforeCommit = signals.length;
+			replay('commit-1');
+			mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+			mockSession.fire('session.fusion_completed', fusionTestData.completed);
+			mockSession.fire('session.idle', {});
+
+			assert.deepStrictEqual(fusionTranscript(signals.slice(beforeCommit)), [
+				'root: Final answer',
+				'root: \n\n**Task completed:**\n\nDone.',
+				'subagent_completed fusion:fusion-1:phase-1',
+			]);
 		});
 
 		test('a rejected main pass shows its work but not its answer; the repair phase keeps its work in its chat and its committed answer becomes the response', async () => {

@@ -8,7 +8,8 @@ import { fromAgentHostUri } from '../../../../platform/agentHost/common/agentHos
 import { combinedDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { AbstractAgentHostCustomizationService, type IAgentHostCustomizationTarget } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
-import { IAgentHostSessionsProvider, isAgentHostProvider } from '../common/agentHostSessionsProvider.js';
+import { IAgentHostSessionsProvider, isAgentHostProvider, LOCAL_AGENT_HOST_PROVIDER_ID } from '../common/agentHostSessionsProvider.js';
+import { isLocalCopilotAgentHostSession } from '../../chat/browser/agentSessions/agentHost/agentHostSessionUri.js';
 import { ISessionsProvidersService } from './sessionsProvidersService.js';
 import { ISessionsManagementService } from '../common/sessionsManagement.js';
 import { IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
@@ -34,6 +35,18 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 		@INotificationService notificationService: INotificationService,
 	) {
 		super(instantiationService, logService, notificationService);
+		const listen = (provider: ISessionsProvider) => {
+			if (provider.id === LOCAL_AGENT_HOST_PROVIDER_ID && isAgentHostProvider(provider)) {
+				this._ensureProviderListener(provider);
+			}
+		};
+		this._register(this._sessionsProvidersService.onDidChangeProviders(({ added, removed }) => {
+			for (const provider of removed) {
+				this._providerListeners.deleteAndDispose(provider);
+			}
+			added.forEach(listen);
+		}));
+		this._sessionsProvidersService.getProviders({ includeSessionBackends: true }).forEach(listen);
 		this._register(this._sessionsManagementService.onDidChangeSessions(e => {
 			for (const session of e.removed) {
 				this._disposeMcpDiagnostics(session.resource);
@@ -62,6 +75,13 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			return provider;
 		}
 		return undefined;
+	}
+
+	protected override _getMcpLogSessionResource(resource: URI): URI {
+		if (!isLocalCopilotAgentHostSession(resource)) {
+			return resource;
+		}
+		return this._getSession(resource)?.resource ?? this._sessionsManagementService.getSessionForChatResource(resource)?.session.resource ?? resource;
 	}
 
 	protected _resolveTarget(sessionResource: URI): IAgentHostCustomizationTarget | undefined {
@@ -170,7 +190,13 @@ export class AgentHostCustomizationService extends AbstractAgentHostCustomizatio
 			provider.onDidChangeCustomAgents(() => {
 				this._fireCustomAgentsChanged();
 			}),
-			provider.onDidChangeCustomizations(() => {
+			provider.onDidChangeCustomizations(session => {
+				if (session && isLocalCopilotAgentHostSession(session.resource)) {
+					this._trackMcpDiagnostics(session.resource, {
+						connection: provider.getAgentConnection?.(),
+						customizations: provider.getCustomizations(session.sessionId),
+					});
+				}
 				this._fireCustomizationsChanged();
 			})
 		));

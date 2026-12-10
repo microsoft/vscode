@@ -2182,12 +2182,14 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 			]);
 		});
 
-		test(`defers a registered model source's tools only past the OpenAI-compatible limit, and omits Responses reasoning summaries, on ${kind}`, async () => {
+		test(`defers a registered model source's tools only past the OpenAI-compatible limit, omits Responses reasoning summaries, and asks an adaptively thinking model for high effort, on ${kind}`, async () => {
 			const search = { name: CLIENT_TOOL_SEARCH_REFERENCE_NAME, inputSchema: { type: 'object' as const, properties: {} } };
 			const provider = { name: 'modelsource~0123456789abcdef', type: 'openai' as const, wireApi: 'responses' as const, baseUrl: 'https://api.openai.com/v1', apiKey: 'key-1' };
 			const sourceModel = `${provider.name}/gpt-5`;
+			const adaptiveProvider = { name: 'modelsource~fedcba9876543210', type: 'anthropic' as const, baseUrl: 'https://api.anthropic.com', apiKey: 'key-1' };
+			const adaptiveModel = `${adaptiveProvider.name}/claude`;
 			const results = [];
-			for (const model of [sourceModel, 'gpt-5']) {
+			for (const model of [sourceModel, adaptiveModel, 'gpt-5']) {
 				let captured: ResumeSessionOptions | undefined;
 				const client = returningSession(upcastPartial<CopilotSession>({
 					sessionId: 'model-source', on: () => () => { }, disconnect: async () => { },
@@ -2198,15 +2200,19 @@ suite('CopilotSessionLauncher runtime-default tool search', () => {
 					snapshot: { discoveredAgents: [], additionalRootInstructions: [], tools: [search], plugins: [], mcpServers: {} },
 					activeClientToolSet: new ActiveClientToolSet(), shellManager: undefined,
 					githubCredentials: CopilotGitHubSessionCredentials.fromToken('token'),
-					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] } : { providers: [], models: [] },
+					modelSources: (selected: string | undefined) => selected === sourceModel ? { providers: [provider], models: [{ id: 'gpt-5', provider: provider.name, modelId: 'gpt-5' }] }
+						: selected === adaptiveModel ? { providers: [adaptiveProvider], models: [{ id: 'claude', provider: adaptiveProvider.name, modelId: 'claude', capabilities: { supports: { adaptive_thinking: 'required' as const } } }] }
+							: { providers: [], models: [] },
 				};
 				const plan: CopilotSessionLaunchPlan = kind === 'create' ? { ...base, kind, model: { id: model } } : { ...base, kind, fallback: { model: { id: model } } };
 				store.add(await createTestLauncher().launch(plan, testRuntime));
-				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary });
+				results.push({ model, toolSearch: captured?.tools?.search, reasoningSummary: captured?.inference?.reasoningSummary, reasoningEffort: captured?.inference?.reasoningEffort });
 			}
 			assert.deepStrictEqual(results, [
-				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none' },
-				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined },
+				{ model: sourceModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: 'none', reasoningEffort: undefined },
+				// A resumed session keeps its effort until the model is selected again.
+				{ model: adaptiveModel, toolSearch: { enabled: true, deferThreshold: 128 }, reasoningSummary: undefined, reasoningEffort: kind === 'create' ? 'high' : undefined },
+				{ model: 'gpt-5', toolSearch: { enabled: true, deferThreshold: 1 }, reasoningSummary: undefined, reasoningEffort: undefined },
 			]);
 		});
 
@@ -2377,7 +2383,7 @@ suite('CopilotSessionLauncher Connectors', () => {
 				warnings: logService.warnings.map(warning => warning.message),
 			}, {
 				adopted: scenario !== 'disabled',
-				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
+				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
 				connectorCalls: scenario === 'disabled' ? []
 					: scenario === 'unsupported' ? ['capabilities']
 						: scenario === 'noAccount' ? ['capabilities', 'account']
@@ -3106,7 +3112,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createLargeOutput: { maxSizeBytes: 20480 },
 				createManagedSettings: { permissions: managedSettingsPermissions },
 				createStrictModelEnforcement: undefined,
-				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				createStreaming: true,
 				createEnableSessionStore: true,
 				createRequestExtensions: true,
@@ -3142,7 +3148,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeLargeOutput: { maxSizeBytes: 20480 },
 				resumeManagedSettings: { permissions: managedSettingsPermissions },
 				resumeStrictModelEnforcement: undefined,
-				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				resumeStreaming: true,
 				resumeEnableSessionStore: true,
 				resumeRequestExtensions: true,
@@ -4836,6 +4842,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			DETACH_LONG_LIVED_SERVICES: true,
 			copilot_swe_agent_memory_in_repo_store: false,
 			SECURITY_REVIEW_FINE_TUNED_MODEL: false,
+			CODE_REVIEW_PLUGIN: false,
 			...hydraFusionFeatureFlags,
 		};
 
@@ -4980,6 +4987,20 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual({
 			notOptedIn: await flag({}),
 			optedIn: await flag({ [CopilotCliConfigKey.SecurityReviewSecretDetection]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
+	test('sends the code review agent flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'gpt-5' })).experiments?.flags?.CODE_REVIEW_PLUGIN;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.CodeReviewAgent]: true }),
 		}, {
 			notOptedIn: false,
 			optedIn: true,

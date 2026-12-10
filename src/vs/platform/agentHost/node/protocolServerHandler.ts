@@ -68,7 +68,7 @@ import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type IAgentService } from '../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -131,6 +131,7 @@ import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agen
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
 import { AgentHostCustomChannelsMetaKey } from '../common/meta/agentHostCustomChannelsMeta.js';
+import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
 	buildOtlpLogsChannelUri,
@@ -755,6 +756,11 @@ export interface IProtocolServerConfig {
 	 * connected client's GitHub account. Never offered to relay clients.
 	 */
 	readonly githubEnvironment?: IProtocolServerGitHubEnvironment;
+	/**
+	 * Shares this host through a Dev Tunnel next to its GitHub environment, at the request of an authenticated relay
+	 * client. Never offered to direct clients.
+	 */
+	readonly devTunnel?: IProtocolServerDevTunnel;
 	/** The build advertised with the upgrade method. Defaults to this process's build. */
 	readonly build?: IAgentHostBuild;
 }
@@ -767,6 +773,20 @@ export interface IProtocolServerGitHubEnvironment {
 	/** Registers for the given account; `name` is the client's name for this host, used for a new registration. */
 	register(accountId: string, credential: string, name?: string): Promise<IAgentHostGitHubEnvironmentRegistration>;
 	unregister(accountId: string): Promise<void>;
+}
+
+export interface IProtocolServerDevTunnel {
+	/** The current status, advertised in the initialize and reconnect results of clients that may share it. */
+	readonly status: IAgentHostDevTunnelStatus;
+	/** Fires when {@link status} changes; sent to those clients as a {@link DevTunnelChangedNotification}. */
+	readonly onDidChangeStatus: Event<IAgentHostDevTunnelStatus>;
+	/**
+	 * Shares this host through a Dev Tunnel, or resolves to the one it is already shared through.
+	 * @param checkAuthorization Throws when the requesting client is no longer authorized, to call after awaited work.
+	 */
+	share(checkAuthorization: () => void): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link share}. */
+	stop(checkAuthorization: () => void): Promise<void>;
 }
 
 /**
@@ -892,6 +912,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 		if (this._config.githubEnvironment) {
 			this._register(this._config.githubEnvironment.onDidChangeStatus(status => this._broadcastGitHubEnvironmentStatus(status)));
+		}
+
+		if (this._config.devTunnel) {
+			this._register(this._config.devTunnel.onDidChangeStatus(status => this._broadcastDevTunnelStatus(status)));
 		}
 	}
 
@@ -1157,6 +1181,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return githubEnvironment && this._servesGitHubEnvironment(transport) ? { [AgentHostGitHubEnvironmentCapabilityMetaKey]: githubEnvironment.status } : {};
 	}
 
+	/** Relay clients are the host's owner, unlike direct clients, which reach the host without its GitHub environment. */
+	private _servesDevTunnel(transport: IProtocolTransport): boolean {
+		return !!this._config.devTunnel && !this._config.relayRoots
+			&& transport.relayClientId !== undefined && !transport.relayPassive;
+	}
+
+	private _getDevTunnelMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostDevTunnelCapabilityMetaKey> {
+		const devTunnel = this._config.devTunnel;
+		return devTunnel && this._servesDevTunnel(transport) ? { [AgentHostDevTunnelCapabilityMetaKey]: devTunnel.status } : {};
+	}
+
+	/** The capabilities whose status can change while a client connects, reported as of the response. */
+	private _getSharingMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostGitHubEnvironmentCapabilityMetaKey | typeof AgentHostDevTunnelCapabilityMetaKey> {
+		return { ...this._getGitHubEnvironmentMeta(transport), ...this._getDevTunnelMeta(transport) };
+	}
+
 	private _getUpgradeMeta(): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostUpgradeMethodCapabilityMetaKey | typeof AgentHostBuildMetaKey> {
 		const build = this._config.build ?? getAgentHostBuild();
 		return { [AgentHostUpgradeMethodCapabilityMetaKey]: VSCODE_UPGRADE_METHOD, ...(build ? { [AgentHostBuildMetaKey]: build } : {}) };
@@ -1334,7 +1374,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(this._config.allowExtensionMethods !== false && this._config.requestRestart
 							&& transport.relayClientId === undefined && !transport.relayPassive
 							? { [agentHostRestartCapability]: true } : {}),
-						...this._getGitHubEnvironmentMeta(transport),
+						...this._getSharingMeta(transport),
 						...(this._agentService.customChannels?.size && !this._config.relayRoots ? { [AgentHostCustomChannelsMetaKey]: [...this._agentService.customChannels.keys()] } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
@@ -1360,7 +1400,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				response: pendingSnapshots.length === 0 && !clientForwardingReady ? response : Promise.all([...pendingSnapshots, clientForwardingReady]).then(() => ({
 					...response,
 					// A status change while snapshots load was broadcast before this response, so report the latest.
-					_meta: { ...response._meta, ...this._getGitHubEnvironmentMeta(transport) },
+					_meta: { ...response._meta, ...this._getSharingMeta(transport) },
 					serverSeq: this._stateManager.serverSeq,
 					snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, this._getSnapshot(snapshot.resource) ?? snapshot)),
 				})).catch(error => {
@@ -1694,10 +1734,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				&& params.lastSeenServerSeq <= this._stateManager.serverSeq
 				&& !this._hasBaselineDebt(params.clientId, params.subscriptions);
 			const responsePromise = this._restoreReconnectSubscriptions(client, params, canReplay, views, sameViewPrincipal).then(result => {
-				// Notifications are not replayed, so a reconnecting client also needs the current GitHub environment status.
-				const githubEnvironmentMeta = this._getGitHubEnvironmentMeta(transport);
-				return (transport.relayHandshakeMeta || Object.keys(githubEnvironmentMeta).length > 0) && typeof result === 'object' && result !== null
-					? { ...result, _meta: { ...githubEnvironmentMeta, ...transport.relayHandshakeMeta } }
+				// Notifications are not replayed, so a reconnecting client also needs the current GitHub environment and Dev Tunnel status.
+				const sharingMeta = this._getSharingMeta(transport);
+				return (transport.relayHandshakeMeta || Object.keys(sharingMeta).length > 0) && typeof result === 'object' && result !== null
+					? { ...result, _meta: { ...sharingMeta, ...transport.relayHandshakeMeta } }
 					: result;
 			}).catch(error => {
 				this._rollbackFailedInitialization(client, existingRecord);
@@ -4683,6 +4723,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return githubEnvironment.unregister(validated.content.accountId);
 		}
+		if (method === ShareDevTunnelExtensionMethod || method === StopDevTunnelExtensionMethod) {
+			const devTunnel = this._config.devTunnel;
+			if (!devTunnel || !this._servesDevTunnel(client.transport)) {
+				return Promise.reject(new ProtocolError(AhpErrorCodes.PermissionDenied, 'Dev Tunnel sharing is not available on this connection'));
+			}
+			let checkAuthorization: () => void;
+			try {
+				checkAuthorization = this._captureRelayAuthorization(client);
+			} catch (error) {
+				return Promise.reject(error);
+			}
+			return method === ShareDevTunnelExtensionMethod ? devTunnel.share(checkAuthorization) : devTunnel.stop(checkAuthorization);
+		}
 		if (client.transport.relayClientId !== undefined) {
 			const request = this._config.extension?.requests.get(method);
 			if (request?.requiresChannel) {
@@ -5660,6 +5713,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const client = this._getActiveClientFromRecord(record);
 			if (client && this._servesGitHubEnvironment(client.transport)) {
 				client.channels.send({ jsonrpc: '2.0', method: GitHubEnvironmentChangedNotification, params: status });
+			}
+		}
+	}
+
+	private _broadcastDevTunnelStatus(status: IAgentHostDevTunnelStatus): void {
+		for (const record of this._clients.values()) {
+			const client = this._getActiveClientFromRecord(record);
+			if (client && this._servesDevTunnel(client.transport)) {
+				client.channels.send({ jsonrpc: '2.0', method: DevTunnelChangedNotification, params: status });
 			}
 		}
 	}

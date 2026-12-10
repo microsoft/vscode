@@ -1051,7 +1051,8 @@ suite('Dev Container Agent Host Main Service', () => {
 			],
 			// The first engine that failed other than by stalling decides the failure cause.
 			everyEngineFails: 'daemon (DevContainerFolderContainersError): Cannot list Docker containers (exit 1): Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
-			dockerStallsWslcFails: 'other (DevContainerFolderContainersError): wslc ps failed (exit 1): wslc is not running',
+			// A failing `wslc ps` means that WSLc doesn't work, though its output is not recognized.
+			dockerStallsWslcFails: 'daemon (DevContainerFolderContainersError): Cannot list WSLc containers (exit 1): wslc is not running',
 			everyEngineStalls: 'Canceled: Canceled',
 			wslcCommands: [
 				'ps --all --quiet --filter label=devcontainer.local_folder --filter label=devcontainer.config_file',

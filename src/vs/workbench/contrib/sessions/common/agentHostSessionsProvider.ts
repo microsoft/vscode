@@ -481,7 +481,8 @@ export interface IAgentHostSessionsProvider extends ISessionsProvider {
 	/** Resolves a draft source or advertised URI to its current published agent, when known. */
 	resolveCustomAgent?(sessionId: string, uri: string): AgentCustomization | undefined;
 
-	readonly onDidChangeCustomizations: Event<void>;
+	/** Session whose customization snapshot changed, or void for a provider-wide change. */
+	readonly onDidChangeCustomizations: Event<ISession | void>;
 
 	/**
 	 * Returns the full set of customizations.

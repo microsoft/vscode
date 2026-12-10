@@ -95,7 +95,7 @@ import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, ty
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
 import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
-import { isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
+import { getModelSourceDefaultReasoningEffort, isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
@@ -168,6 +168,7 @@ import { readMcpRoutingServers, readMcpServerSource, withMcpRoutingServers } fro
 import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { type CopilotPluginReloadReason, getCopilotCustomizationCommandHandler, installCopilotPlugin, type ICopilotMcpCommandServer, type ICopilotPluginCommandApi, removeCopilotPluginMarketplace } from './copilotCustomizationCommandDisplay.js';
+import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotConfiguration.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 import { renderCopilotSlashCommandOutput, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
@@ -845,6 +846,8 @@ export interface ICopilotAgentSessionOptions {
 	readonly getUserMcpServers?: () => Promise<UserMcpServers>;
 	/** Lists globally installed plugins, including disabled entries omitted from the live session inventory. */
 	readonly getInstalledPlugins?: () => Promise<Awaited<ReturnType<ICopilotPluginCommandApi['list']>>['plugins']>;
+	/** Shared with every chat and the session-free management API on this host. */
+	readonly pluginMutations?: CopilotPluginMutationQueue;
 	/**
 	 * Live registry of every active client's tool contributions, shared by
 	 * reference with the agent's per-session {@link ActiveClient}. Read at
@@ -1432,7 +1435,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async installPlugin(source: string): Promise<void> {
-		await installCopilotPlugin(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), source);
+		await installCopilotPlugin(this._pluginCommandApi, reason => this.reloadPlugins(reason), source);
 	}
 
 	/**
@@ -1446,7 +1449,7 @@ export class CopilotAgentSession extends Disposable {
 	async retryManagedPlugins(): Promise<readonly IAgentManagedPluginRetryEntry[]> {
 		this._logService.info(`[Copilot:${this.sessionId}] Retrying managed plugins`);
 		this._recordRuntimeMutation('customizationsChanged');
-		const { plugins } = await this._wrapper.session.rpc.plugins.retryManaged();
+		const { plugins } = await this._pluginMutations.run('retry managed plugins', () => this._wrapper.session.rpc.plugins.retryManaged());
 		if (!plugins.some(plugin => plugin.status === 'failed')) {
 			this._unshownManagedPluginFailure = undefined;
 		}
@@ -1455,11 +1458,11 @@ export class CopilotAgentSession extends Disposable {
 
 	async uninstallPlugin(name: string, directSourceId?: string): Promise<void> {
 		// The agent reloads every live chat after removal, even if one reload fails.
-		await this._wrapper.session.rpc.plugins.uninstall({ name, directSourceId });
+		await this._pluginCommandApi.uninstall({ name, directSourceId });
 	}
 
 	addPluginMarketplace(source: string) {
-		return this._wrapper.session.rpc.plugins.marketplaces.add({ source });
+		return this._pluginCommandApi.marketplaces.add({ source });
 	}
 
 	async browsePluginMarketplace(name: string) {
@@ -1467,7 +1470,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async removePluginMarketplace(name: string, force?: boolean) {
-		return removeCopilotPluginMarketplace(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), name, force);
+		return removeCopilotPluginMarketplace(this._pluginCommandApi, reason => this.reloadPlugins(reason), name, force);
 	}
 
 	/** Reloads installed plugins into the live SDK session, which can restart its MCP servers. */
@@ -1475,7 +1478,7 @@ export class CopilotAgentSession extends Disposable {
 		this._logService.info(`[Copilot:${this.sessionId}] Reloading plugins: reason=${reason}`);
 		this._recordRuntimeMutation('customizationsChanged');
 		// The SDK declares void, but runtimes can return partial reload failures.
-		const result: unknown = await this._wrapper.session.rpc.plugins.reload();
+		const result: unknown = await this._pluginMutations.run(`reload plugins for ${this.sessionId}: ${reason}`, () => this._wrapper.session.rpc.plugins.reload());
 		if (isPluginReloadResult(result) && result.errors !== undefined) {
 			if (!Array.isArray(result.errors) || !result.errors.every(isString)) {
 				throw new Error(localize('copilot.pluginReloadInvalid', "The runtime returned an invalid plugin reload result."));
@@ -1487,7 +1490,16 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async refreshPluginMarketplaces(name?: string) {
-		return (await this._wrapper.session.rpc.plugins.marketplaces.refresh(name ? { name } : {})).results;
+		return (await this._pluginCommandApi.marketplaces.refresh(name ? { name } : {})).results;
+	}
+
+	private get _pluginCommandApi(): ICopilotPluginCommandApi {
+		return this._pluginMutations.wrap(this._wrapper.session.rpc.plugins);
+	}
+
+	/** Compares one installed plugin with its cached catalog; the runtime never fetches here. */
+	checkPluginUpdate(name: string, marketplace: string) {
+		return this._wrapper.session.rpc.plugins.checkUpdate({ name, marketplace });
 	}
 
 	/** Session-effective inventory is unavailable until the SDK backing is active. */
@@ -2608,6 +2620,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private readonly _realpath: (path: string) => Promise<string>;
 	private readonly _getSessionPathRoots: () => readonly ISessionPathRoot[];
+	private readonly _pluginMutations: CopilotPluginMutationQueue;
 
 	get mcpServerStates() {
 		return this._mcpCustomizations.runtimeStates;
@@ -2647,6 +2660,7 @@ export class CopilotAgentSession extends Disposable {
 		@IAgentHostClientConnectionService private readonly _clientConnections: IAgentHostClientConnectionService,
 	) {
 		super();
+		this._pluginMutations = options.pluginMutations ?? this._register(new CopilotPluginMutationQueue(this._logService));
 		this._register(toDisposable(() => {
 			this._completedTokenUsage.clear();
 			this._subagentObservedTokenUsage.clear();
@@ -2676,7 +2690,7 @@ export class CopilotAgentSession extends Disposable {
 		this._grepSearchNudge = this._register(this._instantiationService.createInstance(CopilotGrepSearchNudge, options.launchPlan.kind === 'create'));
 		this._slashCommandProvider = new CopilotSlashCommandProvider(
 			() => this._wrapper.session.rpc.commands.list({ includeBuiltins: true, includeSkills: true, includeClientCommands: true }).then(c => c.commands),
-			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._wrapper.session.rpc.plugins, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
+			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._pluginCommandApi, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
 			this._logService,
 		);
 		this._onDidSessionProgress = options.onDidSessionProgress;
@@ -2749,7 +2763,7 @@ export class CopilotAgentSession extends Disposable {
 		this._computerUseActivation = new CopilotComputerUseActivation({
 			// Only VS Code's setting registers the built-in plugin, and only in the shared runtime. Chats with their own GitHub credentials run without it.
 			listPlugins: async () => getInstalledPlugins && !this.usesScopedGitHubCredentials && this._configurationService.getRootValue(platformRootSchema, AgentHostComputerUseEnabledConfigKey) === true ? await getInstalledPlugins() : undefined,
-			enablePlugin: async () => { await this._wrapper.session.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
+			enablePlugin: async () => { await this._pluginCommandApi.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
 			// A card shows only in a running turn. A background subagent can call after the turn ended, or the turn can stop while the plugin is checked.
 			canAskUser: () => this.hasActiveTurn && !this._abortToken.isCancellationRequested && !this._isAutopilotMode() && !this._isAutoReplyEnabled(),
 			requestInput: request => this._emitAction({ type: ActionType.ChatInputRequested, request }),
@@ -9236,7 +9250,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, {
-				reasoningEffort,
+				reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
 				contextTier,
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(reasoningSummary ? { reasoningSummary } : {}),
@@ -12358,9 +12372,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const isInlinePhase = this._fusionPhases.get(phaseToolCallId)?.presentation === 'inline';
 			for (const chunk of call.messages) {
-				if ((call.hasToolRequests || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
+				if ((call.hasToolWork || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
 					this._logService.trace(`[Copilot:${sessionId}] Ignoring committed Fusion message already shown: ${chunk.data.messageId}`);
-				} else if (!call.hasToolRequests) {
+				} else if (!call.hasToolWork) {
 					renderMessage(chunk, undefined, isLastAssistantMessageChunk(chunk), true);
 				} else {
 					renderMessage(chunk, this._fusionPhaseContentParentToolCallId(phaseToolCallId), isLastAssistantMessageChunk(chunk), true);

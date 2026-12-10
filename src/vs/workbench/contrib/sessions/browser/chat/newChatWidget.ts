@@ -83,7 +83,8 @@ import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js
 import { ChatConfiguration, ChatModeKind } from '../../../chat/common/constants.js';
 import { isOnInAgentsMode, observeOnInAgentsMode } from '../../../chat/common/agentsModeSettings.js';
 import { IAgentsModeService } from '../../../../services/agentsMode/common/agentsMode.js';
-import { ILanguageModelsService } from '../../../chat/common/languageModels.js';
+import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService } from '../../../chat/common/languageModels.js';
+import { findSameModel } from '../../../chat/browser/widget/input/chatInputModelUtils.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -215,7 +216,7 @@ interface IPendingWorktreePlacement {
 /** The workspace selected in an environment, to select again when the user returns to it. */
 interface IEnvironmentWorkspaceSelection {
 	readonly folderUri: URI;
-	/** The workspace, of the Workspaces group, whose default folder was {@link folderUri}. */
+	/** The workspace, of those the workspace picker lists, whose default folder was {@link folderUri}. */
 	readonly sessionWorkspaceUri: URI | undefined;
 	/** The folders the user added to the session, besides the folder and its workspace's folders. */
 	readonly addedSessionFolders: readonly URI[];
@@ -292,6 +293,10 @@ export class NewChatWidget extends Disposable {
 	/** Waits until a hosted composer's draft offers the requested custom agent ({@link _applyRequestedSelection}). */
 	private readonly _pendingRequestedAgent = this._register(new MutableDisposable<IDisposable>());
 	private readonly _noWorkspaceRestore = this._register(new MutableDisposable<IDisposable>());
+	/** The model chosen in the composer, with the last draft that had it or is to get it ({@link _keepComposerModel}). */
+	private _composerModel: { readonly draft: ISession; readonly modelId: string; readonly model: ILanguageModelChatMetadataAndIdentifier | undefined; readonly awaiting: boolean } | undefined;
+	/** Drafts sent from the composer, also those kept as they are until their session starts, such as by a background send or a comparison. */
+	private readonly _sentDrafts = new WeakSet<ISession>();
 	private _pendingWorkspaceCreation: Promise<IOpenNewSessionResult> | undefined;
 	private _createdSessionId: string | undefined;
 	private _preferredDevContainerFolderUri: URI | undefined;
@@ -919,6 +924,7 @@ export class NewChatWidget extends Disposable {
 			this._newChatInput.focus();
 		}));
 		this._register(this.sessionsManagementService.onDidChangeSessionTypes(() => this._restoreNoWorkspaceDraft()));
+		this._register(this._keepComposerModel());
 		if (this._draftHost?.setRequestedTarget) {
 			this._register(this._trackUserModelSelections());
 			this._register(this._trackUserAgentSelections());
@@ -2359,6 +2365,71 @@ export class NewChatWidget extends Disposable {
 	}
 
 	/**
+	 * Keeps the model chosen in the composer as its draft is replaced, such as for another workspace, No Workspace,
+	 * environment or agent: the replacement starts on that model, as chosen, wherever its agent offers it, also under
+	 * another identifier, rather than on its own default. A replacement whose agent does not offer it keeps its default
+	 * until it does, as another host's models can load after it shows, and the drafts after it still get the model. A
+	 * replacement with a chosen model of its own, such as a restored draft's, keeps that one, which the composer then
+	 * keeps. Once the draft that had the model, or was to get it, is sent, the next draft starts on its default.
+	 */
+	private _keepComposerModel(): IDisposable {
+		const store = new DisposableStore();
+		// A background send keeps its draft as it is, neither started nor in progress, while the composer reseeds
+		store.add(this.sessionsManagementService.onDidAcceptNewSessionRequest(({ session }) => this._sentDrafts.add(session)));
+		store.add(autorun(reader => {
+			const session = this._session.read(reader);
+			if (!session || isSessionCreated(session, reader)) {
+				return;
+			}
+			const provider = this.sessionsProvidersService.getProvider(session.providerId, session.sessionId);
+			if (!provider) {
+				return;
+			}
+			const chat = session.mainChat.read(reader);
+			const modelId = chat.modelId.read(reader);
+			if (modelId && chat.modelSource.read(reader) === ChatModelSource.Chosen) {
+				// Its models can load after it shows: what the model is, to find it under another identifier, is read once they do
+				observableSignalFromEvent(this, provider.onDidChangeModels).read(reader);
+				const snapshot = provider.getModelsSnapshot(session.sessionId, modelId, chat.resource);
+				const model = snapshot.desiredModelResolution.kind === 'available'
+					? snapshot.desiredModelResolution.model
+					: snapshot.models.find(candidate => candidate.identifier === modelId);
+				const previous = this._composerModel;
+				// Kept while its models are briefly unavailable
+				this._composerModel = { draft: session, modelId, model: model ?? (previous?.modelId === modelId ? previous.model : undefined), awaiting: false };
+				return;
+			}
+			let kept = this._composerModel;
+			if (!kept) {
+				return;
+			}
+			if (kept.draft !== session) {
+				if (isSessionCreated(kept.draft) || kept.draft.isNewSessionRequestInProgress?.read(undefined) || this._sentDrafts.has(kept.draft)) {
+					this._composerModel = undefined;
+					return;
+				}
+				kept = this._composerModel = { ...kept, draft: session, awaiting: true };
+			} else if (!kept.awaiting) {
+				return;
+			}
+			// Not only while the catalog says it is pending: it judges another host's identifier by that host
+			observableSignalFromEvent(this, provider.onDidChangeModels).read(reader);
+			const snapshot = provider.getModelsSnapshot(session.sessionId, kept.modelId, chat.resource);
+			const match = snapshot.desiredModelResolution.kind === 'available'
+				? snapshot.desiredModelResolution.model
+				: kept.model && findSameModel(kept.model, snapshot.models);
+			if (match) {
+				try {
+					provider.setModel(session.sessionId, chat.resource, match.identifier, ChatModelSource.Chosen);
+				} catch (error) {
+					this.logService.error('Failed to keep the composer\'s model for its new draft:', error);
+				}
+			}
+		}));
+		return store;
+	}
+
+	/**
 	 * Creates the draft of the requested workspace `folderUri` for a composer that kept a draft of another workspace, such
 	 * as when its view went while the trust of the workspace the user chose was asked. The trust is asked again; when the
 	 * user declines it, the composer stays with its draft, which it requests again, rather than asking once more.
@@ -3574,6 +3645,8 @@ export class NewChatWidget extends Disposable {
 				synthesisHarness: synthesisModelId ? resolveHarness(synthesisModelId) : undefined,
 				branch,
 			});
+			// The draft went to the comparison: the next one starts on its default, as after a send
+			this._sentDrafts.add(session);
 			try {
 				if (background) {
 					if (!this._store.isDisposed && !this._pendingWorkspaceCreation

@@ -393,6 +393,36 @@ suite('mapSessionEvents — history replay', () => {
 		});
 	}
 
+	test('restores a Fusion answer without a recorded task_complete start, and truncated tool work, in the right chats', async () => {
+		const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };
+		const markdown = (parts: readonly ResponsePart[] | undefined) => (parts ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : part.kind === ResponsePartKind.ToolCall ? [part.toolCall.toolCallId] : []);
+		const restore = async (events: SessionEvent[]) => {
+			const { turns, subagentTurnsByToolCallId } = await mapSessionEvents(session, undefined, [
+				event('user.message', { content: 'Fix the parser.' }),
+				event('session.fusion_resolved', fusion.resolved),
+				event('assistant.fusion_phase_completed', fusion.phaseCompleted),
+				...events,
+			]);
+			return {
+				root: markdown(turns[0].responseParts).filter(item => item !== 'fusion:fusion-1:phase-1'),
+				phaseChat: markdown(subagentTurnsByToolCallId.get('fusion:fusion-1:phase-1')?.[0]?.responseParts),
+			};
+		};
+		assert.deepStrictEqual({
+			missingStart: await restore([
+				event('assistant.message', { messageId: 'm1', content: 'Final answer', toolRequests: [{ toolCallId: 'tc-complete', name: 'task_complete', arguments: { summary: 'Done.' } }], fusion: committed }),
+				event('tool.execution_complete', { toolCallId: 'tc-complete', success: true, result: { content: 'Done' }, fusion: committed }),
+				event('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' }),
+			]),
+			truncatedWork: await restore([
+				event('assistant.message', { messageId: 'm1', apiCallId: 'work', chunkCount: 2, chunkIndex: 0, content: 'Checking the parser', toolRequests: [{ toolCallId: 'tc-view', name: 'view', arguments: {} }], fusion: committed }),
+			]),
+		}, {
+			missingStart: { root: ['Final answer', '\n\n**Task completed:**\n\nDone.'], phaseChat: ['\n\n**Summary:**\n\nDone.'] },
+			truncatedWork: { root: [], phaseChat: ['Checking the parser', 'tc-view'] },
+		});
+	});
+
 	test('restores the runtime review of a committed Fusion task_complete', async () => {
 		const restore = async (phaseCompleted: SessionEventPayload<'assistant.fusion_phase_completed'>['data'], review: SessionEventPayload<'session.task_complete'>['data']) => {
 			const committed = { fusionId: 'fusion-1', phaseId: 'phase-1', syntheticModel: 'hydrafusion', policy: 'max', pattern: 'cascade', commitId: 'commit-1' };

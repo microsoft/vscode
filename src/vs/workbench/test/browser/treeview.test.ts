@@ -66,25 +66,51 @@ suite('TreeView', function () {
 	});
 
 	test('tree created in a hidden tree container renders rows once its data loads', async () => {
-		const container = mainWindow.document.createElement('div');
-		// Scope the container like the workbench so that the view styles that hide an empty tree container apply
-		container.classList.add('monaco-workbench');
-		mainWindow.document.body.appendChild(container);
+		const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
 		disposables.add(toDisposable(() => container.remove()));
 
-		// Mirror an extension view that starts collapsed: the view is created before its data provider is registered, so
-		// it shows the "no data provider" message, which then keeps the still empty tree container hidden. When the view
-		// is expanded, it is laid out before it becomes visible and creates its tree in that hidden tree container.
+		// Mirror an extension view that starts collapsed: when the view is expanded, it is laid out before it becomes
+		// visible, and its pane hides it behind the welcome view while its tree is still empty, so the tree is created
+		// in a hidden container.
 		const lateTreeView = disposables.add(instantiationService.createInstance(TreeView, 'lateDataProviderTree', 'Test Title'));
 		lateTreeView.setVisibility(false);
 		lateTreeView.dataProvider = dataProvider;
 		lateTreeView.show(container);
+		container.style.display = 'none';
 		lateTreeView.layout(220, 300);
 		lateTreeView.setVisibility(true);
+		container.style.display = ''; // the pane shows the view again once its data arrives
 		await lateTreeView.refresh();
 
 		assert.strictEqual(container.querySelectorAll('.monaco-list-row').length, 10);
 	});
+
+	for (const message of [undefined, 'Drop files here']) {
+		test(`issue #307375 - an empty tree that is visible before its drag and drop controller is registered can be dropped into${message ? ', with a message' : ''}`, async () => {
+			const container = mainWindow.document.body.appendChild($('.monaco-workbench'));
+			disposables.add(toDisposable(() => container.remove()));
+
+			// Mirror an extension that activates on its view: the view is shown, and shows the "no data provider" message,
+			// before the extension registers its tree with a drag and drop controller and no items. The message that the
+			// extension sets can arrive before that registration.
+			const dropTreeView = disposables.add(instantiationService.createInstance(TreeView, 'dropTree', 'Test Title'));
+			dropTreeView.setVisibility(true);
+			dropTreeView.show(container);
+			dropTreeView.layout(220, 300);
+			await timeout(0); // the empty tree without a data provider hides itself behind its message
+			dropTreeView.message = message;
+			dropTreeView.dragAndDropController = {
+				dropMimeTypes: ['text/uri-list'],
+				dragMimeTypes: [],
+				handleDrag: async () => undefined,
+				handleDrop: async () => { }
+			};
+			dropTreeView.dataProvider = { getChildren: async () => [] };
+			await dropTreeView.refresh();
+
+			assert.strictEqual(container.querySelector('.customview-tree')?.classList.contains('hide'), false);
+		});
+	}
 
 	test('issue #347994 - a refresh served from the cache keeps the children of every expanded node', async () => {
 		const childrenByHandle = new Map<string, ITreeItem[]>();

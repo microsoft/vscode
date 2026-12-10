@@ -492,15 +492,15 @@ suite('SessionsChatAccessibilityHelp', () => {
 			const help = getHelp(undefined, undefined, undefined, contextKeys);
 			return {
 				addFolders: help.includes('choose Folder... to add folders'),
-				workspacesGroup: help.includes('the workspace picker lists your workspaces, named sets of folders, under Workspaces'),
+				workspaces: help.includes('the workspace picker lists your workspaces, named sets of folders, with the recent folders, most recently used first'),
 				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
 				newWorkspace: help.includes('run New Workspace... from the Command Palette'),
 			};
 		}), [
-			{ addFolders: !isWeb, workspacesGroup: false, worktreeForAllFolders: false, newWorkspace: false },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
-			{ addFolders: !isWeb, workspacesGroup: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: false, worktreeForAllFolders: false, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
 		]);
 	});
 
@@ -705,9 +705,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 				TOGGLE_MAXIMIZE_SESSION_COMMAND_ID,
 			].filter(commandId => !sessionGridHelp?.includes(`<keybinding:${commandId}>`)),
 			openInGrid: content.includes('Open in Grid'),
+			repeat: content.split('\n').includes('For a second after the default shortcut of Focus, Move, or Dock Session runs it, Ctrl+arrow (Cmd+arrow on macOS) alone repeats Focus, an arrow alone Move, and Shift+arrow alone Dock, in that arrow\'s direction; each repeat restarts the second.'),
 			splitView: content.includes('choose Split View from the Open in submenu of the session row\'s context menu'),
 			editorWindow: content.includes('choose Editor Window from the Open in submenu of its context menu in the Sessions list'),
-		}, { missingKeybindings: [], openInGrid: false, splitView: true, editorWindow: true });
+		}, { missingKeybindings: [], openInGrid: false, repeat: true, splitView: true, editorWindow: true });
 	});
 
 	test('provides the focused Judge result as plain text and restores focus', () => {
