@@ -11894,7 +11894,14 @@ export class CopilotAgent extends Disposable implements IAgent {
 				current = this._resolveChatContext(chat, operationContext);
 				const entry = current.target ?? await this._ensureResolvedChatSession(current, undefined, undefined, token);
 				const previousModelId = this._chatBackings.get(current.chatKey)?.model?.id;
-				if (entry) {
+				// Clients re-send the same selection with every turn. Re-applying it makes the runtime
+				// forget the model it routed to last (e.g. the Fusion sticky route), so skip it when the
+				// session already runs exactly this selection, unless its model source is draining and
+				// the selection must be rejected.
+				const alreadyApplied = !this._pendingModelSelections.has(current.chatKey)
+					&& !this._modelSourceModels.some(candidate => candidate.draining && candidate.id === model.id)
+					&& structuralEquals(entry?.appliedModelSelection, model);
+				if (entry && !alreadyApplied) {
 					await this._applyModelSelection(current, entry, model, token);
 				}
 				if (entry && previousModelId !== model.id && (isCopilotHydraFusionModelId(previousModelId) || isCopilotHydraFusionModelId(model.id))) {

@@ -4861,6 +4861,36 @@ suite('CopilotAgent', () => {
 		}, { failed: true, restarted: 1, stopped: 1, models: [[], ['model-x']] });
 	});
 
+	test('changeModel does not re-apply an unchanged selection, so the runtime keeps its routing', async () => {
+		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-unchanged-model-`);
+		const sessionId = 'unchanged-model';
+		const session = AgentSession.uri('copilotcli', sessionId);
+		const chat = defaultChatUri(session);
+		const context = exactChatContext(session, chat, session);
+		const client = new TestCopilotClient([sdkSession(sessionId, workingDirectory)]);
+		const runtimes: MockCopilotSession[] = [];
+		client.createSession = async () => {
+			const runtime = new MockCopilotSession(sessionId);
+			runtimes.push(runtime);
+			return runtime as unknown as CopilotSession;
+		};
+		const agent = createTestAgent(disposables, { copilotClient: client, sessionDataService: disposables.add(new TestSessionDataService()) });
+		afterTest(async () => {
+			await disposeAgent(agent);
+			await fs.rm(workingDirectory, { recursive: true, force: true });
+		});
+		await agent.authenticate('https://api.github.com', 'token');
+		await agent.refreshModels();
+		await provisionSession(agent, { session, workingDirectories: [URI.file(workingDirectory)] });
+		await agent.chats.prepareTurn!(chat, 'turn-1', [URI.file(workingDirectory)], context);
+
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		await agent.chats.changeModel(chat, { id: 'model-x' }, context);
+		await agent.chats.changeModel(chat, { id: 'model-y' }, context);
+
+		assert.deepStrictEqual({ setModelCalls: runtimes.map(runtime => runtime.setModelCalls.map(([model]) => model)) }, { setModelCalls: [['model-x', 'model-y']] });
+	});
+
 	test('a chat on a bridged BYOK model moves to its registered model source, which alone is registered on the session', async () => {
 		const workingDirectory = await fs.mkdtemp(`${os.tmpdir()}/copilot-model-source-`);
 		const sessionId = 'model-source';
