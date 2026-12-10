@@ -173,7 +173,7 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 				if (restrictions && invocation.context) {
 					await this.playwrightService.setSessionNetworkRestrictions(invocation.context.sessionResource.toString(), restrictions);
 				}
-				// Includes the default session of calls without a chat context.
+				// Calls without a chat context use their originating chat.
 				await this._updateSessionNetwork(getSessionId(invocation));
 				return withScopedTool(restrictions, tool => tool.invoke(invocation, countTokens, progress, token));
 			},
