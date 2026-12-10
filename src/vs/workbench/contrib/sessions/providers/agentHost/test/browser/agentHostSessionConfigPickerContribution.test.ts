@@ -54,7 +54,7 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 		return upcastPartial<ISessionHost>({ session: shown.map(value => value?.session), chat: shown.map(value => value?.chat) });
 	}
 
-	function setup(options: { panes?: readonly { session: ISession; chat: IChat }[] } = {}) {
+	function setup(options: { panes?: readonly { session: ISession; chat: IChat }[]; config?: ResolveSessionConfigResult } = {}) {
 		const instantiationService = workbenchInstantiationService(undefined, store);
 		const configResources: string[] = [];
 		const provider = upcastPartial<IAgentHostSessionsProvider>({
@@ -62,7 +62,7 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 			onDidChangeSessionConfig: new Emitter<string>().event,
 			getSessionConfig: (_sessionId, chat) => {
 				configResources.push(chat.toString());
-				return config;
+				return options.config ?? config;
 			},
 			getCreateSessionConfig: () => ({}),
 		});
@@ -100,6 +100,26 @@ suite('AgentHostSessionConfigPickerContribution', () => {
 			pickers: ['Branch', 'Isolation'],
 			configResources: [draft.chat.resource.toString()],
 		});
+	});
+
+	test('shows recognized repository controls and ignores unrecognized host options', () => {
+		const { hosts } = setup({
+			config: {
+				schema: {
+					type: 'object',
+					properties: {
+						target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'] },
+						checkoutBranch: { type: 'string', title: 'Check Out Branch', enumDynamic: true },
+						customToggle: { type: 'boolean', title: 'Custom Toggle', default: false },
+						customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'] },
+					},
+				},
+				values: {},
+			},
+		});
+		hosts.set([hostShowing(constObservable(sessionOf('copilot-cli-draft')))], undefined);
+
+		assert.deepStrictEqual(pickersOf('copilot-cli-draft'), ['Check Out Branch', 'Target']);
 	});
 
 	test('leaves out the isolation picker where the composer offers New Worktree itself, as with the folders of an editor window', () => {

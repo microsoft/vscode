@@ -35,7 +35,7 @@ import { chatUriFormatOf, createChatUriError, mintDefaultChatUri, subagentChatUr
 import { AgentChatMigrationDeferred, type AgentCanvasDefinitionSnapshot, type AgentChatReleaseReason, AgentPolicyError, AgentProvider, AgentSession, AgentSignal, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, COPILOT_CLI_AGENT_PROVIDER_ID, getChatSurfaceOptions, IAgent, type IAgentAdoptedWorktree, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, IAgentChatContext, IAgentChatDataChange, IAgentChatMetadata, IAgentCreateChatOptions, IAgentCreateChatRequestOptions, IAgentCreateChatResult, IAgentCreateChatSideChatSelection, IAgentCreateChatSideChatSource, type IAgentCreateChatWorkspace, IAgentCreateSessionConfig, IAgentCreateSessionResult, IAgentCustomizationInstallation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationApplyResult, IAgentCustomizationInstallationPreparation, IAgentCustomizationInstallationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentCustomizationMarketplaceSearchResult, IAgentDiscoveredChat, type IAgentExtensionInventory, IAgentLegacyChat, type IAgentManagedPluginRetryEntry, IAgentMaterializeChatEvent, IAgentModelInfo, type IAgentPluginInstallRequest, type IAgentPluginUninstallRequest, IAgentResolveSessionConfigParams, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, IAgentChatAdoptionResult, type AgentChatAdoptionReason, IAgentSessionConfigCompletionsParams, type IAgentSessionChatMetadata, IAgentSessionMetadata, IAgentSpawnChatEvent, AuthenticateParams, AuthenticateResult, SubagentChatSignal, subagentChatTitle, type IAgentImportedChat, type IAgentHostShutdownOptions } from '../common/agent.js';
 import { getPendingSteeringMessages } from '../common/agentSessionMessage.js';
 import { AUTOMATION_ACTIVE_CLIENT_ID } from '../common/agentPluginManager.js';
-import { type AgentHostDebugLogsArtifactKind, type IAgentCreateChatInitialMessageContext, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, type IAgentHostProviderSessionActivity, IAgentHostNetworkFetchResult, IAgentService, type IAgentServiceCreateSessionConfig, type IAgentImportSessionOptions } from '../common/agentService.js';
+import { type AgentHostDebugLogsArtifactKind, type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostDebugLogsArtifact, type IAgentHostDebugLogsChunk, IAgentHostManagedSettingsDiagnostics, IAgentHostNetworkDiagnosticsInfo, type IAgentHostProviderSessionActivity, IAgentHostNetworkFetchResult, IAgentService, type IAgentServiceCreateSessionConfig, type IAgentImportSessionOptions } from '../common/agentService.js';
 import { ISessionDatabase, ISessionDataService, ISessionStorageAccessCounts, SESSION_ATTACHMENTS_DIRNAME } from '../common/sessionDataService.js';
 import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '../common/fileEditAttribution.js';
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
@@ -2636,7 +2636,7 @@ export class AgentService extends Disposable implements IAgentService {
 				}
 				await this._restoreSessionChat(session, chat, 'Message delivery', credentials);
 			},
-			startPrompt: (session, chat, prompt, delegation, credentials) => this._startSessionPrompt(session, chat, prompt, delegation, credentials),
+			startPrompt: (session, chat, prompt, delegation, credentials, model) => this._startSessionPrompt(session, chat, prompt, delegation, credentials, model),
 			getChatHarnesses: session => this._getServerToolChatHarnesses(session),
 			canCreateSessions: provider => this._canCreateServerToolSessions(provider),
 			createChat: (session, chat, options, credentials) => this.createChat(session, chat, (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || options?.provider !== undefined)
@@ -3404,11 +3404,12 @@ export class AgentService extends Disposable implements IAgentService {
 	 * `ChatTurnStarted` and routing it through the same side-effects path a
 	 * client-initiated turn takes (which sends the message to the provider).
 	 */
-	private async _startSessionPrompt(session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource): Promise<void> {
+	private async _startSessionPrompt(session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource, model?: Message['model']): Promise<void> {
 		// The calling agent authored this prompt, not the user.
 		const message: Message = {
 			text: prompt,
 			origin: { kind: MessageKind.Agent },
+			...(model ? { model } : {}),
 			...(delegation ? { _meta: toAgentMessageDelegationMeta(delegation) } : {}),
 		};
 		await this._startSessionMessage(chat, message, credentials);
@@ -7605,6 +7606,30 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error(`Plugin marketplace refresh is unavailable for provider '${providerId}'.`);
 		}
 		return provider.refreshPluginMarketplaces(session, name, chat);
+	}
+
+	checkPluginUpdates(providerId: AgentProvider, session: URI, chat?: URI) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.checkPluginUpdates) {
+			throw new Error(`Plugin update checks are unavailable for provider '${providerId}'.`);
+		}
+		return provider.checkPluginUpdates(session, chat);
+	}
+
+	updatePlugins(providerId: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.updatePlugins) {
+			throw new Error(`Plugin updates are unavailable for provider '${providerId}'.`);
+		}
+		return provider.updatePlugins(plugins, session, chat);
+	}
+
+	setPluginMarketplaceAutoUpdate(providerId: AgentProvider, name: string, enabled: boolean) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.setPluginMarketplaceAutoUpdate) {
+			throw new Error(`Plugin marketplace auto-update is unavailable for provider '${providerId}'.`);
+		}
+		return provider.setPluginMarketplaceAutoUpdate(name, enabled);
 	}
 
 	searchCustomizationMarketplace(providerId: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
@@ -12073,16 +12098,16 @@ export class AgentService extends Disposable implements IAgentService {
 		return this._automationService.listTriggerDefinitions(params);
 	}
 
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
-		return this._automationService.runAutomation(params);
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		return this._automationService.runAutomation(params, precondition);
 	}
 
 	async fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult> {
 		return this._automationService.fetchAutomationRuns(params);
 	}
 
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]> {
-		return this._automationService.deleteAutomation(resource, deleteHistory, legacySessions, requestId);
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		return this._automationService.deleteAutomation(resource, deleteHistory, legacySessions, requestId, precondition);
 	}
 
 	async acknowledgeAutomationDeletion(requestId: string): Promise<void> {
@@ -13480,7 +13505,7 @@ export class AgentService extends Disposable implements IAgentService {
 		return action.type === ActionType.AutomationRunCancelRequested;
 	}
 
-	dispatchAction(channel: string, clientAction: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContextOrType: IAgentHostClientTelemetryContext | AgentHostClientType = AgentHostClientType.Unknown, credentials?: IAgentHostCredentialSource): void | Promise<void> {
+	dispatchAction(channel: string, clientAction: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContextOrType: IAgentHostClientTelemetryContext | AgentHostClientType = AgentHostClientType.Unknown, credentials?: IAgentHostCredentialSource, automationPrecondition?: AutomationOperationPrecondition): void | Promise<void> {
 		const clientContext = typeof clientContextOrType === 'string'
 			? createUnknownAgentHostClientTelemetryContext(clientContextOrType)
 			: clientContextOrType;
@@ -13504,7 +13529,7 @@ export class AgentService extends Disposable implements IAgentService {
 				return;
 			}
 
-			return this._dispatchAutomationAction(action, clientId).catch(error => {
+			return this._dispatchAutomationAction(action, clientId, automationPrecondition).catch(error => {
 				const message = toErrorMessage(error);
 				this._logService.error(`[AgentService] automation action failed: ${message}`);
 				this._stateManager.rejectClientAction(channel, action, origin, message);
@@ -13709,14 +13734,14 @@ export class AgentService extends Disposable implements IAgentService {
 		return next;
 	}
 
-	private async _dispatchAutomationAction(action: ClientAutomationAction, clientId: string): Promise<void> {
+	private async _dispatchAutomationAction(action: ClientAutomationAction, clientId: string, precondition: AutomationOperationPrecondition | undefined): Promise<void> {
 		switch (action.type) {
 			case ActionType.AutomationCreateRequested:
 				return this._automationService.handleCreate(action, clientId);
 			case ActionType.AutomationUpdateRequested:
-				return this._automationService.handleUpdate(action, clientId);
+				return this._automationService.handleUpdate(action, clientId, precondition);
 			case ActionType.AutomationRemoved:
-				return this._automationService.handleRemove(action);
+				return this._automationService.handleRemove(action, precondition);
 		}
 	}
 

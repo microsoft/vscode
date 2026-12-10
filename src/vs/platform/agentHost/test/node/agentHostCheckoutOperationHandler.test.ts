@@ -6,10 +6,10 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
+import { upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { CheckoutBlockedByLocalChangesError, IAgentHostGitService, IGitRemote, IRemoteBranch } from '../../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, IGitRemote, IRemoteBranch } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService, IDraftPullRequestCheckout } from '../../common/agentHostGitStateService.js';
 import { buildUncommittedChangesetUri } from '../../common/changesetUri.js';
 import { CheckoutOperationPreAction, checkoutOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
@@ -17,6 +17,7 @@ import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProt
 import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
 import { AgentHostCheckoutOperationHandler } from '../../node/agentHostCheckoutOperationHandler.js';
 import { AgentHostStateManager, creationTimeChatStorageResource } from '../../node/agentHostStateManager.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('AgentHostCheckoutOperationHandler', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -39,9 +40,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		const peerWorkingDirectory = URI.file('/peer-repo');
 		stateManager.addChat(session.toString(), peer, creationTimeChatStorageResource(session.toString(), peer, buildDefaultChatUri(session.toString())), { workingDirectories: [peerWorkingDirectory.toString()] });
 		const gitCalls: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async hasUncommittedChanges(resource: URI): Promise<boolean> {
 				gitCalls.push(`hasUncommittedChanges:${resource.toString()}`);
 				return true;
@@ -122,8 +121,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
 		const gitCalls: string[] = [];
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
+		const gitService = new class extends TestAgentHostGitService {
 			dirty = true;
 
 			override async branchExists(resource: URI, branchName: string): Promise<boolean> {
@@ -216,9 +214,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		});
 		const gitCalls: string[] = [];
 		const localBranches = new Set(['main', 'mine/existing', 'mine/dirty']);
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async getFetchRemotes(): Promise<readonly IGitRemote[]> {
 				return [{ name: 'upstream', url: 'https://github.com/other/vscode.git' }, { name: 'origin', url: 'git@github.com:microsoft/vscode.git' }];
 			}
@@ -325,9 +321,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			workingDirectories: [workingDirectory.toString()],
 			defaultChat: buildDefaultChatUri(session.toString()),
 		});
-		const gitService = new class extends mock<IAgentHostGitService>() {
-			declare readonly _serviceBrand: undefined;
-
+		const gitService = new class extends TestAgentHostGitService {
 			override async branchExists(): Promise<boolean> {
 				return true;
 			}

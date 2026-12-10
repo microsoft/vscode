@@ -3,17 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Event } from '../../../../../base/common/event.js';
 import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable, IObservable } from '../../../../../base/common/observable.js';
-import { URI } from '../../../../../base/common/uri.js';
 import { ICustomViewDescriptor, ICustomViewOpenRequest, ICustomViewService } from '../customView.js';
 import { IPinnedCanvas, IPinnedCanvasService } from '../pinnedCanvases.js';
-import { IAgentFeedbackNavigationBearing, IAgentFeedbackService } from '../agentFeedback.js';
-import { IAgentFeedback } from '../agentFeedbackModel.js';
 import { IAquariumService, IMountedToggleHandle } from '../aquarium.js';
 import { ICodeReviewService, IPRReviewCommentTarget, IPRReviewState, PRReviewStateKind } from '../codeReviewService.js';
-import { ISession, ISessionFileChange } from '../../../../services/sessions/common/session.js';
 import { ISideChatPlacementService } from '../sideChatPlacement.js';
 
 /**
@@ -63,59 +58,6 @@ export class EditorWindowPinnedCanvasService implements IPinnedCanvasService {
 	reconnect(): void { }
 	async goToChat(): Promise<void> { }
 	async closeCanvas(): Promise<void> { }
-}
-
-/**
- * The feedback on the changes of agent sessions in an editor window: the window offers none, as the
- * Agents window's diff editors do, so the chats it shows have none to show or send.
- */
-export class EditorWindowAgentFeedbackService implements IAgentFeedbackService {
-
-	declare readonly _serviceBrand: undefined;
-
-	readonly onDidChangeFeedback = Event.None;
-	readonly onDidChangeFeedbackVisibility = Event.None;
-	readonly onDidChangeNavigation = Event.None;
-	readonly onDidRevealSessionComment = Event.None;
-	readonly onDidChangeFeedbackScope = Event.None;
-	readonly onDidAddFeedback = Event.None;
-	readonly onDidConvertFeedback = Event.None;
-	readonly onDidAddReply = Event.None;
-	readonly onDidSubmitFeedback = Event.None;
-
-	readonly activeFeedbackSessionResource: IObservable<URI> = constObservable(URI.from({ scheme: 'agent-feedback', path: '/none' }));
-
-	addFeedback(): IAgentFeedback {
-		throw new Error('Agent feedback is not available in this window');
-	}
-	acceptFeedback(): void { }
-	removeFeedback(): void { }
-	updateFeedback(): void { }
-	updateFeedbackSourcePullRequest(): void { }
-	setFeedbackResolved(): void { }
-	addReply(): void { }
-	getFeedback(): readonly IAgentFeedback[] { return []; }
-	getFeedbackObservable(): IObservable<readonly IAgentFeedback[]> { return constObservable([]); }
-	isAgentHostSession(): boolean { return false; }
-	showFeedbackInEditor(): void { }
-	hideFeedbackInEditor(): void { }
-	getVisibleResolvedFeedbackIds(): ReadonlySet<string> { return new Set(); }
-	hasLoadedFeedback(): boolean { return true; }
-	getSessionForFile(): ISession | undefined { return undefined; }
-	getChatChanges(): readonly ISessionFileChange[] { return []; }
-	getFeedbackSessionResource(): URI | undefined { return undefined; }
-	registerFeedbackResourceScope(): IDisposable { return Disposable.None; }
-	getMostRecentSessionForResource(): URI | undefined { return undefined; }
-	async revealFeedback(): Promise<void> { }
-	async revealSessionComment(): Promise<void> { }
-	getNextFeedback(): IAgentFeedback | undefined { return undefined; }
-	getNextNavigableItem(): undefined { return undefined; }
-	setNavigationAnchor(): void { }
-	getNavigationBearing(): IAgentFeedbackNavigationBearing { return { activeIdx: -1, totalCount: 0 }; }
-	clearFeedback(): void { }
-	markFeedbackSubmitted(): void { }
-	async submitFeedback(): Promise<boolean> { return false; }
-	async addFeedbackAndSubmit(): Promise<void> { }
 }
 
 /** The aquarium of an editor window: it has none, as only the Agents window shows it. */

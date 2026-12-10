@@ -779,11 +779,54 @@ export interface IAgentPluginMarketplace {
 	readonly available: boolean;
 	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
 	readonly team?: boolean;
+	/**
+	 * Whether installed plugins from this marketplace auto-update. Absent when unknown or owned elsewhere (built-in
+	 * marketplaces unless policy turns auto-update off, and Team marketplaces).
+	 */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
+}
+
+/**
+ * Update availability for one installed marketplace plugin, compared against the cached catalog.
+ * When `error` is set, availability is unknown and must not be presented as up to date.
+ */
+export interface IAgentPluginUpdateCheck {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly updateAvailable: boolean;
+	readonly installedVersion?: string;
+	readonly latestVersion?: string;
+	readonly error?: string;
+}
+
+export interface IAgentPluginUpdateResult {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly success: boolean;
+	readonly previousVersion?: string;
+	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
+	readonly error?: string;
 }
 
 export interface IAgentPluginMarketplaceItem {
 	readonly name: string;
 	readonly description?: string;
+	/** The enabled state the organization's managed settings require for this plugin. `false` means it can't be installed or enabled. */
+	readonly managedDesiredEnabled?: boolean;
+	/** A soft assignment from the organization's managed settings, such as `defaultEnabled`. */
+	readonly assignment?: IAgentPluginAssignment;
+}
+
+/** A soft assignment of a plugin by the organization's managed settings. */
+export interface IAgentPluginAssignment {
+	/** The assignment, such as `defaultEnabled`. Other values may be added. */
+	readonly state: string;
+	/** The administrator's explanation. */
+	readonly reason?: string;
 }
 
 export interface IAgentPluginMarketplaceRemoveResult {
@@ -2472,6 +2515,15 @@ export interface IAgent {
 	/** Refresh one or all plugin marketplaces through the provider that owns marketplace state. */
 	refreshPluginMarketplaces?(session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
 
+	/** Compare installed marketplace plugins with their cached catalogs in a live chat, without fetching. */
+	checkPluginUpdates?(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+
+	/** Update the given plugin specs, or every installed plugin when `plugins` is omitted, then reload live chats. */
+	updatePlugins?(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+
+	/** Persist the user's auto-update preference for a marketplace registered in their settings. */
+	setPluginMarketplaceAutoUpdate?(name: string, enabled: boolean): Promise<void>;
+
 	/** Search the provider-native customization catalog for an exact session. */
 	searchCustomizationMarketplace?(session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 
@@ -2619,8 +2671,8 @@ export interface IAgent {
 	/** Capture bounded provider interaction and steering lineage from cached state. */
 	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
-	/** Record the host-remapped turn for a completed provider model call. */
-	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;
+	/** Record the host-remapped turn and executing chat for a completed provider model call. */
+	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void;
 
 	// ---- Active clients and interaction ------------------------------------
 

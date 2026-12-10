@@ -58,6 +58,8 @@ import { ILogService } from '../../../../../platform/log/common/log.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { AGENTS_WINDOW_SWITCHER_EXPAND_ON_HOVER_TREATMENT, AGENTS_WINDOW_TITLE_BAR_ICONS_SETTING } from '../../../../../platform/chat/common/chatSettings.js';
 import { observeAgentsWindowTitleBarIconExposure } from '../../../../../platform/chat/browser/agentsWindowTitleBarIcons.js';
+import { markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
+import { AGENTS_WINDOW_TITLE_BAR_ONBOARDING_TARGET_ID } from './agentsWindowEntryPointSpotlight.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchAssignmentService } from '../../../../services/assignment/common/assignmentService.js';
 import { serializeChatDraft, UnsupportedChatDraftAttachmentError } from '../../common/attachments/chatDraft.js';
@@ -526,6 +528,7 @@ class OpenWorkspaceInAgentsTitleBarWidget extends BaseActionViewItem {
 
 		container.classList.add('open-in-agents-titlebar-widget', 'expand-on-hover');
 		container.setAttribute('role', 'button');
+		this._register(markOnboardingTarget(container, AGENTS_WINDOW_TITLE_BAR_ONBOARDING_TARGET_ID));
 		this._register(addDisposableListener(container, EventType.MOUSE_ENTER, () => {
 			this.isHovered = true;
 			this.logExpansionExperimentTrigger();

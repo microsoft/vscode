@@ -9,6 +9,7 @@ import type { URI } from '../../../base/common/uri.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { IAgentHostMcpAuthenticationRequest, IAgentHostWorkspaceTrustRequest } from '../common/agentHostExtensionProtocol.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
+import type { AutomationDefinition } from '../common/state/protocol/channels-automation/state.js';
 
 export const AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION = 30_000 * 10;
 
@@ -50,6 +51,10 @@ export interface IAgentHostClientConnectionSource {
 	requestMcpAuthentication(request: IAgentHostMcpAuthenticationRequest): Promise<boolean>;
 	/** The folders on this host that the client recently used, most recent first; none when it doesn't report them. */
 	listRecentFolders?(clientId: string): Promise<readonly URI[]>;
+	/** Whether the connected client is limited to this host's relay workspace grants. */
+	usesRelayWorkspaceGrants?(clientId: string): boolean;
+	/** Why an Automation authored by a relay client may no longer run under the current relay grants, if it may not. */
+	getRelayAutomationRejection?(definition: AutomationDefinition): Promise<string | undefined>;
 }
 
 export const IAgentHostClientConnectionService = createDecorator<IAgentHostClientConnectionService>('agentHostClientConnectionService');
@@ -81,6 +86,13 @@ export interface IAgentHostClientConnectionService {
 	 * connected or doesn't report them.
 	 */
 	listRecentFolders(clientId: string): Promise<readonly URI[]>;
+	/** Whether any source limits the connected client to relay workspace grants. */
+	usesRelayWorkspaceGrants(clientId: string): boolean;
+	/**
+	 * Why an Automation authored by a relay client may no longer run, from the first attached relay that rejects it.
+	 * Undefined when no relay is attached, so turning off remote management leaves existing schedules running.
+	 */
+	getRelayAutomationRejection(definition: AutomationDefinition): Promise<string | undefined>;
 }
 
 export class AgentHostClientConnectionService extends Disposable implements IAgentHostClientConnectionService {
@@ -219,6 +231,20 @@ export class AgentHostClientConnectionService extends Disposable implements IAge
 			}
 		}
 		return Promise.reject(new Error(`Cannot request workspace trust because client ${clientId} is not connected.`));
+	}
+
+	usesRelayWorkspaceGrants(clientId: string): boolean {
+		return [...this._sources].some(source => source.usesRelayWorkspaceGrants?.(clientId) === true);
+	}
+
+	async getRelayAutomationRejection(definition: AutomationDefinition): Promise<string | undefined> {
+		for (const source of [...this._sources]) {
+			const rejection = await source.getRelayAutomationRejection?.(definition);
+			if (rejection) {
+				return rejection;
+			}
+		}
+		return undefined;
 	}
 
 	async listRecentFolders(clientId: string): Promise<readonly URI[]> {

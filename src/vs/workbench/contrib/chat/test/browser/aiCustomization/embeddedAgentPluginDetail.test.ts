@@ -247,6 +247,32 @@ suite('embeddedAgentPluginDetail', () => {
 		assert.deepStrictEqual(snapshot().contains, []);
 	});
 
+	test('doesn\'t offer installing a marketplace plugin the organization doesn\'t allow', async () => {
+		const calls: string[] = [];
+		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
+			override readonly plugins = constObservable({ resolved: true, items: [] });
+			override async install() {
+				calls.push('install');
+				return undefined;
+			}
+		}();
+		const harnessOperations = toHarnessOperations({ plugins: constObservable(pluginOperations) });
+		const { detail, button } = createDetail(constObservable(harnessOperations));
+		const item = createMarketplaceItem(undefined, harnessOperations);
+
+		detail.setInput({ ...item, entry: { ...item.entry, organizationRequiredEnabled: false } });
+		await timeout(0);
+		const install = button('Install');
+		install.click();
+		await timeout(0);
+
+		assert.deepStrictEqual({ disabled: install.getAttribute('aria-disabled'), ariaLabel: install.getAttribute('aria-label'), calls }, {
+			disabled: 'true',
+			ariaLabel: 'Install example. Your organization doesn\'t allow installing this plugin.',
+			calls: [],
+		});
+	});
+
 	test('shows an installed plugin\'s marketplace as its harness lists it, and its repository', async () => {
 		const marketplaces = observableValue<ICustomizationInventory<ICustomizationMarketplace>>('marketplaces', { resolved: false, items: [] });
 		const plugin = createHarnessPlugin({ marketplaceId: marketplace.id, marketplacePlugin: 'example', repositoryUri: URI.parse('https://github.com/octo-org/example') });

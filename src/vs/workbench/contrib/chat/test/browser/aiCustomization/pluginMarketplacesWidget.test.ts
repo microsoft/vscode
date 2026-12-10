@@ -6,6 +6,7 @@
 import assert from 'assert';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { IAction } from '../../../../../../base/common/actions.js';
+import { DeferredPromise, timeout } from '../../../../../../base/common/async.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { constObservable, observableValue } from '../../../../../../base/common/observable.js';
@@ -287,6 +288,83 @@ suite('PluginMarketplacesWidget', () => {
 			message: { text: '', visible: false, retry: false },
 		});
 	});
+
+	test('toggles auto-update for user marketplaces and shows managed marketplaces as admin-controlled', async () => {
+		const toggled = new DeferredPromise<[string, boolean]>();
+		const operations = new TestMarketplaceOperations([
+			marketplace('team', { autoUpdate: false }),
+			marketplace('enterprise', { managed: true }),
+			marketplace('admin-on', { managed: true, autoUpdate: true, autoUpdateManaged: true }),
+			marketplace('admin-off', { autoUpdate: false, autoUpdateManaged: true }),
+			marketplace('default', { isDefault: true, autoUpdate: true }),
+		]);
+		operations.setAutoUpdate = async (marketplaceId, enabled) => { toggled.complete([marketplaceId, enabled]); };
+		const fixture = await createFixture(operations);
+		const rows = [...fixture.widget.element.querySelectorAll<HTMLElement>('.marketplace-list-item')];
+		const describe = (row: HTMLElement) => {
+			const toggle = row.querySelector<HTMLElement>('.monaco-switch');
+			return {
+				label: row.querySelector('.marketplace-list-item-auto-update-label')?.textContent,
+				managed: !!row.querySelector('.marketplace-list-item-auto-update .codicon-briefcase'),
+				toggle: toggle ? [toggle.getAttribute('aria-label'), toggle.getAttribute('aria-checked')] : undefined,
+			};
+		};
+		const before = rows.map(describe);
+		rows[0].querySelector<HTMLElement>('.monaco-switch')!.click();
+
+		assert.deepStrictEqual({ before, adminLabel: fixture.widget.getAccessibilityContent().split('\n\n')[4], toggled: await toggled.p, errors: fixture.errors }, {
+			before: [
+				{ label: 'Auto Update', managed: false, toggle: ['Auto update plugins from team', 'false'] },
+				{ label: undefined, managed: false, toggle: undefined },
+				{ label: 'Auto Update On', managed: true, toggle: undefined },
+				{ label: 'Auto Update Off', managed: true, toggle: undefined },
+				{ label: undefined, managed: false, toggle: undefined },
+			],
+			adminLabel: 'admin-off. owner/admin-off. Auto update off, managed by your admin',
+			toggled: ['team', true],
+			errors: [],
+		});
+	});
+
+	for (const outcome of ['success', 'failure', 'external focus'] as const) {
+		test(`preserves marketplace switch focus after ${outcome} without stealing focus`, async () => {
+			const pending = new DeferredPromise<void>();
+			const operations = new TestMarketplaceOperations([marketplace('mine', { autoUpdate: false })]);
+			operations.setAutoUpdate = async () => {
+				await pending.p;
+				if (outcome === 'failure') {
+					throw new Error('Offline');
+				}
+				operations.marketplaces.set({ resolved: true, items: [marketplace('mine', { autoUpdate: true })] }, undefined);
+			};
+			const fixture = await createFixture(operations);
+			const toggle = () => fixture.widget.element.querySelector<HTMLButtonElement>('.monaco-switch')!;
+			toggle().focus();
+			toggle().click();
+			const whilePending = {
+				disabled: toggle().disabled,
+				rowFocused: fixture.widget.element.querySelector('.monaco-list') === DOM.getActiveElement(),
+			};
+			if (outcome === 'external focus') {
+				fixture.widget.focus();
+			}
+			pending.complete();
+			await timeout(0);
+			assert.deepStrictEqual({
+				whilePending,
+				disabled: toggle().disabled,
+				focused: DOM.getActiveElement() === (outcome === 'external focus' ? fixture.widget.element.querySelector('input') : toggle()),
+				checked: toggle().getAttribute('aria-checked'),
+				errors: fixture.errors,
+			}, {
+				whilePending: { disabled: true, rowFocused: true },
+				disabled: false,
+				focused: true,
+				checked: outcome === 'failure' ? 'false' : 'true',
+				errors: outcome === 'failure' ? ['Offline'] : [],
+			});
+		});
+	}
 
 	test('leaves out marketplaces that another Discover source includes and returns to Plugins with Escape', async () => {
 		const fixture = await createFixture(new TestMarketplaceOperations([marketplace('awesome-copilot', { source: 'github/superseded' }), marketplace('team')]));

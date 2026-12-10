@@ -6,7 +6,7 @@
 import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { IObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
-import { ICustomizationMarketplaceEntry, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { ICustomizationMarketplaceEntry, ICustomizationMarketplaceSourceEntry, ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ICustomizationInventory } from './customizationHarnessTypes.js';
 import { ICustomizationPluginContents } from './customizationPluginOperations.js';
 
@@ -31,6 +31,10 @@ export interface ICustomizationMarketplace {
 	readonly workspaceProvided?: boolean;
 	/** Folder with the marketplace's downloaded content, in the client's URI space. */
 	readonly contentUri?: URI;
+	/** Whether installed plugins update automatically. Absent when the harness can't report it. */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines {@link autoUpdate} through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
@@ -46,10 +50,39 @@ export interface ICustomizationMarketplaceRefreshResult {
 }
 
 /**
+ * Who recommends a marketplace plugin.
+ */
+export interface ICustomizationMarketplacePluginRecommendation {
+	/** `workspace`: the session's workspace, for example its settings. `organization`: the organization's managed settings. */
+	readonly source: 'workspace' | 'organization';
+	/** Why it is recommended, as the recommender explained it. */
+	readonly reason?: string;
+}
+
+/**
+ * A plugin of a marketplace that {@link ICustomizationMarketplaceOperations.query} listed.
+ */
+export interface ICustomizationMarketplacePluginEntry extends ICustomizationMarketplaceSourceEntry {
+	readonly recommendation?: ICustomizationMarketplacePluginRecommendation;
+	/**
+	 * The enabled state the organization requires for the plugin. `false` means the organization doesn't allow
+	 * installing or enabling it.
+	 */
+	readonly organizationRequiredEnabled?: boolean;
+}
+
+export interface ICustomizationMarketplacePluginPage extends ICustomizationMarketplaceSourcePage {
+	readonly items: readonly ICustomizationMarketplacePluginEntry[];
+}
+
+/**
  * Marketplace management owned by a harness.
  */
 export interface ICustomizationMarketplaceOperations {
-	/** The configured marketplaces. Additions, removals, and refreshes are observed through it. */
+	/**
+	 * The configured marketplaces. Additions, removals, and refreshes are observed through it, and it reports a new
+	 * inventory whenever what {@link query} lists changes, such as which plugins are recommended.
+	 */
 	readonly marketplaces: IObservable<ICustomizationInventory<ICustomizationMarketplace>>;
 	add(source: string): Promise<ICustomizationMarketplace>;
 	remove(marketplaceId: string, options?: { readonly force?: boolean }): Promise<ICustomizationMarketplaceRemoveResult>;
@@ -58,14 +91,16 @@ export interface ICustomizationMarketplaceOperations {
 	/**
 	 * Lists the plugins of one marketplace, filtered by the query text. Install a result with the plugin operations'
 	 * `install({ kind: 'marketplace', marketplaceId, plugin })`, where `plugin` is {@link getMarketplacePluginName} of
-	 * the result.
+	 * the result. The results stay valid until {@link marketplaces} reports a new inventory.
 	 */
-	query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage>;
+	query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage>;
 	/**
 	 * Reads what a plugin of a marketplace contains before it is installed. Resolves with `undefined` when the
 	 * plugin's content can't be read. Absent when the harness can't read uninstalled plugins.
 	 */
 	resolvePluginContents?(marketplaceId: string, plugin: string, token: CancellationToken): Promise<ICustomizationPluginContents | undefined>;
+	/** Turns automatic plugin updates from one marketplace on or off. Absent when the harness can't change it. */
+	setAutoUpdate?(marketplaceId: string, enabled: boolean): Promise<void>;
 }
 
 /**
