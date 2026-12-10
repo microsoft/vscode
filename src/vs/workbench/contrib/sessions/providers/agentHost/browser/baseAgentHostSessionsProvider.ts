@@ -34,7 +34,7 @@ import { AgentMergeSessionOverrides, AgentMergeSessionState, readAgentMergeFolde
 import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
-import { fromAgentHostUri, type AgentHostUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
 import { Schemas } from '../../../../../../base/common/network.js';
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
@@ -135,7 +135,7 @@ import { getSessionRecordedPullRequests } from '../../../common/github/sessionGi
 import { mapProtocolStatus } from './agentHostDiffs.js';
 import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { isDefaultFolderIndex } from '../../../common/sessionFolders.js';
-import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, toHostUriString, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
+import { getRepositoryScope, getSessionWorkingDirectories, readSessionWorkspaceConfig, recordsSessionFolderScopes, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
 import { AgentHostSessionSandbox } from './agentHostSessionSandbox.js';
 import { getAgentHostSessionPermissionConfig, getAgentHostSessionPermissionId, getAgentHostSessionPermissionOptions } from './agentHostSessionPermissions.js';
@@ -924,10 +924,8 @@ export interface IAgentHostAdapterOptions {
 	readonly buildWorkspace: (project: IAgentSessionMetadata['project'], workingDirectories: readonly URI[] | undefined, gitHubInfo: IObservable<IGitHubInfo | undefined>, gitState: ISessionGitState | undefined) => ISessionWorkspace | undefined;
 	/** Optional URI mapping for host-side file resources (remote uses `toAgentHostUri`; local uses identity). */
 	readonly mapDiffUri?: AgentHostUriMapper;
-	/** Optional URI mapping for host-side working directories. */
-	readonly mapWorkingDirectoryUri?: AgentHostUriMapper;
-	/** Optional URI mapping of a working directory into the host's URI space, the inverse of {@link mapWorkingDirectoryUri}. */
-	readonly mapWorkingDirectoryToHost?: AgentHostUriMapper;
+	/** Maps working directories between the host's and the client's URI space; without it, the two are the same. */
+	readonly workingDirectoryUris?: IAgentHostResourceUriMapper;
 	/**
 	 * GitHub service used to resolve the pull request that targets the
 	 * session's branch and refresh its live state. Optional so tests / hosts
@@ -2058,7 +2056,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			return undefined;
 		}
 		const scope = getRepositoryScope(reader ? this.workspace.read(reader) : this.workspace.get(), repositoryRoot, this._uriIdentityService.extUri);
-		return scope ? toHostUriString(scope, this._options.mapWorkingDirectoryToHost) : undefined;
+		return scope ? this._workingDirectoryUris.toAgentHost(scope).toString() : undefined;
 	}
 
 	getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
@@ -2474,7 +2472,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			this._createChatBackgroundShellsObservable(constObservable(backendUri)),
 			() => this._acquireChatDetails(this.sessionId),
 			this.workspace,
-			this._options.mapWorkingDirectoryUri ?? (uri => uri),
+			uri => this._mapWorkingDirectory(uri),
 			this._newChatIds.has(chatId),
 			this._resolveParentChatResource(summary.origin),
 			this.isArchived,
@@ -3208,10 +3206,9 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	/** Adds the host's per-folder Git state and repositories, and the workspace configuration the session was created in. */
 	private _withFolders(built: ISessionWorkspace | undefined): ISessionWorkspace | undefined {
-		const { mapWorkingDirectoryToHost: toHost, mapWorkingDirectoryUri: toClient } = this._options;
-		const workspace = withSessionFolderState(built, this._meta, toHost, toClient, this._uriIdentityService.extUri);
+		const workspace = withSessionFolderState(built, this._meta, this._workingDirectoryUris, this._uriIdentityService.extUri);
 		// A configuration without folders takes the session's: its default folder (the repository a worktree belongs to), then the others
-		const workspaceConfig = workspace && readSessionWorkspaceConfig(this._meta, toClient, workspace.folders.map((folder, index) => isDefaultFolderIndex(index) ? folder.root : folder.workingDirectory));
+		const workspaceConfig = workspace && readSessionWorkspaceConfig(this._meta, this._workingDirectoryUris, workspace.folders.map((folder, index) => isDefaultFolderIndex(index) ? folder.root : folder.workingDirectory));
 		return workspaceConfig ? { ...workspace, workspaceConfig } : workspace;
 	}
 
@@ -3225,8 +3222,12 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return [...this._scratchFolders.get() ?? []];
 	}
 
+	private get _workingDirectoryUris(): IAgentHostResourceUriMapper {
+		return this._options.workingDirectoryUris ?? identityAgentHostResourceUriMapper;
+	}
+
 	private _mapWorkingDirectory(uri: URI): URI {
-		return this._options.mapWorkingDirectoryUri?.(uri) ?? uri;
+		return this._workingDirectoryUris.fromAgentHost(uri);
 	}
 
 	/** A workspace of a chat's own folders, for a chat with folders of its own in a session without a workspace. */
@@ -3985,7 +3986,7 @@ class NewSession extends Disposable {
 		if (!scope) {
 			return undefined;
 		}
-		const scopeId = getWorkingDirectoryScopeId([toHostUriString(scope, this._options.mapWorkingDirectoryToHost)]);
+		const scopeId = getWorkingDirectoryScopeId([(this._options.workingDirectoryUris ?? identityAgentHostResourceUriMapper).toAgentHost(scope).toString()]);
 		const key = `${backendUri.toString()}\0${changesetId}\0${scopeId}`;
 		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
@@ -4141,9 +4142,9 @@ class NewSession extends Disposable {
 	 * Applies what the host reports about the draft's other folders: their own Git state, or that they are not
 	 * repositories, as for a running session (see {@link withSessionFolderState}).
 	 */
-	applyFolderState(meta: SessionMeta | undefined, toHost: (uri: URI) => URI, toClient: (uri: URI) => URI, tx?: ITransaction): void {
+	applyFolderState(meta: SessionMeta | undefined, tx?: ITransaction): void {
 		const workspace = this._workspace.get();
-		const next = withSessionFolderState(workspace, meta, toHost, toClient, this._uriIdentityService.extUri);
+		const next = withSessionFolderState(workspace, meta, this._options.workingDirectoryUris ?? identityAgentHostResourceUriMapper, this._uriIdentityService.extUri);
 		// The workspace's equality leaves out its repositories, which can change alone
 		const sameRepositories = (workspace?.repositories ?? []).length === (next?.repositories ?? []).length
 			&& (workspace?.repositories ?? []).every((repository, index) => {
@@ -5593,8 +5594,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			environment: this.environment.id,
 			loading: this.authenticationPending,
 			mapDiffUri: this._diffUriMapper(),
-			mapWorkingDirectoryUri: uri => this.mapWorkingDirectoryUri(uri),
-			mapWorkingDirectoryToHost: uri => this.mapWorkingDirectoryToHost(uri),
+			workingDirectoryUris: this._workingDirectoryUris,
 			gitHubService: this._gitHubService,
 			instantiationService: this._instantiationService,
 			getConnection: reader => {
@@ -5889,6 +5889,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 
 	/** Maps a client working-directory URI into the owning connection's host space. */
 	protected mapWorkingDirectoryToHost(uri: URI): URI { return this.connection?.resourceUris.toAgentHost(uri) ?? uri; }
+
+	/** Working directories between the host's and the client's URI space, as {@link mapWorkingDirectoryUri} and {@link mapWorkingDirectoryToHost} map them. */
+	private readonly _workingDirectoryUris: IAgentHostResourceUriMapper = {
+		fromAgentHost: uri => this.mapWorkingDirectoryUri(uri),
+		toAgentHost: uri => this.mapWorkingDirectoryToHost(uri),
+	};
 
 	/** Maps host filesystem projects into client space while retaining repository URLs. */
 	protected mapProjectUri(uri: URI): URI { return uri.scheme === Schemas.file ? this.mapWorkingDirectoryUri(uri) : uri; }
@@ -6333,7 +6339,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			sessionType,
 			workspace,
 			false,
-			workspace.workspaceConfig ? withSessionWorkspaceConfig(metadata, workspace.workspaceConfig, uri => this.mapWorkingDirectoryToHost(uri)) : metadata,
+			workspace.workspaceConfig ? withSessionWorkspaceConfig(metadata, workspace.workspaceConfig, this._workingDirectoryUris) : metadata,
 			options?.draftConfiguration ?? options?.automationConfiguration,
 			options?.modelId,
 			options?.modelConfiguration,
@@ -6512,8 +6518,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				environment: this.environment.id,
 				loading: this.authenticationPending,
 				mapDiffUri: this._diffUriMapper(),
-				mapWorkingDirectoryUri: uri => this.mapWorkingDirectoryUri(uri),
-				mapWorkingDirectoryToHost: uri => this.mapWorkingDirectoryToHost(uri),
+				workingDirectoryUris: this._workingDirectoryUris,
 				gitHubService: this._gitHubService,
 				instantiationService: this._instantiationService,
 				getConnection: reader => {
@@ -11073,7 +11078,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		// One update of the draft's workspace for its first folder and the others
 		transaction(tx => {
 			newSession?.applySessionMeta(state._meta, state.workingDirectories?.[0], tx);
-			newSession?.applyFolderState(state._meta, uri => this.mapWorkingDirectoryToHost(uri), uri => this.mapWorkingDirectoryUri(uri), tx);
+			newSession?.applyFolderState(state._meta, tx);
 		});
 		const repository = newSession?.session.workspace.get()?.folders[0]?.gitRepository;
 		const previousDefaultBranchName = previousRepository?.defaultRemoteBranchName ?? previousRepository?.defaultBranchName;
