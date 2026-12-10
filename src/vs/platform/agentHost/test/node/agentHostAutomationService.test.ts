@@ -1649,7 +1649,7 @@ suite('AgentHostAutomationService', () => {
 		assert.deepStrictEqual({ states, run: stateManager.getAutomationCatalogState()!.entries[0].runs[0].lifecycle.status }, { states: [true, false], run: AutomationRunStatus.Running });
 	}));
 
-	test('scheduled work excludes occurrences after the end date and manual runs waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+	test('scheduled work excludes occurrences after the end date but holds any unfinished run, including a manual run waiting for a provider', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
 		stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: true } });
 		const service = createService({ isSessionTemplateAvailable: () => false });
 		await service.handleCreate({
@@ -1661,12 +1661,13 @@ suite('AgentHostAutomationService', () => {
 			},
 		});
 		await service.handleCreate(createAction('ahp-automation:/manual-only'));
+		const beforeManualRun = service.hasScheduledWork.get();
 		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/manual-only', requestId: 'waiting-for-provider' });
 		assert.deepStrictEqual({
 			nextRunAt: stateManager.getAutomationCatalogState()!.entries.find(entry => entry.resource === 'ahp-automation:/ends-first')?.nextRunAt,
 			manualRun: stateManager.getAutomationRunState(run.resource)?.lifecycle.status,
-			hasScheduledWork: service.hasScheduledWork.get(),
-		}, { nextRunAt: '2027-01-01T00:00:00.000Z', manualRun: AutomationRunStatus.Pending, hasScheduledWork: false });
+			hasScheduledWork: [beforeManualRun, service.hasScheduledWork.get()],
+		}, { nextRunAt: '2027-01-01T00:00:00.000Z', manualRun: AutomationRunStatus.Pending, hasScheduledWork: [false, true] });
 	}));
 
 	test('manual run is durable, idempotent, linked before send, and completed from chat state', async () => {

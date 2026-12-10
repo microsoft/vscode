@@ -2193,13 +2193,13 @@ function withRunWindow(automation: AutomationEntry, allRuns: ReadonlyMap<string,
 	};
 }
 
-/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps admitted scheduled runs until they finish. */
+/** Mirrors the schedule timer's eligibility, minus execution availability, and keeps any admitted run until it finishes. */
 function hasScheduledWork(catalog: AutomationState | undefined, runs: ReadonlyMap<string, AutomationRunState>): boolean {
 	return !!catalog && (catalog.entries.some(automation => automation.definition.enabled
 		&& automation.operations.includes(AutomationOperation.Run)
 		&& automation.nextRunAt !== undefined
 		&& !isAutomationDisabledByCondition(automation, Date.parse(automation.nextRunAt)))
-		|| Iterable.some(runs.values(), run => run.origin.kind === AutomationRunOriginKind.Trigger && !isTerminalLifecycle(run.lifecycle)));
+		|| Iterable.some(runs.values(), run => !isTerminalLifecycle(run.lifecycle)));
 }
 
 function isTerminalLifecycle(lifecycle: AutomationRunLifecycle): lifecycle is Extract<AutomationRunLifecycle, { status: AutomationRunStatus.Completed | AutomationRunStatus.Failed | AutomationRunStatus.Cancelled }> {
