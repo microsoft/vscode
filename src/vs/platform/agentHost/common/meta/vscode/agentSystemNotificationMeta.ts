@@ -90,6 +90,38 @@ export interface IAgentModelRouterDecisionMatch {
 /** The most routes a decision's marker names as matches. */
 export const MAX_MODEL_ROUTER_DECISION_MATCHES = 3;
 
+/** A route as a decision's card lists it. */
+export interface IAgentModelRouterDecisionCardRoute {
+	/** The route, as the decision names it. */
+	readonly route: string;
+	/** The name of the model the route runs on. */
+	readonly model?: string;
+	/** Its share of the match, as a whole percentage. */
+	readonly percent: number;
+}
+
+/** The most routes a decision's card lists, which is more than a router can have. */
+const MAX_MODEL_ROUTER_DECISION_CARD_ROUTES = 32;
+
+/**
+ * A decision as a client can draw it itself, in place of the text of the decision's turn, which says the same.
+ * A client that does not read it shows that text.
+ */
+export interface IAgentModelRouterDecisionCard {
+	/** What became of the chat's model, such as "Sent to Claude Haiku 5.5". */
+	readonly title: string;
+	/** The effort the turn runs on, when the router set one. */
+	readonly effort?: string;
+	/** Why the turn runs on that model, as markdown. */
+	readonly reason: string;
+	/** Every route with how well it matched the message on its own, best first. None when the decision model gave no answer. */
+	readonly routes: readonly IAgentModelRouterDecisionCardRoute[];
+	/** Whether how well the routes matched decided the turn. A message that carries on with an earlier turn runs on that turn's route whatever they are. */
+	readonly matchDecided: boolean;
+	/** The route the chat was on, when the turn moved it. */
+	readonly previousRoute?: string;
+}
+
 /** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
 export interface IAgentModelRouterDecisionMeta {
 	/** The model id the turn selected, `model-router:<key>`, which a client finds the router by. */
@@ -104,6 +136,8 @@ export interface IAgentModelRouterDecisionMeta {
 	readonly routeReference?: string;
 	/** The routes that matched the message best on its own, best first, when any matched. The route the turn ran on can be among them, or not. */
 	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
+	/** The decision for a client to draw itself. */
+	readonly card?: IAgentModelRouterDecisionCard;
 }
 
 export const enum AgentSystemNotificationWorkspaceKind {
@@ -200,7 +234,7 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return undefined;
 	}
-	const { router, action, reason, route, routeName, routeReference, matches } = value as Record<string, unknown>;
+	const { router, action, reason, route, routeName, routeReference, matches, card } = value as Record<string, unknown>;
 	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
 		return undefined;
 	}
@@ -212,6 +246,36 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
 		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
 		...readModelRouterDecisionMatches(matches),
+		...readModelRouterDecisionCard(card),
+	};
+}
+
+function readModelRouterDecisionCard(value: unknown): Pick<IAgentModelRouterDecisionMeta, 'card'> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return {};
+	}
+	const { title, effort, reason, routes, matchDecided, previousRoute } = value as Record<string, unknown>;
+	if (typeof title !== 'string' || !title || typeof reason !== 'string' || !reason) {
+		return {};
+	}
+	const listed = (Array.isArray(routes) ? routes : []).flatMap((entry: unknown): IAgentModelRouterDecisionCardRoute[] => {
+		if (!entry || typeof entry !== 'object') {
+			return [];
+		}
+		const { route, model, percent } = entry as { route?: unknown; model?: unknown; percent?: unknown };
+		return typeof route === 'string' && route && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100
+			? [{ route, ...(typeof model === 'string' && model ? { model } : {}), percent }]
+			: [];
+	}).slice(0, MAX_MODEL_ROUTER_DECISION_CARD_ROUTES);
+	return {
+		card: {
+			title,
+			...(typeof effort === 'string' && effort ? { effort } : {}),
+			reason,
+			routes: listed,
+			matchDecided: matchDecided !== false,
+			...(typeof previousRoute === 'string' && previousRoute ? { previousRoute } : {}),
+		},
 	};
 }
 

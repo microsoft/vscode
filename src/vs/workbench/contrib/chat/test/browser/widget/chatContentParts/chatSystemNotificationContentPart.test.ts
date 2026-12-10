@@ -34,6 +34,7 @@ import { ChatSystemNotificationContentPart } from '../../../../browser/widget/ch
 import { rawMarkdownToString } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatConfiguration } from '../../../../common/constants.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
+import type { IChatModelRouterDecision, IChatSystemNotificationPart } from '../../../../common/chatService/chatService.js';
 import '../../../../browser/widget/media/chat.css';
 
 suite('ChatSystemNotificationContentPart', () => {
@@ -190,6 +191,95 @@ suite('ChatSystemNotificationContentPart', () => {
 		}, {
 			title: 'Selected Single workflow', body: ['Using Single: one solver will work on your request.', 'Main pass'],
 			collapsed: false, buttons: 0, icons: 0, same: true, differentPresentation: false,
+		});
+	});
+
+	test('draws a model router decision as one card: the model and why, each route\'s match, two folds and the actions', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const calls: string[] = [];
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<R>(command: string, ...args: unknown[]): Promise<R | undefined> {
+				calls.push(`${command} ${JSON.stringify(args)}`);
+				return undefined;
+			}
+		}());
+		const renderer: IMarkdownRenderer = { render: markdown => renderMarkdown(markdown) };
+		const decision: IChatModelRouterDecision = {
+			title: 'Switched to Haiku', effort: 'Medium', reason: new MarkdownString('It matches the **quick** route.'),
+			routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', model: 'Opus', percent: 0 }, { route: 'write', model: 'Sonnet', percent: 0 }],
+			usedRoute: 'quick', previousRoute: 'feature', matchDecided: true,
+			details: new MarkdownString('Decided by decider in 1s.'), detailsTitle: 'What the router was sent',
+			primaryCommand: { id: 'tune', title: '$(sparkle) Tune Router', tooltip: 'Tune Router: start a chat', arguments: ['target'] },
+			commands: [{ id: 'edit', title: '$(edit) Edit Router', tooltip: 'Edit Router: open it', arguments: ['target'] }],
+		};
+		const notification: IChatSystemNotificationPart = { kind: 'systemNotification', presentation: 'modelRouterDecision', alwaysVisible: true, content: new MarkdownString('Switched to Haiku'), modelRouterDecision: decision };
+		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, notification, renderer, undefined));
+		const card = part.domNode;
+		const text = (selector: string) => [...card.querySelectorAll(selector)].map(element => element.textContent);
+		const rows = (list: Element) => [...list.querySelectorAll('[role="listitem"]')].map(row => [...row.children].map(cell => cell.classList.contains('chat-model-router-decision-card-route-track') ? (cell.firstElementChild as HTMLElement).style.width : cell.textContent).join(' | '));
+		const lists = [...card.querySelectorAll('[role="list"]')];
+		const folds = [...card.querySelectorAll<HTMLElement>('.chat-system-notification-disclosure')];
+		const buttons = [...card.querySelectorAll<HTMLElement>('.chat-model-router-decision-card-footer .monaco-button')];
+		const before = folds.map(fold => fold.classList.contains('collapsed'));
+		folds[0].querySelector<HTMLElement>('.chat-system-notification-disclosure-header')!.click();
+		buttons.forEach(button => button.click());
+		assert.deepStrictEqual({
+			label: `${card.getAttribute('role')}: ${card.getAttribute('aria-label')}`,
+			heading: text('.chat-model-router-decision-card-heading > span'),
+			reason: text('.chat-model-router-decision-card-reason'),
+			// The route that matched and the one the chat was on are shown; the rest are under the first fold.
+			shown: lists.map(list => [list.getAttribute('aria-label'), ...rows(list)]),
+			folds: folds.map(fold => fold.querySelector('.chat-system-notification-disclosure-header')?.textContent),
+			before,
+			after: folds.map(fold => fold.classList.contains('collapsed')),
+			details: text('.chat-system-notification-disclosure-body > p'),
+			prompt: text('.chat-model-router-decision-card-prompt'),
+			// The action that uses AI leads; a button is named by its tooltip.
+			buttons: buttons.map(button => `${button.textContent} / ${button.getAttribute('aria-label')} / ${button.classList.contains('secondary') ? 'secondary' : 'primary'}`),
+			calls,
+			keptVisible: part.keepVisible,
+			same: part.hasSameContent(notification),
+			otherDecision: part.hasSameContent({ ...notification, modelRouterDecision: { ...decision, usedRoute: 'feature' } }),
+		}, {
+			label: 'group: Routing decision: Switched to Haiku',
+			heading: ['Switched to Haiku', 'Medium effort'],
+			reason: ['It matches the quick route.'],
+			shown: [
+				['How well each route matched', 'quick | Haiku | 90% | 90% | Used', 'feature | Opus | 0% | 0% | Was here'],
+				['1 other route didn\'t match', 'write | Sonnet | 0% | 0% | '],
+			],
+			folds: ['1 other route didn\'t match', 'What the router was sent'],
+			before: [true, true],
+			after: [false, true],
+			details: ['Decided by decider in 1s.'],
+			prompt: ['Not what you wanted?'],
+			buttons: ['Tune Router / Tune Router: start a chat / primary', 'Edit Router / Edit Router: open it / secondary'],
+			calls: ['tune ["target"]', 'edit ["target"]'],
+			keptVisible: true,
+			same: true,
+			otherDecision: false,
+		});
+	});
+
+	test('a model router decision that carried on has grey bars under a line that says why, and no actions without commands', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const renderer: IMarkdownRenderer = { render: markdown => renderMarkdown(markdown) };
+		const part = store.add(instantiationService.createInstance(ChatSystemNotificationContentPart, {
+			kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('Stayed on Opus'),
+			modelRouterDecision: { title: 'Stayed on Opus', reason: new MarkdownString('It continues the work.'), routes: [{ route: 'write', percent: 100 }, { route: 'bug-fix', percent: 0 }], usedRoute: 'bug-fix', matchDecided: false, commands: [] },
+		}, renderer, undefined));
+		assert.deepStrictEqual({
+			heading: [...part.domNode.querySelectorAll('.chat-model-router-decision-card-heading > span')].map(element => element.textContent),
+			label: part.domNode.querySelector('.chat-model-router-decision-card-label')?.textContent,
+			unused: part.domNode.querySelector('[role="list"]')?.classList.contains('unused'),
+			rows: part.domNode.querySelectorAll('[role="listitem"]').length,
+			folds: part.domNode.querySelectorAll('.chat-system-notification-disclosure').length,
+			footer: part.domNode.querySelectorAll('.chat-model-router-decision-card-footer').length,
+		}, {
+			heading: ['Stayed on Opus'],
+			label: 'How well each route matched the message on its own. Not used, because the message continues earlier work.',
+			unused: true, rows: 2, folds: 0, footer: 0,
 		});
 	});
 
