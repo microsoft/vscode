@@ -200,6 +200,9 @@ export const AgentHostAgentOrchestrationLimitsSettingId = 'chat.agentHost.agentO
 /** Configuration key controlling whether agents can choose a model's reasoning effort and context size when they create a session, and how they find the models. */
 export const AgentHostSessionModelOptionsSettingId = 'chat.agentHost.sessionModelOptions';
 
+/** Configuration key controlling user-confirmed custom-agent handoffs. */
+export const AgentHostHandoffsEnabledSettingId = 'chat.agentHost.handoffs.enabled';
+
 /** Configuration key gating the artifact tools and their agent instruction. */
 export const ArtifactToolsSettingId = 'chat.artifactTools.enabled';
 

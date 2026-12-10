@@ -11,8 +11,8 @@ import { IConfigurationValue } from '../../../configuration/common/configuration
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { Registry } from '../../../registry/common/platform.js';
-import { AgentHostMcpToolRoutingEnabledSettingId, AgentHostOTelEnabledSettingId, AgentHostOTelEnvVars, AgentHostOTelExporterTypeSettingId, AgentHostOTelOutfileSettingId, buildAgentHostOTelEnv, CanvasesEnabledSettingId, readAgentHostOTelPolicySettings } from '../../common/agentService.js';
-import { AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostHandoffsEnabledSettingId, AgentHostMcpToolRoutingEnabledSettingId, AgentHostOTelEnabledSettingId, AgentHostOTelEnvVars, AgentHostOTelExporterTypeSettingId, AgentHostOTelOutfileSettingId, buildAgentHostOTelEnv, CanvasesEnabledSettingId, readAgentHostOTelPolicySettings } from '../../common/agentService.js';
+import { AgentHostHandoffsEnabledConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
 import { AgentHostConfigurationSyncTarget, getGlobalConfigurationValue, resolveAgentHostConfigurationSyncPatch } from '../../common/agentHostConfigurationSync.js';
 import { getAgentHostPolicyGaps } from '../../common/agentHostPolicyReadiness.js';
 
@@ -123,6 +123,31 @@ suite('Agent Host starter configuration registration', () => {
 				experimentOptOut: [false, false, false, false],
 				userOptIn: [true, true, true, true],
 			});
+		});
+	});
+
+	test('handoffs default off and mirror experiment defaults without overriding user choices', async () => {
+		const configurationService = new TestConfigurationService();
+		disposables.add(configurationService.onDidChangeConfigurationEmitter);
+		const targets = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote];
+		const values = () => targets.map(target => resolveAgentHostConfigurationSyncPatch(configurationService, target)[AgentHostHandoffsEnabledConfigKey]);
+		const mode = registry.getConfigurationProperties()[AgentHostHandoffsEnabledSettingId].experiment?.mode;
+		const defaults = values();
+		const treatment = { overrides: { [AgentHostHandoffsEnabledSettingId]: true }, source: 'test' };
+		disposables.add(toDisposable(() => registry.deregisterDefaultConfigurations([treatment])));
+		registry.registerDefaultConfigurations([treatment]);
+		const experimentOptIn = values();
+		await configurationService.setUserConfiguration(AgentHostHandoffsEnabledSettingId, false);
+		const userOptOut = values();
+		registry.deregisterDefaultConfigurations([treatment]);
+		await configurationService.setUserConfiguration(AgentHostHandoffsEnabledSettingId, true);
+		const userOptIn = values();
+		assert.deepStrictEqual({ mode, defaults, experimentOptIn, userOptOut, userOptIn }, {
+			mode: 'auto',
+			defaults: [false, false, false],
+			experimentOptIn: [true, true, true],
+			userOptOut: [false, false, false],
+			userOptIn: [true, true, true],
 		});
 	});
 
