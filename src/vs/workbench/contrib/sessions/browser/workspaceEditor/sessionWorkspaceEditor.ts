@@ -29,6 +29,7 @@ import { autorun } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { basename } from '../../../../../base/common/resources.js';
 import { ScrollbarVisibility } from '../../../../../base/common/scrollable.js';
+import Severity from '../../../../../base/common/severity.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../base/common/uuid.js';
@@ -36,7 +37,7 @@ import { localize } from '../../../../../nls.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IContextKey, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
-import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { ConfirmResult, IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -91,16 +92,14 @@ const folderTableStyles = getListStyles({
 	tableOddRowsBackgroundColor: editorBackground,
 });
 
-/** The width that the editor's content prefers, which the modal fits. */
-export const SESSION_WORKSPACE_EDITOR_WIDTH = 640;
+/** The width that the editor's content prefers, which the modal fits: room for the default folder's description on a line per sentence. */
+export const SESSION_WORKSPACE_EDITOR_WIDTH = 500;
 /** The last custom color the user picked, which the custom swatch offers while a workspace has another color. */
 const LAST_CUSTOM_COLOR_STORAGE_KEY = 'sessions.workspaceEditor.lastCustomColor';
 const FOLDER_ROW_HEIGHT = 24;
 const FOLDER_HEADER_HEIGHT = 30;
-/** The share of the table's width the Name column takes; Path takes the rest, after the actions. */
-const FOLDER_NAME_COLUMN_PERCENTAGE = 30;
-/** The cells' padding on each side, which the CSS gives `.monaco-table-td`. */
-const FOLDER_CELL_PADDING = 4;
+/** The share of the table's width the Name column takes, room for a name and the default folder's tag; Path takes the rest. */
+const FOLDER_NAME_COLUMN_PERCENTAGE = 36;
 const SET_DEFAULT_FOLDER_ACTION_ID = 'workspaceEditor.setDefaultFolder';
 const REMOVE_FOLDER_ACTION_ID = 'workspaceEditor.removeFolder';
 const ADD_FOLDER_ACTION_ID = 'workspaceEditor.addFolder';
@@ -163,14 +162,20 @@ interface IFolderPathTemplate {
 	readonly path: HTMLElement;
 	/** The full path, with the computer a remote folder is on, which the hover shows. */
 	hover: string;
+	readonly actionBar: ActionBar;
+	readonly elementDisposables: DisposableStore;
 	readonly disposables: DisposableStore;
 }
 
+/**
+ * The folder's path, then the row's actions, Set as Default and Remove Folder, which show on hover and with the keyboard on
+ * the row: the path takes their room while they are hidden.
+ */
 class FolderPathColumnRenderer implements ITableRenderer<IFolderRow, IFolderPathTemplate> {
 	static readonly TEMPLATE_ID = 'path';
 	readonly templateId = FolderPathColumnRenderer.TEMPLATE_ID;
 
-	constructor(private readonly labelService: ILabelService, private readonly hoverService: IHoverService) { }
+	constructor(private readonly labelService: ILabelService, private readonly hoverService: IHoverService, private readonly actions: IFolderRowActions) { }
 
 	/** The computer that the folder is on: its remote host, or Local. */
 	getHostLabel(folder: URI): string {
@@ -181,7 +186,8 @@ class FolderPathColumnRenderer implements ITableRenderer<IFolderRow, IFolderPath
 		const element = DOM.append(container, DOM.$('.session-workspace-editor-path'));
 		const path = DOM.append(element, DOM.$('span.session-workspace-editor-path-label'));
 		const disposables = new DisposableStore();
-		const template: IFolderPathTemplate = { path, hover: '', disposables };
+		const actionBar = disposables.add(new ActionBar(DOM.append(element, DOM.$('.session-workspace-editor-folder-actions'))));
+		const template: IFolderPathTemplate = { path, hover: '', actionBar, elementDisposables: disposables.add(new DisposableStore()), disposables };
 		disposables.add(this.hoverService.setupDelayedHover(path, () => ({ content: template.hover })));
 		return template;
 	}
@@ -191,6 +197,13 @@ class FolderPathColumnRenderer implements ITableRenderer<IFolderRow, IFolderPath
 		template.path.textContent = label;
 		// The table does not show the computer a folder is on; the hover does, for a remote folder
 		template.hover = row.folder.authority ? localize('workspaceEditor.folderOnHost', "{0} on {1}", label, this.getHostLabel(row.folder)) : label;
+		template.elementDisposables.clear();
+		template.actionBar.clear();
+		if (row.canSetDefault) {
+			template.actionBar.push(template.elementDisposables.add(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), ThemeIcon.asClassName(Codicon.target), row.enabled, async () => this.actions.setDefault(row.folder))), { icon: true, label: false });
+		}
+		// Removing the last folder disables Create and Save, as a workspace needs one
+		template.actionBar.push(template.elementDisposables.add(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall), row.enabled, async () => this.actions.remove(row.folder))), { icon: true, label: false });
 	}
 
 	disposeTemplate(template: IFolderPathTemplate): void {
@@ -215,44 +228,11 @@ class AddFolderActionViewItem extends ActionViewItem {
 	}
 }
 
-interface IFolderActionsTemplate {
-	readonly actionBar: ActionBar;
-	readonly elementDisposables: DisposableStore;
-	readonly disposables: DisposableStore;
-}
-
-class FolderActionsColumnRenderer implements ITableRenderer<IFolderRow, IFolderActionsTemplate> {
-	static readonly TEMPLATE_ID = 'actions';
-	readonly templateId = FolderActionsColumnRenderer.TEMPLATE_ID;
-
-	constructor(private readonly actions: IFolderRowActions) { }
-
-	renderTemplate(container: HTMLElement): IFolderActionsTemplate {
-		const disposables = new DisposableStore();
-		const actionBar = disposables.add(new ActionBar(DOM.append(container, DOM.$('.session-workspace-editor-folder-actions'))));
-		return { actionBar, elementDisposables: disposables.add(new DisposableStore()), disposables };
-	}
-
-	renderElement(row: IFolderRow, _index: number, template: IFolderActionsTemplate): void {
-		template.elementDisposables.clear();
-		template.actionBar.clear();
-		if (row.canSetDefault) {
-			template.actionBar.push(template.elementDisposables.add(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), ThemeIcon.asClassName(Codicon.target), row.enabled, async () => this.actions.setDefault(row.folder))), { icon: true, label: false });
-		}
-		// Removing the last folder disables Create and Save, as a workspace needs one
-		template.actionBar.push(template.elementDisposables.add(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall), row.enabled, async () => this.actions.remove(row.folder))), { icon: true, label: false });
-	}
-
-	disposeTemplate(template: IFolderActionsTemplate): void {
-		template.disposables.dispose();
-	}
-}
-
 /**
  * The Workspace editor's contents, as the Profiles editor shows a profile: the workspace's Name, with its Icon and Color
  * at the start of the Name field, and Folders. Nothing is saved until the user chooses Create, for a new workspace, or
- * Save, for an existing one, once it is valid: it has a name and a folder. Cancel discards the changes; closing the editor
- * any other way, such as with Close or Escape, first asks whether to save them.
+ * Save, for an existing one, once it is valid: it has a name and a folder. Closing the editor, such as with Cancel, Close
+ * or Escape, first asks whether to save unsaved changes.
  */
 export class SessionWorkspaceEditorWidget extends Disposable {
 
@@ -277,8 +257,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private readonly initial: ISessionWorkspaceDraft;
 	/** Whether the name was the user's when the editor opened, rather than following a new workspace's default folder. */
 	private readonly initialNameEdited: boolean;
-	/** Whether the user chose Cancel, which discards their changes without asking. */
-	private discarding = false;
 	/** The custom color that the system's color panel previews until the user picks it. */
 	private previewColor: string | undefined;
 	/** The workspace as last saved, `undefined` until a new workspace is created. */
@@ -345,19 +323,16 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	private focusColor: () => void = () => { };
 	private readonly foldersTable: WorkbenchTable<IFolderRow>;
 	private readonly addFolderAction: Action;
-	/** The bar of Add Folder, at the end of the Folders label's line. */
+	/** The bar of Add Folder, under the folders table. */
 	private readonly addFolderBar: ActionBar;
 	private readonly tableContainer: HTMLElement;
-	/** Row actions as wide as a row's widest, Set as Default and Remove Folder, which the actions column is measured by. */
-	private readonly folderActionsProbe: HTMLElement;
-	private folderActionsWidth = 0;
-	private readonly _onDidChangeFolderActionsWidth = this._register(new Emitter<void>());
 
 	constructor(
 		container: HTMLElement,
 		target: SessionWorkspaceEditorTarget,
 		@ISessionWorkspacesService private readonly workspacesService: ISessionWorkspacesService,
 		@ISessionGroupsService private readonly groupsService: ISessionGroupsService,
+		@IDialogService private readonly dialogService: IDialogService,
 		@IFileDialogService private readonly fileDialogService: IFileDialogService,
 		@ILabelService private readonly labelService: ILabelService,
 		@IHoverService private readonly hoverService: IHoverService,
@@ -425,10 +400,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 		// Name, which a new and an existing workspace or group need alike: Create and Save stay disabled, with no error shown,
 		// until it has one
-		const { row: nameRow } = this.renderRow(body, localize('workspaceEditor.name', "Name"));
+		const nameRow = this.renderRow(body, localize('workspaceEditor.name', "Name"));
 		this.nameInput = this._register(new InputBox(nameRow, undefined, {
 			inputBoxStyles: defaultInputBoxStyles,
-			placeholder: this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name") : localize('workspaceEditor.namePlaceholder', "Workspace name"),
+			placeholder: this.namePlaceholder,
 			ariaLabel: this.withHelpHint(this.isGroup ? localize('workspaceEditor.groupNameRequiredAria', "Group Name, required") : localize('workspaceEditor.nameRequiredAria', "Workspace Name, required")),
 		}));
 		this.nameInput.inputElement.setAttribute('aria-describedby', `${this.missingMessage.id} session-workspace-editor-duplicate-message`);
@@ -436,6 +411,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this._register(this.nameInput.onDidChange(value => {
 			if (value !== this.model.name) {
 				this.model.setName(value);
+				this.nameInput.setPlaceHolder(this.namePlaceholder);
 				this.updateSubmitButton();
 			}
 		}));
@@ -506,18 +482,17 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this._register(toDisposable(() => this.hideColors()));
 
 		// Folders, which a new and an existing workspace need alike: Create and Save stay disabled until it has one
-		const { row: foldersRow, header: foldersHeader } = this.renderRow(body, localize('workspaceEditor.folders', "Folders"));
+		const foldersRow = this.renderRow(body, localize('workspaceEditor.folders', "Folders"));
 		// A group has no folders
 		foldersRow.hidden = this.isGroup;
-		// Add Folder, at the end of the Folders label's line, as a collection's header has its actions
+		// What the default folder is for, and how to change it: a sentence on each line
+		DOM.append(foldersRow, DOM.$('.session-workspace-editor-description', undefined,
+			DOM.$('div', undefined, localize('workspaceEditor.defaultFolderUse', "Sessions start in the default folder and use its customizations.")),
+			DOM.$('div', undefined, localize('workspaceEditor.defaultFolderChange', "The first folder is the default. Use Set as Default to change it.")),
+		));
 		const addFolderAction = this.addFolderAction = this._register(new Action(ADD_FOLDER_ACTION_ID, localize('workspaceEditor.addFolder', "Add Folder"), undefined, true, async () => this.addFolders()));
-		this.addFolderBar = this._register(new ActionBar(DOM.append(foldersHeader, DOM.$('.session-workspace-editor-add-folder')), {
-			actionViewItemProvider: (action, options) => new AddFolderActionViewItem(action, options),
-		}));
-		this.addFolderBar.push(addFolderAction, { icon: false, label: true });
 		const tableContainer = this.tableContainer = DOM.append(foldersRow, DOM.$('.session-workspace-editor-folders-table'));
-		const actionsWidth = () => this.folderActionsWidth;
-		const folderPathRenderer = new FolderPathColumnRenderer(this.labelService, this.hoverService);
+		const folderPathRenderer = new FolderPathColumnRenderer(this.labelService, this.hoverService, { setDefault: folder => this.setDefaultFolder(folder), remove: folder => this.removeFolder(folder) });
 		this.foldersTable = this._register(instantiationService.createInstance(WorkbenchTable<IFolderRow>,
 			'SessionWorkspaceEditor-Folders',
 			tableContainer,
@@ -528,13 +503,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 			[
 				{ label: localize('workspaceEditor.nameColumn', "Name"), tooltip: '', weight: 3, templateId: FolderNameColumnRenderer.TEMPLATE_ID, project: (row: IFolderRow) => row },
 				{ label: localize('workspaceEditor.pathColumn', "Path"), tooltip: '', weight: 7, templateId: FolderPathColumnRenderer.TEMPLATE_ID, project: (row: IFolderRow) => row },
-				// Only as wide as Set as Default and Remove Folder, as measured
-				{ label: '', tooltip: '', weight: 1, get minimumWidth() { return actionsWidth(); }, get maximumWidth() { return actionsWidth(); }, onDidChangeWidthConstraints: this._onDidChangeFolderActionsWidth.event, templateId: FolderActionsColumnRenderer.TEMPLATE_ID, project: (row: IFolderRow) => row },
 			],
 			[
 				new FolderNameColumnRenderer(this.hoverService),
 				folderPathRenderer,
-				new FolderActionsColumnRenderer({ setDefault: folder => this.setDefaultFolder(folder), remove: folder => this.removeFolder(folder) }),
 			],
 			{
 				horizontalScrolling: false,
@@ -556,10 +528,11 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		this.foldersTable.style(folderTableStyles);
 		// Under the headers, while there is no folder
 		DOM.append(tableContainer, DOM.$('.session-workspace-editor-folders-empty', { style: `top: ${FOLDER_HEADER_HEIGHT}px; height: ${FOLDER_ROW_HEIGHT}px;` }, localize('workspaceEditor.noFolders', "No folders yet")));
-		this.folderActionsProbe = DOM.append(tableContainer, DOM.$('.session-workspace-editor-folder-actions-probe', { 'aria-hidden': 'true' }));
-		const probe = this._register(new ActionBar(this.folderActionsProbe));
-		probe.push(this._register(new Action(SET_DEFAULT_FOLDER_ACTION_ID, localize('workspaceEditor.setDefault', "Set as Default"), ThemeIcon.asClassName(Codicon.target))), { icon: true, label: false });
-		probe.push(this._register(new Action(REMOVE_FOLDER_ACTION_ID, localize('workspaceEditor.removeFolder', "Remove Folder"), ThemeIcon.asClassName(Codicon.closeSmall))), { icon: true, label: false });
+		// Add Folder, under the folders, where the next one shows, as the Profiles editor's Folders & Workspaces has it
+		this.addFolderBar = this._register(new ActionBar(DOM.append(foldersRow, DOM.$('.session-workspace-editor-add-folder')), {
+			actionViewItemProvider: (action, options) => new AddFolderActionViewItem(action, options),
+		}));
+		this.addFolderBar.push(addFolderAction, { icon: false, label: true });
 
 		// Another workspace with the same folders, under the folders and above the buttons, which the user may still create
 		// or keep on purpose: saying so avoids duplicates that are hard to tell apart in the sessions list and the workspace picker
@@ -575,7 +548,6 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		cancel.label = localize('workspaceEditor.cancel', "Cancel");
 		this._register(cancel.onDidClick(() => {
 			if (!this.submitting) {
-				this.discarding = true;
 				this._onDidRequestClose.fire();
 			}
 		}));
@@ -646,21 +618,37 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 
 	/**
 	 * Whether the user changed what the editor edits since it opened, or since they saved it last, which closing the editor
-	 * asks about first; not once they chose Cancel, nor while Create or Save writes, which closing waits for.
+	 * asks about first; not while Create or Save writes, which closing waits for.
 	 */
 	get hasUnsavedChanges(): boolean {
-		return !this.discarding && !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
+		return !this.submitting && this.model.hasChanges(this.applied ?? this.initial);
 	}
 
 	/**
 	 * Asks whether to save the changes before the editor closes, as any editor with unsaved changes asks. Save creates or
 	 * saves them, as Create and Save do, and the editor closes once saved; without what it needs, a name or a folder, the
 	 * editor stays open with the keyboard on that field. Don't Save discards the changes, and Cancel keeps the editor open.
-	 * @param untitledName what the question calls a new workspace or group, which has no name of its own until created
 	 */
-	async confirmClose(untitledName: string): Promise<ConfirmResult> {
+	async confirmClose(): Promise<ConfirmResult> {
 		this.hideColors();
-		const result = await this.fileDialogService.showSaveConfirm([this.applied?.name ?? untitledName]);
+		const { result } = await this.dialogService.prompt<ConfirmResult>({
+			type: Severity.Warning,
+			message: localize('workspaceEditor.saveChangesMessage', "Do you want to save the changes you made?"),
+			detail: localize('workspaceEditor.saveChangesDetail', "Your changes will be lost if you don't save them."),
+			buttons: [
+				{
+					label: localize({ key: 'workspaceEditor.saveChanges', comment: ['&& denotes a mnemonic'] }, "&&Save"),
+					run: () => ConfirmResult.SAVE,
+				},
+				{
+					label: localize({ key: 'workspaceEditor.dontSaveChanges', comment: ['&& denotes a mnemonic'] }, "Do&&n't Save"),
+					run: () => ConfirmResult.DONT_SAVE,
+				},
+			],
+			cancelButton: {
+				run: () => ConfirmResult.CANCEL,
+			},
+		});
 		if (result !== ConfirmResult.SAVE) {
 			return result;
 		}
@@ -716,20 +704,26 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	}
 
 	/**
-	 * A row of a required field, marked so, under a header of its label, which the row's actions can end; the field says
-	 * it is required to screen readers.
+	 * A row of a required field, marked so, under a header of its label; the field says it is required to screen readers.
 	 */
-	private renderRow(body: HTMLElement, label: string): { readonly row: HTMLElement; readonly header: HTMLElement } {
+	private renderRow(body: HTMLElement, label: string): HTMLElement {
 		const row = DOM.append(body, DOM.$('.session-workspace-editor-row'));
 		const header = DOM.append(row, DOM.$('.session-workspace-editor-row-header'));
 		const labelElement = DOM.append(header, DOM.$('.session-workspace-editor-label', undefined, label));
 		DOM.append(labelElement, DOM.$('span.session-workspace-editor-required', { 'aria-hidden': 'true' }, '*'));
-		return { row, header };
+		return row;
 	}
 
 	/** The label of the button that saves: Create for a new workspace or group, Save for an existing one. */
 	private get submitLabel(): string {
 		return this.isNew ? localize('workspaceEditor.create', "Create") : localize('workspaceEditor.save', "Save");
+	}
+
+	/** What an empty Name field says: a workspace that the user has not named yet takes the name of its first folder. */
+	private get namePlaceholder(): string {
+		return this.isGroup ? localize('workspaceEditor.groupNamePlaceholder', "Group name")
+			: this.model.nameEdited ? localize('workspaceEditor.namePlaceholder', "Workspace name")
+				: localize('workspaceEditor.namePlaceholderFromFolder', "Named after the first folder you add");
 	}
 
 	private updateSubmitButton(): void {
@@ -839,6 +833,7 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	/** Shows each field as the draft has it, after a change that the user did not make in the editor. */
 	private renderDraft(): void {
 		this.nameInput.value = this.model.name;
+		this.nameInput.setPlaceHolder(this.namePlaceholder);
 		this.updateSubmitButton();
 		this.renderIconButton();
 		this.updateColors();
@@ -1207,8 +1202,8 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 		const folders = this.model.folders;
 		this.foldersTable.splice(0, this.foldersTable.length, folders.map((folder, index) => ({
 			folder,
-			// One folder needs no tag
-			isDefault: index === 0 && folders.length > 1,
+			// Also a single folder, which the description above the table calls the default
+			isDefault: index === 0,
 			canSetDefault: index > 0,
 			enabled: !this.submitting,
 		})));
@@ -1220,15 +1215,10 @@ export class SessionWorkspaceEditorWidget extends Disposable {
 	}
 
 	/**
-	 * Lays out the table at the width of its row, so that it never reaches past the content and clips its actions column.
-	 * The actions column is as wide as its actions, Name takes {@link FOLDER_NAME_COLUMN_PERCENTAGE}% and Path the rest.
+	 * Lays out the table at the width of its row, so that it never reaches past the content: Name takes
+	 * {@link FOLDER_NAME_COLUMN_PERCENTAGE}% and Path, with the row's actions at its end, the rest.
 	 */
 	private layoutFolders(): void {
-		const actionsWidth = Math.ceil(this.folderActionsProbe.getBoundingClientRect().width);
-		if (actionsWidth && actionsWidth + 2 * FOLDER_CELL_PADDING !== this.folderActionsWidth) {
-			this.folderActionsWidth = actionsWidth + 2 * FOLDER_CELL_PADDING;
-			this._onDidChangeFolderActionsWidth.fire();
-		}
 		const width = this.tableContainer.parentElement?.clientWidth;
 		// An empty table keeps a row's height, for No folders yet
 		this.foldersTable.layout(Math.max(this.foldersTable.length, 1) * FOLDER_ROW_HEIGHT + FOLDER_HEADER_HEIGHT, width || undefined);
@@ -1502,10 +1492,10 @@ export class SessionWorkspaceEditor extends EditorPane {
 		bindings.add(widget.onDidApplyGroup(group => input.didApplyGroup(group)));
 		bindings.add(widget.onDidRequestClose(() => void this.group.closeEditor(input)));
 		bindings.add(widget.onDidChangeContentHeight(() => this.measure()));
-		// Closing the editor, other than with its Cancel, first asks whether to save the changes the user made
+		// Closing the editor first asks whether to save the changes the user made
 		const changesCloseHandler: ISessionWorkspaceEditorChanges = {
 			showConfirm: () => widget.hasUnsavedChanges,
-			confirm: () => widget.confirmClose(input.getName()),
+			confirm: () => widget.confirmClose(),
 			revert: () => widget.revert(),
 		};
 		input.changesCloseHandler = changesCloseHandler;

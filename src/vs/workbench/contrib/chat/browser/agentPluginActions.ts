@@ -224,7 +224,7 @@ export function createPolicyManagedEnablementAction(plugin: IAgentPlugin, notifi
 /**
  * Builds the standard context menu action groups for an installed plugin.
  */
-export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[]): IAction[][] {
+export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, instantiationService: IInstantiationService, removePlugin?: () => Promise<boolean>, runtimeEnablementActions?: IAction[], managementActions: IAction[] = []): IAction[][] {
 	return instantiationService.invokeFunction(accessor => {
 		const agentPluginService = accessor.get(IAgentPluginService);
 		const workspaceService = accessor.get(IWorkspaceContextService);
@@ -253,7 +253,9 @@ export function getInstalledPluginContextMenuActions(plugin: IAgentPlugin, insta
 		]);
 		const uninstallAction = createUninstallPluginAction(plugin, removePlugin);
 		if (uninstallAction) {
-			groups.push([uninstallAction]);
+			groups.push([...managementActions, uninstallAction]);
+		} else if (managementActions.length) {
+			groups.push(managementActions);
 		}
 		return groups;
 	});

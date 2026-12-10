@@ -4,10 +4,11 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Disposable, DisposableMap, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { derived, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, observableValue } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
 import * as nls from '../../../../../nls.js';
 import { IRemoteAgentHostService, RemoteAgentHostAutoConnectSettingId, RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { isTunnelHosted, ITunnelAgentHostService, TUNNEL_ADDRESS_PREFIX, TUNNEL_MIN_PROTOCOL_VERSION, type ITunnelInfo } from '../../../../../platform/agentHost/common/tunnelAgentHost.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
@@ -74,6 +75,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		@IStorageService private readonly _storageService: IStorageService,
 		@IAgentHostFilterService agentHostFilterService: IAgentHostFilterService,
 		@IConnectionDiagnosticsService private readonly _diagnosticsService: IConnectionDiagnosticsService,
+		@IGitHubEnvironmentDevTunnelService private readonly _devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 	) {
 		super();
 
@@ -85,6 +87,11 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._syncHostedTunnelSuppression();
 		// Create providers for cached tunnels
 		this._reconcileProviders();
+		this._register(autorun(reader => {
+			this._devTunnelSharing.tunnelIds.read(reader);
+			this._hidePairedTunnelSessions();
+		}));
+		this._register(this._devTunnelSharing.registerKeepTunnelHandler((_address, tunnelId) => void this._connectKeptTunnel(tunnelId)));
 
 		// Plug our silent status check into the shared host picker UX so
 		// the user-triggered "Re-discover hosts" action runs the same
@@ -95,6 +102,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._register(this._remoteAgentHostService.onDidChangeConnections(() => {
 			this._updateConnectionStatuses();
 			this._wireConnections();
+			this._hidePairedTunnelSessions();
 		}));
 		if (this.isWebPlatform) {
 			this._register(this._remoteAgentHostService.onDidChangePendingConnections(() => this._updateConnectionStatuses()));
@@ -104,6 +112,7 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		this._register(this._tunnelService.onDidChangeTunnels(() => {
 			this._syncHostedTunnelSuppression();
 			this._reconcileProviders();
+			this._hidePairedTunnelSessions();
 		}));
 
 		this._register(this._remoteTunnelService.onDidChangeTunnelStatus(status => {
@@ -258,6 +267,34 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		}
 	}
 
+	/** Tunnels their GitHub environments list don't list their cached sessions too, unless the user connects them. */
+	private _hidePairedTunnelSessions(): void {
+		for (const tunnelId of this._devTunnelSharing.tunnelIds.get()) {
+			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnelId}`;
+			if (!this._remoteAgentHostService.connections.some(connection => connection.address === address && RemoteAgentHostConnectionStatus.isConnected(connection.status))) {
+				this._providerInstances.get(address)?.unpublishCachedSessions();
+			}
+		}
+	}
+
+	/** Connects a tunnel the user kept when disconnecting the GitHub environment it was shared next to. */
+	private async _connectKeptTunnel(tunnelId: string): Promise<void> {
+		try {
+			if (!this._tunnelService.getCachedTunnels().some(tunnel => tunnel.tunnelId === tunnelId)) {
+				// Discovery may not have seen the tunnel yet. It is shared with the GitHub account of the environment.
+				const tunnel = (await this._tunnelService.listTunnels({ authProvider: 'github', silent: true })).find(tunnel => tunnel.tunnelId === tunnelId);
+				if (!tunnel) {
+					this._logService.warn(`[TunnelAgentHost] The kept Dev Tunnel ${tunnelId} was not found`);
+					return;
+				}
+				this._tunnelService.cacheTunnel(tunnel, 'github');
+			}
+			await this._connectTunnel(`${TUNNEL_ADDRESS_PREFIX}${tunnelId}`, { userInitiated: true });
+		} catch (error) {
+			this._logService.warn(`[TunnelAgentHost] Failed to connect the kept Dev Tunnel ${tunnelId}`, error);
+		}
+	}
+
 	private _createProvider(address: string, name: string): void {
 		const store = new DisposableStore();
 		const tunnelId = address.slice(TUNNEL_ADDRESS_PREFIX.length);
@@ -266,8 +303,8 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 			address,
 			name,
 			localRegistration: derived(this, reader => isLocal.read(reader) ? 'devTunnel' : undefined),
-			// This computer's own tunnel runs sessions directly as This Computer.
-			isVisibleInEnvironmentPicker: derived(this, reader => !isLocal.read(reader)),
+			// This computer's own tunnel runs sessions directly as This Computer, and a tunnel shared next to a GitHub environment is listed by the environment.
+			isVisibleInEnvironmentPicker: derived(this, reader => !isLocal.read(reader) && !this._devTunnelSharing.tunnelIds.read(reader).has(tunnelId)),
 			connectOnDemand: () => this._connectTunnel(address, { userInitiated: true }),
 			disconnectOnDemand: () => this._disconnectTunnel(address),
 			removeOnDemand: () => this._removeTunnel(address),
@@ -452,8 +489,9 @@ export class TunnelAgentHostContribution extends Disposable implements IWorkbenc
 		if (!this._configurationService.getValue<boolean>(RemoteAgentHostAutoConnectSettingId)) {
 			return;
 		}
+		const pairedTunnelIds = this._devTunnelSharing.pairedTunnelIds.get();
 		for (const tunnel of this._tunnelService.getCachedTunnels()) {
-			if (this._isLocalTunnel(tunnel) || this._tunnelService.isAutoConnectSuppressed(tunnel.tunnelId)) {
+			if (this._isLocalTunnel(tunnel) || this._tunnelService.isAutoConnectSuppressed(tunnel.tunnelId) || pairedTunnelIds.has(tunnel.tunnelId)) {
 				continue;
 			}
 			const address = `${TUNNEL_ADDRESS_PREFIX}${tunnel.tunnelId}`;

@@ -665,7 +665,7 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual(storedLayouts()[0].sideBarPinnedViewContainers, [explorer, search, unpinnedGitlens]);
 	});
 
-	test('the window saves the active layout as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
+	test('the window saves the active layout periodically and as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
 		const { service, window, configurationService, storageService, toggleZenMode, storedLayouts } = createWindow();
 		await service.createLayout('Debug');
 		window.parts = partsState(false, Position.LEFT);
@@ -675,26 +675,28 @@ suite('NamedLayoutsService', () => {
 		};
 
 		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, false);
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
 		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const disabled = storedParts();
 
 		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, true);
+		toggleZenMode();
 		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
-		const notClosing = storedParts();
+		const inZenMode = storedParts();
 
 		toggleZenMode();
-		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
-		const closingInZenMode = storedParts();
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+		const periodically = storedParts();
 
-		toggleZenMode();
+		window.parts = partsState(true, Position.RIGHT);
 		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const closing = storedParts();
 
-		assert.deepStrictEqual({ disabled, notClosing, closingInZenMode, closing }, {
+		assert.deepStrictEqual({ disabled, inZenMode, periodically, closing }, {
 			disabled: partsState(true, Position.BOTTOM),
-			notClosing: partsState(true, Position.BOTTOM),
-			closingInZenMode: partsState(true, Position.BOTTOM),
-			closing: partsState(false, Position.LEFT),
+			inZenMode: partsState(true, Position.BOTTOM),
+			periodically: partsState(false, Position.LEFT),
+			closing: partsState(true, Position.RIGHT),
 		});
 	});
 

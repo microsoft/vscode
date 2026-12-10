@@ -142,23 +142,6 @@ export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugi
 	}
 }
 
-export function getMarketplacePluginSourceUri(plugin: Pick<IMarketplacePlugin, 'sourceDescriptor' | 'marketplaceReference'>): URI | undefined {
-	const repository = getMarketplacePluginRepositoryUri(plugin);
-	if (!repository) {
-		return undefined;
-	}
-	switch (plugin.sourceDescriptor.kind) {
-		case PluginSourceKind.GitHub:
-		case PluginSourceKind.GitUrl:
-			return getGitHubRepositorySourceUri(repository, plugin.sourceDescriptor.sha ?? plugin.sourceDescriptor.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.RelativePath:
-			return getGitHubRepositorySourceUri(repository, plugin.marketplaceReference.ref, plugin.sourceDescriptor.path);
-		case PluginSourceKind.Npm:
-		case PluginSourceKind.Pip:
-			return undefined;
-	}
-}
-
 export function getGitHubRepositoryUri(repository: string | URI | undefined): URI | undefined {
 	if (!repository) {
 		return undefined;
@@ -183,19 +166,6 @@ export function getGitHubRepositoryUri(repository: string | URI | undefined): UR
 		return undefined;
 	}
 	return URI.from({ scheme: Schemas.https, authority: 'github.com', path: `/${segments[0]}/${segments[1]}` });
-}
-
-export function getGitHubRepositorySourceUri(repository: string | URI | undefined, ref: string | undefined, path: string | undefined): URI | undefined {
-	const repositoryUri = getGitHubRepositoryUri(repository);
-	if (!repositoryUri) {
-		return undefined;
-	}
-	const sourceRef = ref?.trim();
-	const sourcePath = path?.replace(/^\/+|\/+$/g, '');
-	if (!sourceRef && !sourcePath) {
-		return repositoryUri;
-	}
-	return repositoryUri.with({ path: `${repositoryUri.path}/tree/${sourceRef || 'HEAD'}${sourcePath ? `/${sourcePath}` : ''}` });
 }
 
 /** Raw JSON shape of a remote plugin source object in marketplace.json. */

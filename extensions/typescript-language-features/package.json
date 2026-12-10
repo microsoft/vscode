@@ -48,7 +48,6 @@
     "@types/node": "24.x",
     "@types/semver": "^5.5.0",
     "@types/sinon": "^10.0.2",
-    "mocha": "^10.8.2",
     "sinon": "^12.0.1"
   },
   "scripts": {
