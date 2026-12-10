@@ -31,7 +31,7 @@ import { ActionType, type ActionOrigin } from '../common/state/sessionActions.js
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { ChatOriginKind, isAhpChatChannel, parseSubagentSessionUri, readSessionWorkspaceless, ROOT_STATE_URI, type SessionConfigState, type URI as ProtocolURI } from '../common/state/sessionState.js';
-import { applyChatConfigLayers, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults } from '../common/sessionConfigProperties.js';
+import { applyChatConfigLayers, chatMutableSchema, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, inheritsSessionConfigProperty, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults, withInheritedSessionConfig } from '../common/sessionConfigProperties.js';
 import { inheritedChatFolders } from './agentChatContext.js';
 import { getSessionSummarySources } from './agentHostChatsInUse.js';
 import { AgentHostStateManager } from './agentHostStateManager.js';
@@ -402,9 +402,9 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	private _chatSchemaSeeds = 0;
 	private readonly _chatConfigSeeds = new Map<ProtocolURI, { values: Record<string, unknown>; readonly schema?: SessionConfigSchema }>();
 	/** A chat's effective values with the inputs they were computed from, so unchanged inputs return the same object. */
-	private readonly _chatValues = new Map<ProtocolURI, { readonly inputs: readonly unknown[]; readonly values: Record<string, unknown> }>();
+	private readonly _chatConfigs = new Map<ProtocolURI, { readonly inputs: readonly unknown[]; readonly config: SessionConfigState }>();
 	/** The keys the config change being reduced changed, by channel, until its envelope is processed. */
-	private readonly _reducedChanges = new Map<ProtocolURI, readonly string[]>();
+	private readonly _reducedChanges = new Map<ProtocolURI, { keys: readonly string[]; previousSession?: SessionConfigState }>();
 	/** A chat's effective values when its sandbox selection last changed; a rejection of older values is stale. */
 	private readonly _chatSandboxChanges = new Map<ProtocolURI, Record<string, unknown> | undefined>();
 
@@ -444,8 +444,8 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			this._sessionSandboxUserSelections.delete(session);
 		}));
 		// Reduction precedes the envelope and knows the previous values, so a replacement's removed keys are known too.
-		this._register(this._stateManager.onDidChangeSessionConfig(event => this._reducedChanges.set(event.session.toString(), changedConfigKeys(event.previous?.values, event.current?.values))));
-		this._register(this._stateManager.onDidChangeChatConfig(event => this._reducedChanges.set(event.chat.toString(), changedConfigKeys(event.previous?.values, event.current?.values))));
+		this._register(this._stateManager.onDidChangeSessionConfig(event => this._reducedChanges.set(event.session.toString(), { keys: changedConfigKeys(event.previous?.values, event.current?.values), previousSession: event.previous })));
+		this._register(this._stateManager.onDidChangeChatConfig(event => this._reducedChanges.set(event.chat.toString(), { keys: changedConfigKeys(event.previous?.values, event.current?.values) })));
 		this._register(this._stateManager.onDidRegisterChat(({ chat, session }) => {
 			// After the registration: the chat is announced with the values it was registered with.
 			queueMicrotask(() => {
@@ -463,7 +463,7 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		this._register(this._stateManager.onDidUnregisterChat(({ chat }) => {
 			this._completedChats.delete(chat);
 			this._inheritedChatKeys.delete(chat);
-			this._chatValues.delete(chat);
+			this._chatConfigs.delete(chat);
 			this._chatSandboxChanges.delete(chat);
 			this._chatSandboxUserSelections.delete(chat);
 		}));
@@ -478,9 +478,12 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			} else if (envelope.action.type === ActionType.SessionConfigChanged) {
 				// A catalog replacement is a provider report, not a write of every setting in the snapshot.
 				if (envelope.action.schema) {
+					const previous = this._reducedChanges.get(envelope.channel)?.previousSession;
+					this._reducedChanges.delete(envelope.channel);
+					this._notifyInheritedCatalogChanges(envelope.channel, previous, envelope.origin);
 					return;
 				}
-				const clearedDefaultChatKeys = this._clearDefaultChatOwnValues(envelope.channel, envelope.action.replace ? [...new Set([...Object.keys(envelope.action.config), ...(this._reducedChanges.get(envelope.channel) ?? [])])] : Object.keys(envelope.action.config));
+				const clearedDefaultChatKeys = this._clearDefaultChatOwnValues(envelope.channel, envelope.action.replace ? [...new Set([...Object.keys(envelope.action.config), ...(this._reducedChanges.get(envelope.channel)?.keys ?? [])])] : Object.keys(envelope.action.config));
 				const sandboxConfigChanged = Object.hasOwn(envelope.action.config, SessionConfigKey.SandboxEnabled);
 				if (sandboxConfigChanged && !this._sandboxRollbackActions.has(envelope.action)) {
 					// A new selection for the chats that take the session's.
@@ -584,25 +587,17 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	getChatConfigState(target: IAgentChatConfigurationTarget): SessionConfigState | undefined {
 		const own = this._ownChatSchema(target.chat);
 		if (own) {
-			return { schema: own.schema, values: this.getChatConfigValues(target)! };
-		}
-		const config = this._stateManager.getSessionState(target.session)?.config;
-		const values = this.getChatConfigValues(target);
-		return config && values && values !== config.values ? { schema: config.schema, values } : config;
-	}
-
-	getChatConfigValues(target: IAgentChatConfigurationTarget): Record<string, unknown> | undefined {
-		const own = this._ownChatSchema(target.chat);
-		if (own) {
-			// A chat whose agent differs from its session's has its own config: it does not inherit the session's.
-			const inputs = [own.schema, ...[...this._chatAncestry(target.chat)].map(chat => this._ownChatValues(chat))];
-			const cached = this._chatValues.get(target.chat);
+			const session = own.sameAgent ? this._stateManager.getSessionState(target.session)?.config : undefined;
+			const inputs = [session, own.schema, ...[...this._chatAncestry(target.chat)].map(chat => this._ownChatValues(chat))];
+			const cached = this._chatConfigs.get(target.chat);
 			if (cached && cached.inputs.length === inputs.length && cached.inputs.every((input, index) => input === inputs[index])) {
-				return cached.values;
+				return cached.config;
 			}
 			const values = applyChatConfigLayers(withChatSchemaDefaults(own.schema, undefined), [...this._chatLayers(target)]);
-			this._chatValues.set(target.chat, { inputs, values });
-			return values;
+			const chat = { schema: own.schema, values };
+			const config = session ? withInheritedSessionConfig(chat, session) : chat;
+			this._chatConfigs.set(target.chat, { inputs, config });
+			return config;
 		}
 		const session = this._stateManager.getSessionState(target.session)?.config;
 		if (!session) {
@@ -610,9 +605,9 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		}
 		const complete = this._isChatConfigComplete(target.chat);
 		const inputs = [target.session, session, complete, ...[...this._chatAncestry(target.chat)].map(chat => this._ownChatValues(chat))];
-		const cached = this._chatValues.get(target.chat);
+		const cached = this._chatConfigs.get(target.chat);
 		if (cached && cached.inputs.length === inputs.length && cached.inputs.every((input, index) => input === inputs[index])) {
-			return cached.values;
+			return cached.config;
 		}
 		let values: Record<string, unknown>;
 		if (complete) {
@@ -622,8 +617,13 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			const layers = [...this._chatLayers(target)];
 			values = layers.length === 0 ? session.values : applyChatConfigLayers(session.values, layers);
 		}
-		this._chatValues.set(target.chat, { inputs, values });
-		return values;
+		const config = values === session.values ? session : { schema: session.schema, values };
+		this._chatConfigs.set(target.chat, { inputs, config });
+		return config;
+	}
+
+	getChatConfigValues(target: IAgentChatConfigurationTarget): Record<string, unknown> | undefined {
+		return this.getChatConfigState(target)?.values;
 	}
 
 	getChatOwnConfigValues(target: IAgentChatConfigurationTarget): Record<string, unknown> {
@@ -641,7 +641,7 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			return;
 		}
 		const next = resolve(current);
-		if (equals(current, next)) {
+		if ((session.defaultChat === target.chat || this._stateManager.getChatOwnConfigSchema(target.chat)) && equals(current, next)) {
 			return;
 		}
 		const values = filterChatConfigValues(next.schema, next.values);
@@ -650,20 +650,28 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 			this._stateManager.dispatchServerAction(target.session, { type: ActionType.SessionConfigChanged, schema: next.schema, config: next.values, replace: true });
 			this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, config: values, replace: true });
 		} else {
-			this._stateManager.setChatOwnConfigSchema(target.chat, next.schema);
-			this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, schema: next.schema, config: values, replace: true });
+			const schema = chatMutableSchema(next.schema);
+			this._stateManager.setChatOwnConfigSchema(target.chat, schema);
+			this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, schema, config: values, replace: true });
 		}
 	}
 
 	private _updateChatConfig(target: IAgentChatConfigurationTarget, patch: Record<string, unknown>, isSandboxRollback: boolean): void {
-		const ownSchema = this._ownChatSchema(target.chat)?.schema;
+		const own = this._ownChatSchema(target.chat);
+		const ownSchema = own?.schema;
 		const { chat, session } = splitChatConfigPatch(ownSchema ?? this._stateManager.getSessionState(target.session)?.config?.schema, patch);
 		if (Object.keys(session).length > 0) {
-			if (ownSchema) {
+			if (!own) {
+				this.updateSessionConfig(target.session, session);
+			} else if (own.sameAgent) {
+				const schema = this._stateManager.getSessionState(target.session)?.config?.schema;
+				const inherited = Object.fromEntries(Object.entries(session).filter(([key]) => inheritsSessionConfigProperty(schema, own.schema, key)));
+				if (Object.keys(inherited).length > 0) {
+					this.updateSessionConfig(target.session, inherited);
+				}
+			} else {
 				// The session's agent owns the session's config; a chat with its own agent never changes it.
 				this._logService.warn(`[AgentConfigurationService] Dropping config the schema of chat ${target.chat} does not have: ${Object.keys(session).join(', ')}`);
-			} else {
-				this.updateSessionConfig(target.session, session);
 			}
 		}
 		if (Object.keys(chat).length === 0) {
@@ -775,6 +783,10 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		const host = this._stateManager.rootState.config?.values;
 		const own = this._ownChatSchema(target.chat);
 		if (own) {
+			if (own.sameAgent && inheritsSessionConfigProperty(this._stateManager.getSessionState(target.session)?.config?.schema, own.schema, key)) {
+				yield* this._effectiveChain(target.session);
+				return;
+			}
 			yield* this._chatLayers(target);
 			yield withChatSchemaDefaults(own.schema, undefined);
 			if (host) {
@@ -985,18 +997,20 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 	}
 
 	/**
-	 * The chat whose agent differs from its session's that `chat` takes its config from, with its own schema: the chat
-	 * itself or the chat that spawned it. `undefined` when the chat uses its session's config.
+	 * The nearest chat with a negotiated or seeded schema. A registered chat on the session's agent
+	 * still inherits its session-only settings. An unregistered seed stays isolated.
 	 */
-	private _ownChatSchema(chat: ProtocolURI): { readonly chat: ProtocolURI; readonly schema: SessionConfigSchema } | undefined {
+	private _ownChatSchema(chat: ProtocolURI): { readonly chat: ProtocolURI; readonly schema: SessionConfigSchema; readonly sameAgent: boolean } | undefined {
 		if (this._chatSchemaSeeds === 0 && !this._stateManager.hasChatsWithOwnConfigSchema()) {
-			// No chat uses an agent other than its session's (always the case behind the off setting).
+			// No registered or provisional chat has its own catalog.
 			return undefined;
 		}
 		for (const candidate of this._chatAncestry(chat)) {
 			const schema = this._chatConfigSeeds.get(candidate)?.schema ?? this._stateManager.getChatOwnConfigSchema(candidate);
 			if (schema) {
-				return { chat: candidate, schema };
+				const owner = this._stateManager.getChatOwner(candidate);
+				const provider = this._stateManager.getChatProvider(candidate);
+				return { chat: candidate, schema, sameAgent: owner !== undefined && provider !== undefined && provider === this._stateManager.getSessionState(owner)?.provider };
 			}
 		}
 		return undefined;
@@ -1014,9 +1028,32 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 
 	/** The keys a config change touched: those it set and those whose value it changed (a replacement removes keys). */
 	private _changedKeys(channel: ProtocolURI, config: Record<string, unknown>): string[] {
-		const reduced = this._reducedChanges.get(channel) ?? [];
+		const reduced = this._reducedChanges.get(channel)?.keys ?? [];
 		this._reducedChanges.delete(channel);
 		return [...new Set([...Object.keys(config), ...reduced])];
+	}
+
+	/** A catalog report is not a session write, but can change what same-agent siblings inherit. */
+	private _notifyInheritedCatalogChanges(session: ProtocolURI, previous: SessionConfigState | undefined, origin: ActionOrigin | undefined): void {
+		const state = this._stateManager.getSessionState(session);
+		const current = state?.config;
+		if (!current || !this._stateManager.hasChatsWithOwnConfigSchema()) {
+			return;
+		}
+		for (const summary of state.chats ?? []) {
+			const chat = summary.resource;
+			const own = this._ownChatSchema(chat);
+			if (!own?.sameAgent) {
+				continue;
+			}
+			const catalog = { schema: own.schema, values: {} };
+			const before = previous && withInheritedSessionConfig(catalog, previous);
+			const after = withInheritedSessionConfig(catalog, current);
+			const keys = changedConfigKeys(before?.values, after.values);
+			if (keys.length) {
+				this._onDidChatConfigChange.fire({ session, chat, config: this._effectiveValuesOf({ session, chat }, keys), origin });
+			}
+		}
 	}
 
 	/** Fires the session event and, for every registered chat of the session, the chat event for the keys the chat does not set itself. */
@@ -1024,13 +1061,14 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		this._onDidSessionConfigChange.fire(event);
 		for (const chat of this._stateManager.getSessionState(event.session)?.chats ?? []) {
 			const target = { session: event.session, chat: chat.resource };
-			if (this._ownChatSchema(chat.resource)) {
+			const own = this._ownChatSchema(chat.resource);
+			if (own && !own.sameAgent) {
 				// A chat with its own agent does not take the session's values.
 				continue;
 			}
 			// A chat with complete values takes only the session-wide properties from its session.
 			const schema = this._stateManager.getSessionState(event.session)?.config?.schema;
-			const changed = this._isChatConfigComplete(chat.resource)
+			const changed = own ? keys.filter(key => inheritsSessionConfigProperty(schema, own.schema, key)) : this._isChatConfigComplete(chat.resource)
 				? keys.filter(key => !isChatConfigProperty(schema, key))
 				: (overridden => keys.filter(key => !overridden.has(key)))(new Set([...this._chatLayers(target)].flatMap(layer => Object.keys(layer))));
 			if (changed.length > 0) {

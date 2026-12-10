@@ -12,7 +12,7 @@ import { ActionType } from '../../../../../../platform/agentHost/common/state/pr
 import { getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
-import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch, validateChatConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getChatConfigChain, getChatConfigWriteTarget, getEffectiveChatConfig, isChatConfigProperty, mergeChatConfigChain, splitChatConfigPatch, validateChatConfigWrite, withInheritedSessionConfig } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatProvidersConfigKey } from '../../../../../../platform/agentHost/common/agentHostChatProviders.js';
 import { isAutoApprovePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
@@ -79,22 +79,7 @@ export function hostPublishesCompleteChatConfig(rootState: RootState | Error | u
  */
 export function getAgentHostEffectiveChatConfig(session: SessionConfigState, chat: ChatConfigState | undefined, completeValues: boolean, sameAgent = false): SessionConfigState {
 	const config = getEffectiveChatConfig(session, chat, completeValues);
-	if (!sameAgent || !chat?.schema) {
-		return config;
-	}
-	const properties = { ...config.schema.properties };
-	const values = { ...config.values };
-	for (const [key, property] of Object.entries(session.schema.properties)) {
-		if (!property.chatMutable && !isChatConfigProperty(chat.schema, key)) {
-			properties[key] = property;
-			if (Object.hasOwn(session.values, key)) {
-				values[key] = session.values[key];
-			} else {
-				delete values[key];
-			}
-		}
-	}
-	return { schema: { ...config.schema, properties }, values };
+	return sameAgent && chat?.schema ? withInheritedSessionConfig(config, session) : config;
 }
 
 /**

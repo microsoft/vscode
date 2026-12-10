@@ -174,6 +174,27 @@ export function isChatConfigProperty(schema: SessionConfigSchema | undefined, ke
 	return schema?.properties[key]?.chatMutable === true;
 }
 
+/** Session properties a same-agent chat still inherits after negotiating a catalog of its own. */
+export function inheritsSessionConfigProperty(session: SessionConfigSchema | undefined, chat: SessionConfigSchema, key: string): boolean {
+	return !!session?.properties[key] && !isChatConfigProperty(session, key) && !isChatConfigProperty(chat, key);
+}
+
+export function withInheritedSessionConfig(chat: SessionConfigState, session: SessionConfigState): SessionConfigState {
+	const properties = { ...chat.schema.properties };
+	const values = { ...chat.values };
+	for (const [key, property] of Object.entries(session.schema.properties)) {
+		if (inheritsSessionConfigProperty(session.schema, chat.schema, key)) {
+			properties[key] = property;
+			if (Object.hasOwn(session.values, key)) {
+				values[key] = session.values[key];
+			} else {
+				delete values[key];
+			}
+		}
+	}
+	return { schema: { ...chat.schema, properties }, values };
+}
+
 /** Whether the session's schema lets a chat set any property for itself; a host without such properties keeps all config on the session. */
 export function hasChatConfigProperties(schema: SessionConfigSchema | undefined): boolean {
 	return Object.values(schema?.properties ?? {}).some(property => property.chatMutable === true);
@@ -204,18 +225,22 @@ export function withChatSchemaDefaults(schema: SessionConfigSchema, values: Read
 	return result;
 }
 
+/** The catalog a chat owns; session-only settings are projected from the current session on read. */
+export function chatMutableSchema(schema: SessionConfigSchema): SessionConfigSchema {
+	return { ...schema, properties: Object.fromEntries(Object.entries(schema.properties).filter(([, property]) => property.chatMutable === true)) };
+}
+
 /**
  * The chat-applicable part of an agent's config, for a chat whose agent
  * differs from its session's: the properties a chat may set, seeded with the
  * agent's defaults (`values`) and then with `existing` values the schema accepts.
  */
 export function toOwnChatConfig(agentConfig: SessionConfigState, existing?: Readonly<Record<string, unknown>>): SessionConfigState {
-	const properties = Object.fromEntries(Object.entries(agentConfig.schema.properties).filter(([, property]) => property.chatMutable === true));
-	const schema: SessionConfigSchema = { ...agentConfig.schema, properties };
+	const schema = chatMutableSchema(agentConfig.schema);
 	const candidates = { ...agentConfig.values, ...existing };
 	const values: Record<string, unknown> = {};
 	for (const [key, value] of Object.entries(candidates)) {
-		if (value !== undefined && Object.hasOwn(properties, key) && !getSessionConfigWriteError(agentConfig.schema, candidates, key, value, () => true)) {
+		if (value !== undefined && Object.hasOwn(schema.properties, key) && !getSessionConfigWriteError(agentConfig.schema, candidates, key, value, () => true)) {
 			values[key] = value;
 		}
 	}

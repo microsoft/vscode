@@ -184,6 +184,55 @@ suite('AgentConfigurationService', () => {
 			assert.strictEqual(service.getChatConfigValues({ session, chat: defaultChat })?.limit, 4);
 		});
 
+		test('a renegotiated same-agent catalog inherits live session properties without storing them on the chat', () => {
+			setUpSession({ level: 'low', limit: 4 });
+			const target = { session, chat: peer };
+			const other = buildChatUri(session, 'other-agent');
+			const catalog = { ...chatSchema.toProtocol(), properties: { level: chatSchema.toProtocol().properties.level } };
+			manager.addChat(session, other, other, { provider: 'other', configSchema: catalog, config: { values: { level: 'low' } } });
+			service.refreshChatConfig(target, current => ({ schema: { ...current.schema, properties: { ...current.schema.properties, level: { ...catalog.properties.level, enum: ['high'] } } }, values: { ...current.values, level: 'high' } }));
+			assert.deepStrictEqual(Object.keys(manager.getChatOwnConfigSchema(peer)!.properties), ['level']);
+			const read = () => [
+				service.getChatConfigValues(target)?.limit,
+				service.getChatEffectiveValue(target, chatSchema, 'limit'),
+				service.getChatEffectiveValue({ session, chat: nested }, chatSchema, 'limit'),
+				service.getChatConfigValues({ session, chat: other })?.limit,
+			];
+			assert.deepStrictEqual(read(), [4, 4, 4, undefined]);
+			const changes: unknown[] = [];
+			disposables.add(service.onDidChatConfigChange(e => {
+				if (e.chat === peer || e.chat === other) {
+					changes.push([e.chat, e.config.limit]);
+				}
+			}));
+			service.updateChatConfig(target, { limit: 7 });
+			assert.deepStrictEqual(read(), [7, 7, 7, undefined]);
+			manager.dispatchServerAction(session, { type: ActionType.SessionConfigChanged, schema: { ...catalog, properties: { parentOnly: catalog.properties.level } }, config: { parentOnly: 'low' }, replace: true });
+			service.updateChatConfig(target, { parentOnly: 'high', unknownKey: 2 });
+			assert.deepStrictEqual(service.getSessionConfigValues(session), { parentOnly: 'low' });
+			assert.deepStrictEqual(read(), [undefined, undefined, undefined, undefined]);
+			assert.deepStrictEqual(changes, [[peer, 7], [peer, undefined]]);
+			assert.deepStrictEqual(manager.getChatConfig(peer)?.values, { level: 'high' });
+		});
+
+		test('first equal catalog after values-only restore establishes independent sibling ownership', () => {
+			setUpSession({ level: 'high', limit: 4 });
+			const restored = disposables.add(new AgentHostStateManager(new NullLogService()));
+			const config = disposables.add(new AgentConfigurationService(restored, new NullLogService()));
+			restored.createSession(makeSummary(session));
+			restored.setSessionConfig(session, structuredClone(manager.getSessionState(session)!.config!));
+			restored.addChat(session, peer, peer, { config: { values: { level: 'high' } } });
+			const target = { session, chat: peer };
+			config.refreshChatConfig(target, current => current);
+			config.refreshChatConfig({ session, chat: defaultChat }, current => ({
+				schema: { ...current.schema, properties: { ...current.schema.properties, level: { ...current.schema.properties.level, enum: ['low'] } } },
+				values: { level: 'low', limit: 9 },
+			}));
+			const snapshot = config.getChatConfigState(target)!;
+			assert.deepStrictEqual(snapshot.schema.properties.level.enum, ['low', 'high']);
+			assert.deepStrictEqual(snapshot.values, { level: 'high', limit: 9 });
+		});
+
 		test('subscribers replay catalog replacements across a delayed or failed snapshot without a metadata hint', () => {
 			setUpSession({ level: 'low', limit: 4 });
 			const initialSession = structuredClone(manager.getSessionState(session)!);

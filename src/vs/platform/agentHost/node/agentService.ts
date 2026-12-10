@@ -41,7 +41,7 @@ import { EDIT_ATTRIBUTION_RESOURCE_SCHEME, IAgentEditAttributionService } from '
 import { MCP_RESOURCE_SCHEME, TOOL_RESULT_RESOURCE_SCHEME } from '../common/mcpResourceUri.js';
 import { SESSION_DB_SCHEME } from '../common/sessionDbUri.js';
 import { getPersistedSessionConfigValues, getSessionPullRequestUrl, omitTransientSessionConfigValues, SessionConfigKey } from '../common/sessionConfigKeys.js';
-import { filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
+import { chatMutableSchema, filterChatConfigValues, getSessionApprovalProperty, getValidChatConfigValues, toOwnChatConfig, validateChatConfigWrite, validateSessionConfigWrite } from '../common/sessionConfigProperties.js';
 import type { IAgentCustomizationSettingsRegistration } from '../common/agentCustomizationSettings.js';
 import { buildAnnotationsUri, isAhpAnnotationsChannel, parseAnnotationsUri } from '../common/annotationsUri.js';
 import { changesetSession, hasChangesetPath, parseChangesetUri } from '../common/changesetUri.js';
@@ -8488,8 +8488,8 @@ export class AgentService extends Disposable implements IAgentService {
 					// A fork or side chat's copied values are persisted before it is announced; a failure fails the creation.
 					const baseSchema = ownConfigSchema ?? sessionState.config?.schema;
 					const boundConfig = provider.getBoundChatConfig?.(chat, { schema: baseSchema ?? { type: 'object', properties: {} }, values: configSeed.values });
-					const chatSchema = boundConfig?.schema ?? ownConfigSchema;
-					const initialConfig = boundConfig?.values ?? configSeed.values;
+					const chatSchema = boundConfig ? chatMutableSchema(boundConfig.schema) : ownConfigSchema;
+					const initialConfig = boundConfig ? filterChatConfigValues(chatSchema, boundConfig.values) : configSeed.values;
 					if (Object.keys(initialConfig).length > 0 || chatSchema !== undefined) {
 						await this._sessionStateStore.chatRows.setChatConfig(session, chat, initialConfig);
 					}
