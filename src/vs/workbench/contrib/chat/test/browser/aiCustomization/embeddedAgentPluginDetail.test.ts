@@ -18,7 +18,7 @@ import { IRequestService } from '../../../../../../platform/request/common/reque
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { EmbeddedAgentPluginDetail, getInstalledPluginStatusLabel, loadPluginReadme, PluginReadmeRenderGuard, resolveInstalledPluginSkillLink } from '../../../browser/aiCustomization/embeddedAgentPluginDetail.js';
 import { IHarnessMarketplacePluginItem, waitForInstalledPlugin } from '../../../browser/aiCustomization/customizationHarnessPlugins.js';
-import { CustomizationMarketplaceMediaType } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceMediaType, ICustomizationMarketplaceSourceQuery } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { dirname } from '../../../../../../base/common/resources.js';
 import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
@@ -29,7 +29,7 @@ import { INotificationService } from '../../../../../../platform/notification/co
 import { TestNotificationService } from '../../../../../../platform/notification/test/common/testNotificationService.js';
 import { AICustomizationScopes } from '../../../common/aiCustomizationWorkspaceService.js';
 import { ICustomizationEnablement, ICustomizationInventory } from '../../../common/customizationHarness/customizationHarnessTypes.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessOperations } from '../../../common/customizationHarness/customizationHarness.js';
 import { ICustomizationHarnessService } from '../../../common/customizationHarnessService.js';
@@ -238,7 +238,11 @@ suite('embeddedAgentPluginDetail', () => {
 	});
 
 	test('shows no Contains section for a marketplace plugin whose harness can\'t read it before installing', async () => {
-		const harnessOperations = toHarnessOperations({ marketplaces: constObservable(new class extends mock<ICustomizationMarketplaceOperations>() { }()) });
+		const harnessOperations = toHarnessOperations({
+			marketplaces: constObservable(new class extends mock<ICustomizationMarketplaceOperations>() {
+				override readonly marketplaces = constObservable({ resolved: true, items: [marketplace] });
+			}()),
+		});
 		const { detail, snapshot } = createDetail(constObservable(harnessOperations));
 
 		detail.setInput(createMarketplaceItem(undefined, harnessOperations));
@@ -262,7 +266,7 @@ suite('embeddedAgentPluginDetail', () => {
 		const header = () => {
 			const recommended = container.querySelector<HTMLElement>('.plugin-recommended-badge')!;
 			return {
-				recommended: recommended.style.display !== 'none' ? recommended.getAttribute('aria-label') : undefined,
+				recommended: recommended.style.display !== 'none' ? { label: recommended.getAttribute('aria-label'), role: recommended.getAttribute('role'), tabIndex: recommended.tabIndex } : undefined,
 				managed: container.querySelector<HTMLElement>('.organization-managed-tag')!.style.display !== 'none',
 			};
 		};
@@ -278,11 +282,53 @@ suite('embeddedAgentPluginDetail', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual({ recommended, blocked, disabled: install.getAttribute('aria-disabled'), ariaLabel: install.getAttribute('aria-label'), calls }, {
-			recommended: { recommended: 'Recommended by your organization: Used by the team', managed: true },
+			recommended: { recommended: { label: 'Recommended by your organization: Used by the team', role: 'button', tabIndex: 0 }, managed: true },
 			blocked: { recommended: undefined, managed: true },
 			disabled: 'true',
 			ariaLabel: 'Install example. Your organization doesn\'t allow installing this plugin.',
 			calls: [],
+		});
+	});
+
+	test('shows what the harness lists for a marketplace plugin when it reports a new marketplace inventory, and becomes unavailable when it no longer lists the marketplace', async () => {
+		const marketplaces = observableValue<ICustomizationInventory<ICustomizationMarketplace>>('marketplaces', { resolved: true, items: [marketplace] });
+		let listed: ICustomizationMarketplacePluginEntry | undefined;
+		const queries: string[] = [];
+		const marketplaceOperations = new class extends mock<ICustomizationMarketplaceOperations>() {
+			override readonly marketplaces = marketplaces;
+			override async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery) {
+				queries.push(`${marketplaceId} ${query.query}`);
+				return { items: listed ? [listed] : [] };
+			}
+		}();
+		const harnessOperations = toHarnessOperations({ marketplaces: constObservable(marketplaceOperations) });
+		const { container, detail } = createDetail(constObservable(harnessOperations));
+		let unavailable = 0;
+		disposables.add(detail.onDidBecomeUnavailable(() => unavailable++));
+		const badge = () => {
+			const element = container.querySelector<HTMLElement>('.plugin-recommended-badge')!;
+			return element.style.display !== 'none' ? element.getAttribute('aria-label') : undefined;
+		};
+		const item = createMarketplaceItem(undefined, harnessOperations);
+		const recommended: IHarnessMarketplacePluginItem = { ...item, entry: { ...item.entry, recommendation: { source: 'workspace' } } };
+
+		listed = recommended.entry;
+		detail.setInput(recommended);
+		await timeout(0);
+		const before = badge();
+		// The workspace no longer recommends the plugin.
+		listed = item.entry;
+		marketplaces.set({ resolved: true, items: [marketplace] }, undefined);
+		await timeout(0);
+		const after = badge();
+		marketplaces.set({ resolved: true, items: [] }, undefined);
+		await timeout(0);
+
+		assert.deepStrictEqual({ before, after, queries, unavailable }, {
+			before: 'Recommended for this workspace',
+			after: undefined,
+			queries: [`${marketplace.id} example`],
+			unavailable: 1,
 		});
 	});
 
