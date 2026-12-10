@@ -159,16 +159,39 @@ suite('getRemoteTroubleshootingGuide', () => {
 			},
 			download: { primary: 'retry', actions: ['restartDistribution'], guidance: ['The VS Code CLI or server couldn\'t be downloaded'], facts: { 'Distribution state': 'Running' } },
 			missingLibraries: {
-				primary: 'retry', actions: ['restartDistribution'], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
+				primary: 'retry', actions: [], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
 				command: 'wsl -d Alpine -u root apk add --update-cache libstdc++', facts: { 'Distribution state': 'Running' },
 			},
 			missingLibrariesWithoutApk: {
-				primary: 'retry', actions: ['restartDistribution'], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
+				primary: 'retry', actions: [], guidance: ['The VS Code server needs the libstdc++ and libgcc libraries, which Alpine and other musl-based distributions don\'t install by default'],
 				facts: { 'Distribution state': 'Running' },
 			},
-			glibcPrerequisite: { primary: 'retry', actions: ['restartDistribution'], guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'], facts: { 'Distribution state': 'Running' } },
+			glibcPrerequisite: {
+				primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'],
+				facts: { 'Distribution state': 'Running' },
+			},
 			failed: { primary: 'retry', actions: ['restartDistribution'], guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'], facts: { 'Distribution state': 'Running' } },
 			connected: { primary: 'newSession', actions: ['disconnect', 'restartDistribution'], guidance: [], facts: { 'Distribution state': 'Running' } },
+		});
+	});
+
+	test('WSL distributions whose libraries can\'t run the server point to the Linux prerequisites instead of a restart', () => {
+		const info: IRemoteTroubleshootingInfo = { canRestartDistribution: true };
+		const explain = (lastConnectionError: string) => {
+			const target = remote('wsl', { availability: 'online', lastConnectionError });
+			const { primary, actions, guidance } = summarize(target, info);
+			return { primary, actions, guidance, documentation: getRemoteTroubleshootingGuide(target, info, lastConnectionError).documentation.label };
+		};
+		assert.deepStrictEqual({
+			outdatedLibrary: explain('The VS Code server can\'t run in \'Alpine\' because the distribution\'s libstdc++ is too old (_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.'),
+			outdatedLibraries: explain('The VS Code server can\'t run in \'Ubuntu\' because the distribution\'s system libraries are too old (GLIBC_2.34 not found). Update the distribution\'s packages, upgrading to a newer release if needed, then connect again.'),
+			missingLibrary: explain('The VS Code server can\'t run in \'Fedora\' because libatomic.so.1 is missing. Install the package that provides it in the distribution as root, then connect again.'),
+			transient: explain('The agent host exited'),
+		}, {
+			outdatedLibrary: { primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'], documentation: 'Linux prerequisites' },
+			outdatedLibraries: { primary: 'retry', actions: [], guidance: ['The distribution\'s system libraries don\'t meet the VS Code server\'s requirements, and restarting the distribution doesn\'t change that'], documentation: 'Linux prerequisites' },
+			missingLibrary: { primary: 'retry', actions: [], guidance: ['The VS Code server needs a system library that isn\'t installed in the distribution'], documentation: 'Linux prerequisites' },
+			transient: { primary: 'retry', actions: ['restartDistribution'], guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'], documentation: 'WSL troubleshooting' },
 		});
 	});
 
