@@ -644,8 +644,24 @@ suite('AcpAgent', () => {
 		const result = await agent.materializeChat(externalChat, externalSession, undefined);
 		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/list', 'session/resume']);
 		assert.deepStrictEqual(agentProcess.received.at(-1)!.params, { sessionId: 'ext-1', cwd: workspace, mcpServers: [] });
-		assert.deepStrictEqual(result, { providerData: JSON.stringify({ sessionId: 'ext-1', cwd: workspace }) });
+		assert.deepStrictEqual(result, { providerData: JSON.stringify({ sessionId: 'ext-1', cwd: workspace, defaultModelId: 'qwen3-coder' }) });
 		assert.ok(await agent.getChatMetadata(externalChat));
+		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [{ ...modelOption, currentValue: params.value }] }));
+		await agent.chats.changeModel(externalChat, { id: 'qwen3-max' }, externalSession);
+		const freshPeer = new FakeAcpAgentProcess();
+		freshPeer.handlers.set('session/resume', () => ({ configOptions: [{ ...modelOption, currentValue: 'qwen3-max' }] }));
+		freshPeer.handlers.set('session/set_config_option', () => ({ configOptions: [modelOption] }));
+		const fresh = new AcpAgent({ id: 'qwen', command: 'fixture' }, () => freshPeer.transport, new NullLogService(),
+			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined, getChatConfigValues: () => ({}), refreshChatConfig: () => { } }),
+			upcastPartial<IAgentHostCustomizationEnablementService>({}));
+		try {
+			await fresh.materializeChat(externalChat, externalSession, result.providerData);
+			await fresh.chats.changeModel(externalChat, { id: 'default' }, externalSession);
+			assert.deepStrictEqual(freshPeer.received.at(-1)?.params, { sessionId: 'ext-1', configId: 'model', value: 'qwen3-coder' });
+		} finally {
+			fresh.dispose();
+			freshPeer.dispose();
+		}
 	});
 
 	test('fails to restore a session the agent does not list', async () => {

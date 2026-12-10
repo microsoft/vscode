@@ -390,7 +390,7 @@ export class AcpAgent extends Disposable implements IAgent {
 			this._untrack(state);
 			throw error;
 		}
-		return recovered ? { providerData: JSON.stringify(data) } : undefined;
+		return recovered ? { providerData: this._providerData(state) } : undefined;
 	}
 
 	// #region External chat discovery
