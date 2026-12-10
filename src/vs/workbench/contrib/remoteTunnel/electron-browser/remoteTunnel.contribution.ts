@@ -450,10 +450,10 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 			return undefined;
 		} finally {
 			if (startedNextToGitHubEnvironment && !connected) {
-				// Doesn't leave the computer shared through a tunnel that didn't connect, unless it connected in the meantime, e.g. for
-				// a client of the GitHub environment.
+				// Its tunnel disconnected; doesn't leave the computer shared through it, unless another request started it
+				// again in the meantime, e.g. for a client of the GitHub environment.
 				try {
-					await this.remoteTunnelService.stopSecondaryTunnel({ unlessConnected: true });
+					await this.remoteTunnelService.stopSecondaryTunnel({ onlyIfDisconnected: true });
 				} catch (error) {
 					this.logger.error(error);
 				}

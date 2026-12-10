@@ -362,7 +362,7 @@ suite('Remote tunnel', () => {
 		});
 	});
 
-	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then, and stops it unless it connected when asked to', async () => {
+	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then, and stops it unless it connected or started again when asked to', async () => {
 		const loggerService = new NullLoggerService();
 		const storageService = new InMemoryStorageService();
 		const coordinator = new TestTunnelProcessCoordinator();
@@ -400,13 +400,23 @@ suite('Remote tunnel', () => {
 		await service.stopSecondaryTunnel({ unlessConnected: true });
 		const keptConnected = await service.getMode();
 		await service.stopSecondaryTunnel();
+		const stoppedConnected = await service.getMode();
+		// A request whose tunnel disconnected keeps one that another request started again in the meantime.
+		await service.startSecondaryTunnel(session('fifth'));
+		coordinator.setRemoteAccessStatus(TunnelStates.connecting());
+		await service.stopSecondaryTunnel({ onlyIfDisconnected: true });
+		const keptStarting = await service.getMode();
+		coordinator.setRemoteAccessStatus(TunnelStates.disconnected());
+		await service.stopSecondaryTunnel({ onlyIfDisconnected: true });
 
-		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected: await service.getMode() }, {
+		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected, keptStarting, stoppedDisconnected: await service.getMode() }, {
 			started: { active: true, asService: false, secondary: true, session: session('first') },
 			restartedAfterPromotion: { active: true, asService: false, secondary: false, session: session('second') },
 			keptRunning: { status: TunnelStates.connecting(), mode: { active: true, asService: false, secondary: false, session: session('second') } },
 			keptConnected: { active: true, asService: false, secondary: true, session: session('fourth') },
 			stoppedConnected: { active: false },
+			keptStarting: { active: true, asService: false, secondary: true, session: session('fifth') },
+			stoppedDisconnected: { active: false },
 		});
 	});
 });

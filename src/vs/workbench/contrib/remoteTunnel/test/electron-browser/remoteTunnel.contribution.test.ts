@@ -141,14 +141,14 @@ class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
 	readonly startedSecondarySessions: IRemoteTunnelSession[] = [];
 	/** The status a tunnel next to the GitHub environment starts with. */
 	secondaryStatus: TunnelStatus = { type: 'connected', info: { tunnelName: 'test-tunnel', isAttached: false }, serviceInstallFailed: false };
-	readonly stoppedSecondary: Array<{ readonly unlessConnected?: boolean } | undefined> = [];
+	readonly stoppedSecondary: Array<{ readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean } | undefined> = [];
 
 	override async startSecondaryTunnel(session: IRemoteTunnelSession): Promise<TunnelStatus> {
 		this.startedSecondarySessions.push(session);
 		return this.secondaryStatus;
 	}
 
-	override async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void> {
+	override async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean }): Promise<void> {
 		this.stoppedSecondary.push(options);
 	}
 
@@ -433,7 +433,7 @@ suite('RemoteTunnelWorkbenchContribution', () => {
 		assert.deepStrictEqual(turnedOn, {
 			result: 'completed',
 			started: ['next to the GitHub environment as GitHub Account'],
-			stoppedSecondary: [{ unlessConnected: true }],
+			stoppedSecondary: [{ onlyIfDisconnected: true }],
 			notifications: ['notify: Unable to turn on the remote tunnel access. Check the Remote Tunnel Service log for details.'],
 		});
 	});
