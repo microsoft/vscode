@@ -1124,6 +1124,29 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(provider.getSessions(), []);
 	});
 
+	test('Automation drafts on Copilot-vocabulary local hosts keep the host vocabulary', async () => {
+		agentHost.resolveSessionConfigResult = {
+			schema: {
+				type: 'object', properties: {
+					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'], default: 'workspace', sessionMutable: false },
+					baseBranch: { type: 'string', title: 'Base branch', enumDynamic: true, sessionMutable: false },
+				}
+			},
+			values: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+		};
+		const provider = createProvider(disposables, agentHost);
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, config => config?.values.approvalMode === 'allow-all');
+		const draft = provider.getDraftSessionConfiguration(session.sessionId);
+		assert.deepStrictEqual({ config: draft?.sessionTemplate?.config, permissionLevel: draft?.permissionLevel, isolation: draft?.isolationMode, branch: draft?.branch }, {
+			config: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+			permissionLevel: undefined,
+			isolation: 'worktree',
+			branch: 'main',
+		});
+	});
+
 	test('Copilot schema discovery prevents VS defaults and approval reports entering creation', async () => {
 		const configurationService = new TestConfigurationService();
 		await configurationService.setUserConfiguration('chat.defaultConfiguration', { approvals: 'allowAll' });
