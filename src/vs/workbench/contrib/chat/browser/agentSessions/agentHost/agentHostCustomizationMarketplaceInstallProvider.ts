@@ -57,20 +57,10 @@ export interface IAgentHostCustomizationMarketplaceTarget {
 	readonly onDidChange: Event<void>;
 }
 
-interface IInventoryRead<T> {
-	readonly generation: number;
-	readonly result: Promise<T>;
-	next?: Promise<T>;
-}
-
 export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement, ICustomizationPluginUpdateProvider {
 	private readonly agentHostService: MarketplaceConnection;
-	private readonly _onDidChange = this._register(new Emitter<boolean | void>());
+	private readonly _onDidChange = this._register(new Emitter<void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
-	private inventoryGeneration = 0;
-	private readonly marketplaceReads = new Map<string, IInventoryRead<readonly IAgentPluginMarketplace[]>>();
-	private readonly pluginReads = new Map<string, IInventoryRead<readonly IAgentPluginInstallation[]>>();
-	private readonly receiptReads = new Map<string, IInventoryRead<readonly IAgentCustomizationInstallation[]>>();
 	private readonly receiptInstallations = new ResourceMap<readonly IRecordedCustomizationMarketplaceResource[]>();
 	private readonly unavailableCatalogItems = new Map<string, string>();
 	private readonly catalogAssociations = new Map<string, ICustomizationMarketplaceResource>();
@@ -107,38 +97,21 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 			this._onDidChange.fire();
 		}));
 		const hostChanged = target?.onDidChange ?? Event.any(agentHostService.onAgentHostStart, Event.map(agentHostService.onAgentHostExit, () => undefined));
-		const externalChange = Event.any(
-			this.agentHostCustomizationService.onDidChangeCustomizations,
+		this.onDidChange = Event.any(
+			this._onDidChange.event,
+			// Runtime MCP status changes can arrive one at a time in a burst.
+			Event.debounce(this.agentHostCustomizationService.onDidChangeCustomizations, () => undefined, 100, false, false, undefined, this._store),
 			hostChanged,
 		);
-		this._register(Event.any(externalChange, Event.signal(Event.filter(this._onDidChange.event, marketplaceChange => !marketplaceChange)))(() => this.inventoryGeneration++));
-		this.onDidChange = Event.any(Event.signal(this._onDidChange.event), externalChange);
 		this.onDidChangeMarketplaces = Event.any(
 			this._onDidChangeMarketplaces.event,
 			...(target ? [] : [hostChanged]),
 		);
 	}
 
-	private readInventory<T>(reads: Map<string, IInventoryRead<T>>, key: string, read: () => Promise<T>): Promise<T> {
-		const pending = reads.get(key);
-		if (pending) {
-			// A change during a read needs one trailing read, shared by every refresh.
-			if (pending.generation !== this.inventoryGeneration) {
-				const refresh = () => this.readInventory(reads, key, read);
-				return pending.next ??= pending.result.then(refresh, refresh);
-			}
-			return pending.result;
-		}
-		const generation = this.inventoryGeneration;
-		const result = read().finally(() => reads.delete(key));
-		reads.set(key, { generation, result });
-		return result;
-	}
-
 	private fireMarketplacesChanged(): void {
-		this.inventoryGeneration++;
 		this._onDidChangeMarketplaces.fire();
-		this._onDidChange.fire(true);
+		this._onDidChange.fire();
 	}
 
 	getInstallUnavailableMessage(resource: ICustomizationMarketplaceResource): string | undefined {
@@ -187,15 +160,10 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	}
 
 	async list(sessionResource: URI): Promise<readonly IAgentPluginMarketplace[]> {
-		const service = this.agentHostService;
-		const list = service.listPluginMarketplaces;
-		if (!list) {
+		if (!this.agentHostService.listPluginMarketplaces) {
 			throw new Error(localize('agentHost.marketplaceManagement.listUnavailable', "The selected agent does not support marketplace management."));
 		}
-		const session = this.getBackendSession(sessionResource);
-		const chat = this.agentHostCustomizationService.getBackendChatResource?.(sessionResource);
-		const marketplaces = await this.readInventory(this.marketplaceReads, JSON.stringify([session.toString(), chat?.toString()]),
-			() => list.call(service, this.providerId, session, chat));
+		const marketplaces = await this.agentHostService.listPluginMarketplaces(this.providerId, this.getBackendSession(sessionResource), this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		return this.agentHostService.setPluginMarketplaceAutoUpdate
 			? marketplaces
 			: marketplaces.map(({ autoUpdate, autoUpdateManaged, ...marketplace }) => marketplace);
@@ -440,9 +408,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	async getInstallations(sessionResource: URI, token: CancellationToken, options?: IAgentHostCustomizationInstallationsOptions): Promise<readonly IRecordedCustomizationMarketplaceResource[]> {
 		this.throwIfCancelled(token);
 		const pluginInstallations = options?.plugins === false ? [] : await this.getPluginInstallations(sessionResource, token);
-		const service = this.agentHostService;
-		const list = service.listCustomizationInstallations;
-		if (options?.receipts === false || !list) {
+		if (options?.receipts === false || !this.agentHostService.listCustomizationInstallations) {
 			return pluginInstallations;
 		}
 		let backendSession: URI;
@@ -455,8 +421,7 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 		}
 		let installations: readonly IAgentCustomizationInstallation[];
 		try {
-			installations = await this.readInventory(this.receiptReads, backendSession.toString(),
-				() => list.call(service, this.providerId, backendSession));
+			installations = await this.agentHostService.listCustomizationInstallations(this.providerId, backendSession);
 		} catch (error) {
 			this.throwIfCancelled(token);
 			this.logService.error('[AgentHostCustomizationMarketplace] Unable to load session-bound SDK installation receipts', error);
@@ -892,15 +857,10 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	/** Lists the runtime's persisted plugin installations, as seen from the session's chat. */
 	async listPluginInstallations(sessionResource: URI, token: CancellationToken): Promise<readonly IAgentPluginInstallation[]> {
 		const backendSession = this.getBackendSession(sessionResource);
-		const service = this.agentHostService;
-		const list = service.listPluginInstallations;
-		if (!list) {
+		if (!this.agentHostService.listPluginInstallations) {
 			return [];
 		}
-		this.throwIfCancelled(token);
-		const chat = this.agentHostCustomizationService.getBackendChatResource?.(sessionResource);
-		const installations = await this.readInventory(this.pluginReads, JSON.stringify([backendSession.toString(), chat?.toString()]),
-			() => list.call(service, this.providerId, backendSession, chat));
+		const installations = await this.agentHostService.listPluginInstallations(this.providerId, backendSession, this.agentHostCustomizationService.getBackendChatResource?.(sessionResource));
 		this.throwIfCancelled(token);
 		return installations;
 	}

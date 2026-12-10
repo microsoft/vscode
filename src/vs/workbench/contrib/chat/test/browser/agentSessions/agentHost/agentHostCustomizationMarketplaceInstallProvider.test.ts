@@ -9,6 +9,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../../../..
 import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { URI } from '../../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { IAgentCustomizationInstallation, IAgentCustomizationInstallationAnswers, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationConfigurationRequest, IAgentCustomizationMarketplaceSearchRequest, IAgentPluginInstallation, IAgentPluginInstallRequest } from '../../../../../../../platform/agentHost/common/agent.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
@@ -227,84 +228,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		});
 	});
 
-	test('shares inventory reads and queues just one fresh read for a customization burst', async () => {
-		const customizationChanges = store.add(new Emitter<void>());
-		const firstReads = new DeferredPromise<void>();
-		const session = URI.parse('agent-host-copilotcli:/session');
-		const otherChat = URI.parse('agent-host-copilotcli:/other-chat');
-		const calls = { marketplaces: 0, plugins: 0, receipts: 0 };
-		const provider = store.add(createTestProvider(
-			'copilotcli',
-			async () => true,
-			new class extends mock<IAgentHostService>() {
-				override readonly onAgentHostStart = Event.None;
-				override readonly onAgentHostExit = Event.None;
-				override async listPluginMarketplaces() {
-					const revision = ++calls.marketplaces;
-					if (revision === 1) {
-						await firstReads.p;
-					}
-					return [{ name: `marketplace-${revision}`, source: 'GitHub: owner/repo', isDefault: false, managed: false, available: true }];
-				}
-				override async listPluginInstallations() {
-					if (++calls.plugins === 1) {
-						await firstReads.p;
-					}
-					return [];
-				}
-				override async listCustomizationInstallations() {
-					if (++calls.receipts === 1) {
-						await firstReads.p;
-					}
-					return [];
-				}
-			}(),
-			new class extends mock<IAgentHostConnectionsService>() {
-				override resolveSessionResourceIdentity() {
-					return { connectionAuthority: AMBIENT_AGENT_HOST_AUTHORITY, backendSession: URI.parse('vendor-session://host/session') };
-				}
-			}(),
-			new class extends mock<IAgentHostCustomizationService>() {
-				override readonly onDidChangeCustomizations = customizationChanges.event;
-				override getBackendChatResource(resource: URI) {
-					return URI.parse(`vendor-chat://host${resource.path}`);
-				}
-			}(),
-			new class extends mock<IDialogService>() { }(),
-			new NullLogService(),
-		));
-		const read = () => Promise.all([
-			provider.list(session),
-			provider.listPluginInstallations(session, CancellationToken.None),
-			provider.getInstallations(session, CancellationToken.None, { plugins: false }),
-		]).then(([marketplaces]) => marketplaces[0].name);
-
-		const initial = [read(), read()];
-		const other = provider.list(otherChat);
-		const refreshes = Array.from({ length: 28 }, () => {
-			customizationChanges.fire();
-			return read();
-		});
-		const whilePending = { ...calls };
-		await firstReads.complete();
-		assert.deepStrictEqual({
-			whilePending,
-			initial: await Promise.all(initial),
-			other: (await other)[0].name,
-			refreshes: [...new Set(await Promise.all(refreshes))],
-			afterBurst: { ...calls },
-			next: await read(),
-		}, {
-			whilePending: { marketplaces: 2, plugins: 1, receipts: 1 },
-			initial: ['marketplace-1', 'marketplace-1'],
-			other: 'marketplace-2',
-			refreshes: ['marketplace-3'],
-			afterBurst: { marketplaces: 3, plugins: 2, receipts: 2 },
-			next: 'marketplace-4',
-		});
-	});
-
-	test('routes marketplace management through the Agent Host provider', async () => {
+	test('routes marketplace management and batches runtime customization changes', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const calls: { readonly operation: string; readonly args: readonly unknown[] }[] = [];
 		const customizationChanges = store.add(new Emitter<void>());
 		const frontendSession = URI.parse('agent-host-copilotcli:/frontend-session');
@@ -380,7 +304,12 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 		const removed = await provider.remove(frontendSession, 'marketplace', true);
 		const refreshed = await provider.refresh(frontendSession, 'marketplace');
 		await provider.addGlobal('demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' });
-		customizationChanges.fire();
+		for (let i = 0; i < 28; i++) {
+			customizationChanges.fire();
+			await timeout(35);
+		}
+		const changeCountDuringBurst = changeCount;
+		await timeout(100);
 
 		assert.deepStrictEqual({
 			listed,
@@ -390,6 +319,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused,
 			removed,
 			refreshed,
+			changeCountDuringBurst,
 			changeCount,
 			marketplaceChangeCount,
 			calls,
@@ -451,6 +381,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 			refused: { removed: false, dependentPlugins: ['plugin'] },
 			removed: { removed: true, dependentPlugins: undefined },
 			refreshed: [{ name: 'marketplace', success: true }],
+			changeCountDuringBurst: 3,
 			changeCount: 4,
 			marketplaceChangeCount: 3,
 			calls: [
@@ -464,7 +395,7 @@ suite('AgentHostCustomizationMarketplaceInstallProvider', () => {
 				{ operation: 'addMcp', args: ['copilotcli', 'demo', { type: McpServerType.REMOTE, url: 'https://example.com/mcp' }] },
 			],
 		});
-	});
+	}));
 
 	test('routes plugin update checks, updates and marketplace auto-update through the Agent Host provider', async () => {
 		const calls: unknown[] = [];
