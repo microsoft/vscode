@@ -67,7 +67,12 @@ if [ "@@NAME@@" != "code-oss" ]; then
 
 			# DEB822 source entry, for example:
 			# URIs: https://packages.microsoft.com/repos/code
-			if grep -Eiq "^[[:space:]]*URIs:[[:space:]]*https://packages\\.microsoft\\.com/repos/code/?([[:space:]]|$)" "$source_file"; then
+			local field_start='^[[:space:]]*'
+			if [ "$source_file" = "$CODE_SOURCE_PART_DEB822" ]; then
+				# The generated file allows commenting out the entry to disable it.
+				field_start='^[#[:space:]]*'
+			fi
+			if grep -Eiq "${field_start}URIs:[[:space:]]*https://packages\\.microsoft\\.com/repos/code/?([[:space:]]|$)" "$source_file"; then
 				return 0
 			fi
 		done
@@ -132,8 +137,7 @@ if [ "@@NAME@@" != "code-oss" ]; then
 	fi
 
 	if has_existing_repo_source; then
-		# Another source list file already maps to this repository.
-		# Keep key writing behavior, but do not write our own source entry.
+		# Preserve the existing source entry without skipping signing key setup.
 		WRITE_SOURCE='no'
 	fi
 
