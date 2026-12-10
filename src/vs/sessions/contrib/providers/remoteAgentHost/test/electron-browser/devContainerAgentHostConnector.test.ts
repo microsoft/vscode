@@ -1666,7 +1666,7 @@ suite('Dev Container Agent Host Connector', () => {
 			tags: devContainerStateVolumeEnabledProperty.tags,
 			experiment: devContainerStateVolumeEnabledProperty.experiment,
 		}, {
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'onExP'],
 			experiment: { mode: 'auto' },

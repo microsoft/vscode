@@ -199,12 +199,24 @@ interface IClientToolSdkPolicy {
 }
 
 const DEFAULT_CLIENT_TOOL_SDK_POLICY: IClientToolSdkPolicy = {};
-const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map([
+
+/**
+ * Runtime tools that take precedence over a client tool of the same name (such as the GitHub Pull Requests extension's
+ * `create_pull_request`). A trusted client tool under one of these names is forwarded to the SDK, and its calls routed
+ * to a client, only once the launched runtime has initialized its tools without one of that name; until then it is
+ * withheld. An MCP App tool under one of these names is always withheld.
+ */
+const RUNTIME_OWNED_TOOL_NAMES: ReadonlySet<string> = new Set([CopilotToolName.CreatePullRequest]);
+
+const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map<string, IClientToolSdkPolicy>([
 	[SEMANTIC_SEARCH_TOOL_NAME, { overridesBuiltInTool: true, skipPermission: true }],
 	// Listing connectors is read-only. A connector suggestion always asks the user on the client, and a runtime
 	// permission prompt would turn the user's decline into a generic denial instead of the tool's result.
 	[CopilotConnectorToolName.List, { skipPermission: true }],
 	[CopilotConnectorToolName.Suggest, { skipPermission: true }],
+	// Forwarded only when the runtime has no visible tool of the name. It may still have one its tool filter hides, and
+	// the runtime rejects a client tool that clashes with any built-in unless it overrides it.
+	...[...RUNTIME_OWNED_TOOL_NAMES].map(name => [name, { overridesBuiltInTool: true }] as const),
 ]);
 
 function readSubagentTaskModelSource(data: object): AgentSubagentTaskModelSource | undefined {
@@ -253,6 +265,11 @@ function getClientToolSdkPolicy(tool: ToolDefinition | undefined): IClientToolSd
 	return tool && readAgentToolOrigin(tool) !== 'mcpApp'
 		? CLIENT_TOOL_SDK_POLICIES.get(tool.name) ?? DEFAULT_CLIENT_TOOL_SDK_POLICY
 		: DEFAULT_CLIENT_TOOL_SDK_POLICY;
+}
+
+/** Whether the client tool may take a runtime-owned name once the runtime turns out to have no tool of that name. */
+function isRuntimeOwnedFallbackTool(tool: ToolDefinition): boolean {
+	return RUNTIME_OWNED_TOOL_NAMES.has(tool.name) && readAgentToolOrigin(tool) !== 'mcpApp';
 }
 
 /**
@@ -1863,6 +1880,12 @@ export class CopilotAgentSession extends Disposable {
 			return false;
 		}
 		await wrapper.session.rpc.tools.initializeAndValidate();
+		if (!this.isDisposed && this._wrapper === wrapper) {
+			this._runtimeToolsInitialized = true;
+			this._checkRuntimeOwnedTools();
+			// A claimed session then already offers the client tools the runtime does not have.
+			await raceCancellation(this._runtimeOwnedToolCheck ?? Promise.resolve(), token);
+		}
 		return true;
 	}
 
@@ -2335,7 +2358,20 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _clientReachesChat: (clientId: string, chat: URI) => boolean;
 	/** Tool names that are client-provided, derived from snapshot. */
 	private _clientToolNames: ReadonlySet<string>;
-	/** Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles. */
+	/**
+	 * Whether the launched runtime has its own tool under each of {@link RUNTIME_OWNED_TOOL_NAMES}. Read once per launch,
+	 * while every client tool under those names is still withheld: once one is offered, the runtime lists it too.
+	 * A name without an entry is still unknown.
+	 */
+	private readonly _runtimeOwnedToolPresence = new Map<string, boolean>();
+	private _runtimeOwnedToolRead: Promise<void> | undefined;
+	private _runtimeOwnedToolCheck: Promise<void> | undefined;
+	/** Whether the launched runtime has initialized its tools; before that it lists only the host's. */
+	private _runtimeToolsInitialized = false;
+	/**
+	 * Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles.
+	 * Excludes withheld definitions, which must not take over calls to a same-named tool the runtime still runs.
+	 */
 	private _offeredClientTools: readonly ToolDefinition[] | undefined;
 	/** Tool-search decision supplied by the launcher that built this SDK session. */
 	private _toolSearchActive = false;
@@ -2813,7 +2849,8 @@ export class CopilotAgentSession extends Disposable {
 		// Routing keeps the unfiltered set — the runtime is the enforcement point.
 		const serverToolNames = new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		this._clientToolNames = new Set([...clientToolNamesFromSnapshot(this._appliedSnapshot)]
-			.filter(name => !serverToolNames.has(name)));
+			// Nothing is known yet about the runtime's own tools.
+			.filter(name => !serverToolNames.has(name) && !RUNTIME_OWNED_TOOL_NAMES.has(name)));
 		// Share the agent's live ActiveClientToolSet when provided so client
 		// contributions (and owner identity) are observed at stamp time.
 		// Standalone / test construction uses a fresh empty registry, which
@@ -4595,6 +4632,17 @@ export class CopilotAgentSession extends Disposable {
 		if (tools.length === appliedByName.size && tools.every(tool => equals(tool, appliedByName.get(tool.name)))) {
 			return;
 		}
+		if (this._hasUncheckedRuntimeOwnedTool(tools)) {
+			// Learn whether the runtime has its own tool first, so a newly added client tool it lacks is offered with this replacement.
+			try {
+				await raceCancellationError(this._readRuntimeOwnedTools(), token);
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.warn(`[Copilot:${this.sessionId}] Failed to read the runtime's tools; withholding client tools it may own until the next check: ${getErrorMessage(error)}`);
+			}
+		}
 		await this._replaceClientTools(tools, token);
 	}
 
@@ -4630,7 +4678,8 @@ export class CopilotAgentSession extends Disposable {
 		const appliedByName = new Map(this._appliedSnapshot.tools.map(tool => [tool.name, tool]));
 		for (const tool of tools) {
 			const applied = appliedByName.get(tool.name);
-			if (replacement.clientToolNames.has(tool.name) && (!applied || !structuralToolsEqual([tool], [applied]))) {
+			// A tool that was applied but not routed to a client, such as one the runtime owned until now, also waits for acceptance.
+			if (replacement.clientToolNames.has(tool.name) && (!applied || !this._clientToolNames.has(tool.name) || !structuralToolsEqual([tool], [applied]))) {
 				pending.toolNames.add(tool.name);
 			}
 		}
@@ -4645,7 +4694,7 @@ export class CopilotAgentSession extends Disposable {
 		for (const [name, proxy] of replacement.mcpRoutingProxies) {
 			this._mcpRoutingProxies.set(name, proxy);
 		}
-		this._offeredClientTools = tools;
+		this._offeredClientTools = tools.filter(tool => !this._isClientToolShadowedByRuntime(tool));
 		this._pendingClientToolReplacement = pending;
 		try {
 			await configuration.replaceTools(this._wrapper.session, resolved.tools);
@@ -4874,7 +4923,7 @@ export class CopilotAgentSession extends Disposable {
 		const mcpRoutingProxies = new Map<string, IMcpRoutingProxy>();
 		const proxyTools = toolSearchActive ? this._createMcpRoutingProxyTools(mcpRoutingProxies) : [];
 		const tools = definitions.filter(tool =>
-			!reservedHostToolNames.has(tool.name) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
+			!reservedHostToolNames.has(tool.name) && !this._isClientToolShadowedByRuntime(tool) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
 		const sessionTools = toolSearchActive
 			? tools
 			: tools.filter(def => def.name !== CLIENT_TOOL_SEARCH_REFERENCE_NAME || readAgentToolOrigin(def) === 'mcpApp');
@@ -4986,6 +5035,90 @@ export class CopilotAgentSession extends Disposable {
 				_meta: withMcpRoutingServers(state?._meta, chat, routingServers),
 			});
 		}
+	}
+
+	/** Whether a client tool is withheld because the runtime owns its name: an MCP App tool always, otherwise while the runtime has, or may have, its own. */
+	private _isClientToolShadowedByRuntime(tool: ToolDefinition): boolean {
+		return RUNTIME_OWNED_TOOL_NAMES.has(tool.name)
+			&& (!isRuntimeOwnedFallbackTool(tool) || this._runtimeOwnedToolPresence.get(tool.name) !== false);
+	}
+
+	/** Whether any of the tools could take a runtime-owned name whose runtime tool is not known yet. */
+	private _hasUncheckedRuntimeOwnedTool(tools: readonly ToolDefinition[]): boolean {
+		return tools.some(tool => isRuntimeOwnedFallbackTool(tool) && !this._runtimeOwnedToolPresence.has(tool.name));
+	}
+
+	/** Once the runtime has initialized its tools, records whether it has its own under each runtime-owned name not known yet. */
+	private _readRuntimeOwnedTools(): Promise<void> {
+		if (!this._runtimeToolsInitialized || [...RUNTIME_OWNED_TOOL_NAMES].every(name => this._runtimeOwnedToolPresence.has(name))) {
+			return Promise.resolve();
+		}
+		if (!this._runtimeOwnedToolRead) {
+			const wrapper = this._wrapper;
+			const read: Promise<void> = wrapper.session.rpc.tools.getCurrentMetadata().then(({ tools }) => {
+				if (this._store.isDisposed || this._wrapper !== wrapper) {
+					return;
+				}
+				for (const name of RUNTIME_OWNED_TOOL_NAMES) {
+					if (!this._runtimeOwnedToolPresence.has(name)) {
+						this._runtimeOwnedToolPresence.set(name, !!tools?.some(tool => tool.name === name));
+					}
+				}
+			}).finally(() => {
+				if (this._runtimeOwnedToolRead === read) {
+					this._runtimeOwnedToolRead = undefined;
+				}
+			});
+			this._runtimeOwnedToolRead = read;
+		}
+		return this._runtimeOwnedToolRead;
+	}
+
+	/**
+	 * Whether an applied client tool under a runtime-owned name still awaits the read of the runtime's tools, or, the
+	 * runtime having none, is not offered yet, such as after the replacement that offered it failed.
+	 */
+	private _hasRuntimeOwnedToolWork(): boolean {
+		return this._hasUncheckedRuntimeOwnedTool(this._appliedSnapshot.tools) || this._unofferedRuntimeOwnedFallbacks().length > 0;
+	}
+
+	/** The applied client tools under a runtime-owned name that the runtime does not have, but that are not offered yet. */
+	private _unofferedRuntimeOwnedFallbacks(): string[] {
+		const configuration = this._clientToolConfiguration;
+		return configuration ? this._appliedSnapshot.tools
+			.filter(tool => isRuntimeOwnedFallbackTool(tool) && this._runtimeOwnedToolPresence.get(tool.name) === false && !this._clientToolNames.has(tool.name)
+				// Never offered for another reason, so a replacement would not offer it either.
+				&& !configuration.hostToolNames.has(tool.name) && !isWithheldClientTool(tool, configuration.withheldToolNames))
+			.map(tool => tool.name) : [];
+	}
+
+	/**
+	 * Once the runtime has initialized its tools, forwards the applied client tools under a runtime-owned name that
+	 * the runtime does not have. A failed replacement is retried by the next check.
+	 */
+	private _checkRuntimeOwnedTools(): void {
+		if (this._runtimeOwnedToolCheck || !this._runtimeToolsInitialized || !this._clientToolConfiguration || !this._hasRuntimeOwnedToolWork()) {
+			return;
+		}
+		const check: Promise<void> = this._doCheckRuntimeOwnedTools().catch(error => {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to offer client tools the runtime does not have: ${getErrorMessage(error)}`);
+		}).finally(() => {
+			if (this._runtimeOwnedToolCheck === check) {
+				this._runtimeOwnedToolCheck = undefined;
+			}
+		});
+		this._runtimeOwnedToolCheck = check;
+	}
+
+	private async _doCheckRuntimeOwnedTools(): Promise<void> {
+		const wrapper = this._wrapper;
+		await this._readRuntimeOwnedTools();
+		const offered = this._unofferedRuntimeOwnedFallbacks();
+		if (!offered.length || this._store.isDisposed || this._wrapper !== wrapper) {
+			return;
+		}
+		this._logService.info(`[Copilot:${this.sessionId}] The runtime has no tool named ${offered.join(', ')}; offering the client's`);
+		await this._replaceClientTools(undefined, this._lifetimeCts.token);
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -5482,6 +5615,11 @@ export class CopilotAgentSession extends Disposable {
 			this._requiresRestartAfterTelemetryRevocation = false;
 			this._runtimeMutation = undefined;
 			this._mcpRestartStates.clear();
+			this._runtimeOwnedToolPresence.clear();
+			this._runtimeToolsInitialized = false;
+			// Work for the previous runtime must not hold up this one's.
+			this._runtimeOwnedToolRead = undefined;
+			this._runtimeOwnedToolCheck = undefined;
 			const launchCancellation = new CancellationTokenSource(this._lifetimeCts.token);
 			const cancellation = token.onCancellationRequested(() => launchCancellation.cancel());
 			let wrapper: CopilotSessionWrapper;
@@ -14075,6 +14213,14 @@ export class CopilotAgentSession extends Disposable {
 			this._slashCommandProvider.clearCache();
 			this._refreshReadyMcpToolRoutingCaches();
 			this._fireMcpToolsListChanged();
+			this._checkRuntimeOwnedTools();
+		}));
+		// A turn runs on initialized tools; their first initialization fires no `session.tools_updated`.
+		store.add(wrapper.onTurnStart(e => {
+			if (!e.agentId) {
+				this._runtimeToolsInitialized = true;
+				this._checkRuntimeOwnedTools();
+			}
 		}));
 		store.add(wrapper.onCommandsChanged(() => {
 			this._slashCommandProvider.clearCache();
