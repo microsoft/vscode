@@ -19,6 +19,7 @@ import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -27,7 +28,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
-import { CommentController } from '../../browser/commentsController.js';
+import { CommentController, isContextMenuMouseEvent } from '../../browser/commentsController.js';
 import { CommentGlyphWidget } from '../../browser/commentGlyphWidget.js';
 import { ICommentInfo, ICommentService, CommentUserAction } from '../../browser/commentService.js';
 import { ReviewZoneWidget } from '../../browser/commentThreadZoneWidget.js';
@@ -97,6 +98,7 @@ suite('CommentController', () => {
 			[IConfigurationService, new TestExperimentConfigurationService({ 'diffEditor.renderSideBySide': true, [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, ...options?.assignedSettings }, options?.userSettings)],
 			[IContextKeyService, contextKeyService],
 			[IContextMenuService, new class extends mock<IContextMenuService>() { }()],
+			[IMenuService, new class extends mock<IMenuService>() { }()],
 			[IQuickInputService, new class extends mock<IQuickInputService>() { }()],
 			[IViewsService, new class extends mock<IViewsService>() { }()],
 			[IEditorService, new class extends mock<IEditorService>() { }()],
@@ -157,6 +159,20 @@ suite('CommentController', () => {
 			}
 		});
 	}
+
+	test('opens the comment glyph menu on a right click, and on a Ctrl-click on macOS', () => {
+		const clicks = {
+			left: { leftButton: true, rightButton: false, ctrlKey: false },
+			right: { leftButton: false, rightButton: true, ctrlKey: false },
+			ctrlLeft: { leftButton: true, rightButton: false, ctrlKey: true },
+		};
+		const opens = (macintosh: boolean) => Object.fromEntries(Object.entries(clicks).map(([name, click]) => [name, isContextMenuMouseEvent(click, macintosh)]));
+
+		assert.deepStrictEqual({ macOS: opens(true), other: opens(false) }, {
+			macOS: { left: false, right: true, ctrlLeft: true },
+			other: { left: false, right: true, ctrlLeft: false },
+		});
+	});
 
 	test('keeps the widgets of the threads that are still shown when the comments are computed again', async () => {
 		const [first, second, third] = [1, 2, 3].map(createThread);
@@ -293,6 +309,7 @@ suite('CommentController', () => {
 			[IConfigurationService, configurationService],
 			[IContextKeyService, contextKeyService],
 			[IContextMenuService, new class extends mock<IContextMenuService>() { }()],
+			[IMenuService, new class extends mock<IMenuService>() { }()],
 			[IQuickInputService, new class extends mock<IQuickInputService>() { }()],
 			[IViewsService, new class extends mock<IViewsService>() { }()],
 			[IEditorService, new class extends mock<IEditorService>() { }()],
