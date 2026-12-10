@@ -1418,7 +1418,7 @@ suite('mcpListWidget', () => {
 
 		widget.filterServers(false);
 
-		// A server that reports its own display name keeps it, and every row keeps its configuration key as its name.
+		// A server that reports its own display name skips the catalog name, and every row keeps its configuration key as its name.
 		assert.deepStrictEqual(widget.installedEntries.map(({ entry }) => {
 			const detail = createInstalledMcpServerDetailInput(entry);
 			return { type: entry.type, label: detail.label, name: detail.name, icon: getMcpInstalledEntryIcon(entry)?.toString() };

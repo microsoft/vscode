@@ -426,16 +426,13 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 		this._register(MenuRegistry.appendMenuItem(MenuId.ChatExecute, {
 			command: {
 				id: OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID,
-				title: localize('customizationsEntryPoint', "Customizations"),
+				title: localize('mcpServersPanelEntryPoint', "MCP Servers"),
 				icon: Codicon.tools,
 			},
 			group: 'navigation',
 			order: -12,
 			when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatCustomizationsLocationContext.isEqualTo('chatInput'), chatInputWhen, CustomizationsPanelAvailableContext),
 		}));
-		this._register(actionViewItemService.register(MenuId.ChatExecute, OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID, (action, options, scopedInstantiationService) => action instanceof MenuItemAction
-			? scopedInstantiationService.createInstance(SessionsCustomizationsActionViewItemFactory).create(action, options, 'chatInput')
-			: undefined, undefined));
 
 		// Per-section visibility context keys, kept in sync with the active
 		// harness's `hiddenSections`. Each customization action's menu entry

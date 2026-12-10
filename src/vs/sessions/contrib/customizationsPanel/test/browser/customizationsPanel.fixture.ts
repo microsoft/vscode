@@ -44,16 +44,6 @@ const input: ICustomizationsPanelInput = {
 	],
 };
 
-const unsupportedAgentInput: ICustomizationsPanelInput = {
-	sessionResource: 'local:/session',
-	readOnlyReason: 'This agent can\'t turn servers on or off per session',
-	mcpServers: [
-		{ id: 'mcp:filesystem', name: 'Filesystem', source: 'User', state: 'running', enabled: true },
-		{ id: 'mcp:linear', name: 'Linear', source: 'User', state: 'stopped', enabled: false },
-		{ id: 'mcp:postgres', name: 'Postgres', source: 'Workspace', state: 'failed', enabled: true },
-	],
-};
-
 function renderPanel(ctx: ComponentFixtureContext, options: { focused?: string; hovered?: string; width?: number; input?: ICustomizationsPanelInput } = {}): void {
 	const width = options.width ?? 360;
 	const height = 440;
@@ -95,14 +85,6 @@ export default defineThemedFixtureGroup({ path: 'sessions/customizationsPanel/' 
 			'GitHub shows a warning icon and Sign In; Postgres shows an error icon and Show Output. Linear is dimmed with its switch off.',
 		],
 		render: ctx => renderPanel(ctx),
-	}),
-	CustomizationsPanelUnsupportedAgent: defineComponentFixture({
-		labels: { kind: 'screenshot' },
-		expectedVisualDescriptions: [
-			'One muted note above the list says the agent cannot turn servers on or off per session; the rows do not repeat it.',
-			'Every switch is disabled. Postgres still shows an error icon and Show Output.',
-		],
-		render: ctx => renderPanel(ctx, { input: unsupportedAgentInput }),
 	}),
 	CustomizationsPanelFocusedBlockedServer: defineComponentFixture({
 		labels: { kind: 'screenshot' },

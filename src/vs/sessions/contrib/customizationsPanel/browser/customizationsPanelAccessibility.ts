@@ -23,7 +23,7 @@ export class CustomizationsPanelAccessibilityHelp implements IAccessibleViewImpl
 			AccessibleViewProviderId.CustomizationsPanel,
 			{ type: AccessibleViewType.Help },
 			() => [
-				localize('customizationsPanel.help.overview', "The Customizations panel lists the active session's MCP servers, sorted by name. Servers that are on but need sign-in or couldn't start are listed after the others, under the Needs attention heading."),
+				localize('customizationsPanel.help.overview', "The MCP Servers panel lists the active session's MCP servers, sorted by name. Servers that are on but need sign-in or couldn't start are listed after the others, under the Needs attention heading."),
 				localize('customizationsPanel.help.navigation', "Use Up Arrow and Down Arrow to move between servers; the Needs attention heading is skipped. Press Enter to show the focused server's details in Customizations."),
 				localize('customizationsPanel.help.toggle', "Each server announces whether it is on or off. Press Space to turn the focused server on or off for this session. If a switch is unavailable, the row explains why, or a note at the top of the list does when no switch can be changed."),
 				localize('customizationsPanel.help.menu', "Press Shift+F10 or the Context Menu key to open the focused server's actions, including Sign In, Show Output, and Manage in Customizations."),

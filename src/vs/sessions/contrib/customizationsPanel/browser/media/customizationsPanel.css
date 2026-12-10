@@ -138,6 +138,8 @@
 		border-color: transparent;
 		background: var(--vscode-toolbar-hoverBackground);
 		color: var(--vscode-icon-foreground);
+		outline: var(--vscode-strokeThickness) dashed var(--vscode-toolbar-hoverOutline);
+		outline-offset: -1px;
 	}
 }
 

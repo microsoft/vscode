@@ -17,14 +17,16 @@ import { ICustomizationMarketplaceResource } from '../../../../../platform/custo
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { EditorInput } from '../../../../../workbench/common/editor/editorInput.js';
 import { IAgentHostCustomizationService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
+import { AICustomizationManagementEditor } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.js';
 import { ICopilotConnector, ICopilotConnectorsService } from '../../../../../workbench/contrib/chat/browser/aiCustomization/copilotConnectorsService.js';
 import { ICustomizationHarnessService, IHarnessDescriptor } from '../../../../../workbench/contrib/chat/common/customizationHarnessService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../../../workbench/contrib/chat/common/customizationMarketplaceInstallService.js';
-import { IAICustomizationWorkspaceService } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
+import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ContributionEnablementState } from '../../../../../workbench/contrib/chat/common/enablement.js';
 import { IMcpRegistry } from '../../../../../workbench/contrib/mcp/common/mcpRegistryTypes.js';
-import { IMcpServer, IMcpService, IMcpWorkbenchService, McpConnectionState } from '../../../../../workbench/contrib/mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpService, IMcpWorkbenchService } from '../../../../../workbench/contrib/mcp/common/mcpTypes.js';
 import { IAgentHostMcpServer } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { CustomizationsPanelDataSource } from '../../browser/customizationsPanelDataSource.js';
@@ -40,6 +42,8 @@ suite('CustomizationsPanelDataSource', () => {
 		connectors?: Partial<ICopilotConnectorsService>;
 		changed?: Event<void>;
 		installations?: readonly IRecordedCustomizationMarketplaceResource[];
+		customizations?: Partial<IAgentHostCustomizationService>;
+		editorService?: Partial<IEditorService>;
 	} = {}) {
 		const services = store.add(new TestInstantiationService());
 		const session = observableValue('session', URI.from({ scheme: options.sessionType ?? 'agent-host-copilotcli', path: '/session' }));
@@ -51,6 +55,7 @@ suite('CustomizationsPanelDataSource', () => {
 		services.stub(IAgentHostCustomizationService, {
 			onDidChangeCustomizations: options.changed ?? Event.None,
 			getMcpServers: () => options.servers ?? [],
+			...options.customizations,
 		});
 		services.stub(IMcpService, {
 			servers: observableValue('mcpServers', options.localServers ?? []),
@@ -66,8 +71,8 @@ suite('CustomizationsPanelDataSource', () => {
 		services.stub(ICustomizationMarketplaceInstallService, {
 			installations: observableValue('installations', createCustomizationMarketplaceInstallationSnapshot(options.installations ?? [])),
 		});
-		services.stub(IAICustomizationWorkspaceService, {});
-		services.stub(IEditorService, {});
+		services.stub(IAICustomizationWorkspaceService, { activeProjectLabel: observableValue('project', 'Project') });
+		services.stub(IEditorService, { ...options.editorService });
 		services.stub(INotificationService, { error: (error: Error) => errors.push(error.message) });
 		services.stub(ICopilotConnectorsService, { onDidChange: Event.None, onDidChangeAccount: Event.None, connectors: [], ...options.connectors });
 		services.stub(IConfigurationService, new TestConfigurationService({ [CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled]: true }));
@@ -115,7 +120,7 @@ suite('CustomizationsPanelDataSource', () => {
 		servers[0] = { ...servers[0], enabled: false, disabledReason: { source: 'plugin', plugin: { id: 'plugin', name: 'Security', uri: 'file:///security' } } };
 		changed.fire();
 		await source.setEnabled(initial, true);
-		servers[0] = { ...servers[0], disabledReason: undefined, waitingForSessionStart: true };
+		servers[0] = { ...servers[0], enabled: true, disabledReason: undefined, waitingForSessionStart: true };
 		changed.fire();
 		await source.setEnabled(initial, true);
 		servers[0] = { ...servers[0], enabled: true, waitingForSessionStart: false };
@@ -135,26 +140,46 @@ suite('CustomizationsPanelDataSource', () => {
 		});
 	});
 
-	test('Local servers are read-only rather than falling back to profile-wide writes', async () => {
+	test('routes row actions to the owning session and reveals a Connector by its server id and Connector name', async () => {
+		const calls: unknown[] = [];
+		const pane = Object.create(AICustomizationManagementEditor.prototype) as AICustomizationManagementEditor;
+		pane.revealInstalledCustomization = async target => { calls.push(target); };
+		pane.selectSectionById = section => { calls.push(section); return true; };
 		const { source, errors } = createDataSource({
+			servers: [upcastPartial<IAgentHostMcpServer>({ id: 'connector-mail', name: 'connector-mail', connectorName: 'mail', enabled: true, status: McpServerStatus.Error })],
+			connectors: { getConnectors: async () => [] },
+			customizations: {
+				authenticateMcpServer: async (session, id) => { calls.push(`signIn ${session} ${id}`); return true; },
+				showMcpServerLog: async (session, id) => { calls.push(`output ${session} ${id}`); },
+			},
+			editorService: { openEditor: (async (input: EditorInput) => { store.add(input); return pane; }) as unknown as IEditorService['openEditor'] },
+		});
+		const row = getCustomizationsPanelRows(source.input.get())[0];
+
+		await source.signIn(row);
+		await source.showOutput(row);
+		await source.showDetails(row);
+		await source.manage(row);
+
+		assert.deepStrictEqual({ calls, errors }, {
+			calls: [
+				'signIn agent-host-copilotcli:/session connector-mail',
+				'output agent-host-copilotcli:/session connector-mail',
+				{ section: AICustomizationManagementSection.McpServers, name: 'connector-mail', mcpServerId: 'connector-mail', mcpConnectorName: 'mail' },
+				AICustomizationManagementSection.McpServers,
+			],
+			errors: [],
+		});
+	});
+
+	test('does not list local MCP servers for a non-Agent Host session', () => {
+		const { source } = createDataSource({
 			sessionType: 'local',
 			localServers: [upcastPartial<IMcpServer>({
 				definition: { id: 'local', label: 'Local' },
-				collection: { id: 'collection', label: 'Collection', order: 0 },
-				readDefinitions: () => observableValue('definitions', { server: undefined, collection: undefined }),
-				enablement: observableValue('enabled', ContributionEnablementState.EnabledProfile),
-				connectionState: observableValue('connection', { state: McpConnectionState.Kind.Stopped }),
-				serverMetadata: observableValue('metadata', undefined),
 			})],
 		});
-		const row = getCustomizationsPanelRows(source.input.get())[0];
-		await source.setEnabled(row, false);
-		assert.deepStrictEqual({ description: row.description, toggleable: row.toggleable, readOnlyReason: source.input.get().readOnlyReason, errors }, {
-			description: 'Built-in',
-			toggleable: false,
-			readOnlyReason: 'This agent can\'t turn servers on or off per session',
-			errors: ['This agent can\'t turn servers on or off per session'],
-		});
+		assert.deepStrictEqual(source.input.get(), { sessionResource: 'local:/session', mcpServers: [] });
 	});
 
 	test('updates connector artwork by catalog identity even for a server waiting for sign-in', () => {

@@ -42,17 +42,6 @@ suite('CustomizationsPanelModel', () => {
 		]);
 	});
 
-	test('a reason that applies to the whole session disables every switch without repeating it in each row', () => {
-		assert.deepStrictEqual(getCustomizationsPanelRows({
-			sessionResource: 'local:/session',
-			readOnlyReason: 'Unsupported',
-			mcpServers: [server('Filesystem', { enabled: false }), server('Postgres', { state: 'failed' })],
-		}).map(row => ({ description: row.description, toggleable: row.toggleable, toggleTitle: row.toggleTitle, attention: row.attention })), [
-			{ description: 'User', toggleable: false, toggleTitle: 'Unsupported', attention: undefined },
-			{ description: 'User', toggleable: false, toggleTitle: 'Unsupported', attention: 'failed' },
-		]);
-	});
-
 	test('menus contain only session enablement, details, attention and management actions', () => {
 		const listed = rows([
 			server('GitHub', { state: 'signInRequired' }),

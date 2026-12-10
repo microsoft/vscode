@@ -112,7 +112,7 @@ function getAriaLabel(element: CustomizationsPanelTreeElement): string {
 function getKeyboardNavigationLabel(element: CustomizationsPanelTreeElement): string {
 	switch (element.type) {
 		case 'note': return element.text;
-		case 'group-header': return element.label;
+		case 'group-header': return '';
 		case 'row': return element.row.name;
 	}
 }
@@ -331,8 +331,8 @@ export class CustomizationsPanelWidget extends Disposable {
 		const widgetAriaLabel = derived(this, reader => {
 			const keybinding = helpVerbosity.read(reader) ? keybindingService.lookupKeybinding('editor.action.accessibilityHelp')?.getAriaLabel() : undefined;
 			return keybinding
-				? localize('customizationsPanel.ariaLabelWithHelp', "Customizations. Use {0} for accessibility help.", keybinding)
-				: localize('customizationsPanel.ariaLabel', "Customizations");
+				? localize('customizationsPanel.ariaLabelWithHelp', "MCP Servers. Use {0} for accessibility help.", keybinding)
+				: localize('customizationsPanel.ariaLabel', "MCP Servers");
 		});
 
 		this.element = DOM.append(container, $('.customizations-panel'));
@@ -436,8 +436,6 @@ export class CustomizationsPanelWidget extends Disposable {
 		const elements: IObjectTreeElement<CustomizationsPanelTreeElement>[] = [];
 		if (!rows.length) {
 			elements.push({ element: { type: 'note', id: 'note', text: localize('customizationsPanel.empty', "No MCP servers available") } });
-		} else if (input.readOnlyReason) {
-			elements.push({ element: { type: 'note', id: 'readOnlyNote', text: input.readOnlyReason } });
 		}
 		elements.push(...otherRows.map((row, index) => this.toTreeElement(row, index, otherRows.length, positions)));
 		if (attentionRows.length) {
@@ -459,7 +457,19 @@ export class CustomizationsPanelWidget extends Disposable {
 		const previousPositions = this.positions;
 		this.positions = positions;
 		const created = new Set(elements.map(({ element }) => element));
+		const focusedId = this.tree.getFocus()[0]?.id;
+		const selectedId = this.tree.getSelection()[0]?.id;
 		this.tree.setChildren(null, elements, { diffIdentityProvider: { getId: getRenderIdentity }, diffDepth: 1 });
+		// A row that moves between groups is replaced, which can drop its focus and selection without an event.
+		const find = (id: string | undefined) => id === undefined ? undefined : elements.find(({ element }) => element.id === id)?.element;
+		const focused = find(focusedId);
+		if (focused && !this.tree.getFocus().length) {
+			this.tree.setFocus([focused]);
+		}
+		const selected = find(selectedId);
+		if (selected && !this.tree.getSelection().length) {
+			this.tree.setSelection([selected]);
+		}
 		// A kept row shows the position it had until it's redrawn, into the same DOM row.
 		this.rerenderWhere(element => !created.has(element) && !equals(previousPositions.get(element.id), positions.get(element.id)));
 	}

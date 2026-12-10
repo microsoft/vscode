@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { cancelOnDispose } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
@@ -14,7 +15,6 @@ import { localize } from '../../../../nls.js';
 import { McpServerStatus } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
-import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
@@ -22,14 +22,13 @@ import { getMcpServerDisplayLabel, IAgentHostCustomizationService } from '../../
 import { AICustomizationManagementEditor } from '../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditor.js';
 import { AICustomizationManagementEditorInput } from '../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { ICopilotConnectorsService } from '../../../../workbench/contrib/chat/browser/aiCustomization/copilotConnectorsService.js';
-import { getAgentHostMcpServerGroup, getClientBundledMcpServerEntry, getMcpEntryGroup, getMcpInstalledEntryIcon, IMcpInstalledEntry, isMcpServerCollectionVisible, McpEntryGroup } from '../../../../workbench/contrib/chat/browser/aiCustomization/mcpListWidget.js';
+import { getAgentHostMcpServerGroup, getClientBundledMcpServerEntry, getMcpEntryGroup, getMcpInstalledEntryIcon, McpEntryGroup } from '../../../../workbench/contrib/chat/browser/aiCustomization/mcpListWidget.js';
 import { AICustomizationManagementSection, IAICustomizationWorkspaceService } from '../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../../../workbench/contrib/chat/common/customizationHarnessService.js';
 import { ICustomizationMarketplaceInstallService } from '../../../../workbench/contrib/chat/common/customizationMarketplaceInstallService.js';
-import { isContributionEnabled } from '../../../../workbench/contrib/chat/common/enablement.js';
 import { isAgentHostTarget } from '../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IMcpRegistry } from '../../../../workbench/contrib/mcp/common/mcpRegistryTypes.js';
-import { IMcpServer, IMcpService, IMcpWorkbenchService, McpConnectionState } from '../../../../workbench/contrib/mcp/common/mcpTypes.js';
+import { IMcpServer, IMcpService, IMcpWorkbenchService } from '../../../../workbench/contrib/mcp/common/mcpTypes.js';
 import { IAgentHostMcpServer } from '../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { IEditorService } from '../../../../workbench/services/editor/common/editorService.js';
 import { CustomizationsPanelMcpServerState, ICustomizationsPanelInput, ICustomizationsPanelMcpServer, ICustomizationsPanelRow } from '../common/customizationsPanelModel.js';
@@ -43,9 +42,11 @@ export interface ICustomizationsPanelDataSource {
 	manage(row: ICustomizationsPanelRow): Promise<void>;
 }
 
-type PanelTarget =
-	| { readonly kind: 'hostMcp'; readonly session: URI; readonly server: IAgentHostMcpServer; readonly localId: string | undefined }
-	| { readonly kind: 'localMcp'; readonly server: IMcpServer };
+interface PanelTarget {
+	readonly session: URI;
+	readonly server: IAgentHostMcpServer;
+	readonly localId: string | undefined;
+}
 
 interface IPanelState {
 	readonly session: URI;
@@ -81,15 +82,6 @@ function getHostMcpServerState(server: IAgentHostMcpServer, previous: Customizat
 	}
 }
 
-function getLocalMcpServerState(server: IMcpServer, reader: IReader, previous: CustomizationsPanelMcpServerState | undefined): CustomizationsPanelMcpServerState {
-	switch (server.connectionState.read(reader).state) {
-		case McpConnectionState.Kind.Error: return 'failed';
-		case McpConnectionState.Kind.Stopped: return 'stopped';
-		case McpConnectionState.Kind.Starting: return getStartingMcpServerState(previous);
-		default: return 'running';
-	}
-}
-
 function getRuntimeServerIcon(server: IMcpServer | undefined, reader: IReader) {
 	const icon = server?.serverMetadata.read(reader)?.icons.getUrl(20);
 	return icon && { dark: FileAccess.uriToBrowserUri(icon.dark), light: FileAccess.uriToBrowserUri(icon.light ?? icon.dark) };
@@ -119,7 +111,6 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 		super();
 
 		const customizationsChanged = observableSignalFromEvent(this, this._agentHostCustomizations.onDidChangeCustomizations);
-		const mcpLocalServersChanged = observableSignalFromEvent(this, this._mcpWorkbenchService.onChange);
 		const connectorsEnabled = observableConfigValue(CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled, false, configurationService);
 		const catalogKnown = observableFromEvent(this, connectorsService.onDidChange, () => connectorsService.connectionStateKnown);
 		const accountChanged = observableSignalFromEvent(this, connectorsService.onDidChangeAccount);
@@ -146,16 +137,13 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 		this._state = derivedObservableWithCache<IPanelState>(this, (reader, last) => {
 			const session = this._harnessService.activeSessionResource.read(reader);
 			customizationsChanged.read(reader);
-			mcpLocalServersChanged.read(reader);
 			const targets = new Map<string, PanelTarget>();
 			const previousStates = new Map(last && isEqual(last.session, session) ? last.input.mcpServers.map(server => [server.id, server.state] as const) : []);
-			if (isAgentHostTarget(session.scheme)) {
-				const mcpServers = this._readHostItems(reader, session, hostServers.read(reader), targets, previousStates);
-				return { session, input: { sessionResource: session.toString(), mcpServers }, targets };
+			if (!isAgentHostTarget(session.scheme)) {
+				return { session, input: { sessionResource: session.toString(), mcpServers: [] }, targets };
 			}
-			const mcpServers = this._readLocalItems(reader, targets, previousStates);
-			const readOnlyReason = localize('customizationsPanel.sessionEnablementUnavailable', "This agent can't turn servers on or off per session");
-			return { session, input: { sessionResource: session.toString(), mcpServers, readOnlyReason }, targets };
+			const mcpServers = this._readHostItems(reader, session, hostServers.read(reader), targets, previousStates);
+			return { session, input: { sessionResource: session.toString(), mcpServers }, targets };
 		});
 		this.input = this._state.map(state => state.input);
 	}
@@ -178,7 +166,7 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 				? localize('customizationsPanel.serverPending', "Available when the session starts")
 				: blockedByPlugin ? localize('customizationsPanel.pluginDisabled', "Disabled because the {0} plugin is off", blockedByPlugin.name) : undefined;
 			const id = MCP_ID_PREFIX + server.id;
-			targets.set(id, { kind: 'hostMcp', session, server, localId });
+			targets.set(id, { session, server, localId });
 			return {
 				id,
 				name: (server.displayName === undefined ? record?.resource.displayName : undefined) ?? getMcpServerDisplayLabel(server),
@@ -187,31 +175,6 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 				enabled: server.enabled && !readOnlyReason,
 				readOnlyReason,
 				state: getHostMcpServerState(server, previousStates.get(id)),
-			};
-		});
-	}
-
-	private _readLocalItems(reader: IReader, targets: Map<string, PanelTarget>, previousStates: ReadonlyMap<string, CustomizationsPanelMcpServerState>): ICustomizationsPanelMcpServer[] {
-		const installations = this._marketplaceInstallService.installations.read(reader);
-		const localServers = this._mcpWorkbenchService.local;
-		const collections = this._mcpRegistry.collections.read(reader);
-		const hiddenCollectionIds = this._harnessService.getActiveDescriptor().hiddenMcpServerCollectionIds;
-		return this._mcpService.servers.read(reader).filter(server => isMcpServerCollectionVisible(server.collection.id, hiddenCollectionIds)).map(server => {
-			const record = installations.findByTarget({ kind: 'mcp', id: server.definition.id });
-			const workbenchServer = localServers.find(candidate => candidate.id === server.definition.id);
-			const collectionSource = collections.find(collection => collection.id === server.collection.id)?.source;
-			const entry: IMcpInstalledEntry = workbenchServer
-				? { type: 'server-item', server: workbenchServer, localServer: server }
-				: { type: 'builtin-item', id: server.definition.id, label: server.definition.label, description: '', collectionId: server.collection.id, extensionId: collectionSource instanceof ExtensionIdentifier ? collectionSource : undefined, localServer: server };
-			const id = MCP_ID_PREFIX + server.definition.id;
-			targets.set(id, { kind: 'localMcp', server });
-			return {
-				id,
-				name: server.definition.label,
-				icon: record?.resource.icon ?? getMcpInstalledEntryIcon(entry) ?? getRuntimeServerIcon(server, reader),
-				source: getSourceLabel(getMcpEntryGroup(entry)),
-				enabled: isContributionEnabled(server.enablement.read(reader)),
-				state: getLocalMcpServerState(server, reader, previousStates.get(id)),
 			};
 		});
 	}
@@ -228,34 +191,28 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 	async setEnabled(row: ICustomizationsPanelRow, enabled: boolean): Promise<void> {
 		await this._run(async () => {
 			const target = this._getTarget(row);
-			const input = this.input.get();
-			const readOnlyReason = input.mcpServers.find(server => server.id === row.id)?.readOnlyReason ?? input.readOnlyReason;
+			const readOnlyReason = this.input.get().mcpServers.find(server => server.id === row.id)?.readOnlyReason;
 			if (readOnlyReason) {
 				throw new Error(readOnlyReason);
 			}
-			if (target.kind === 'hostMcp') {
-				target.server.setEnabled(enabled);
-			}
+			target.server.setEnabled(enabled);
+			status(enabled
+				? localize('customizationsPanel.turnedOnStatus', "{0} turned on for this session.", row.name)
+				: localize('customizationsPanel.turnedOffStatus', "{0} turned off for this session.", row.name));
 		});
 	}
 
 	async signIn(row: ICustomizationsPanelRow): Promise<void> {
 		await this._run(async () => {
 			const target = this._getTarget(row);
-			if (target.kind === 'hostMcp') {
-				await this._agentHostCustomizations.authenticateMcpServer(target.session, target.server.id);
-			}
+			await this._agentHostCustomizations.authenticateMcpServer(target.session, target.server.id);
 		});
 	}
 
 	async showOutput(row: ICustomizationsPanelRow): Promise<void> {
 		await this._run(async () => {
 			const target = this._getTarget(row);
-			if (target.kind === 'hostMcp') {
-				await this._agentHostCustomizations.showMcpServerLog(target.session, target.server.id);
-			} else {
-				await target.server.showOutput();
-			}
+			await this._agentHostCustomizations.showMcpServerLog(target.session, target.server.id);
 		});
 	}
 
@@ -263,9 +220,7 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 		await this._run(async () => {
 			const target = this._getTarget(row);
 			const pane = await this._openEditor();
-			await pane?.revealInstalledCustomization(target.kind === 'hostMcp'
-				? { section: AICustomizationManagementSection.McpServers, name: target.server.name, mcpServerId: target.localId ?? target.server.id, mcpConnectorName: target.server.connectorName }
-				: { section: AICustomizationManagementSection.McpServers, name: row.name, mcpServerId: target.server.definition.id });
+			await pane?.revealInstalledCustomization({ section: AICustomizationManagementSection.McpServers, name: target.server.name, mcpServerId: target.localId ?? target.server.id, mcpConnectorName: target.server.connectorName });
 		});
 	}
 

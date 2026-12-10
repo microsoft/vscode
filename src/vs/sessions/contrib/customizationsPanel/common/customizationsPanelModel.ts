@@ -22,8 +22,6 @@ export interface ICustomizationsPanelMcpServer {
 export interface ICustomizationsPanelInput {
 	readonly sessionResource: string;
 	readonly mcpServers: readonly ICustomizationsPanelMcpServer[];
-	/** Why no server in this session can be toggled, shown once above the list rather than in each row. */
-	readonly readOnlyReason?: string;
 }
 
 export type CustomizationsPanelAttention = 'signIn' | 'failed';
@@ -46,7 +44,7 @@ function getToggleTitle(on: boolean): string {
 /** Lists all of the active session's MCP servers, including plugin-provided servers, sorted by name. */
 export function getCustomizationsPanelRows(input: ICustomizationsPanelInput): ICustomizationsPanelRow[] {
 	return input.mcpServers.map((server): ICustomizationsPanelRow => {
-		const readOnlyReason = server.readOnlyReason ?? input.readOnlyReason;
+		const readOnlyReason = server.readOnlyReason;
 		const attention = server.enabled && !server.readOnlyReason
 			? server.state === 'signInRequired' ? 'signIn' : server.state === 'failed' ? 'failed' : undefined
 			: undefined;

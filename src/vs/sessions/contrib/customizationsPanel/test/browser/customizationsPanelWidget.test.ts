@@ -84,6 +84,38 @@ suite('CustomizationsPanelWidget', () => {
 		});
 	});
 
+	test('a focused, selected row keeps its focus and selection when it moves out of Needs attention past other rows', () => {
+		const instantiationService = workbenchInstantiationService(undefined, store);
+		const createInput = (bravoOn: boolean): ICustomizationsPanelInput => ({
+			sessionResource: 'session',
+			mcpServers: [
+				{ id: 'mcp:alpha', name: 'Alpha', source: 'User', state: 'running', enabled: true },
+				{ id: 'mcp:bravo', name: 'Bravo', source: 'User', state: 'failed', enabled: bravoOn },
+				{ id: 'mcp:charlie', name: 'Charlie', source: 'User', state: 'running', enabled: true },
+				{ id: 'mcp:slack', name: 'Slack', source: 'User', state: 'failed', enabled: true },
+			],
+		});
+		const input = observableValue<ICustomizationsPanelInput>('input', createInput(true));
+		const dataSource: ICustomizationsPanelDataSource = {
+			input,
+			setEnabled: async () => { },
+			signIn: async () => { },
+			showOutput: async () => { },
+			showDetails: async () => { },
+			manage: async () => { },
+		};
+		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		store.add(toDisposable(() => container.remove()));
+		const widget = store.add(instantiationService.createInstance(CustomizationsPanelWidget, container, dataSource));
+		widget.layout(400, 300);
+		const labelOf = (selector: string) => container.querySelector(`${selector} .customizations-panel-row-label`)?.textContent;
+
+		[...container.querySelectorAll<HTMLElement>('.customizations-panel-row-label')].find(label => label.textContent === 'Bravo')!.click();
+		input.set(createInput(false), undefined);
+
+		assert.deepStrictEqual({ focused: labelOf('.monaco-list-row.focused'), selected: labelOf('.monaco-list-row.selected') }, { focused: 'Bravo', selected: 'Bravo' });
+	});
+
 	test('the Needs attention heading is a label: arrow keys skip it, and clicking it neither focuses nor selects it', () => {
 		class TestWidget extends CustomizationsPanelWidget {
 			focusNext(): void { this.tree.focusNext(); }
@@ -278,38 +310,4 @@ suite('CustomizationsPanelWidget', () => {
 		});
 	});
 
-	test('a reason that no switch can be changed is shown once, above the servers', () => {
-		const instantiationService = workbenchInstantiationService(undefined, store);
-		const calls: boolean[] = [];
-		const dataSource: ICustomizationsPanelDataSource = {
-			input: observableValue<ICustomizationsPanelInput>('input', {
-				sessionResource: 'session',
-				readOnlyReason: 'Unsupported',
-				mcpServers: [
-					{ id: 'mcp:filesystem', name: 'Filesystem', source: 'User', state: 'running', enabled: true },
-					{ id: 'mcp:linear', name: 'Linear', source: 'User', state: 'stopped', enabled: false },
-				],
-			}),
-			setEnabled: async (_row, enabled) => { calls.push(enabled); },
-			signIn: async () => { },
-			showOutput: async () => { },
-			showDetails: async () => { },
-			manage: async () => { },
-		};
-		const container = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
-		store.add(toDisposable(() => container.remove()));
-		const widget = store.add(instantiationService.createInstance(CustomizationsPanelWidget, container, dataSource));
-		widget.layout(300, 320);
-		container.querySelector<HTMLElement>('[role="switch"]')!.click();
-		assert.deepStrictEqual({
-			rows: [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].map(row => {
-				const toggle = row.querySelector<HTMLButtonElement>('[role="switch"]');
-				return `${row.getAttribute('aria-label')}${toggle ? ` | disabled ${toggle.disabled}` : ''}`;
-			}),
-			calls,
-		}, {
-			rows: ['Unsupported', 'Filesystem, User, On | disabled true', 'Linear, User, Off | disabled true'],
-			calls: [],
-		});
-	});
 });

@@ -73,7 +73,7 @@ import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../.
 import { ChatAgentLocation } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { ChatCustomizationsLocationContext } from '../../../../../workbench/contrib/chat/common/customizationsLocation.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
-import { OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID } from '../../../customizationsPanel/common/customizationsPanelConstants.js';
+import { MCP_SERVERS_PANEL_ENABLED_SETTING, OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID } from '../../../customizationsPanel/common/customizationsPanelConstants.js';
 
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -237,7 +237,7 @@ suite('Customizations toolbar', () => {
 		}]);
 	});
 
-	test('the chat input button opens the Customizations panel where it can open, and the Customizations modal elsewhere', () => {
+	test('the chat input button opens the MCP Servers panel where it can open and is turned on, and the Customizations modal elsewhere', () => {
 		disposables.add(new CustomizationsToolbarContribution(
 			new class extends mock<IActionViewItemService>() {
 				override register() { return toDisposable(() => { }); }
@@ -252,8 +252,9 @@ suite('Customizations toolbar', () => {
 			new TestConfigurationService(),
 			disposables.add(new InMemoryStorageService()),
 		));
-		const offered = (values: { auxiliaryWindow?: boolean; phone?: boolean; location?: string }) => {
+		const offered = (values: { auxiliaryWindow?: boolean; phone?: boolean; location?: string; panelOff?: boolean }) => {
 			const keys = new Map<string, unknown>([
+				[`config.${MCP_SERVERS_PANEL_ENABLED_SETTING}`, !values.panelOff],
 				[ChatContextKeys.enabled.key, true],
 				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
 				[ChatCustomizationsLocationContext.key, values.location ?? 'chatInput'],
@@ -270,11 +271,13 @@ suite('Customizations toolbar', () => {
 
 		assert.deepStrictEqual({
 			mainWindow: offered({}),
+			panelOff: offered({ panelOff: true }),
 			auxiliaryWindow: offered({ auxiliaryWindow: true }),
 			phone: offered({ phone: true }),
 			otherLocation: offered({ location: 'chatToolbar' }),
 		}, {
-			mainWindow: ['sessions.customizationsPanel.open tools'],
+			mainWindow: ['sessions.mcpServersPanel.open tools'],
+			panelOff: ['sessions.openCustomizationsAtLocation extensions'],
 			auxiliaryWindow: ['sessions.openCustomizationsAtLocation extensions'],
 			phone: [],
 			otherLocation: [],

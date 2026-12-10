@@ -6,13 +6,15 @@
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { EditorInputCapabilities, IEditorSerializer, IUntypedEditorInput } from '../../../../workbench/common/editor.js';
 import { EditorInput } from '../../../../workbench/common/editor/editorInput.js';
+import { isMcpServersPanelEnabled } from '../common/customizationsPanelConstants.js';
 
 /**
- * The Customizations tab of the Agents window's side pane. It has no state of its own: the panel
- * always shows the active session's customizations.
+ * The MCP Servers tab of the Agents window's side pane. It has no state of its own: the panel
+ * always shows the active session's MCP servers.
  */
 export class CustomizationsPanelInput extends EditorInput {
 
@@ -37,7 +39,7 @@ export class CustomizationsPanelInput extends EditorInput {
 	}
 
 	override getName(): string {
-		return localize('customizationsPanel.name', "Customizations");
+		return localize('customizationsPanel.name', "MCP Servers");
 	}
 
 	override getIcon(): ThemeIcon {
@@ -63,7 +65,9 @@ export class CustomizationsPanelInputSerializer implements IEditorSerializer {
 		return editorInput instanceof CustomizationsPanelInput ? '' : undefined;
 	}
 
-	deserialize(instantiationService: IInstantiationService): EditorInput {
-		return instantiationService.createInstance(CustomizationsPanelInput);
+	deserialize(instantiationService: IInstantiationService): EditorInput | undefined {
+		return instantiationService.invokeFunction(accessor => isMcpServersPanelEnabled(accessor.get(IConfigurationService)))
+			? instantiationService.createInstance(CustomizationsPanelInput)
+			: undefined;
 	}
 }
