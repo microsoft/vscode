@@ -25,6 +25,7 @@ import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.j
 import { AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION, type AgentHostEndpointAddress, type IAgentHostEndpointMetadata } from '../../common/agentHostEndpointRegistry.js';
 import { decodeSSHConnectFailureCode, getSSHConnectFailureCode, isSSHAuthenticationFailedError, SSHAuthMethod, SSHConnectFailureCode, type ISSHAgentHostConfig, type ISSHConnectProgress, type ISSHEndpointSelection, type ISSHEndpointSelectionRequest, type ISSHKeyboardInteractivePrompt, type ISSHKeyboardInteractiveRequest, type ISSHResolvedConfig } from '../../common/sshRemoteAgentHost.js';
 import { SSHRemoteAgentHostMainService, makeAuthHandler, type SSHAuthAttempt, type SSHPasswordPromptHandler } from '../../node/sshRemoteAgentHostService.js';
+import { windowsOpenSshAgentPipe, type IClientForwardingHost } from '../../node/clientForwardingHost.js';
 import { parseSSHGOutput } from '../../common/sshConfigParsing.js';
 import type { AnyAuthMethod, AuthenticationType, ConnectConfig } from 'ssh2';
 
@@ -250,6 +251,11 @@ class KeyboardInteractiveMockSSHClient {
 				this.authMethods.push(method.type);
 			}
 			if (method && method.type === 'none') {
+				authHandler?.(this.methodsAfterNone, false, authenticate);
+			}
+			if (method && method.type === 'agent') {
+				// Like ssh2, report the agent failure and continue with the next method.
+				this.fireError(Object.assign(new Error('Failed to connect to agent'), { level: 'agent' }));
 				authHandler?.(this.methodsAfterNone, false, authenticate);
 			}
 			if (method && method.type === 'keyboard-interactive') {
@@ -500,6 +506,9 @@ class KeyboardInteractiveConnectTestService extends SSHRemoteAgentHostMainServic
 	readonly resolvedHosts: string[] = [];
 	proxyCommand: string | undefined;
 	resolveFailure: Error | undefined;
+	agentHost: Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'> = { platform: 'linux', environment: {}, exists: async () => false };
+	/** Agent attempts to try before the interactive fallbacks. */
+	agentAttempts: SSHAuthAttempt[] = [];
 
 	override async resolveSSHConfig(host: string): ReturnType<SSHRemoteAgentHostMainService['resolveSSHConfig']> {
 		this.resolvedHosts.push(host);
@@ -515,7 +524,11 @@ class KeyboardInteractiveConnectTestService extends SSHRemoteAgentHostMainServic
 
 	protected override async _buildAuthAttempts(config: ISSHAgentHostConfig): Promise<SSHAuthAttempt[]> {
 		// The interactive fallbacks of `SSHAuthMethod.Agent`.
-		return [{ type: 'keyboard-interactive', username: config.username }, { type: 'password', username: config.username }];
+		return [...this.agentAttempts, { type: 'keyboard-interactive', username: config.username }, { type: 'password', username: config.username }];
+	}
+
+	protected override _getAgentHost() {
+		return this.agentHost;
 	}
 
 	connectSSHForTest(config: ISSHAgentHostConfig) {
@@ -1522,6 +1535,35 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 		});
 	});
 
+	test('forwards the Windows OpenSSH agent and continues authentication after an agent error', async () => {
+		const logService = new RecordingLogService();
+		const agentService = disposables.add(new KeyboardInteractiveConnectTestService(logService, { quality, dataFolderName } as IProductService, NullTelemetryService));
+		agentService.agentHost = { platform: 'win32', environment: {}, exists: async path => path === windowsOpenSshAgentPipe };
+		agentService.agentAttempts = [{ type: 'agent', username: 'testuser', agent: windowsOpenSshAgentPipe }];
+		agentService.client.methodsAfterNone = ['publickey', 'password'];
+		const request = new DeferredPromise<ISSHKeyboardInteractiveRequest>();
+		disposables.add(agentService.onDidRequestKeyboardInteractive(passwordRequest => request.complete(passwordRequest)));
+
+		const connectPromise = agentService.connectSSHForTest(makeConfig({ sshConfigHost: 'test-host', agentForward: true }));
+		const passwordRequest = await request.p;
+		await agentService.respondKeyboardInteractive(passwordRequest.requestId, ['secret']);
+		await connectPromise;
+
+		assert.deepStrictEqual({
+			agent: agentService.client.connectConfig?.agent,
+			agentForward: agentService.client.connectConfig?.agentForward,
+			authMethods: agentService.client.authMethods,
+			warnings: logService.warnings,
+			errors: logService.errors,
+		}, {
+			agent: windowsOpenSshAgentPipe,
+			agentForward: true,
+			authMethods: ['none', 'agent', 'password'],
+			warnings: ['[SSHRemoteAgentHost] SSH agent error: Failed to connect to agent'],
+			errors: [],
+		});
+	});
+
 	test('manual hosts resolve SSH configuration and release a failed proxy while authentication is pending', async () => {
 		const proxyService = disposables.add(new KeyboardInteractiveConnectTestService(new NullLogService(), { quality, dataFolderName } as IProductService, NullTelemetryService));
 		proxyService.proxyCommand = 'exit 42';
@@ -2053,14 +2095,20 @@ suite('SSHRemoteAgentHostMainService - connect flow', () => {
 class AuthAttemptsTestService extends SSHRemoteAgentHostMainService {
 
 	agentSock: string | undefined = undefined;
+	platform: NodeJS.Platform = 'linux';
+	windowsAgentRunning = false;
 	keyFiles: Map<string, Buffer> = new Map();
 
 	async testBuildAuthAttempts(config: ISSHAgentHostConfig, resolved?: ISSHResolvedConfig): Promise<SSHAuthAttempt[]> {
 		return this._buildAuthAttempts(config, resolved);
 	}
 
-	protected override _isAgentAvailable(): string | undefined {
-		return this.agentSock;
+	protected override _getAgentHost(): Pick<IClientForwardingHost, 'platform' | 'environment' | 'exists'> {
+		return {
+			platform: this.platform,
+			environment: { SSH_AUTH_SOCK: this.agentSock },
+			exists: async path => this.windowsAgentRunning && path === windowsOpenSshAgentPipe,
+		};
 	}
 
 	protected override async _readKeyFileIfExists(keyPath: string): Promise<Buffer | undefined> {
@@ -2483,6 +2531,36 @@ suite('SSHRemoteAgentHostMainService - _buildAuthAttempts', () => {
 		}));
 
 		assert.deepStrictEqual(attempts, interactiveFallbacks);
+	});
+
+	test('Agent falls back to the running Windows OpenSSH agent like ssh.exe when SSH_AUTH_SOCK is not set', async () => {
+		const agentOf = async (platform: NodeJS.Platform, windowsAgentRunning: boolean, identityAgent?: string, agentSock?: string) => {
+			service.platform = platform;
+			service.windowsAgentRunning = windowsAgentRunning;
+			service.agentSock = agentSock;
+			const attempts = await service.testBuildAuthAttempts(makeConfig({ authMethod: SSHAuthMethod.Agent, identityAgent }));
+			return attempts.find(attempt => attempt.type === 'agent')?.agent;
+		};
+
+		assert.deepStrictEqual({
+			running: await agentOf('win32', true),
+			stopped: await agentOf('win32', false),
+			notWindows: await agentOf('linux', true),
+			authSockSet: await agentOf('win32', true, undefined, '//./pipe/custom-agent'),
+			identityAgentAuthSock: await agentOf('win32', true, 'SSH_AUTH_SOCK'),
+			identityAgentAuthSockVariable: await agentOf('win32', true, '$SSH_AUTH_SOCK'),
+			identityAgentAuthSockBraced: await agentOf('win32', true, '${SSH_AUTH_SOCK}'),
+			identityAgentNone: await agentOf('win32', true, 'none'),
+		}, {
+			running: windowsOpenSshAgentPipe,
+			stopped: undefined,
+			notWindows: undefined,
+			authSockSet: '//./pipe/custom-agent',
+			identityAgentAuthSock: windowsOpenSshAgentPipe,
+			identityAgentAuthSockVariable: windowsOpenSshAgentPipe,
+			identityAgentAuthSockBraced: windowsOpenSshAgentPipe,
+			identityAgentNone: undefined,
+		});
 	});
 
 	test('Agent + explicit privateKeyPath + SSH_AUTH_SOCK + id_rsa → agent first, then explicit, id_rsa, interactive fallbacks', async () => {
