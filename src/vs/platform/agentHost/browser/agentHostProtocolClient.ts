@@ -1313,7 +1313,7 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 			this._recordInboundTraffic();
 
 			const resources = this._subscriptionManager.currentSubscriptionUris();
-			// An older host can return full snapshots. Never combine several relay chat histories in a handshake.
+			// An older host can return full snapshots. Never combine several paged chat histories in a handshake.
 			const chats = resources.filter(resource => this._usesPagedChatHistory(resource) && !this._subscriptionsAwaitingRestore.has(resource.toString())
 				&& this._subscriptionManager.getSubscriptionUnmanaged(resource)?.verifiedValue);
 			const resumeChat = chats.find(resource => this._subscriptionManager.getSubscriptionUnmanaged(resource)?.hasPendingActions) ?? chats[0];
@@ -2357,8 +2357,14 @@ export class AgentHostProtocolClient extends Disposable implements IAgentConnect
 		}
 	}
 
+	/**
+	 * Whether chat subscriptions load a recent page of turns and fetch older
+	 * turns on demand. A direct WebSocket keeps offering a state window, so a
+	 * host that ignores `view.turns` can still stream the full snapshot.
+	 */
 	private _usesPagedChatHistory(resource: URI): boolean {
-		return this._isWebPubSubRelay() && this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
+		return (this._isWebPubSubRelay() || this._transport.clientConnectionKind === AgentHostClientConnectionKind.DirectWebSocket)
+			&& this._subscriptionManager.getSubscriptionKind(resource) === StateComponents.Chat;
 	}
 
 	private async _requestSnapshot(resource: URI, bypassReconnectGate = false): Promise<IStateSnapshot> {

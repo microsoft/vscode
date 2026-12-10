@@ -1341,6 +1341,23 @@ suite('AgentHostProtocolClient', () => {
 			});
 		});
 
+		test('pages chat history over a direct WebSocket while still offering a window to hosts that ignore the view', async () => {
+			const chat = 'conversation://tenant/history/paged';
+			const offered: unknown[] = [];
+			for (const connectionKind of [AgentHostClientConnectionKind.DirectWebSocket, AgentHostClientConnectionKind.SSH]) {
+				const { client, transport } = createClient(disposables.add(new TestProtocolTransport(connectionKind)));
+				await connectClient(client, transport);
+				disposables.add(client.getSubscription<ChatState>(StateComponents.Chat, URI.parse(chat), 'test'));
+				await flushMicrotasks();
+				const request = transport.sentMessages.findLast((message): message is JsonRpcRequest => hasKey(message, { method: true, id: true }) && message.method === 'subscribe');
+				offered.push(request?.params);
+			}
+			assert.deepStrictEqual(offered, [
+				{ channel: chat, view: { turns: 10 }, flowControl: { receive: agentHostStateReceiveLimits } },
+				{ channel: chat, flowControl: { receive: agentHostStateReceiveLimits } },
+			]);
+		});
+
 		for (const connectionKind of [AgentHostClientConnectionKind.WebPubSub, AgentHostClientConnectionKind.MissionControl]) {
 			test(`does not offer state windows on ${connectionKind}`, async () => {
 				const { client, transport } = createClient(disposables.add(new TestProtocolTransport(connectionKind)));
