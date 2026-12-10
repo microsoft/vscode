@@ -13,29 +13,43 @@ const DEFAULT_CACHE_LIMIT = 1000;
 
 export type ModelCallTurnCorrelationOutcome = 'mappingAvailable' | 'mappingWaited' | 'waitExpired' | 'responseAlreadyForwarded';
 
+export interface IModelCallChatIdentity {
+	readonly agentSessionId: string;
+	readonly chatSessionId?: string;
+}
+
 export interface IModelCallTurnCorrelationResult {
 	readonly turnId: string | undefined;
 	readonly outcome: ModelCallTurnCorrelationOutcome;
 	readonly waitMs?: number;
+	readonly agentSessionId?: string;
+	readonly chatSessionId?: string;
 }
 export type ModelCallTurnCorrelationRecordStatus = 'recorded' | 'late' | 'duplicate' | 'conflict';
 
+interface IRecordedModelCallOwner {
+	readonly turnId: string;
+	readonly chatIdentity?: IModelCallChatIdentity;
+}
+
 /** Correlates model-call response telemetry with host-remapped Agent Host turns. */
 export class ModelCallTurnCorrelation {
-	private readonly _turnIdsByModelCallId: LRUCache<string, string>;
+	private readonly _turnIdsByModelCallId: LRUCache<string, IRecordedModelCallOwner>;
 	private readonly _recordedTurnIdsByModelCallId: LRUCache<string, string>;
-	private readonly _pendingTurnIdsByModelCallId = new Map<string, DeferredPromise<string>>();
+	private readonly _pendingTurnIdsByModelCallId = new Map<string, DeferredPromise<IRecordedModelCallOwner>>();
 	private readonly _forwardedModelCallIdsAwaitingCorrelation: LRUCache<string, true>;
 	private readonly _telemetryByModelCallId: LRUCache<string, IAgentTelemetryContext>;
+	private readonly _chatIdentityByModelCallId: LRUCache<string, IModelCallChatIdentity>;
 	private readonly _timeoutMs: number;
 
 	constructor(options: { readonly timeoutMs?: number; readonly cacheLimit?: number } = {}) {
 		this._timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		const cacheLimit = options.cacheLimit ?? DEFAULT_CACHE_LIMIT;
-		this._turnIdsByModelCallId = new LRUCache<string, string>(cacheLimit);
+		this._turnIdsByModelCallId = new LRUCache<string, IRecordedModelCallOwner>(cacheLimit);
 		this._recordedTurnIdsByModelCallId = new LRUCache<string, string>(cacheLimit);
 		this._forwardedModelCallIdsAwaitingCorrelation = new LRUCache<string, true>(cacheLimit);
 		this._telemetryByModelCallId = new LRUCache<string, IAgentTelemetryContext>(cacheLimit);
+		this._chatIdentityByModelCallId = new LRUCache<string, IModelCallChatIdentity>(cacheLimit);
 	}
 
 	recordTelemetryContext(modelCallId: string, context: IAgentTelemetryContext | undefined): void {
@@ -48,11 +62,15 @@ export class ModelCallTurnCorrelation {
 		return this._telemetryByModelCallId.get(modelCallId);
 	}
 
+	getChatIdentity(modelCallId: string): IModelCallChatIdentity | undefined {
+		return this._chatIdentityByModelCallId.get(modelCallId);
+	}
+
 	clearTelemetryContexts(): void {
 		this._telemetryByModelCallId.clear();
 	}
 
-	record(modelCallId: string, turnId: string): ModelCallTurnCorrelationRecordStatus {
+	record(modelCallId: string, turnId: string, chatIdentity?: IModelCallChatIdentity): ModelCallTurnCorrelationRecordStatus {
 		const recordedTurnId = this._recordedTurnIdsByModelCallId.get(modelCallId);
 		if (recordedTurnId !== undefined) {
 			return recordedTurnId === turnId ? 'duplicate' : 'conflict';
@@ -61,21 +79,25 @@ export class ModelCallTurnCorrelation {
 		if (this._forwardedModelCallIdsAwaitingCorrelation.has(modelCallId)) {
 			return 'late';
 		}
+		if (chatIdentity) {
+			this._chatIdentityByModelCallId.set(modelCallId, chatIdentity);
+		}
+		const owner: IRecordedModelCallOwner = chatIdentity ? { turnId, chatIdentity } : { turnId };
 		const pending = this._pendingTurnIdsByModelCallId.get(modelCallId);
 		if (pending) {
-			pending.complete(turnId);
+			pending.complete(owner);
 			return 'recorded';
 		}
-		this._turnIdsByModelCallId.set(modelCallId, turnId);
+		this._turnIdsByModelCallId.set(modelCallId, owner);
 		return 'recorded';
 	}
 
 	take(modelCallId: string): string | undefined {
-		const turnId = this._turnIdsByModelCallId.get(modelCallId);
-		if (turnId !== undefined) {
+		const owner = this._turnIdsByModelCallId.get(modelCallId);
+		if (owner !== undefined) {
 			this.markResponseForwarded(modelCallId);
 		}
-		return turnId;
+		return owner?.turnId;
 	}
 
 	getRecordedTurnId(modelCallId: string): string | undefined {
@@ -88,25 +110,37 @@ export class ModelCallTurnCorrelation {
 	}
 
 	async wait(modelCallId: string): Promise<IModelCallTurnCorrelationResult> {
-		const existing = this.take(modelCallId);
+		const existing = this._turnIdsByModelCallId.get(modelCallId);
 		if (existing) {
-			return { turnId: existing, outcome: 'mappingAvailable' };
+			this.markResponseForwarded(modelCallId);
+			return {
+				turnId: existing.turnId,
+				outcome: 'mappingAvailable',
+				...(existing.chatIdentity?.agentSessionId ? { agentSessionId: existing.chatIdentity.agentSessionId } : {}),
+				...(existing.chatIdentity?.chatSessionId ? { chatSessionId: existing.chatIdentity.chatSessionId } : {}),
+			};
 		}
 		if (this._forwardedModelCallIdsAwaitingCorrelation.has(modelCallId)) {
 			return { turnId: undefined, outcome: 'responseAlreadyForwarded' };
 		}
 		let pending = this._pendingTurnIdsByModelCallId.get(modelCallId);
 		if (!pending) {
-			pending = new DeferredPromise<string>();
+			pending = new DeferredPromise<IRecordedModelCallOwner>();
 			this._pendingTurnIdsByModelCallId.set(modelCallId, pending);
 		}
 		const stopwatch = StopWatch.create();
-		const turnId = await raceTimeout(pending.p, this._timeoutMs);
+		const owner = await raceTimeout(pending.p, this._timeoutMs);
 		const waitMs = stopwatch.elapsed();
 		if (this._pendingTurnIdsByModelCallId.get(modelCallId) === pending) {
 			this._pendingTurnIdsByModelCallId.delete(modelCallId);
 		}
 		this.markResponseForwarded(modelCallId);
-		return { turnId, outcome: turnId === undefined ? 'waitExpired' : 'mappingWaited', waitMs };
+		return {
+			turnId: owner?.turnId,
+			outcome: owner === undefined ? 'waitExpired' : 'mappingWaited',
+			waitMs,
+			...(owner?.chatIdentity?.agentSessionId ? { agentSessionId: owner.chatIdentity.agentSessionId } : {}),
+			...(owner?.chatIdentity?.chatSessionId ? { chatSessionId: owner.chatIdentity.chatSessionId } : {}),
+		};
 	}
 }

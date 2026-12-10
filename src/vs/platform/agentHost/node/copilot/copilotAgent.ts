@@ -162,6 +162,8 @@ import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } fro
 import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { CopilotGitHubTelemetryForwarder, isHydraFusionTelemetryKind, type ICopilotModelCallCorrelationTelemetry } from './copilotGitHubTelemetryForwarder.js';
 import { COMPACTION_REQUEST_KIND, isCompactionTelemetryKind, type IForwardedCompactionCorrelation } from './compactionTurnCorrelation.js';
+import type { IModelCallChatIdentity } from './modelCallTurnCorrelation.js';
+import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from './copilotGitHubCredentials.js';
 import { CopilotSecondaryAssignmentContext } from './copilotSecondaryAssignmentContext.js';
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, createCopilotSessionPathMapper, toCopilotWorkspace, type CopilotWorkspace } from './copilotWorkspace.js';
@@ -5061,12 +5063,37 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return typeof modelCallId === 'string' && modelCallId.length > 0 ? modelCallId : undefined;
 	}
 
+	private _getSessionChatIdentity(session: CopilotAgentSession, executingChat?: URI): IModelCallChatIdentity | undefined {
+		const ownerSessionUri = session.ownerSessionUri;
+		if (!ownerSessionUri) {
+			return undefined;
+		}
+		const agentSessionId = AgentSession.id(ownerSessionUri);
+		if (!agentSessionId) {
+			return undefined;
+		}
+		const chatUri = executingChat ?? session.chatChannelUri;
+		const chatSessionId = chatUri ? getTelemetryChatSessionId(chatUri) : undefined;
+		return chatSessionId ? { agentSessionId, chatSessionId } : { agentSessionId };
+	}
+
 	private async _forwardResponseTelemetry(notification: GitHubTelemetryNotification, clientType: AgentHostClientType): Promise<void> {
 		const session = notification.sessionId ? this._findSessionBySdkId(notification.sessionId) : undefined;
 		const fallbackTurnId = session?.currentTurnId;
+		// Captured before any wait so a delayed response does not inherit a later owner reassignment.
+		const fallbackIdentity = session ? this._getSessionChatIdentity(session) : undefined;
 		const event = notification.event;
 		const modelCallId = this._modelCallIdForTelemetry(notification);
-		const forward = (turnId: string | undefined, outcome: ICopilotModelCallCorrelationTelemetry['ahCorrelationOutcome'], waitMs?: number): void => {
+		const isDirectAgentCall = event.properties.requestKind === 'conversation-agent';
+		const fallbackUnmappedIdentity: IModelCallChatIdentity | undefined = fallbackIdentity
+			? (isDirectAgentCall ? fallbackIdentity : { agentSessionId: fallbackIdentity.agentSessionId })
+			: undefined;
+		const forward = (
+			turnId: string | undefined,
+			outcome: ICopilotModelCallCorrelationTelemetry['ahCorrelationOutcome'],
+			waitMs?: number,
+			chatIdentity?: IModelCallChatIdentity,
+		): void => {
 			const interactionId = event.properties.interaction_id;
 			if (turnId && (outcome === 'mappingAvailable' || outcome === 'mappingWaited') && typeof interactionId === 'string' && interactionId) {
 				session?.turnInteractionCorrelation.record(turnId, interactionId);
@@ -5079,6 +5106,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 				ahSessionDisposedDuringWait: !turnId && waitMs !== undefined ? session?.isDisposed : undefined,
 				originalTurnId: lineage?.originalTurnId,
 				steeredFromTurn: lineage?.steeredFromTurn,
+				agentSessionId: chatIdentity?.agentSessionId,
+				chatSessionId: chatIdentity?.chatSessionId,
 			}, modelCallId ? session?.modelCallTurnCorrelation.getTelemetryContext(modelCallId) : undefined, clientType);
 		};
 		if (!session) {
@@ -5089,27 +5118,38 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (event.properties.requestKind === COMPACTION_REQUEST_KIND) {
 			const attemptId = event.properties.compaction_attempt_id;
 			if (typeof attemptId !== 'string' || !attemptId) {
-				forward(undefined, 'missingAttemptId');
+				forward(undefined, 'missingAttemptId', undefined, fallbackUnmappedIdentity);
 				return;
 			}
 			const result = await session.compactionTurnCorrelation.resolve(attemptId);
-			forward(result.turnId, result.outcome, result.waitMs);
+			const compactionIdentity: IModelCallChatIdentity | undefined = result.outcome === 'waitExpired'
+				? fallbackUnmappedIdentity
+				: result.agentSessionId
+					? { agentSessionId: result.agentSessionId, ...(result.chatSessionId ? { chatSessionId: result.chatSessionId } : {}) }
+					: fallbackUnmappedIdentity;
+			forward(result.turnId, result.outcome, result.waitMs, compactionIdentity);
 			return;
 		}
 		if (modelCallId !== undefined) {
 			const correlatedTurnId = session.modelCallTurnCorrelation.take(modelCallId);
 			if (correlatedTurnId) {
-				forward(correlatedTurnId, 'mappingAvailable');
+				const recordedIdentity = session.modelCallTurnCorrelation.getChatIdentity?.(modelCallId);
+				forward(correlatedTurnId, 'mappingAvailable', undefined, recordedIdentity ?? fallbackUnmappedIdentity);
 				return;
 			}
 			if (event.properties.initiatorType === 'agent' || event.properties.initiatorType === 'user') {
 				const result = await session.modelCallTurnCorrelation.wait(modelCallId);
-				forward(result.turnId, result.outcome, result.waitMs);
+				const waitedIdentity: IModelCallChatIdentity | undefined = result.outcome === 'mappingAvailable' || result.outcome === 'mappingWaited'
+					? (result.agentSessionId
+						? { agentSessionId: result.agentSessionId, ...(result.chatSessionId ? { chatSessionId: result.chatSessionId } : {}) }
+						: fallbackUnmappedIdentity)
+					: fallbackUnmappedIdentity;
+				forward(result.turnId, result.outcome, result.waitMs, waitedIdentity);
 				return;
 			}
 			session.modelCallTurnCorrelation.markResponseForwarded(modelCallId);
 		}
-		forward(fallbackTurnId, fallbackTurnId ? 'activeTurnFallback' : 'noActiveTurn');
+		forward(fallbackTurnId, fallbackTurnId ? 'activeTurnFallback' : 'noActiveTurn', undefined, fallbackUnmappedIdentity);
 	}
 
 	/**
@@ -7932,10 +7972,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._findChatByUri(chat)?.turnInteractionCorrelation.get(turnId);
 	}
 
-	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string): void {
+	recordModelCallTurnCorrelation(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void {
 		const session = this._findChatByUri(chat);
 		if (session) {
-			const status = session.modelCallTurnCorrelation.record(modelCallId, turnId);
+			const chatIdentity = this._getSessionChatIdentity(session, executingChat);
+			const status = session.modelCallTurnCorrelation.record(modelCallId, turnId, chatIdentity);
 			if (status !== 'duplicate') {
 				this._gitHubTelemetryForwarder.recordModelCallTurnCorrelation(session.sessionId, modelCallId, turnId, status, session.turnInteractionCorrelation.get(turnId));
 			}

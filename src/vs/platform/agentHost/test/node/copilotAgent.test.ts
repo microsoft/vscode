@@ -158,7 +158,7 @@ import { CopilotAgentSession, CopilotProjectExtensionRevocationError, type ICopi
 import { CopilotProjectExtensionLaunchPolicy, type ICopilotProjectExtensionLaunchAdmission, type ICopilotProjectExtensionTrustChange, type ICopilotProjectExtensionTrustReconciliation } from '../../node/copilot/copilotProjectExtensionLaunchPolicy.js';
 import { ModelCallTurnCorrelation, type IModelCallTurnCorrelationResult } from '../../node/copilot/modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation } from '../../node/copilot/turnInteractionCorrelation.js';
-import type { CompactionTurnCorrelation, ICompactionTurnCorrelationResult } from '../../node/copilot/compactionTurnCorrelation.js';
+import { CompactionTurnCorrelation, type ICompactionTurnCorrelationResult } from '../../node/copilot/compactionTurnCorrelation.js';
 import { addCopilotSandboxPath, createCopilotCliEnvironment } from '../../node/copilot/copilotCliEnvironment.js';
 import { CopilotClientStartupConfigChangedError } from '../../node/copilot/copilotFailureTelemetry.js';
 import { AgentBranchNameGenerator, getAgentBranchNameHintFromMessage, normalizeAgentBranchName } from '../../node/shared/agentBranchNameGenerator.js';
@@ -8856,6 +8856,164 @@ suite('CopilotAgent', () => {
 			{ turnId: 'fallback-turn', outcome: 'activeTurnFallback', promptTokenCount: 42, usageStatus: 'partial' },
 			{ turnId: 'exact-turn', outcome: 'mappingAvailable', promptTokenCount: 42, usageStatus: 'partial' },
 		]);
+	});
+
+	test('attributes forwarded response.success telemetry to owning session and executing chat across main, peer, subagent, compaction, and reassignment', async () => {
+		const telemetryService = new class extends RecordingTelemetryService {
+			override publicLog(eventName?: string, data?: unknown): void {
+				this.events.push({ eventName: eventName ?? '', data });
+			}
+		}();
+		const agent = createTestAgent(disposables, { copilotClient: new TestCopilotClient([]), telemetryService });
+		afterTest(() => disposeAgent(agent));
+		await agent.listChatsToMigrate();
+		const forward = getCreatedClientOptions(agent).at(-1)?.github?.onTelemetry;
+		assert.ok(forward);
+
+		const ownerSession = AgentSession.uri('copilotcli', 'owner-session-1');
+		const otherOwnerSession = AgentSession.uri('copilotcli', 'owner-session-2');
+		const reassignedOwnerSession = AgentSession.uri('copilotcli', 'owner-reassigned');
+		const mainChat = URI.parse(buildDefaultChatUri(ownerSession));
+		const peerChat = URI.parse(buildChatUri(ownerSession, 'peer-chat-1'));
+		const subagentChat = URI.parse(buildSubagentChatUri(ownerSession, 'subagent-tool-1'));
+		const otherChat = URI.parse(buildDefaultChatUri(otherOwnerSession));
+
+		let mainOwner = ownerSession;
+		const mainCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+		const mainCompaction = new CompactionTurnCorrelation({ timeoutMs: 0 });
+		const peerCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+		const otherCorrelation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+
+		setLiveChatStub(agent, 'sdk-main', {
+			sessionId: 'sdk-main',
+			get ownerSessionUri() { return mainOwner; },
+			chatChannelUri: mainChat,
+			currentTurnId: 'main-turn',
+			isDisposed: false,
+			modelCallTurnCorrelation: mainCorrelation,
+			compactionTurnCorrelation: mainCompaction,
+		}, mainChat);
+		setLiveChatStub(agent, 'sdk-peer', {
+			sessionId: 'sdk-peer',
+			ownerSessionUri: ownerSession,
+			chatChannelUri: peerChat,
+			currentTurnId: 'peer-turn',
+			isDisposed: false,
+			modelCallTurnCorrelation: peerCorrelation,
+			compactionTurnCorrelation: new CompactionTurnCorrelation({ timeoutMs: 0 }),
+		}, peerChat);
+		setLiveChatStub(agent, 'sdk-other', {
+			sessionId: 'sdk-other',
+			ownerSessionUri: otherOwnerSession,
+			chatChannelUri: otherChat,
+			currentTurnId: 'other-turn',
+			isDisposed: false,
+			modelCallTurnCorrelation: otherCorrelation,
+			compactionTurnCorrelation: new CompactionTurnCorrelation({ timeoutMs: 0 }),
+		}, otherChat);
+
+		const response = (
+			sessionId: string,
+			kind: 'response.success' | 'response.error',
+			properties: Record<string, string>,
+			modelCallId?: string,
+		): GitHubTelemetryNotification => ({
+			sessionId,
+			restricted: false,
+			event: {
+				kind,
+				...(modelCallId ? { model_call_id: modelCallId } : {}),
+				properties: { agentSessionId: 'spoofed-owner', chatSessionId: 'spoofed-chat', ...properties },
+				metrics: {},
+			},
+		});
+
+		// 1. Main direct call (cached)
+		agent.recordModelCallTurnCorrelation(mainChat, 'call-main', 'main-turn');
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-main'));
+
+		// 2. Peer direct call (same owner, distinct chat hash)
+		agent.recordModelCallTurnCorrelation(peerChat, 'call-peer', 'peer-turn');
+		await forward(response('sdk-peer', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-peer'));
+
+		// 3. Subagent call sharing sdk-main (remapped executingChat = subagentChat)
+		agent.recordModelCallTurnCorrelation(mainChat, 'call-subagent', 'sub-turn', subagentChat);
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-subagent'));
+
+		// 4. Unmapped subagent call (waitExpired): emits owner only, never parent chat hash
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-subagent-expired'));
+		await timeout(10);
+
+		// 5. Unmapped sampling call (waitExpired): emits owner only
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-sampling', initiatorType: 'agent' }, 'call-sampling-expired'));
+		await timeout(10);
+
+		// 6. Direct agent call with expired wait during owner reassignment: retains pre-wait owner + main chat hash
+		const slowWaitCorrelation = new DeferredPromise<IModelCallTurnCorrelationResult>();
+		const mainEntry = chatEntriesBySdkId(agent).get('sdk-main')!.chatSession;
+		const origWait = mainEntry.modelCallTurnCorrelation.wait.bind(mainEntry.modelCallTurnCorrelation);
+		mainEntry.modelCallTurnCorrelation.wait = (id: string) => id === 'call-reassigned-expired' ? slowWaitCorrelation.p : origWait(id);
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-reassigned-expired'));
+		mainOwner = reassignedOwnerSession;
+		slowWaitCorrelation.complete({ turnId: undefined, outcome: 'waitExpired', waitMs: 100 });
+		await timeout(10);
+		mainOwner = ownerSession;
+
+		// 7. Compaction calls: main between-turn, subagent compaction, and expired compaction
+		mainCompaction.record('cmp-main-between', undefined, { agentSessionId: 'owner-session-1', chatSessionId: getTelemetryChatSessionId(mainChat) });
+		mainCompaction.record('cmp-subagent', 'main-turn', { agentSessionId: 'owner-session-1', chatSessionId: getTelemetryChatSessionId(subagentChat) });
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-main-between' }, 'call-cmp-1'));
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-subagent' }, 'call-cmp-2'));
+		await forward(response('sdk-main', 'response.success', { requestKind: 'conversation-compaction', compaction_attempt_id: 'cmp-expired' }, 'call-cmp-3'));
+		await timeout(10);
+
+		// 8. Concurrent session does not leak ownership
+		agent.recordModelCallTurnCorrelation(otherChat, 'call-other', 'other-turn');
+		await forward(response('sdk-other', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-other'));
+
+		// 9. Unknown session omits both
+		await forward(response('sdk-unknown', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-unknown'));
+
+		// 10. response.error does not emit agentSessionId / chatSessionId
+		await forward(response('sdk-main', 'response.error', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-err'));
+		await timeout(10);
+
+		const mainHash = getTelemetryChatSessionId(mainChat);
+		const peerHash = getTelemetryChatSessionId(peerChat);
+		const subagentHash = getTelemetryChatSessionId(subagentChat);
+		const otherHash = getTelemetryChatSessionId(otherChat);
+		assert.notStrictEqual(mainHash, peerHash);
+		assert.notStrictEqual(mainHash, subagentHash);
+
+		assert.deepStrictEqual(
+			telemetryService.events
+				.filter(event => event.eventName === 'copilotSdk/response.success' || event.eventName === 'copilotSdk/response.error')
+				.map(event => {
+					const data = event.data as Record<string, unknown>;
+					return {
+						eventName: event.eventName,
+						call: data.model_call_id,
+						turnId: data.turnId,
+						outcome: data.ahCorrelationOutcome,
+						agentSessionId: data.agentSessionId,
+						chatSessionId: data.chatSessionId,
+					};
+				}),
+			[
+				{ eventName: 'copilotSdk/response.success', call: 'call-main', turnId: 'main-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-peer', turnId: 'peer-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: peerHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-subagent', turnId: 'sub-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: subagentHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-subagent-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-sampling-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-reassigned-expired', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-1', turnId: undefined, outcome: 'noOwningTurn', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-2', turnId: 'main-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-1', chatSessionId: subagentHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-cmp-3', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.success', call: 'call-other', turnId: 'other-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-2', chatSessionId: otherHash },
+				{ eventName: 'copilotSdk/response.success', call: 'call-unknown', turnId: undefined, outcome: 'sessionNotFound', agentSessionId: undefined, chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.error', call: 'call-err', turnId: undefined, outcome: 'waitExpired', agentSessionId: undefined, chatSessionId: undefined },
+			],
+		);
 	});
 
 	test('keeps restricted SDK events out of the generic forwarder even when restricted telemetry is enabled', async () => {

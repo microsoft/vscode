@@ -155,4 +155,38 @@ suite('ModelCallTurnCorrelation', () => {
 			retainedMarkerDiscardsCorrelation: undefined,
 		});
 	});
+
+	test('preserves recorded chat identity across cached and waited resolutions without leaking on expiry', async () => {
+		const correlation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+		const rootIdentity = { agentSessionId: 'owner-1', chatSessionId: 'chat-main' };
+		const childIdentity = { agentSessionId: 'owner-1', chatSessionId: 'chat-subagent' };
+
+		assert.strictEqual(correlation.record('cached-call', 'turn-1', rootIdentity), 'recorded');
+		assert.strictEqual(correlation.record('cached-call', 'turn-1', childIdentity), 'duplicate');
+		assert.strictEqual(correlation.record('cached-call', 'turn-2', childIdentity), 'conflict');
+		assert.strictEqual(correlation.take('cached-call'), 'turn-1');
+		assert.deepStrictEqual(correlation.getChatIdentity('cached-call'), rootIdentity);
+
+		const waited = correlation.wait('waited-call');
+		assert.strictEqual(correlation.record('waited-call', 'sub-turn', childIdentity), 'recorded');
+		const waitedResult = await waited;
+		assert.deepStrictEqual({
+			turnId: waitedResult.turnId,
+			outcome: waitedResult.outcome,
+			agentSessionId: waitedResult.agentSessionId,
+			chatSessionId: waitedResult.chatSessionId,
+		}, {
+			turnId: 'sub-turn',
+			outcome: 'mappingWaited',
+			agentSessionId: 'owner-1',
+			chatSessionId: 'chat-subagent',
+		});
+
+		const expired = await correlation.wait('expired-call');
+		assert.strictEqual(expired.outcome, 'waitExpired');
+		assert.strictEqual(expired.agentSessionId, undefined);
+		assert.strictEqual(expired.chatSessionId, undefined);
+		assert.strictEqual(correlation.record('expired-call', 'late-turn', childIdentity), 'late');
+		assert.strictEqual(correlation.getChatIdentity('expired-call'), undefined);
+	});
 });

@@ -18,6 +18,8 @@ export interface ICopilotModelCallCorrelationTelemetry {
 	readonly ahSessionDisposedDuringWait?: boolean;
 	readonly originalTurnId?: string;
 	readonly steeredFromTurn?: string;
+	readonly agentSessionId?: string;
+	readonly chatSessionId?: string;
 }
 
 type ModelCallTurnCorrelatedEvent = {
@@ -89,6 +91,8 @@ type ModelCallTurnCorrelatedClassification = {
 		"model": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Model selected for the response." },
 		"apiType": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "API type used for the response." },
 		"requestId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Identifier for the request." },
+		"agentSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Owning Agent Host session identifier, matching agentHost.turnCompleted.agentSessionId; absent when the owning session cannot be resolved." },
+		"chatSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe hashed chat identifier within the owning Agent Host session, matching agentHost.turnCompleted.chatSessionId; absent when the executing chat cannot be resolved without guessing." },
 		"turnId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Host-remapped turn identifier for the model response, the turn that owned the compaction attempt for a conversation-compaction call, or the active host turn on the fallback path." },
 		"usageStatus": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Availability of finite nonnegative input, output, and cache-read counters on this event: known, partial, or notReported. Not a guarantee of delivery completeness." },
 		"gitHubRequestId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "GitHub identifier for the request." },
@@ -854,6 +858,14 @@ export class CopilotGitHubTelemetryForwarder {
 						data.ahSessionDisposedDuringWait = correlation.ahSessionDisposedDuringWait;
 					}
 				}
+				if (event.kind === 'response.success') {
+					if (correlation.agentSessionId) {
+						data.agentSessionId = correlation.agentSessionId;
+					}
+					if (correlation.chatSessionId) {
+						data.chatSessionId = correlation.chatSessionId;
+					}
+				}
 			}
 			const knownCounters = [data.promptTokenCount, data.completionTokens, data.promptCacheTokenCount]
 				.filter(value => typeof value === 'number' && Number.isFinite(value) && value >= 0).length;
@@ -915,6 +927,8 @@ export class CopilotGitHubTelemetryForwarder {
 			initiatorClientType: clientType,
 		};
 		delete data.secondary_assignment_context;
+		delete data.agentSessionId;
+		delete data.chatSessionId;
 		delete data.originalTurnId;
 		delete data.steeredFromTurn;
 		delete data.ahCorrelationOutcome;
