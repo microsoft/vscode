@@ -41,7 +41,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 				localize('workbench.unwrapped.experience.story', "Story"),
 			],
 			enumDescriptions: [
-				localize('workbench.unwrapped.experience.fireworksDescription', "Every number launches from a cursor and bursts into sparks of your own code. Click anywhere to launch another."),
+				localize('workbench.unwrapped.experience.fireworksDescription', "Every number launches from a cursor and bursts into sparks of code in your top language. Click anywhere to launch another."),
 				localize('workbench.unwrapped.experience.skylineDescription', "Your year as a city, one tower for every day. Fly over it, turn it and point at any day."),
 				localize('workbench.unwrapped.experience.mixtapeDescription', "Your year as a song. Press Play to hear it while the editor plays along."),
 				localize('workbench.unwrapped.experience.arcadeDescription', "Play your year: steer through every day you showed up and set a high score."),
