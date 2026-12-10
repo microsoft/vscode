@@ -1502,7 +1502,9 @@ export class ChatQuestionCarouselPart extends Disposable implements IChatContent
 		if (claim && model) {
 			this._inputBoxes.add(claim.bindAnswerBox(model, index, this.carousel.questions.length));
 			this._inputBoxes.add(editor.editor.onDidFocusEditorText(() => claim.focusAnswer(index)));
-			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(undefined)));
+			this._inputBoxes.add(editor.editor.onDidBlurEditorText(() => claim.focusAnswer(index, false)));
+			// A focused box that goes away, as the carousel moves to another question, may not blur first.
+			this._inputBoxes.add(toDisposable(() => claim.focusAnswer(index, false)));
 		}
 		// A pick-one question takes an option or a custom answer, not both: beside a suggested pick, no words are offered.
 		const suggestion = this.suggestionFor(question);

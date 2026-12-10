@@ -223,6 +223,20 @@ suite('chatSessionObserver', () => {
 		assert.strictEqual(submissions[1].fromSuggestion, undefined, 'an answer that takes nothing of the suggestion is the user\'s own');
 	});
 
+	test('answer surfaces: an answer box that loses focus or goes away clears the focus only while it is still its question\'s', () => {
+		const session = URI.parse('agent-host-copilot:/s10');
+		const { service } = suggestionHarness(session);
+		const claim = store.add(service.claimAnswerSurface(session, 'answer', 'q1'));
+		const focused = () => service.getFocusedAnswer(session)?.question;
+		claim.focusAnswer(0);
+		claim.focusAnswer(1);
+		// The first box goes away after the second took focus.
+		claim.focusAnswer(0, false);
+		const kept = focused();
+		claim.focusAnswer(1, false);
+		assert.deepStrictEqual([kept, focused()], [1, undefined]);
+	});
+
 	test('answer surfaces: a suggestion the runtime withdraws after the surface showed it stays there until it is submitted, and goes with the answer', async () => {
 		const session = URI.parse('agent-host-copilot:/s9');
 		const { service, submissions, provide, provider, answerBox: bindBox } = suggestionHarness(session);

@@ -77,8 +77,8 @@ export interface IChatInputAnswerSurface extends IDisposable {
 	submit(selected: readonly string[], text: string, questions?: readonly { readonly selected: readonly string[]; readonly words: string }[]): void;
 	/** Offers the question at `index` of the carousel's `count` its suggested words in the answer box of `model`. */
 	bindAnswerBox(model: ITextModel, index: number, count: number): IDisposable;
-	/** Tells which question's answer box has focus, or that none has. */
-	focusAnswer(index: number | undefined): void;
+	/** Tells that question `index`'s answer box has focus, or with `focused` false that it lost it or went away, which clears the focus only while it is still that question's. */
+	focusAnswer(index: number, focused?: boolean): void;
 }
 
 export const IChatInputSuggestionService = createDecorator<IChatInputSuggestionService>('chatInputSuggestionService');

@@ -381,9 +381,9 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 					}
 				});
 			},
-			focusAnswer: index => {
-				if (kind === 'answer' && requestId !== undefined && active.has(target)) {
-					this.setFocusedAnswer(session, requestId, index);
+			focusAnswer: (index, focused = true) => {
+				if (kind === 'answer' && requestId !== undefined && active.has(target) && (focused || this.focusedAnswers.get(session)?.question === index)) {
+					this.setFocusedAnswer(session, requestId, focused ? index : undefined);
 				}
 			},
 			dispose,

@@ -2817,7 +2817,7 @@ suite('ChatQuestionCarouselPart', () => {
 							boxes.push(`bound ${index} of ${count}`);
 							return toDisposable(() => boxes.push(`unbound ${index}`));
 						},
-						focusAnswer: index => boxes.push(`focus ${index}`),
+						focusAnswer: (index, focused = true) => boxes.push(`${focused ? 'focus' : 'blur'} ${index}`),
 					};
 				},
 			} satisfies Pick<IChatInputSuggestionService, 'claimAnswerSurface'>;
@@ -2991,7 +2991,7 @@ suite('ChatQuestionCarouselPart', () => {
 			widget.navigateToNextQuestion();
 			setAnswer('rust');
 			assert.deepStrictEqual({ boxes: s.boxes, typed }, {
-				boxes: ['bound 0 of 2', 'unbound 0', 'bound 1 of 2'],
+				boxes: ['bound 0 of 2', 'unbound 0', 'blur 0', 'bound 1 of 2'],
 				typed: ['q1: hello.rs', 'q2: rust'],
 			});
 		});
