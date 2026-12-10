@@ -58,7 +58,7 @@ suite('AcpAgent', () => {
 			getChatConfigValues: () => configValues,
 			updateChatConfig: (_target, patch) => Object.assign(configValues, patch),
 			refreshChatConfig: (_target, resolve) => { configValues = resolve({ schema: { type: 'object', properties: {} }, values: configValues }).values; },
-		}), upcastPartial<IAgentHostCustomizationEnablementService>({}));
+		}), upcastPartial<IAgentHostCustomizationEnablementService>({ getWorkingDirectoryState: () => ({ kind: 'workspaceless' }) }));
 		signals = [];
 		agent.onDidChatProgress(s => signals.push(s));
 	});
@@ -252,7 +252,7 @@ suite('AcpAgent', () => {
 	test('draft semantic hints label the picker without submitting a mode the user did not select', async () => {
 		const hints = [{ id: 'w', name: 'Write', role: 'interactive' }, { id: 'r', name: 'Research', role: 'plan' }] as const;
 		const provider = new AcpAgent({ id: 'example', command: 'wrapper', modes: hints }, () => agentProcess.transport, new NullLogService(),
-			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({}));
+			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({ getWorkingDirectoryState: () => ({ kind: 'workspaceless' }) }));
 		try {
 			const draft = await provider.resolveChatConfig({});
 			assert.deepStrictEqual(draft.schema.properties.mode.enumLabels, ['Write', 'Research']);

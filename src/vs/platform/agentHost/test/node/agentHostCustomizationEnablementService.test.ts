@@ -176,19 +176,19 @@ suite('AgentHostCustomizationEnablementService', () => {
 		await service.initializeSession(session);
 	});
 
-	for (const scenario of ['enabled', 'disabled', 'workspaceless', 'pending'] as const) {
+	for (const scenario of ['enabled', 'disabled', 'workspaceless', 'pending', 'pending-empty'] as const) {
 		test(`ACP first prompt on a create-only peer with ${scenario} workspace enablement`, async () => {
 			const owner = URI.parse('acp-test:/fresh');
 			const newChat = URI.parse(buildDefaultChatUri(owner));
 			const scratch = scenario === 'workspaceless';
 			const launch = scratch ? URI.file('/scratch') : workspace;
-			const finalDirectory = scenario === 'pending' ? URI.file('/resolved-worktree') : launch;
+			const finalDirectory = scenario.startsWith('pending') ? URI.file('/resolved-worktree') : launch;
 			const configuration = disposables.add(new AgentConfigurationService(state, new NullLogService()));
-			configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+			configuration.updateRootConfig({ mcpServers: scenario === 'pending-empty' ? {} : { fixture: { type: 'stdio', command: 'fixture' } } });
 			if (scenario === 'disabled' || scratch) {
 				service.setEnablement(session, targetForUnownedMcpServer('fixture'), CustomizationEnablementKind.Workspace, false);
 			}
-			if (scenario === 'pending') {
+			if (scenario.startsWith('pending')) {
 				worktree.pending.add(AgentSession.id(owner));
 			}
 			const peers: FakeAcpAgentProcess[] = [];
@@ -202,7 +202,7 @@ suite('AgentHostCustomizationEnablementService', () => {
 			}, new NullLogService(), configuration, service));
 			const context = { ...resolveAgentChatContext(owner, newChat), workspaceless: scratch };
 			const created = await provider.chats.createChat(newChat, context, { workingDirectories: [launch] });
-			if (scenario === 'pending') {
+			if (scenario.startsWith('pending')) {
 				assert.ok(created?.provisional);
 				assert.ok(peers.every(peer => !peer.received.some(call => call.method === 'session/new')));
 			}
@@ -213,7 +213,7 @@ suite('AgentHostCustomizationEnablementService', () => {
 			await complete;
 			const calls = peers.flatMap(peer => peer.received).filter(call => call.method !== 'initialize');
 			assert.deepStrictEqual(calls.map(call => call.method), ['session/new', 'session/prompt']);
-			assert.deepStrictEqual(calls[0].params, { cwd: finalDirectory.fsPath, mcpServers: scenario === 'disabled' ? [] : [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
+			assert.deepStrictEqual(calls[0].params, { cwd: finalDirectory.fsPath, mcpServers: scenario === 'disabled' || scenario === 'pending-empty' ? [] : [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
 		});
 	}
 

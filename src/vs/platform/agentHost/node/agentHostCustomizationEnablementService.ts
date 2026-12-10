@@ -102,7 +102,7 @@ export interface IAgentHostCustomizationEnablementService {
 	readonly _serviceBrand: undefined;
 	readonly onDidChange: Event<ICustomizationEnablementChangeEvent>;
 	initializeSession(session: string): Promise<void>;
-	getWorkingDirectoryState(session: string): WorkingDirectoryState;
+	getWorkingDirectoryState(session: string, creationDirectory?: Exclude<WorkingDirectoryState, { kind: 'pending' }>): WorkingDirectoryState;
 	resolve(session: string, target: ICustomizationEnablementTarget, creationDirectory?: Exclude<WorkingDirectoryState, { kind: 'pending' }>): CustomizationEnablementResolution;
 	adoptMcpServerOwnership(session: string, target: ICustomizationEnablementTarget, owningPluginSource: URI): void;
 	applyClientGlobalEnablement(session: string, target: ICustomizationEnablementTarget, enablement: readonly CustomizationEnablement[]): CustomizationEnablementResolution;
@@ -240,8 +240,11 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		return load;
 	}
 
-	getWorkingDirectoryState(session: string): WorkingDirectoryState {
+	getWorkingDirectoryState(session: string, creationDirectory?: Exclude<WorkingDirectoryState, { kind: 'pending' }>): WorkingDirectoryState {
 		const summary = this._sessionState.getSessionSummary(session);
+		if (creationDirectory && !summary && !this._worktree.isWorkingDirectoryPending(AgentSession.id(session))) {
+			return creationDirectory;
+		}
 		// The session's customizations follow its default chat, so the default chat's own decision applies.
 		const defaultChat = this._chatOwnership.getDefaultChat(session);
 		if (defaultChat !== undefined
@@ -277,8 +280,7 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 
 		// The first native chat is created before the host publishes its session summary.
 		// Once registered, the session's actual folder (including a pending worktree) wins.
-		const workingDirectory = creationDirectory && !this._sessionState.getSessionSummary(session) && !this._worktree.isWorkingDirectoryPending(AgentSession.id(session))
-			? creationDirectory : this.getWorkingDirectoryState(session);
+		const workingDirectory = this.getWorkingDirectoryState(session, creationDirectory);
 		if (workingDirectory.kind === 'pending') {
 			return { kind: 'pending', reason: 'workingDirectory' };
 		}

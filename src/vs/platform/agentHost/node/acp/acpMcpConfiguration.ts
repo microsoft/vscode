@@ -29,7 +29,7 @@ export class AcpMcpConfiguration {
 	async forNewSession(owner: URI, capabilities: IAcpAgentCapabilities | null | undefined, directory: Exclude<WorkingDirectoryState, { kind: 'pending' }>): Promise<AcpMcpServer[] | undefined> {
 		const names = Object.keys(this._servers);
 		if (!names.length) {
-			return [];
+			return this._enablement.getWorkingDirectoryState(owner.toString(), directory).kind === 'pending' ? undefined : [];
 		}
 		const session = owner.toString();
 		await this._enablement.initializeSession(session);
