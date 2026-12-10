@@ -60,6 +60,7 @@ import { AgentHostEditorUpdate, AgentsWindowInvitationState, IAgentHostEditorSta
 import { IApplicationStorageMainService } from '../../storage/electron-main/storageMainService.js';
 import { isOnBatteryPower, isPowerSaveBlockerStarted, onDidChangeOnBatteryPower, startPowerSaveBlocker, stopPowerSaveBlocker } from './power.js';
 import { MouseMoveForwarder } from './mouseMoveForwarder.js';
+import { isValidAssignmentContext } from '../../telemetry/common/assignmentContext.js';
 
 /**
  * Whether a window that ignores mouse events needs a {@link MouseMoveForwarder} to receive mouse moves: on Windows, Electron 43
@@ -1423,6 +1424,16 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 	async exit(windowId: number | undefined, code: number): Promise<void> {
 		await this.lifecycleMainService.kill(code);
+	}
+
+	//#endregion
+
+
+	//#region Telemetry
+
+	async setWindowAssignmentContext(windowId: number | undefined, assignmentContext: string | undefined): Promise<void> {
+		const window = this.codeWindowById(windowId);
+		window?.setAssignmentContext(typeof assignmentContext === 'string' && isValidAssignmentContext(assignmentContext) ? assignmentContext : undefined);
 	}
 
 	//#endregion
