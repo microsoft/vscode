@@ -17,7 +17,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Button, ButtonWithDropdown } from '../../../../../base/browser/ui/button/button.js';
 import { defaultButtonStyles, defaultInputBoxStyles, getButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
-import { autorun, derived, IObservable, IReader, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, ISettableObservable, observableValue } from '../../../../../base/common/observable.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import { getManagedSupportUrl, IManagedSettingsService } from '../../../../../platform/policy/common/copilotManagedSettings.js';
 import { appendContactAdministratorLink } from '../../../../services/policies/browser/organizationSupportLink.js';
@@ -25,34 +25,38 @@ import { URI } from '../../../../../base/common/uri.js';
 import { InputBox, MessageType } from '../../../../../base/browser/ui/inputbox/inputBox.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
-import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Delayer } from '../../../../../base/common/async.js';
 import { Action, IAction, Separator } from '../../../../../base/common/actions.js';
-import { basename, dirname, isEqual, joinPath } from '../../../../../base/common/resources.js';
+import { dirname, isEqual, joinPath } from '../../../../../base/common/resources.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverStyle } from '../../../../../base/browser/ui/hover/hover.js';
 import { isWeb } from '../../../../../base/common/platform.js';
-import { IAgentPlugin, IAgentPluginService } from '../../common/plugins/agentPluginService.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { ICustomizationPlugin, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
+import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
+import { getMarketplacePluginName, ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { customizationSearchMatchesAny } from '../../common/aiCustomizationSearch.js';
 import { OpenPluginFolderAction, OpenPluginReadmeAction, UninstallPluginAction } from '../agentPluginActions.js';
 import { getOrganizationManagedTooltip, OrganizationManagedTag, withOrganizationManagedAriaLabel } from './customizationOrganizationPolicy.js';
 import { getTeamProvidedPluginTooltip, isTeamProvidedVisible, TeamProvidedTag, withTeamProvidedPluginAriaLabel } from './customizationTeamProvenance.js';
-import { IMarketplacePlugin, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
-import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { AgentPluginItemKind, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from '../agentPluginEditor/agentPluginItems.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getMarketplacePluginOrganizationControl, getMarketplacePluginRecommendationTooltip, getPluginInstallBlockedByOrganizationMessage, HarnessPluginContentGroup, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isInstalledFromMarketplacePlugin, PluginDetailInput, whenMarketplacesListed } from './customizationHarnessPlugins.js';
 import { formatDisplayName, truncateToFirstLine } from './aiCustomizationListWidget.js';
 import { MiddleEllipsisPathLabel } from './aiCustomizationListWidgetUtils.js';
 import { ILabelService } from '../../../../../platform/label/common/label.js';
 import { CustomizationGroupHeaderRenderer, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR } from './customizationGroupHeaderRenderer.js';
-import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, isSyncedFromClientCustomizationItem, type ICustomizationItem, type ICustomizationItemAction, type ICustomizationOrganizationControl } from '../../common/customizationHarnessService.js';
+import { getCustomizationDisabledLabel, ICustomizationHarnessService, isPluginCustomizationItem, isSyncedFromClientCustomizationItem, type ICustomizationItem, type ICustomizationItemAction, type ICustomizationPluginUpdateResult } from '../../common/customizationHarnessService.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { ChatConfiguration } from '../../common/constants.js';
 import { getHarnessPluginDisplayName, IAICustomizationItemsModel, partitionSessionPlugins } from './aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, isManualPluginUpdateMarketplace } from './pluginUpdatesService.js';
+import { UpdateAgentPluginsCommandId } from '../chat.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
-import { getErrorMessage } from '../../../../../base/common/errors.js';
+import { getErrorMessage, isCancellationError } from '../../../../../base/common/errors.js';
 import { AICustomizationScope, AICustomizationScopes, IAICustomizationWorkspaceService } from '../../common/aiCustomizationWorkspaceService.js';
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import { focusFirstCustomizationTreeItem, setVirtualizedRowActionsTabbable, stopListRowActionKeyDownPropagation } from './customizationCardList.js';
@@ -70,18 +74,19 @@ const $ = DOM.$;
 const PLUGIN_ITEM_HEIGHT = 58;
 const PLUGIN_MARKETPLACE_ITEM_HEIGHT = 58;
 
+
 type PluginMarketplaceSnapshotState = 'uninitialized' | 'loading' | 'loaded' | 'failed';
 
 export class PluginMarketplaceSnapshotModel {
 
 	private _state: PluginMarketplaceSnapshotState = 'uninitialized';
-	private _items: readonly IMarketplacePluginItem[] = [];
+	private _items: readonly IHarnessMarketplacePluginItem[] = [];
 
 	get state(): PluginMarketplaceSnapshotState {
 		return this._state;
 	}
 
-	get items(): readonly IMarketplacePluginItem[] {
+	get items(): readonly IHarnessMarketplacePluginItem[] {
 		return this._items;
 	}
 
@@ -93,7 +98,7 @@ export class PluginMarketplaceSnapshotModel {
 		return true;
 	}
 
-	complete(items: readonly IMarketplacePluginItem[]): void {
+	complete(items: readonly IHarnessMarketplacePluginItem[]): void {
 		this._items = items;
 		this._state = 'loaded';
 	}
@@ -153,11 +158,11 @@ interface IPluginInstalledItemEntry {
 }
 
 /**
- * Represents a marketplace plugin item in the list (browse mode).
+ * Represents a plugin of a marketplace of the active harness in the list (browse mode).
  */
 interface IPluginMarketplaceItemEntry {
 	readonly type: 'marketplace-item';
-	readonly item: IMarketplacePluginItem;
+	readonly item: IHarnessMarketplacePluginItem;
 }
 
 interface IPluginRemoteItemEntry {
@@ -181,7 +186,7 @@ function getRemotePluginEntryId(entry: IPluginRemoteItemEntry): string {
 }
 
 function getMarketplacePluginEntryId(entry: IPluginMarketplaceItemEntry): string {
-	return `marketplace-${entry.item.marketplaceReference.canonicalId}/${entry.item.source}`;
+	return `marketplace-${entry.item.marketplace.id}/${entry.item.pluginName}`;
 }
 
 //#endregion
@@ -309,7 +314,7 @@ export class PluginInstalledItemRenderer implements IListRenderer<IPluginInstall
 		templateData.teamTag.update(isTeamProvidedVisible(plugin.teamProvided, organizationControl !== undefined) ? getTeamProvidedPluginTooltip() : undefined);
 
 		templateData.location.set(element.item.location);
-		templateData.metadata.textContent = getHarnessPluginMetadata(element.item);
+		templateData.metadata.textContent = getHarnessPluginMetadata(plugin);
 		templateData.metadata.style.display = templateData.metadata.textContent ? '' : 'none';
 
 		// Reflect enabled/disabled state on the container for visual styling. The
@@ -479,6 +484,7 @@ interface IPluginMarketplaceItemTemplateData {
 	readonly container: HTMLElement;
 	readonly name: HTMLElement;
 	readonly recommendedBadge: HTMLElement;
+	readonly managedTag: OrganizationManagedTag;
 	readonly publisher: HTMLElement;
 	readonly description: HTMLElement;
 	readonly metadata: HTMLElement;
@@ -490,17 +496,16 @@ interface IPluginMarketplaceItemTemplateData {
 
 const PLUGIN_MARKETPLACE_ITEM_TEMPLATE_ID = 'pluginMarketplaceItem';
 
-class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceItemEntry, IPluginMarketplaceItemTemplateData> {
+export class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceItemEntry, IPluginMarketplaceItemTemplateData> {
 	readonly templateId = PLUGIN_MARKETPLACE_ITEM_TEMPLATE_ID;
 	private readonly _templates = new Set<IPluginMarketplaceItemTemplateData>();
 	private _focusedItemId: string | undefined;
 
 	constructor(
-		private readonly pluginInstallService: IPluginInstallService,
-		private readonly agentPluginService: IAgentPluginService,
-		private readonly pluginMarketplaceService: IPluginMarketplaceService,
+		private readonly isInstalled: (item: IHarnessMarketplacePluginItem) => boolean,
+		private readonly install: (item: IHarnessMarketplacePluginItem) => Promise<void>,
 		private readonly notificationService: INotificationService,
-		private readonly showRecommendedBadge = true,
+		private readonly hoverService: IHoverService,
 	) { }
 
 	renderTemplate(container: HTMLElement): IPluginMarketplaceItemTemplateData {
@@ -510,6 +515,8 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		const name = DOM.append(nameRow, $('.plugin-list-item-name'));
 		const recommendedBadge = DOM.append(nameRow, $('.inline-badge.plugin-recommended-badge'));
 		recommendedBadge.textContent = localize('recommendedBadge', "Recommended");
+		const templateDisposables = new DisposableStore();
+		const managedTag = templateDisposables.add(new OrganizationManagedTag(nameRow, this.hoverService));
 		const description = DOM.append(details, $('.plugin-list-item-description'));
 		const publisher = DOM.append(details, $('.plugin-list-item-source'));
 		const metadata = DOM.append(details, $('.plugin-list-item-metadata'));
@@ -520,12 +527,11 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		});
 		installButton.element.classList.add('plugin-list-item-install-button');
 
-		const templateDisposables = new DisposableStore();
 		templateDisposables.add(installButton);
 		templateDisposables.add(DOM.addDisposableGenericMouseDownListener(installButton.element, event => DOM.EventHelper.stop(event, true)));
 		templateDisposables.add(stopListRowActionKeyDownPropagation(actionContainer));
 
-		const template = { container, name, recommendedBadge, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
+		const template = { container, name, recommendedBadge, managedTag, publisher, description, metadata, installButton, elementDisposables: new DisposableStore(), templateDisposables, currentItemId: undefined };
 		this._templates.add(template);
 		return template;
 	}
@@ -534,27 +540,21 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		templateData.elementDisposables.clear();
 		templateData.currentItemId = getMarketplacePluginEntryId(element);
 
-		templateData.name.textContent = element.item.name;
-		templateData.recommendedBadge.style.display = this.showRecommendedBadge && this.isRecommended(element.item) ? '' : 'none';
+		const { entry } = element.item;
+		templateData.name.textContent = entry.displayName;
+		templateData.recommendedBadge.style.display = entry.recommendation ? '' : 'none';
+		if (entry.recommendation) {
+			templateData.elementDisposables.add(this.hoverService.setupDelayedHoverAtMouse(templateData.recommendedBadge, { content: getMarketplacePluginRecommendationTooltip(entry.recommendation) }));
+		}
+		templateData.managedTag.update(getMarketplacePluginOrganizationControl(entry));
 		templateData.publisher.textContent = '';
 		templateData.publisher.style.display = 'none';
-		templateData.description.textContent = element.item.description || '';
+		templateData.description.textContent = entry.description || '';
 		templateData.metadata.textContent = '';
 		templateData.metadata.style.display = 'none';
+		templateData.installButton.setTitle('');
 
-		const installUri = this.pluginInstallService.getPluginInstallUri({
-			name: element.item.name,
-			description: element.item.description,
-			version: element.item.version ?? '',
-			sourceDescriptor: element.item.sourceDescriptor,
-			source: element.item.source,
-			marketplace: element.item.marketplace,
-			marketplaceReference: element.item.marketplaceReference,
-			marketplaceType: element.item.marketplaceType,
-		});
-		const isAlreadyInstalled = this.agentPluginService.plugins.get().some(p => isEqual(p.uri, installUri));
-
-		if (isAlreadyInstalled) {
+		if (this.isInstalled(element.item)) {
 			templateData.installButton.label = localize('installed', "Installed");
 			templateData.installButton.enabled = false;
 			this.updateInstallButtonTabbability(templateData);
@@ -562,6 +562,12 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		}
 
 		templateData.installButton.label = localize('install', "Install");
+		if (entry.organizationRequiredEnabled === false) {
+			templateData.installButton.enabled = false;
+			templateData.installButton.setTitle(getPluginInstallBlockedByOrganizationMessage());
+			this.updateInstallButtonTabbability(templateData);
+			return;
+		}
 		templateData.installButton.enabled = true;
 		this.updateInstallButtonTabbability(templateData);
 
@@ -570,24 +576,16 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 			templateData.installButton.label = localize('installing', "Installing...");
 			templateData.installButton.enabled = false;
 			try {
-				await this.pluginInstallService.installPlugin({
-					name: element.item.name,
-					description: element.item.description,
-					version: element.item.version ?? '',
-					sourceDescriptor: element.item.sourceDescriptor,
-					source: element.item.source,
-					marketplace: element.item.marketplace,
-					marketplaceReference: element.item.marketplaceReference,
-					marketplaceType: element.item.marketplaceType,
-					readmeUri: element.item.readmeUri,
-				});
+				await this.install(element.item);
 				templateData.installButton.label = localize('installed', "Installed");
 				this.updateInstallButtonTabbability(templateData);
 			} catch (error) {
 				templateData.installButton.label = localize('install', "Install");
 				templateData.installButton.enabled = true;
 				this.updateInstallButtonTabbability(templateData);
-				this.notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+				if (!isCancellationError(error)) {
+					this.notificationService.error(localize('pluginInstallFailed', "Unable to install plugin: {0}", getErrorMessage(error)));
+				}
 			}
 		}));
 	}
@@ -603,10 +601,6 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 		templateData.installButton.element.tabIndex = templateData.installButton.enabled && templateData.currentItemId === this._focusedItemId ? 0 : -1;
 	}
 
-	private isRecommended(item: IMarketplacePluginItem): boolean {
-		return this.pluginMarketplaceService.recommendedPlugins.get().has(getMarketplaceRecommendationKey(item));
-	}
-
 	disposeTemplate(templateData: IPluginMarketplaceItemTemplateData): void {
 		this._templates.delete(templateData);
 		templateData.elementDisposables.dispose();
@@ -618,38 +612,22 @@ class PluginMarketplaceItemRenderer implements IListRenderer<IPluginMarketplaceI
 
 //#region Helpers
 
-export function installedPluginToItem(plugin: IAgentPlugin, labelService: ILabelService): IInstalledPluginItem {
-	// Use `||` (not `??`) so an empty `label` also falls back to the URI basename.
-	const name = plugin.label || basename(plugin.uri);
-	const location = labelService.getUriLabel(dirname(plugin.uri), { relative: true });
-	const description = plugin.fromMarketplace?.description ?? location;
-	const marketplace = plugin.fromMarketplace?.marketplace;
-	return { kind: AgentPluginItemKind.Installed, name, description, location, marketplace, plugin };
-}
-
 /** A plugin installed in the active harness, as the Plugins section lists it. */
 export interface IHarnessPluginItem {
 	readonly plugin: ICustomizationPlugin;
 	readonly name: string;
 	readonly description: string;
 	readonly location: string;
-	/**
-	 * The plugin as the client discovered it, which provides its contents and its detail page. Absent when the
-	 * client can't read the plugin, for example when a remote host installed it.
-	 */
-	readonly local?: IInstalledPluginItem;
 }
 
-export function harnessPluginToItem(plugin: ICustomizationPlugin, localPlugins: readonly IAgentPlugin[], labelService: ILabelService): IHarnessPluginItem {
+export function harnessPluginToItem(plugin: ICustomizationPlugin, labelService: ILabelService): IHarnessPluginItem {
 	const contentUri = plugin.contentUri;
-	const localPlugin = contentUri && localPlugins.find(candidate => isEqual(candidate.uri, contentUri));
 	const location = contentUri ? labelService.getUriLabel(dirname(contentUri), { relative: true }) : '';
 	return {
 		plugin,
 		name: getHarnessPluginDisplayName(plugin),
 		description: plugin.description ?? location,
 		location,
-		...(localPlugin ? { local: installedPluginToItem(localPlugin, labelService) } : {}),
 	};
 }
 
@@ -657,73 +635,60 @@ export function harnessPluginMatchesQuery(item: IHarnessPluginItem, query: strin
 	return customizationSearchMatchesAny(query, [item.name, item.description, item.location]);
 }
 
-function getHarnessPluginOrganizationControl(plugin: ICustomizationPlugin): ICustomizationOrganizationControl | undefined {
-	const requiredEnabled = plugin.enablement.organizationRequiredEnabled;
-	return requiredEnabled !== undefined ? { requiredEnabled } : undefined;
+/** Summarizes what a plugin contains, such as "4 agents • 4 skills", or returns an empty string while that is unknown. */
+export function getHarnessPluginMetadata(plugin: ICustomizationPlugin): string {
+	// The summary names the kinds of customizations the agent uses; automations run outside of chat.
+	return getHarnessPluginContentGroups(plugin.contents)
+		.filter((group): group is Exclude<HarnessPluginContentGroup, { kind: 'automations' }> => group.kind !== 'automations')
+		.slice(0, 2)
+		.map(getContentGroupCountLabel)
+		.join(' • ');
 }
 
-function getHarnessPluginMetadata(item: IHarnessPluginItem): string {
-	return item.local ? getInstalledPluginMetadata(item.local) : '';
+function getContentGroupCountLabel({ kind, items: { length } }: Exclude<HarnessPluginContentGroup, { kind: 'automations' }>): string {
+	switch (kind) {
+		case 'agents':
+			return length === 1 ? localize('oneAgentContribution', "1 agent") : localize('manyAgentContributions', "{0} agents", length);
+		case 'skills':
+			return length === 1 ? localize('oneSkillContribution', "1 skill") : localize('manySkillContributions', "{0} skills", length);
+		case 'commands':
+			return length === 1 ? localize('oneCommandContribution', "1 command") : localize('manyCommandContributions', "{0} commands", length);
+		case 'instructions':
+			return length === 1 ? localize('oneInstructionContribution', "1 instruction") : localize('manyInstructionContributions', "{0} instructions", length);
+		case 'mcp':
+			return length === 1 ? localize('oneMcpContribution', "1 MCP server") : localize('manyMcpContributions', "{0} MCP servers", length);
+		case 'hooks':
+			return length === 1 ? localize('oneHookContribution', "1 hook") : localize('manyHookContributions', "{0} hooks", length);
+	}
 }
 
 /**
- * The enablement actions of a plugin installed in a harness: a switch for the level that decides its activation
- * and, when the harness has a workspace level for the plugin, an action that moves that decision between the
- * workspace and global levels.
+ * Lists the plugins that match `query` of the available marketplaces of `inventory`, the marketplaces that
+ * `operations` of `harnessOperations` listed. Rejects when no marketplace can be read.
  */
-export function getHarnessPluginEnablementActions(plugin: ICustomizationPlugin, operations: Pick<ICustomizationPluginOperations, 'enablementScopes' | 'setEnabled'>): ICustomizationItemAction[] {
-	const { enablement } = plugin;
-	const enabled = enablement.lockedReason === undefined;
-	// The harness reports no workspace level when the session or window has no workspace.
-	const workspaceSupported = operations.enablementScopes.includes('workspace') && enablement.workspace !== undefined;
-	const workspaceScope = workspaceSupported && typeof enablement.workspace === 'boolean';
-	const checked = enablement.effective;
-	const toggle: ICustomizationItemAction = {
-		id: `customizationPlugin.${checked ? 'disable' : 'enable'}.${workspaceScope ? 'workspace' : 'global'}`,
-		label: workspaceScope
-			? checked ? localize('harnessPluginDisableWorkspace', "Disable for Workspace") : localize('harnessPluginEnableWorkspace', "Enable for Workspace")
-			: checked ? localize('harnessPluginDisableGlobal', "Disable Globally") : localize('harnessPluginEnableGlobal', "Enable Globally"),
-		checked,
-		scope: workspaceScope ? 'workspace' : 'global',
-		enabled,
-		...(enablement.lockedReason ? { tooltip: enablement.lockedReason } : {}),
-		run: () => operations.setEnabled(plugin.id, workspaceScope ? 'workspace' : 'global', !checked),
-	};
-	if (!workspaceSupported) {
-		return [toggle];
+async function queryHarnessMarketplacePlugins(
+	harnessOperations: ICustomizationHarnessOperations,
+	operations: ICustomizationMarketplaceOperations,
+	inventory: ICustomizationInventory<ICustomizationMarketplace>,
+	query: string,
+	token: CancellationToken,
+): Promise<IHarnessMarketplacePluginItem[]> {
+	const results = await Promise.allSettled(inventory.items.filter(marketplace => marketplace.available).map(async marketplace => {
+		const items: IHarnessMarketplacePluginItem[] = [];
+		let cursor: string | undefined;
+		do {
+			const page = await operations.query(marketplace.id, { query, cursor }, token);
+			items.push(...page.items.map(entry => ({ marketplace, entry, pluginName: getMarketplacePluginName(entry), harnessOperations })));
+			cursor = page.nextCursor !== cursor ? page.nextCursor : undefined;
+		} while (cursor !== undefined && !token.isCancellationRequested);
+		return items;
+	}));
+	const rejected = results.find(result => result.status === 'rejected');
+	if (rejected && results.every(result => result.status === 'rejected')) {
+		throw rejected.reason;
 	}
-	return [toggle, {
-		id: `customizationPlugin.scope.${workspaceScope ? 'global' : 'workspace'}`,
-		label: workspaceScope ? localize('harnessPluginScopeGlobal', "Use Global Enablement") : localize('harnessPluginScopeWorkspace', "Manage Enablement for This Workspace"),
-		scope: workspaceScope ? 'global' : 'workspace',
-		enabled,
-		tooltip: enablement.lockedReason ?? (workspaceScope
-			? localize('harnessPluginScopeGlobalDescription', "Remove the workspace override and follow global enablement. This may change whether the plugin is enabled.")
-			: localize('harnessPluginScopeWorkspaceDescription', "Change enablement only for this workspace. The current activation is preserved.")),
-		// Moving the decision to the workspace keeps the current activation.
-		run: () => operations.setEnabled(plugin.id, 'workspace', workspaceScope ? null : checked),
-	}];
+	return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
 }
-
-function marketplacePluginToItem(plugin: IMarketplacePlugin): IMarketplacePluginItem {
-	return {
-		kind: AgentPluginItemKind.Marketplace,
-		name: plugin.name,
-		description: plugin.description,
-		version: plugin.version,
-		source: plugin.source,
-		sourceDescriptor: plugin.sourceDescriptor,
-		marketplace: plugin.marketplace,
-		marketplaceReference: plugin.marketplaceReference,
-		marketplaceType: plugin.marketplaceType,
-		readmeUri: plugin.readmeUri,
-	};
-}
-
-function getMarketplaceRecommendationKey(plugin: Pick<IMarketplacePluginItem, 'name' | 'marketplace'>): string {
-	return `${plugin.name}@${plugin.marketplace}`;
-}
-
 function compareHarnessPluginItems(a: IHarnessPluginItem, b: IHarnessPluginItem): number {
 	return formatDisplayName(a.name).localeCompare(formatDisplayName(b.name));
 }
@@ -737,45 +702,6 @@ export function partitionHarnessPluginItemsByScope(items: readonly IHarnessPlugi
 		workspace,
 		builtin,
 	};
-}
-
-export function getInstalledPluginMetadata(item: IInstalledPluginItem): string {
-	const metadata: string[] = [];
-	const contributionSummary = getInstalledPluginContributionSummary(item);
-	if (contributionSummary) {
-		metadata.push(contributionSummary);
-	}
-	return metadata.join(' • ');
-}
-
-interface IPluginContributionEntry {
-	readonly label: string;
-	readonly items: readonly { name: string; description?: string }[];
-}
-
-function getInstalledPluginContributionEntries(item: IInstalledPluginItem): IPluginContributionEntry[] {
-	const plugin = item.plugin;
-	const entries: IPluginContributionEntry[] = [];
-	appendContributionEntry(entries, formatContributionLabel(plugin.agents.get().length, localize('oneAgentContribution', "1 agent"), localize('manyAgentContributions', "{0} agents", plugin.agents.get().length)), plugin.agents.get());
-	appendContributionEntry(entries, formatContributionLabel(plugin.skills.get().length, localize('oneSkillContribution', "1 skill"), localize('manySkillContributions', "{0} skills", plugin.skills.get().length)), plugin.skills.get());
-	appendContributionEntry(entries, formatContributionLabel(plugin.commands.get().length, localize('oneCommandContribution', "1 command"), localize('manyCommandContributions', "{0} commands", plugin.commands.get().length)), plugin.commands.get());
-	appendContributionEntry(entries, formatContributionLabel(plugin.instructions.get().length, localize('oneInstructionContribution', "1 instruction"), localize('manyInstructionContributions', "{0} instructions", plugin.instructions.get().length)), plugin.instructions.get());
-	appendContributionEntry(entries, formatContributionLabel(plugin.mcpServerDefinitions.get().length, localize('oneMcpContribution', "1 MCP server"), localize('manyMcpContributions', "{0} MCP servers", plugin.mcpServerDefinitions.get().length)), plugin.mcpServerDefinitions.get().map(server => ({ name: server.name })));
-	appendContributionEntry(entries, formatContributionLabel(plugin.hooks.get().length, localize('oneHookContribution', "1 hook"), localize('manyHookContributions', "{0} hooks", plugin.hooks.get().length)), plugin.hooks.get().map(hook => ({ name: hook.originalId, description: localize('hookCommandCount', "{0} commands", hook.hooks.length) })));
-	return entries;
-}
-
-function appendContributionEntry(entries: IPluginContributionEntry[], label: string | undefined, items: readonly { name: string; description?: string }[]): void {
-	if (label && items.length > 0) {
-		entries.push({ label, items });
-	}
-}
-
-function formatContributionLabel(count: number, singular: string, plural: string): string | undefined {
-	if (count === 0) {
-		return undefined;
-	}
-	return count === 1 ? singular : plural;
 }
 
 function getRemotePluginStatusLabel(item: ICustomizationItem): string {
@@ -850,10 +776,6 @@ function getRemotePluginAriaLabel(item: ICustomizationItem): string {
 	return withTeamProvidedPluginAriaLabel(withOrganizationManagedAriaLabel(enablementLabel, item.organizationControl), isRemotePluginTeamProvided(item));
 }
 
-function getInstalledPluginContributionSummary(item: IInstalledPluginItem): string | undefined {
-	return getInstalledPluginContributionEntries(item).map(entry => entry.label).slice(0, 2).join(' • ');
-}
-
 //#endregion
 
 /**
@@ -864,7 +786,7 @@ export class PluginListWidget extends Disposable {
 
 	readonly element: HTMLElement;
 
-	private readonly _onDidSelectPlugin = this._register(new Emitter<IAgentPluginItem>());
+	private readonly _onDidSelectPlugin = this._register(new Emitter<PluginDetailInput>());
 	readonly onDidSelectPlugin = this._onDidSelectPlugin.event;
 
 	private readonly _onDidChangeItemCount = this._register(new Emitter<number>());
@@ -896,19 +818,25 @@ export class PluginListWidget extends Disposable {
 	private installedCreateButton: Button | undefined;
 	private _pendingPluginScopeChanges: ISettableObservable<ReadonlySet<string>> | undefined;
 
+	/** The customization operations of the active harness. */
+	private readonly harnessOperations: IObservable<ICustomizationHarnessOperations | undefined>;
 	/** The plugin management of the active harness, while the harness offers it. */
 	private readonly pluginOperations: IObservable<ICustomizationPluginOperations | undefined>;
+	/** The marketplace management of the active harness while Browse can list marketplace plugins. */
+	private readonly marketplaceOperations: IObservable<ICustomizationMarketplaceOperations | undefined>;
 	private installedItems: IHarnessPluginItem[] = [];
 	/** The session's plugins that the harness reports besides its installed plugins, filtered by the search. */
 	private remoteItems: ICustomizationItem[] = [];
-	private marketplaceItems: IMarketplacePluginItem[] = [];
+	private marketplaceItems: IHarnessMarketplacePluginItem[] = [];
 	private readonly marketplaceSnapshot = new PluginMarketplaceSnapshotModel();
 	private searchQuery: string = '';
 	private currentTreeGroups: readonly ICustomizationTreeGroup<IPluginListEntry>[] = [];
 	private browseMode: boolean = false;
 	/** Groups the user collapsed, restored whenever the tree is re-rendered without a search or browsing the marketplace. */
 	private readonly collapsedGroups = new Set<string>();
-	private visible = false;
+	private readonly visible = observableValue(this, false);
+	/** The plugins of the harness's marketplaces that matched the last query, until the marketplaces change. */
+	private marketplaceQueryResults: { readonly inventory: ICustomizationInventory<ICustomizationMarketplace>; readonly query: string; readonly items: readonly IHarnessMarketplacePluginItem[] } | undefined;
 	private narrowLayout = false;
 	private wideLayout = false;
 	private lastHeight: number = 0;
@@ -920,13 +848,11 @@ export class PluginListWidget extends Disposable {
 	private readonly delayedFilter = new Delayer<void>(200);
 	private readonly delayedMarketplaceSearch = new Delayer<void>(400);
 	private filterGeneration = 0;
+	private readonly updateCommandRunning = observableValue(this, false);
 
 	constructor(
 		private readonly marketplaceBrowsingAvailable = !isWeb,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
-		@IAgentPluginService private readonly agentPluginService: IAgentPluginService,
-		@IPluginMarketplaceService private readonly pluginMarketplaceService: IPluginMarketplaceService,
-		@IPluginInstallService private readonly pluginInstallService: IPluginInstallService,
 		@IOpenerService private readonly openerService: IOpenerService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
@@ -941,9 +867,16 @@ export class PluginListWidget extends Disposable {
 		@INotificationService private readonly notificationService: INotificationService,
 		@IWorkspaceContextService private readonly workspaceContextService: IWorkspaceContextService,
 		@IManagedSettingsService private readonly managedSettingsService: IManagedSettingsService,
+		@IPluginUpdatesService private readonly pluginUpdatesService: IPluginUpdatesService,
 	) {
 		super();
-		this.pluginOperations = derived(this, reader => this.harnessService.activeOperations.read(reader)?.plugins.read(reader));
+		this.harnessOperations = this.harnessService.activeOperations;
+		this.pluginOperations = derived(this, reader => this.harnessOperations.read(reader)?.plugins.read(reader));
+		const legacyMarketplaceEnabled = observableConfigValue<boolean | undefined>(CustomizationMarketplaceConfiguration.MarketplaceEnabled, undefined, this.configurationService);
+		// Browse reads the harness's marketplaces only while it can show them.
+		this.marketplaceOperations = derived(this, reader => this.visible.read(reader) && this.isBrowseMarketplaceAvailable() && legacyMarketplaceEnabled.read(reader) !== true
+			? this.harnessOperations.read(reader)?.marketplaces.read(reader)
+			: undefined);
 		this.element = $('.mcp-list-widget.plugin-list-widget'); // reuse MCP shell, add plugin-specific row styling
 		this.create();
 		const resizeObserver = this._register(new DOM.DisposableResizeObserver(
@@ -1103,6 +1036,8 @@ export class PluginListWidget extends Disposable {
 
 		// Empty state
 		this.emptyContainer = DOM.append(this.element, $('.mcp-empty-state'));
+		// Hidden until the list is rendered, so laying the list out first doesn't leave room for it.
+		this.emptyContainer.style.display = 'none';
 		const emptyHeader = DOM.append(this.emptyContainer, $('.empty-state-header'));
 		this.emptyText = DOM.append(emptyHeader, $('.empty-text'));
 		this.emptySubtext = DOM.append(this.emptyContainer, $('.empty-subtext'));
@@ -1131,7 +1066,7 @@ export class PluginListWidget extends Disposable {
 		const searchHeaderRenderer = new PluginSearchHeaderRenderer();
 		const installedRenderer = new PluginInstalledItemRenderer(this.harnessService, this.hoverService, (item, container, actions, disposables) => this.renderInstalledListActions(item, container, actions, disposables), false);
 		const remoteRenderer = new PluginRemoteItemRenderer((item, actions, disposables) => this.renderRemoteListActions(item, actions, disposables), this.hoverService);
-		const marketplaceRenderer = new PluginMarketplaceItemRenderer(this.pluginInstallService, this.agentPluginService, this.pluginMarketplaceService, this.notificationService);
+		const marketplaceRenderer = new PluginMarketplaceItemRenderer(item => this.isInstalledFromMarketplace(item), async item => { await installHarnessMarketplacePlugin(item); }, this.notificationService, this.hoverService);
 
 		this.list = this._register(this.instantiationService.createInstance(
 			WorkbenchObjectTree<IPluginListEntry>,
@@ -1166,21 +1101,7 @@ export class PluginListWidget extends Disposable {
 
 		this._register(this.list.onDidOpen(e => {
 			if (e.element) {
-				if (e.element.type === 'group-header') {
-					return;
-				} else if (e.element.type === 'search-header') {
-					// Section label only.
-				} else if (e.element.type === 'plugin-item') {
-					// The detail page shows a plugin's contents, which the client reads itself.
-					if (e.element.item.local) {
-						this._onDidSelectPlugin.fire(e.element.item.local);
-					}
-				} else if (e.element.type === 'remote-item') {
-					// Keep row activation inert for remote-configured plugins. Management
-					// actions are surfaced via the context menu and toolbar.
-				} else if (e.element.type === 'marketplace-item') {
-					this._onDidSelectPlugin.fire(e.element.item);
-				}
+				this.openPluginEntry(e.element);
 			}
 		}));
 		this._register(this.list.onDidChangeFocus(event => {
@@ -1206,24 +1127,21 @@ export class PluginListWidget extends Disposable {
 		// Handle context menu
 		this._register(this.list.onContextMenu(e => this.onContextMenu(e)));
 
-		// Listen to the harness's plugins, and to the client's own plugins, which provide their contents
+		// Listen to the harness's plugins
 		this._register(autorun(reader => {
 			this.pluginOperations.read(reader)?.plugins.read(reader);
-			this.agentPluginService.plugins.read(reader);
-			void this.refresh();
+			// The marketplace results only change which plugins they leave out, so they don't show as loading again.
+			void this.refresh({ quiet: true });
 		}));
-		this._register(this.pluginMarketplaceService.onDidChangeMarketplaces(() => {
+		this._register(autorun(reader => {
+			const operations = this.marketplaceOperations.read(reader);
+			// Adding, removing, or refreshing a marketplace changes what Browse lists.
+			operations?.marketplaces.read(reader);
 			this.marketplaceItems = [];
 			this.marketplaceSnapshotCts?.dispose(true);
 			this.marketplaceSnapshot.reset();
-			void this.refresh();
-		}));
-		this._register(autorun(reader => {
-			this.pluginMarketplaceService.recommendedPlugins.read(reader);
-			if (this.browseMode) {
-				this.updateMarketplaceList();
-			} else if (!this.searchQuery.trim()) {
-				this.renderPluginHome();
+			if (operations) {
+				void this.refresh();
 			}
 		}));
 
@@ -1258,14 +1176,28 @@ export class PluginListWidget extends Disposable {
 		void this.refresh();
 	}
 
-	private async refresh(): Promise<void> {
+	/** Shows the current results. `quiet` keeps the shown marketplace results until the new ones are ready. */
+	private async refresh(options?: { readonly quiet?: boolean }): Promise<void> {
 		if (this.browseMode) {
-			await this.queryMarketplace();
+			await this.queryMarketplace(options);
 		} else if (this.searchQuery.trim()) {
 			await this.queryPluginSearch();
 		} else {
 			this.filterPlugins();
 		}
+	}
+
+	/** Shows the detail page of an installed or marketplace plugin row. */
+	private openPluginEntry(entry: IPluginListEntry): void {
+		if (entry.type === 'plugin-item') {
+			const operations = this.pluginOperations.get();
+			if (operations) {
+				this._onDidSelectPlugin.fire({ plugin: entry.item.plugin, operations });
+			}
+		} else if (entry.type === 'marketplace-item') {
+			this._onDidSelectPlugin.fire(entry.item);
+		}
+		// Headers are labels only, and the session's other plugins are managed through their menu and switch.
 	}
 
 	private updateAccessState(): void {
@@ -1388,13 +1320,23 @@ export class PluginListWidget extends Disposable {
 		];
 	}
 
+	private hasPluginUpdateProvider(): boolean {
+		return !!this.harnessService.getDescriptorForSession(this.harnessService.activeSessionResource.get())?.pluginUpdateProvider;
+	}
+
 	private async runUpdatePluginsAction(button: Button): Promise<void> {
-		const operations = this.pluginOperations.get();
-		if (!operations?.update) {
-			return;
-		}
 		button.enabled = false;
 		try {
+			if (this.hasPluginUpdateProvider()) {
+				// The command updates the plugins of both VS Code and the agent host, sequenced by the runtime.
+				this.updateCommandRunning.set(true, undefined);
+				await this.commandService.executeCommand(UpdateAgentPluginsCommandId);
+				return;
+			}
+			const operations = this.pluginOperations.get();
+			if (!operations?.update) {
+				return;
+			}
 			const updated = await operations.update();
 			if (updated.length === 0) {
 				this.notificationService.info(localize('pluginsUpToDate', "Plugins are up to date."));
@@ -1402,7 +1344,9 @@ export class PluginListWidget extends Disposable {
 		} catch (error) {
 			this.notificationService.error(localize('pluginsUpdateFailed', "Failed to update plugins: {0}", getErrorMessage(error)));
 		} finally {
-			button.enabled = true;
+			this.updateCommandRunning.set(false, undefined);
+			// The command can return while SDK updates continue in the background, so don't re-enable over the service's busy state.
+			button.enabled = !this.pluginUpdatesService.updating.get() && !this.pluginUpdatesService.state.get().loading;
 		}
 	}
 
@@ -1424,11 +1368,10 @@ export class PluginListWidget extends Disposable {
 		if (element.type === 'search-header') {
 			return element.label;
 		}
-		const name = formatDisplayName(element.item.name);
 		if (element.type === 'plugin-item') {
 			const { plugin } = element.item;
-			const details = [element.item.location, getHarnessPluginMetadata(element.item)].filter(detail => !!detail);
-			const withDetails = details.reduce((label, detail) => localize('pluginInstalledItemAriaLabelWithDetail', "{0}. {1}", label, detail), name);
+			const details = [element.item.location, getHarnessPluginMetadata(plugin)].filter(detail => !!detail);
+			const withDetails = details.reduce((label, detail) => localize('pluginInstalledItemAriaLabelWithDetail', "{0}. {1}", label, detail), formatDisplayName(element.item.name));
 			const label = plugin.enablement.effective
 				? localize('pluginInstalledItemAriaLabelEnabled', "{0}. Enabled", withDetails)
 				: localize('pluginInstalledItemAriaLabelDisabled', "{0}. Disabled", withDetails);
@@ -1441,12 +1384,15 @@ export class PluginListWidget extends Disposable {
 		if (element.type === 'remote-item') {
 			return getRemotePluginAriaLabel(element.item);
 		}
-		const description = element.item.description ? truncateToFirstLine(element.item.description) : undefined;
+		const name = formatDisplayName(element.item.entry.displayName);
+		const description = element.item.entry.description ? truncateToFirstLine(element.item.entry.description) : undefined;
 		const nameAndDescription = description ? localize('pluginItemAriaLabel', "{0}. {1}", name, description) : name;
-		const marketplaceLabel = localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace);
-		return this.pluginMarketplaceService.recommendedPlugins.get().has(getMarketplaceRecommendationKey(element.item))
-			? localize('pluginMarketplaceItemAriaLabelRecommended', "{0}. Recommended for this workspace", marketplaceLabel)
+		const marketplaceLabel = localize('pluginMarketplaceItemAriaLabel', "{0}. From {1}", nameAndDescription, element.item.marketplace.label);
+		const recommendation = element.item.entry.recommendation;
+		const label = recommendation
+			? localize('pluginMarketplaceItemAriaLabelRecommended', "{0}. {1}", marketplaceLabel, getMarketplacePluginRecommendationTooltip(recommendation))
 			: marketplaceLabel;
+		return withOrganizationManagedAriaLabel(label, getMarketplacePluginOrganizationControl(element.item.entry));
 	}
 
 	private getPluginEntryId(element: IPluginListEntry): string {
@@ -1454,7 +1400,7 @@ export class PluginListWidget extends Disposable {
 			return element.id;
 		}
 		if (element.type === 'marketplace-item') {
-			return `marketplace-${element.item.marketplaceReference.canonicalId}/${element.item.source}`;
+			return getMarketplacePluginEntryId(element);
 		}
 		if (element.type === 'remote-item') {
 			return element.item.itemKey ?? `remote-${element.item.groupKey ?? 'default'}-${element.item.uri.toString()}`;
@@ -1749,7 +1695,7 @@ export class PluginListWidget extends Disposable {
 		const actions = DOM.append(container, $('.plugin-card-section-actions'));
 		const isMultiRootWorkspaceFallback = entry.group === 'workspace' && getAICustomizationWorkspaceGroups(this.workspaceContextService).length > 0;
 		if (entry.group === 'user' || (entry.group === 'workspace' && !isMultiRootWorkspaceFallback) || isAICustomizationWorkspaceGroupKey(entry.group)) {
-			if (this.pluginOperations.get()?.update && this.installedItems.some(item => item.plugin.marketplaceId !== undefined)) {
+			if (this.hasPluginUpdateProvider() ? entry.group === 'user' : this.pluginOperations.get()?.update && this.installedItems.some(item => item.plugin.marketplaceId !== undefined)) {
 				this.renderPluginUpdateAction(actions, disposables);
 			}
 			this.renderPluginAddAction(actions, disposables);
@@ -1821,7 +1767,7 @@ export class PluginListWidget extends Disposable {
 	}
 
 	private renderPluginUpdateAction(container: HTMLElement, disposables: DisposableStore): void {
-		const label = localize('checkForAndApplyPluginUpdates', "Check for and Apply Updates");
+		const label = localize('updatePluginsFromPluginList', "Update Plugins");
 		const button = disposables.add(new Button(container, {
 			...getButtonStyles({
 				buttonSecondaryBackground: undefined,
@@ -1833,14 +1779,26 @@ export class PluginListWidget extends Disposable {
 			supportIcons: true,
 			title: label,
 			ariaLabel: label,
+			hoverDelegate: getDefaultHoverDelegate('element'),
 		}));
 		button.element.classList.add('plugin-card-icon-button', 'plugin-card-ghost-button', 'plugin-update-button');
-		if (this.workspaceService.isSessionsWindow) {
-			button.icon = Codicon.refresh;
-		} else {
-			button.label = `$(${Codicon.refresh.id})`;
-		}
+		const setIcon = (icon: ThemeIcon) => {
+			if (this.workspaceService.isSessionsWindow) {
+				button.icon = icon;
+			} else {
+				button.label = `$(${icon.id})`;
+			}
+		};
+		setIcon(Codicon.refresh);
 		disposables.add(button.onDidClick(() => this.runUpdatePluginsAction(button)));
+		disposables.add(autorun(reader => {
+			const commandRunning = this.updateCommandRunning.read(reader);
+			const updating = this.pluginUpdatesService.updating.read(reader);
+			const state = this.pluginUpdatesService.state.read(reader);
+			const busy = commandRunning || updating;
+			button.enabled = !busy && !state.loading;
+			setIcon(busy ? ThemeIcon.modify(Codicon.sync, 'spin') : Codicon.refresh);
+		}));
 	}
 
 	private renderBrowseMarketplaceAction(container: HTMLElement, disposables: DisposableStore): void {
@@ -1889,26 +1847,45 @@ export class PluginListWidget extends Disposable {
 
 		this.renderPluginTree();
 
-		if (shouldLoadPluginMarketplaceSnapshot(this.visible, this.marketplaceSnapshot.state, this.isBrowseMarketplaceAvailable() && shouldShowLegacyPluginMarketplace(this.configurationService))) {
+		if (shouldLoadPluginMarketplaceSnapshot(this.visible.get(), this.marketplaceSnapshot.state, this.isBrowseMarketplaceAvailable() && shouldShowLegacyPluginMarketplace(this.configurationService))) {
 			void this.queryMarketplaceSnapshot();
 		}
 	}
 
-	private getUninstalledMarketplaceItems(items: readonly IMarketplacePluginItem[] = this.marketplaceItems): IMarketplacePluginItem[] {
-		const installedUris = new Set(this.agentPluginService.plugins.get().map(p => p.uri.toString()));
-		return items.filter(item => {
-			const expectedUri = this.pluginInstallService.getPluginInstallUri({
-				name: item.name,
-				description: item.description,
-				version: item.version ?? '',
-				source: item.source,
-				sourceDescriptor: item.sourceDescriptor,
-				marketplace: item.marketplace,
-				marketplaceReference: item.marketplaceReference,
-				marketplaceType: item.marketplaceType,
-			});
-			return !installedUris.has(expectedUri.toString());
-		});
+	private getUninstalledMarketplaceItems(items: readonly IHarnessMarketplacePluginItem[]): IHarnessMarketplacePluginItem[] {
+		return items.filter(item => !this.isInstalledFromMarketplace(item));
+	}
+
+	/** Whether the active harness lists a plugin installed from the marketplace plugin `item`. */
+	private isInstalledFromMarketplace(item: IHarnessMarketplacePluginItem): boolean {
+		return this.pluginOperations.get()?.plugins.get().items.some(plugin => isInstalledFromMarketplacePlugin(plugin, item)) ?? false;
+	}
+
+	/**
+	 * The plugins of the active harness's marketplaces that match `query`. Reuses the last results while the harness
+	 * lists the same marketplaces, so that changes of the installed plugins, which only change which results Browse
+	 * leaves out, and showing the list again don't query again. Rejects when no marketplace can be read.
+	 */
+	private async getMarketplacePlugins(query: string, token: CancellationToken): Promise<readonly IHarnessMarketplacePluginItem[]> {
+		const harnessOperations = this.harnessOperations.get();
+		const operations = harnessOperations?.marketplaces.get();
+		if (!harnessOperations || !operations) {
+			return [];
+		}
+		const inventory = await whenMarketplacesListed(operations, token);
+		if (!inventory.resolved && inventory.error !== undefined) {
+			throw new Error(inventory.error);
+		}
+		// Another harness, or a change of its marketplaces, lists another inventory.
+		const cached = this.marketplaceQueryResults;
+		if (cached?.inventory === inventory && cached.query === query) {
+			return cached.items;
+		}
+		const items = await queryHarnessMarketplacePlugins(harnessOperations, operations, inventory, query, token);
+		if (!token.isCancellationRequested) {
+			this.marketplaceQueryResults = { inventory, query, items };
+		}
+		return items;
 	}
 
 	private async queryMarketplaceSnapshot(): Promise<void> {
@@ -1918,7 +1895,7 @@ export class PluginListWidget extends Disposable {
 		this.marketplaceSnapshotCts?.dispose(true);
 		const cts = this.marketplaceSnapshotCts = new CancellationTokenSource();
 		try {
-			const plugins = await this.pluginMarketplaceService.fetchMarketplacePlugins(cts.token);
+			const items = await this.getMarketplacePlugins('', cts.token);
 			if (this.marketplaceSnapshotCts !== cts) {
 				return;
 			}
@@ -1926,7 +1903,7 @@ export class PluginListWidget extends Disposable {
 				this.marketplaceSnapshot.reset();
 				return;
 			}
-			this.marketplaceSnapshot.complete(plugins.map(marketplacePluginToItem));
+			this.marketplaceSnapshot.complete(items);
 			if (!this.browseMode && !this.searchQuery.trim()) {
 				this.renderPluginHome();
 			}
@@ -1950,11 +1927,12 @@ export class PluginListWidget extends Disposable {
 	}
 
 	setVisible(visible: boolean): void {
-		if (this.visible === visible) {
+		if (this.visible.get() === visible) {
 			return;
 		}
-		this.visible = visible;
-		if (visible) {
+		this.visible.set(visible, undefined);
+		// Once shown, reading the harness's marketplaces refreshes the list.
+		if (visible && !this.marketplaceOperations.get()) {
 			void this.refresh();
 		}
 	}
@@ -1989,7 +1967,7 @@ export class PluginListWidget extends Disposable {
 		}
 	}
 
-	private async queryMarketplace(): Promise<void> {
+	private async queryMarketplace(options?: { readonly quiet?: boolean }): Promise<void> {
 		if (!shouldShowLegacyPluginMarketplace(this.configurationService)) {
 			return;
 		}
@@ -1998,13 +1976,14 @@ export class PluginListWidget extends Disposable {
 		const query = this.searchQuery.toLowerCase().trim();
 		const browseMode = this.browseMode;
 
-		// Show loading state
-		this.showEmptySurface();
-		this.emptyText.textContent = localize('loadingMarketplace', "Loading marketplace...");
-		this.emptySubtext.textContent = '';
+		if (!options?.quiet) {
+			this.showEmptySurface();
+			this.emptyText.textContent = localize('loadingMarketplace', "Loading marketplace...");
+			this.emptySubtext.textContent = '';
+		}
 
 		try {
-			const plugins = await this.pluginMarketplaceService.fetchMarketplacePlugins(cts.token);
+			const items = await this.getMarketplacePlugins(query, cts.token);
 
 			if (!this.isCurrentMarketplaceRequest(cts, query, browseMode)) {
 				return;
@@ -2019,18 +1998,8 @@ export class PluginListWidget extends Disposable {
 				this.installedItems = installedItems;
 				this.setSessionPluginItems(sessionPluginItems, query);
 			}
-			const filtered = query
-				? plugins.filter(p => customizationSearchMatchesAny(query, [p.name, p.description, p.marketplace]))
-				: plugins;
 
-			// Filter out already-installed plugins
-			const installedUris = new Set(this.agentPluginService.plugins.get().map(p => p.uri.toString()));
-			this.marketplaceItems = filtered
-				.filter(p => {
-					const expectedUri = this.pluginInstallService.getPluginInstallUri(p);
-					return !installedUris.has(expectedUri.toString());
-				})
-				.map(marketplacePluginToItem);
+			this.marketplaceItems = this.getUninstalledMarketplaceItems(items);
 
 			if (query) {
 				this.updateSearchResultsList();
@@ -2061,7 +2030,7 @@ export class PluginListWidget extends Disposable {
 		this.marketplaceCts?.dispose(true);
 		const cts = this.marketplaceCts = new CancellationTokenSource();
 		try {
-			const plugins = await this.pluginMarketplaceService.fetchMarketplacePlugins(cts.token);
+			const items = await this.getMarketplacePlugins(query, cts.token);
 			if (!this.isCurrentMarketplaceRequest(cts, query, false)) {
 				return;
 			}
@@ -2070,22 +2039,9 @@ export class PluginListWidget extends Disposable {
 			if (!this.isCurrentMarketplaceRequest(cts, query, false)) {
 				return;
 			}
-			const filtered = query
-				? plugins.filter(p => customizationSearchMatchesAny(query, [p.name, p.description, p.marketplace]))
-				: plugins;
-			const installedUris = new Set(this.agentPluginService.plugins.get().map(p => p.uri.toString()));
-			const marketplaceItems = filtered
-				.filter(p => {
-					const expectedUri = this.pluginInstallService.getPluginInstallUri(p);
-					return !installedUris.has(expectedUri.toString());
-				})
-				.map(marketplacePluginToItem);
-			if (!this.isCurrentMarketplaceRequest(cts, query, false)) {
-				return;
-			}
 			this.installedItems = installedItems;
 			this.setSessionPluginItems(sessionPluginItems, query);
-			this.marketplaceItems = marketplaceItems;
+			this.marketplaceItems = this.getUninstalledMarketplaceItems(items);
 			this.searchInput.hideMessage();
 		} catch {
 			if (!this.isCurrentMarketplaceRequest(cts, query, false)) {
@@ -2145,9 +2101,8 @@ export class PluginListWidget extends Disposable {
 
 	/** The plugins installed in the active harness that match `query`. */
 	private getHarnessPluginItems(query: string): IHarnessPluginItem[] {
-		const localPlugins = this.agentPluginService.plugins.get();
 		return (this.pluginOperations.get()?.plugins.get().items ?? [])
-			.map(plugin => harnessPluginToItem(plugin, localPlugins, this.labelService))
+			.map(plugin => harnessPluginToItem(plugin, this.labelService))
 			.filter(item => !query || harnessPluginMatchesQuery(item, query))
 			.sort(compareHarnessPluginItems);
 	}
@@ -2219,7 +2174,7 @@ export class PluginListWidget extends Disposable {
 	layout(height: number, width: number): void {
 		this.lastHeight = height;
 		this.lastWidth = width;
-		if (!this.visible || this.element.parentElement?.style.display === 'none') {
+		if (!this.visible.get() || this.element.parentElement?.style.display === 'none') {
 			return;
 		}
 
@@ -2306,18 +2261,23 @@ export class PluginListWidget extends Disposable {
 		}
 	}
 
-	/** The harness's installation of a plugin the client discovered, which states what the harness reports about it. */
-	private findHarnessPlugin(item: IInstalledPluginItem, reader: IReader | undefined): ICustomizationPlugin | undefined {
-		return this.pluginOperations.read(reader)?.plugins.read(reader).items.find(plugin => isEqual(plugin.contentUri, item.plugin.uri));
+	/** The detail page input of the plugin the active harness reports installed at `contentUri`. */
+	getInstalledPluginDetailInput(contentUri: URI): IHarnessPluginDetailInput | undefined {
+		const operations = this.pluginOperations.get();
+		const plugin = operations?.plugins.get().items.find(candidate => isEqual(candidate.contentUri, contentUri));
+		return operations && plugin ? { plugin, operations } : undefined;
 	}
 
-	isInstalledPluginTeamProvided(item: IInstalledPluginItem, reader: IReader | undefined): boolean {
-		const plugin = this.findHarnessPlugin(item, reader);
-		return !!plugin && isTeamProvidedVisible(plugin.teamProvided, getHarnessPluginOrganizationControl(plugin) !== undefined);
+	/** The detail input of `input`'s plugin in the active harness, or `undefined` when that harness doesn't list it. */
+	resolveInstalledPluginDetailInput(input: IHarnessPluginDetailInput): IHarnessPluginDetailInput | undefined {
+		const operations = this.pluginOperations.get();
+		const plugin = operations?.plugins.get().items.find(candidate => candidate.id === input.plugin.id);
+		return operations && plugin ? { plugin, operations } : undefined;
 	}
 
-	isInstalledPluginEnabled(item: IInstalledPluginItem, reader: IReader | undefined): boolean {
-		return this.findHarnessPlugin(item, reader)?.enablement.effective === true;
+	/** `item` while the harness whose marketplace listed it is the active harness, otherwise `undefined`. */
+	resolveMarketplacePluginDetailInput(item: IHarnessMarketplacePluginItem): IHarnessMarketplacePluginItem | undefined {
+		return item.harnessOperations === this.harnessOperations.get() ? item : undefined;
 	}
 
 	/** The enablement switch and actions of a plugin installed in the harness. */
@@ -2337,12 +2297,16 @@ export class PluginListWidget extends Disposable {
 		if (operations) {
 			groups.push(this.getRemotePluginActions(this.toHarnessPluginActionsTarget(item, operations)).map(action => disposables.add(action)));
 		}
-		// Only a plugin the client can read has a folder and README to open.
-		const localUri = item.local?.plugin.uri;
-		if (localUri) {
+		const updateAction = this.getCheckAndApplyUpdatesAction(item.plugin);
+		if (updateAction) {
+			groups.push([disposables.add(updateAction)]);
+		}
+		// Only a plugin whose content is on this machine has a folder and README to open.
+		const contentUri = item.plugin.contentUri;
+		if (contentUri?.scheme === Schemas.file) {
 			groups.push([
-				disposables.add(this.instantiationService.createInstance(OpenPluginFolderAction, localUri)),
-				disposables.add(this.instantiationService.createInstance(OpenPluginReadmeAction, joinPath(localUri, 'README.md'))),
+				disposables.add(this.instantiationService.createInstance(OpenPluginFolderAction, contentUri)),
+				disposables.add(this.instantiationService.createInstance(OpenPluginReadmeAction, joinPath(contentUri, 'README.md'))),
 			]);
 		}
 		const requiredByOrganization = item.plugin.enablement.organizationRequiredEnabled === true;
@@ -2353,6 +2317,62 @@ export class PluginListWidget extends Disposable {
 			}, !item.plugin.removable && requiredByOrganization))]);
 		}
 		return groups.filter(group => group.length > 0).flatMap((group, index) => index === 0 ? group : [new Separator(), ...group]);
+	}
+
+	/**
+	 * Checks a plugin of a marketplace whose updates the user applies manually. Plugins that an organization or team
+	 * controls, and marketplaces that update automatically or that the user can't manage, have no such action.
+	 */
+	private getCheckAndApplyUpdatesAction(plugin: ICustomizationPlugin): Action | undefined {
+		const session = this.harnessService.activeSessionResource.get();
+		if (!plugin.marketplaceId || plugin.enablement.organizationRequiredEnabled !== undefined || plugin.teamProvided || !this.hasPluginUpdateProvider()) {
+			return undefined;
+		}
+		const marketplace = this.pluginUpdatesService.state.get().marketplaces?.find(candidate => candidate.name === plugin.marketplaceId);
+		if (!marketplace || !isManualPluginUpdateMarketplace(marketplace)) {
+			return undefined;
+		}
+		const target = { name: plugin.label, marketplace: plugin.marketplaceId };
+		return new Action(
+			'agentPlugin.checkAndApplyUpdates',
+			localize('pluginList.checkAndApplyUpdates', "Check for and Apply Updates"),
+			undefined,
+			!this.pluginUpdatesService.state.get().loading && !this.pluginUpdatesService.updating.get(),
+			() => this.checkAndApplyPluginUpdates(target, session),
+		);
+	}
+
+	private async checkAndApplyPluginUpdates(plugin: { readonly name: string; readonly marketplace: string }, session: URI): Promise<void> {
+		if (!isEqual(this.harnessService.activeSessionResource.get(), session) || !this.pluginUpdatesService.state.get().provider) {
+			this.notificationService.warn(localize('pluginList.checkNoLongerAvailable', "Plugin update checking is no longer available for the selected chat."));
+			return;
+		}
+		status(localize('pluginList.checkingAndUpdatingPlugin', "Checking for and applying updates for {0}.", plugin.name));
+
+		try {
+			this.reportPluginUpdates(await this.pluginUpdatesService.checkAndApply(plugin));
+		} catch (error) {
+			this.notificationService.error(localize('pluginList.updateFailed', "Could not update plugins: {0}", getErrorMessage(error)));
+		}
+	}
+
+	private reportPluginUpdates(results: readonly ICustomizationPluginUpdateResult[]): void {
+		const failures = results.filter(result => !result.success);
+		const warnings = results.flatMap(result => result.warnings ?? []);
+		const updated = results.filter(result => result.success && result.changed === true);
+		if (failures.length > 0) {
+			this.notificationService.error(localize('pluginList.updatesFailed', "Could not update plugins: {0}", failures.map(result => localize('pluginList.pluginUpdateError', "{0}: {1}", result.name, result.error ?? localize('pluginList.unknownUpdateError', "Unknown error"))).join('; ')));
+		}
+		if (warnings.length > 0) {
+			this.notificationService.warn(warnings);
+		}
+		if (updated.length > 0) {
+			this.notificationService.info(localize('pluginList.updatedPlugins', "Updated plugins: {0}", updated.map(result => result.name).join(', ')));
+		} else if (failures.length === 0 && warnings.length === 0) {
+			this.notificationService.info(results.some(result => result.changed === undefined)
+				? localize('pluginList.updatesComplete', "Plugin update complete.")
+				: localize('pluginList.noUpdatesToApply', "No plugin updates to apply."));
+		}
 	}
 
 	private getRemotePluginItemActions(item: IPluginActionsTarget): readonly ICustomizationItemAction[] {
@@ -2440,7 +2460,25 @@ export class PluginListWidget extends Disposable {
 	}
 
 	private onContextMenu(e: IListContextMenuEvent<IPluginListEntry> | ITreeContextMenuEvent<IPluginListEntry | null>): void {
-		if (!e.element || e.element.type === 'group-header' || e.element.type === 'search-header' || e.element.type === 'marketplace-item') {
+		if (!e.element || e.element.type === 'search-header' || e.element.type === 'marketplace-item') {
+			return;
+		}
+		if (e.element.type === 'group-header') {
+			if (e.element.group === 'user' && this.hasPluginUpdateProvider()) {
+				const disposables = new DisposableStore();
+				const action = disposables.add(new Action(
+					'agentPlugin.updateAll',
+					localize('updatePlugins', "Update Plugins"),
+					undefined,
+					!this.pluginUpdatesService.state.get().loading && !this.pluginUpdatesService.updating.get(),
+					() => this.commandService.executeCommand(UpdateAgentPluginsCommandId),
+				));
+				this.contextMenuService.showContextMenu({
+					getAnchor: () => e.anchor,
+					getActions: () => [action],
+					onHide: () => disposables.dispose(),
+				});
+			}
 			return;
 		}
 

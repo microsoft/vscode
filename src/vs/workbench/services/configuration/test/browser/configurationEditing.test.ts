@@ -48,6 +48,8 @@ import { IUserDataProfileService } from '../../../userDataProfile/common/userDat
 import { IBrowserWorkbenchEnvironmentService } from '../../../environment/browser/environmentService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { PolicyCategory } from '../../../../../base/common/policy.js';
+import { IPreferencesService } from '../../../preferences/common/preferences.js';
+import { IEditorService } from '../../../editor/common/editorService.js';
 
 const ROOT = URI.file('tests').with({ scheme: 'vscode-tests' });
 
@@ -84,6 +86,11 @@ suite('ConfigurationEditing', () => {
 				'configurationEditing.service.testSettingThree': {
 					'type': 'string',
 					'default': 'isSet'
+				},
+				'configurationEditing.service.layoutSetting': {
+					'type': 'string',
+					'default': 'isSet',
+					layoutOverridable: true
 				},
 				'configurationEditing.service.policySetting': {
 					'type': 'string',
@@ -192,6 +199,31 @@ suite('ConfigurationEditing', () => {
 			return;
 		}
 		assert.fail('Should fail with ERROR_CONFIGURATION_FILE_DIRTY error.');
+	});
+
+	test('Open Settings of a write to the settings of a layout that failed opens the settings of that layout, also once another layout or none is active', async () => {
+		const debugResource = joinPath(ROOT, 'layouts', 'debug', 'settings.json');
+		await fileService.writeFile(debugResource, VSBuffer.fromString(',,,,,,,,,,,,,,'));
+		workspaceService.setLayoutSettings({ name: 'Debug', resource: debugResource });
+		const opened: string[] = [];
+		instantiationService.stub(IPreferencesService, { openLayoutSettings: async () => { opened.push(`settings of ${workspaceService.layoutSettings?.name}`); return undefined; } });
+		instantiationService.stub(IEditorService, 'openEditor', async (editor: { resource: URI }) => { opened.push(editor.resource.toString()); return undefined; });
+		const prompt = sinon.spy(instantiationService.get(INotificationService), 'prompt');
+		const configurationEditing = instantiationService.createInstance(ConfigurationEditing, null);
+
+		await configurationEditing.writeConfiguration(EditableConfigurationTarget.LAYOUT, { key: 'configurationEditing.service.layoutSetting', value: 'value' }, { layoutSettingsResource: debugResource });
+		const message = prompt.firstCall.args[1];
+		const openSettings = prompt.firstCall.args[2].find(choice => choice.label === 'Open Settings')!;
+		openSettings.run();
+		workspaceService.setLayoutSettings({ name: 'Focus', resource: joinPath(ROOT, 'layouts', 'focus', 'settings.json') });
+		openSettings.run();
+		workspaceService.setLayoutSettings(undefined);
+		openSettings.run();
+
+		assert.deepStrictEqual({ message, opened }, {
+			message: 'Unable to write into layout settings. Please open the layout settings to correct errors/warnings in it and try again.',
+			opened: ['settings of Debug', debugResource.toString(), debugResource.toString()],
+		});
 	});
 
 	for (const switchProfile of [false, true]) {

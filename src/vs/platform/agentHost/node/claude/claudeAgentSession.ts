@@ -18,8 +18,8 @@ import { ILogService } from '../../../log/common/log.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { ISyncedCustomization } from '../../common/agentPluginManager.js';
 import { ClaudePermissionMode } from '../../common/claudeSessionConfigKeys.js';
-import { ClaudeRuntimeEffortLevel, toRuntimeEffortLevel, resolveClaudeEffort } from '../../common/claudeModelConfig.js';
-import { AgentPermissionKind, AgentSignal, IAgentSessionProjectInfo, type IAgentChatOwnerRef } from '../../common/agent.js';
+import { toRuntimeEffortLevel, resolveClaudeEffort } from '../../common/claudeModelConfig.js';
+import { AgentPermissionKind, AgentSignal, IAgentSessionProjectInfo, isUserPermissionDecision, type IAgentChatOwnerRef, type IAgentPermissionResponseContext } from '../../common/agent.js';
 import type { IAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import type { IAgentServerToolHost } from '../../common/agentServerTools.js';
 import { PendingRequestRegistry } from '../../common/pendingRequestRegistry.js';
@@ -284,7 +284,9 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	 * Phase 7 / S3.2. Tool-permission deferreds parked inside
 	 * {@link Options.canUseTool}. Keyed by SDK `tool_use_id`.
 	 */
-	private readonly _pendingPermissions = new PendingRequestRegistry<boolean>();
+	private readonly _pendingPermissions = new PendingRequestRegistry<boolean, { readonly skippedResult?: string }>();
+	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
+	private readonly _skippedServerToolResults = new Map<string, string>();
 	private _agentMergeTurn = false;
 
 	/**
@@ -880,7 +882,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		const clientServers = await buildClientMcpServers(this.toolDiff, this._pendingClientToolCalls, this._sdkService);
 		const serverToolDefinitions = serverToolHost?.getDefinitionsForSession(owner.toString());
 		const serverToolServer = serverToolHost && serverToolDefinitions?.length
-			? await buildServerToolMcpServer(serverToolHost, this._chatChannelUri.toString(), this._sdkService, serverToolDefinitions)
+			? await buildServerToolMcpServer(serverToolHost, this._chatChannelUri.toString(), this._sdkService, serverToolDefinitions, toolUseId => this._takeSkippedServerToolResult(toolUseId))
 			: undefined;
 		const mcpServers = (Object.keys(externalServers.servers).length === 0 && !clientServers && !serverToolServer)
 			? undefined
@@ -1061,16 +1063,6 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	}
 
 	/**
-	 * Seed the pipeline's current + applied config cache from
-	 * materialize-time `Options`. The SDK already starts with these
-	 * values, so the cache prevents a redundant first `setModel` /
-	 * `applyFlagSettings` call.
-	 */
-	seedBijectiveState(state: { model?: string; effort?: ClaudeRuntimeEffortLevel; permissionMode?: PermissionMode }): void {
-		this._requirePipeline().seedCurrentConfig(state.model, state.effort, state.permissionMode);
-	}
-
-	/**
 	 * Send a user prompt. Performs the per-turn pre-flight before
 	 * yielding to the pipeline:
 	 *
@@ -1216,6 +1208,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 			await this._requirePipeline().abort();
 		} finally {
 			this._pendingPermissions.denyAll(false);
+			this._skippedServerToolResults.clear();
 			this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
 		}
 	}
@@ -1378,6 +1371,8 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		readonly shellCommand?: string;
 		/** Phase 12 step 5 — when the confirmation belongs to a subagent context, route it to the subagent session. */
 		readonly parentToolCallId?: string;
+		/** The server tool's result when a person skips this confirmation; the request then resolves as approved. */
+		readonly skippedResult?: string;
 	}): Promise<boolean> {
 		const pipeline = this._pipeline;
 		if (!pipeline || pipeline.isAborted) {
@@ -1414,11 +1409,27 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 				...(args.parentToolCallId !== undefined ? { parentToolCallId: args.parentToolCallId } : {}),
 			});
 		};
-		return this._pendingPermissions.registerAndFire(args.toolUseID, () => { void fire(); });
+		return this._pendingPermissions.registerAndFire(args.toolUseID, () => { void fire(); }, { skippedResult: args.skippedResult });
 	}
 
-	respondToPermissionRequest(requestId: string, approved: boolean): boolean {
+	respondToPermissionRequest(requestId: string, approved: boolean, context?: IAgentPermissionResponseContext): boolean {
+		const skippedResult = this._pendingPermissions.getMetadata(requestId)?.skippedResult;
+		// A person skipping a server tool that keeps working without it: the call succeeds with the tool's skip result,
+		// so the agent continues the task instead of reading the skip as a denial
+		if (!approved && skippedResult !== undefined && isUserPermissionDecision(context)) {
+			if (!this._pendingPermissions.respond(requestId, true)) {
+				return false;
+			}
+			this._skippedServerToolResults.set(requestId, skippedResult);
+			return true;
+		}
 		return this._pendingPermissions.respond(requestId, approved);
+	}
+
+	private _takeSkippedServerToolResult(toolUseId: string): string | undefined {
+		const result = this._skippedServerToolResults.get(toolUseId);
+		this._skippedServerToolResults.delete(toolUseId);
+		return result;
 	}
 
 	/**
@@ -1488,16 +1499,6 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 	completeClientToolCall(toolCallId: string, result: ToolCallResult): boolean {
 		const converted = convertToolCallResult(result, toolCallId);
 		return this._pendingClientToolCalls.respond(toolCallId, converted);
-	}
-
-	/**
-	 * Drive a yield-restart so the SDK picks up the new client-tool set
-	 * on its next user request. Public entry point for callers that need
-	 * to force a tool-only rebind; internal pre-flight goes through
-	 * {@link _rebindForSyncedState}.
-	 */
-	async rebindForClientTools(): Promise<void> {
-		await this._rebindForSyncedState();
 	}
 
 	// #endregion
@@ -1756,6 +1757,7 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 		// Resolve parked deferreds before tearing the pipeline down so the
 		// SDK's canUseTool callback unwinds with a deny and the loop exits.
 		this._pendingPermissions.denyAll(false);
+		this._skippedServerToolResults.clear();
 		this._pendingUserInputs.denyAll({ response: ChatInputResponseKind.Cancel });
 		this._pendingClientToolCalls.rejectAll(new CancellationError());
 		super.dispose();

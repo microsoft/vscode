@@ -5,16 +5,19 @@
 
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { Emitter } from '../../../../../base/common/event.js';
+import { IStringDictionary } from '../../../../../base/common/collections.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
 import { IPaneComposite } from '../../../../common/panecomposite.js';
+import { ILayoutSettings } from '../../../../services/configuration/common/configuration.js';
 import { EditorGroupLayout, GroupOrientation, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
@@ -56,6 +59,18 @@ suite('NamedLayoutsService', () => {
 		return JSON.parse(storageService.get('workbench.namedLayouts.defaultLayout', StorageScope.WORKSPACE) ?? 'null');
 	}
 
+	/** A configuration service with the settings of the named layout that the window got last. */
+	class TestLayoutConfigurationService extends TestConfigurationService {
+		layoutSettings: ILayoutSettings | undefined;
+		layoutConfiguration: IStringDictionary<unknown> = {};
+		readonly onDidChangeLayoutSettings = Event.None;
+
+		setLayoutSettings(layout: ILayoutSettings | undefined, lastKnownSettings?: IStringDictionary<unknown>): void {
+			this.layoutSettings = layout;
+			this.layoutConfiguration = layout ? lastKnownSettings ?? this.layoutConfiguration : {};
+		}
+	}
+
 	/**
 	 * A window whose parts and editor groups show what was applied last, and whose Zen mode hides the parts until it ends.
 	 * A part keeps the view container that it shows when what applies has none that the window has. Applying editor groups
@@ -71,7 +86,7 @@ suite('NamedLayoutsService', () => {
 	 */
 	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; otherViewContainers?: string[]; whenRestored?: Promise<void> }) {
 		const storageService = store.add(new TestStorageService());
-		const configurationService = new TestConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: !restore?.disabled });
+		const configurationService = new TestLayoutConfigurationService({ [NAMED_LAYOUTS_ENABLED_SETTING]: !restore?.disabled });
 		const onDidChangeZenMode = store.add(new Emitter<boolean>());
 		const onDidChangeGroupMaximized = store.add(new Emitter<boolean>());
 		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
@@ -101,6 +116,7 @@ suite('NamedLayoutsService', () => {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(ILogService, new NullLogService());
 		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
 		const getViewContainerLocation = (id: string) => window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
 		instantiationService.stub(IViewDescriptorService, {
@@ -665,7 +681,7 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual(storedLayouts()[0].sideBarPinnedViewContainers, [explorer, search, unpinnedGitlens]);
 	});
 
-	test('the window saves the active layout as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
+	test('the window saves the active layout periodically and as it closes, but not while named layouts are disabled, and not the parts that Zen mode hides', async () => {
 		const { service, window, configurationService, storageService, toggleZenMode, storedLayouts } = createWindow();
 		await service.createLayout('Debug');
 		window.parts = partsState(false, Position.LEFT);
@@ -675,26 +691,28 @@ suite('NamedLayoutsService', () => {
 		};
 
 		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, false);
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
 		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const disabled = storedParts();
 
 		await configurationService.setUserConfiguration(NAMED_LAYOUTS_ENABLED_SETTING, true);
+		toggleZenMode();
 		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
-		const notClosing = storedParts();
+		const inZenMode = storedParts();
 
 		toggleZenMode();
-		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
-		const closingInZenMode = storedParts();
+		storageService.testEmitWillSaveState(WillSaveStateReason.NONE);
+		const periodically = storedParts();
 
-		toggleZenMode();
+		window.parts = partsState(true, Position.RIGHT);
 		storageService.testEmitWillSaveState(WillSaveStateReason.SHUTDOWN);
 		const closing = storedParts();
 
-		assert.deepStrictEqual({ disabled, notClosing, closingInZenMode, closing }, {
+		assert.deepStrictEqual({ disabled, inZenMode, periodically, closing }, {
 			disabled: partsState(true, Position.BOTTOM),
-			notClosing: partsState(true, Position.BOTTOM),
-			closingInZenMode: partsState(true, Position.BOTTOM),
-			closing: partsState(false, Position.LEFT),
+			inZenMode: partsState(true, Position.BOTTOM),
+			periodically: partsState(false, Position.LEFT),
+			closing: partsState(true, Position.RIGHT),
 		});
 	});
 
@@ -929,6 +947,57 @@ suite('NamedLayoutsService', () => {
 		assert.deepStrictEqual({ deleted, deletedElsewhere }, {
 			deleted: { active: 'Default', layouts: ['Default'], parts: partsState(true, Position.BOTTOM), stored: [] },
 			deletedElsewhere: { active: 'Default', layouts: ['Default'], parts: partsState(false, Position.LEFT), activeLayouts: ['Default'], defaultLayout: undefined, switched: false, renamed: false, stored: [] },
+		});
+	});
+
+	test('a named layout gives the window its settings while it is active, also as the window starts and as another window changes or renames it, a new layout gets the settings of the active layout, and the default layout, disabling named layouts and deleting the layout remove them', async () => {
+		const { service, configurationService, storageService, storeFromOtherWindow, setEnabled } = createWindow({ layout: { name: 'Debug', settings: '{ "workbench.editor.showTabs": "single" }' } });
+		const current = () => ({ name: configurationService.layoutSettings?.name, settings: configurationService.layoutConfiguration });
+
+		const onStart = current();
+		storeFromOtherWindow('restored', 'settings', '{ "workbench.editor.showTabs": "none" }');
+		storeFromOtherWindow('restored', 'name', 'Debugging');
+		const changedInOtherWindow = current();
+
+		const review = (await service.createLayout('Review'))!;
+		const created = { ...current(), resource: configurationService.layoutSettings?.resource.toString() };
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = current();
+		await service.switchLayout(review);
+		await setEnabled(false);
+		const disabled = current();
+		await setEnabled(true);
+		const enabledAgain = current();
+		await service.deleteLayout(review);
+
+		assert.deepStrictEqual({ onStart, changedInOtherWindow, created, onDefault, disabled, enabledAgain, deleted: current(), storedSettings: storageService.get(`${LAYOUT_STORAGE_KEY_PREFIX}${review.id}.settings`, StorageScope.APPLICATION) }, {
+			onStart: { name: 'Debug', settings: { 'workbench.editor.showTabs': 'single' } },
+			changedInOtherWindow: { name: 'Debugging', settings: { 'workbench.editor.showTabs': 'none' } },
+			created: { name: 'Review', settings: { 'workbench.editor.showTabs': 'none' }, resource: `vscode-layout-settings:/${review.id}/settings.json` },
+			onDefault: { name: undefined, settings: {} },
+			disabled: { name: undefined, settings: {} },
+			enabledAgain: { name: 'Review', settings: { 'workbench.editor.showTabs': 'none' } },
+			deleted: { name: undefined, settings: {} },
+			storedSettings: undefined,
+		});
+	});
+
+	test('enabling or disabling named layouts while the window still restores gives the window the settings of the active layout or removes them', async () => {
+		const whenRestored = new DeferredPromise<void>();
+		const { configurationService, setEnabled } = createWindow({ layout: { name: 'Debug', settings: '{ "workbench.editor.showTabs": "single" }' }, whenRestored: whenRestored.p });
+		const current = () => ({ name: configurationService.layoutSettings?.name, settings: configurationService.layoutConfiguration });
+
+		const onStart = current();
+		await setEnabled(false);
+		const disabled = current();
+		await setEnabled(true);
+		const enabledAgain = current();
+		await whenRestored.complete();
+
+		assert.deepStrictEqual({ onStart, disabled, enabledAgain }, {
+			onStart: { name: 'Debug', settings: { 'workbench.editor.showTabs': 'single' } },
+			disabled: { name: undefined, settings: {} },
+			enabledAgain: { name: 'Debug', settings: { 'workbench.editor.showTabs': 'single' } },
 		});
 	});
 

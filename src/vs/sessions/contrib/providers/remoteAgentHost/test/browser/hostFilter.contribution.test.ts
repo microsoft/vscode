@@ -11,7 +11,8 @@ import { DisposableStore } from '../../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { IActionViewItemService } from '../../../../../../platform/actions/browser/actionViewItemService.js';
-import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { MenuWorkbenchToolBar } from '../../../../../../platform/actions/browser/toolbar.js';
 import { IMenuService, isIMenuItem, MenuId, MenuItemAction, MenuRegistry } from '../../../../../../platform/actions/common/actions.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
@@ -80,6 +81,7 @@ suite('AgentHostFilterContribution', () => {
 			[IRemoteGitHubEnvironmentSharingService, upcastPartial<IRemoteGitHubEnvironmentSharingService>({
 				confirmDisconnect: async address => { operations.push(`confirmDisconnect:${address}`); return true; },
 			})],
+			[IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService()],
 			[IContextViewService, ContextViewService],
 			[IContextKeyService, MockContextKeyService],
 			[IKeybindingService, MockKeybindingService],

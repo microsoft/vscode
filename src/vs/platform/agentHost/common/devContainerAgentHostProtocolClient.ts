@@ -3,13 +3,33 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { CancellationError } from '../../../base/common/errors.js';
+import { CancellationError, getErrorMessage, isCancellationError } from '../../../base/common/errors.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { hasKey } from '../../../base/common/types.js';
 import { DevContainerCloseConnectionNotification, DevContainerConnectEnvironmentExtensionMethod, DevContainerConnectExtensionMethod, DevContainerConnectFailureNotification, devContainerConnectFailureValidator, devContainerConnectResultValidator, devContainerConnectionParamsValidator, DevContainerDisconnectExtensionMethod, devContainerEnginesResultValidator, devContainerFolderContainersValidator, DevContainerGetEnginesExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerListFolderContainersExtensionMethod, DevContainerOutputNotification, DevContainerSandboxSupportNotification, devContainerSandboxSupportValidator, DevContainerRelayCloseNotification, DevContainerRelayMessageNotification, devContainerRelayMessageValidator, DevContainerRelaySendExtensionMethod, DevContainerRemoveEnvironmentExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, DevContainerUserStateNotification, devContainerUserStateValidator, type IAgentHostExtensionCommandMap } from './agentHostExtensionProtocol.js';
-import { isDevContainerConnectConfigFailureCause, isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, type DevContainerAgentHostSource, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
+import { DevContainerFolderContainersError, isDevContainerConnectConfigFailureCause, isDevContainerConnectFailureCause, isDevContainerEngine, isDevContainerEngineErrorCode, isDevContainerFolderContainersFailureCause, type DevContainerAgentHostSource, type DevContainerFolderContainersFailureCause, type IDevContainerAgentHostConfig, type IDevContainerAgentHostConnectFailure, type IDevContainerAgentHostConnectResult, type IDevContainerAgentHostMainService, type IDevContainerAgentHostOutput, type IDevContainerAgentHostSandboxSupport, type IDevContainerAgentHostUserStateReport, type IDevContainerEngines, type IDevContainerHostFolderContainer } from './devContainerAgentHost.js';
 import type { IRelayMessage } from './relayTransport.js';
+import { ClientProtocolError, JSON_RPC_INTERNAL_ERROR, ProtocolError } from './state/sessionProtocol.js';
+
+/**
+ * Why a host's listing failed: the cause the host sent as error data, `other` for causes this client doesn't know,
+ * `hostOutdated` when a host that predates causes replied with its generic internal error, or `hostConnection` when the
+ * request failed on this client, e.g., because the connection closed.
+ */
+function getFolderContainersFailureCause(error: unknown): DevContainerFolderContainersFailureCause {
+	if (error instanceof ClientProtocolError) {
+		return 'hostConnection';
+	}
+	if (!(error instanceof ProtocolError)) {
+		return 'other';
+	}
+	const { failureCause } = (typeof error.data === 'object' && error.data !== null ? error.data : {}) as { readonly failureCause?: unknown };
+	if (failureCause === undefined) {
+		return error.code === JSON_RPC_INTERNAL_ERROR ? 'hostOutdated' : 'other';
+	}
+	return isDevContainerFolderContainersFailureCause(failureCause) ? failureCause : 'other';
+}
 
 /** Adapts the VS Code extension RPCs to the shared-process Dev Container service contract. */
 export class DevContainerAgentHostProtocolClient extends Disposable implements IDevContainerAgentHostMainService {
@@ -51,9 +71,18 @@ export class DevContainerAgentHostProtocolClient extends Disposable implements I
 
 	/** Callers check `supportsAgentHostDevContainerFolderContainers` first: older hosts reject the request. */
 	async listFolderContainers(): Promise<readonly IDevContainerHostFolderContainer[]> {
-		const result = devContainerFolderContainersValidator.validate(await this._request(DevContainerListFolderContainersExtensionMethod, undefined));
+		let response: unknown;
+		try {
+			response = await this._request(DevContainerListFolderContainersExtensionMethod, undefined);
+		} catch (error) {
+			if (isCancellationError(error)) {
+				throw error;
+			}
+			throw new DevContainerFolderContainersError(getFolderContainersFailureCause(error), getErrorMessage(error));
+		}
+		const result = devContainerFolderContainersValidator.validate(response);
 		if (result.error) {
-			throw new Error('Invalid Dev Container folder containers response');
+			throw new DevContainerFolderContainersError('other', 'Invalid Dev Container folder containers response');
 		}
 		return result.content.flatMap(({ folder, running, engine }) => engine === undefined ? [{ folder, running }] : isDevContainerEngine(engine) ? [{ folder, running, engine }] : []);
 	}

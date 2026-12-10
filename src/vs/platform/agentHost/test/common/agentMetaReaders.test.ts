@@ -37,6 +37,14 @@ import {
 	toDebugSessionAttachmentMeta,
 	toDebugVariableAttachmentMeta,
 } from '../../common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	getTestResultAttachmentMetadata,
+	isTestResultAttachment,
+	isTestResultOutputAttachment,
+	toTestResultAttachmentMeta,
+} from '../../common/meta/testingAttachments.js';
 
 /** Wraps a `_meta` bag in a minimal {@link ToolCallState} so the reader sees the right source type. */
 function toolCall(meta: Record<string, unknown> | undefined): ToolCallState {
@@ -444,6 +452,28 @@ suite('Agent host _meta readers', () => {
 				absent: undefined,
 				emptyModel: undefined,
 				invalidModel: undefined,
+			});
+		});
+
+		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
+			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick' } as const;
+			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
+			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
+			assert.deepStrictEqual({
+				keys: Object.keys(written),
+				roundTrip: read(written),
+				// Another host's metadata can have a key of the same plain name.
+				unnamespaced: read({ modelRouterDecision: decision }),
+				unknownReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, reason: 'guessed' } }),
+				noRoute: read({ 'vscode.chat.modelRouterDecision': { ...decision, route: '' } }),
+				notAnObject: read({ 'vscode.chat.modelRouterDecision': 'quick' }),
+			}, {
+				keys: ['kind', 'vscode.chat.modelRouterDecision'],
+				roundTrip: decision,
+				unnamespaced: undefined,
+				unknownReason: undefined,
+				noRoute: undefined,
+				notAnObject: undefined,
 			});
 		});
 	});
@@ -877,6 +907,55 @@ suite('Agent host _meta readers', () => {
 				isVariable: true,
 				readValid: meta,
 				readInvalid: [undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+	});
+
+	suite('testing attachment metadata', () => {
+		test('round-trips test result metadata and rejects malformed or absent values', () => {
+			const meta = {
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				passedCount: 14,
+				failedCount: 2,
+				skippedCount: 1,
+				state: 'failed',
+				hasOutput: true,
+			};
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername"',
+				_meta: toTestResultAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isResult: isTestResultAttachment(validAttachment),
+				isOutput: isTestResultOutputAttachment({ displayKind: TestResultOutputAttachmentDisplayKind }),
+				readValid: getTestResultAttachmentMetadata(validAttachment),
+				readMinimal: getTestResultAttachmentMetadata(attachment(toTestResultAttachmentMeta({ resultId: 'run-2', testLabel: 'Test Run' }))),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ resultId: 'run-1' },
+					{ testLabel: 'only-label' },
+					{ resultId: 'run-1', testLabel: 't', id: 123 },
+					{ resultId: 'run-1', testLabel: 't', testExtId: 123 },
+					{ resultId: 'run-1', testLabel: 't', passedCount: '1' },
+					{ resultId: 'run-1', testLabel: 't', failedCount: Number.NaN },
+					{ resultId: 'run-1', testLabel: 't', skippedCount: Number.POSITIVE_INFINITY },
+					{ resultId: 'run-1', testLabel: 't', state: true },
+					{ resultId: 'run-1', testLabel: 't', hasOutput: 'yes' },
+				].map(value => getTestResultAttachmentMetadata(attachment({ 'vscode.agentHost.testResult': value }))),
+			}, {
+				isResult: true,
+				isOutput: true,
+				readValid: meta,
+				readMinimal: { resultId: 'run-2', testLabel: 'Test Run' },
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
 			});
 		});
 	});

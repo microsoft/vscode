@@ -436,8 +436,9 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 		const workspaceless = chatOwned ? isChatWorkspaceless(this._stateManager, session, this._sessionStateStore.peek(URI.parse(sessionUri)), sessionWorkspaceless) : sessionWorkspaceless;
 		const source = resolveBranchChangesetScopeForOwner(this._stateManager, branchChangesetOwner)?.sourceUri ?? session;
 		const baseBranch = this._getBranchBaseBranch(source, this._sessionStateStore.peek(URI.parse(sessionUri)));
+		const hasNestedRepositories = chatOwned && this._getDiscoveredRepositoryRoots(session, this._getEffectiveWorkingDirectories(session)).length > 0;
 		this._stateManager.setChangesets(session, buildDefaultChangesetCatalog(session, this._chatOwnership.isRegisteredDefaultChat(session), workspaceless, catalogState, branchChangesetOwner,
-			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat), baseBranch));
+			(folderKey, recordedChat) => resolveAgentMergeOwningChat(this._stateManager, sessionUri, folderKey, recordedChat), baseBranch, hasNestedRepositories));
 	}
 
 	private _getBranchChangesetOwner(owner: ProtocolURI): ProtocolURI {
@@ -1659,7 +1660,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 				if (repositoryFingerprints && recorded?.baseBranch !== repositoryBaseBranch) {
 					fingerprintOutdated = true;
 				}
-				const fingerprint = recorded && recorded.baseBranch === repositoryBaseBranch ? recorded.fingerprint : await this._gitService.getBranchDiffFingerprint?.(repoRoot, repositoryBaseBranch);
+				const fingerprint = recorded && recorded.baseBranch === repositoryBaseBranch ? recorded.fingerprint : await this._gitService.getBranchDiffFingerprint(repoRoot, repositoryBaseBranch);
 				// A cached diff is reused only for the same repository state and the same base branch
 				const cacheKey = fingerprint === undefined ? undefined : JSON.stringify([repositoryBaseBranch ?? null, fingerprint]);
 				const previous = previousDiffs?.get(repoRoot.toString());
@@ -2327,7 +2328,7 @@ export class AgentHostChangesetService extends Disposable implements IAgentHostC
 			const multipleRepositories = this._hasMultipleRepositories(owner, workingDirectories);
 			const baseBranches = directories.map(directory => multipleRepositories ? this._getRepositoryBaseBranch(owner, workingDirectories, discovered, directory, baseBranch) : baseBranch);
 			const limiter = new Limiter<string | undefined>(MAX_DIFF_REPOSITORY_CONCURRENCY);
-			const fingerprints = await Promise.all(directories.map((directory, index) => limiter.queue(async () => this._gitService.getBranchDiffFingerprint?.(directory, baseBranches[index])))).finally(() => limiter.dispose());
+			const fingerprints = await Promise.all(directories.map((directory, index) => limiter.queue(async () => this._gitService.getBranchDiffFingerprint(directory, baseBranches[index])))).finally(() => limiter.dispose());
 			if (fingerprints.some(fingerprint => fingerprint === undefined)) {
 				return undefined;
 			}

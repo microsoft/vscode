@@ -31,10 +31,15 @@ const inInbox = ContextKeyExpr.and(prioritiesAvailable, SessionsViewGroupingCont
 function getNewInboxPrioritiesFileContent(): string {
 	return [
 		'<!--',
-		localize('inboxPriorities.newFileGuidance', "Write each thing you are working on as a heading, optionally followed by a description. Inbox lists sessions that match one of these priorities first. This comment is ignored, so the example below adds no priority."),
+		localize('inboxPriorities.newFileGuidance', "Add your priorities below this comment. Give each priority a Markdown heading (##) and an optional description. Inbox lists matching sessions first in each section."),
 		'',
-		`## ${localize('inboxPriorities.newFileExampleHeading', "Keyboard navigation")}`,
-		localize('inboxPriorities.newFileExampleDescription', "Arrow keys, Home and End in lists and trees."),
+		localize('inboxPriorities.newFileExamples', "For example, copy and adapt these priorities outside this comment:"),
+		'',
+		`## ${localize('inboxPriorities.newFileReleaseHeading', "Prepare the next release")}`,
+		localize('inboxPriorities.newFileReleaseDescription', "Resolve release blockers, validate builds, and finish release notes."),
+		'',
+		`## ${localize('inboxPriorities.newFileAuthenticationHeading', "Fix sign-in issues")}`,
+		localize('inboxPriorities.newFileAuthenticationDescription', "Investigate authentication errors, expired sessions, and blocked sign-ins."),
 		'-->',
 		'',
 		'',

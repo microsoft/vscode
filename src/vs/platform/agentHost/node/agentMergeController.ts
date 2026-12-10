@@ -287,7 +287,7 @@ export class AgentMergeController extends Disposable {
 		let agentMerge = initial.agentMerge;
 		let target: AgentMergeTarget | undefined;
 		if (enabled && (!agentMerge?.enabled || !agentMerge.target)) {
-			const branchName = await this._gitService.getCurrentBranchName?.(initial.directory, { throwOnError: true });
+			const branchName = await this._gitService.getCurrentBranchName(initial.directory, { throwOnError: true });
 			const updated = this._getFolderEnablementState(chat, enabled);
 			if (!isEqual(initial.directory, updated.directory)
 				|| agentMerge?.enabled !== updated.agentMerge?.enabled
@@ -1353,9 +1353,6 @@ export class AgentMergeController extends Disposable {
 		if (!directory || !this._chatWorksInFolder(session, chat, folderKey)) {
 			this._logService.warn(`[AgentMergeController] Cannot validate the branch without the chat's working directory: session=${session}, folder=${folderKey}`);
 			return undefined;
-		}
-		if (!this._gitService.getCurrentBranchName) {
-			throw new Error('Cannot validate the Agent Merge branch because branch name lookup is unavailable.');
 		}
 		const branchName = await this._gitService.getCurrentBranchName(directory, { throwOnError: true });
 		if (!isEqual(directory, this._workingDirectoryForFolder(session, folderKey)) || !this._chatWorksInFolder(session, chat, folderKey)) {

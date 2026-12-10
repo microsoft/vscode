@@ -9,9 +9,11 @@ import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/ag
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
-import { constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { mark } from '../../../base/common/performance.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
+import { Schemas } from '../../../base/common/network.js';
 import { URI } from '../../../base/common/uri.js';
 import { ArtifactIntegrationRequest, ArtifactIntegrationUpdate, IArtifactIntegrationTransport } from '../../artifactIntegrations/common/artifactIntegrationProtocol.js';
 import type { ArtifactIntegrationDescriptor } from '../../artifactIntegrations/common/artifactIntegration.js';
@@ -27,13 +29,15 @@ import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILogService } from '../../log/common/log.js';
 import { INotificationService } from '../../notification/common/notification.js';
+import { IWorkspaceContextService } from '../../workspace/common/workspace.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import { AgentHostIpcChannelTransport } from '../browser/agentHostIpcChannelTransport.js';
 import { AgentHostClientState, AgentHostProtocolClient } from '../browser/agentHostProtocolClient.js';
 import { AhpJsonlLogger } from '../common/ahpJsonlLogger.js';
 import { AGENT_HOST_CLIENT_COMMANDS_CHANNEL, AgentHostClientCommandsChannel } from '../common/agentHostClientCommandsChannel.js';
 import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel, NullAgentHostClientByokLmChannel } from '../common/agentHostClientByokLmChannel.js';
-import { getAgentHostClientType } from '../common/agentHostClientInfo.js';
+import { AgentHostClientType, getAgentHostClientType } from '../common/agentHostClientInfo.js';
+import { newAgentHostSessionUri } from '../common/agentHostSessionIdentity.js';
 import { AGENT_HOST_CLIENT_PROXY_CHANNEL, AgentHostClientProxyChannel } from '../common/agentHostClientProxyChannel.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../common/agentHostResourceService.js';
 import { identityAgentHostResourceUriMapper } from '../common/agentHostUri.js';
@@ -42,6 +46,7 @@ import type { OtlpExportLogsParams } from '../common/state/protocol/channels-otl
 import { AgentHostStartupTelemetry } from '../common/agentHostStartupTelemetry.js';
 import { reviveConnectionDiagnosticError } from '../common/connectionDiagnostics.js';
 import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExtensionProtocol.js';
+import type { IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import type { AgentCanvasOpenAnswer, AgentCanvasOpenResult, AgentProvider, AgentSandboxCertificateOperation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationPreparation, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../common/agent.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
@@ -54,7 +59,6 @@ import {
 	AgentHostOTelPolicyIpcChannel,
 	AgentHostRestartIpcChannel,
 	AgentHostWillRestartIpcChannel,
-	AgentSession,
 	type AgentCanvasDefinitionSnapshot,
 	type IAgentCanvasCloseRequest,
 	type IAgentCanvasOpenRequest,
@@ -69,6 +73,10 @@ import {
 	type IAgentExtensionInventory,
 	IAgentHostInspectInfo,
 	type IAgentHostDebugLogsArtifact,
+	type AgentHostDevTunnelResponse,
+	AgentHostDevTunnelError,
+	type IAgentHostDevTunnelRequest,
+	type IAgentHostDevTunnelSharingHandler,
 	IAgentHostManagementService,
 	IAgentHostManagedSettingsDiagnostics,
 	IAgentHostNetworkDiagnosticsInfo,
@@ -104,7 +112,7 @@ import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } f
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../common/state/sessionProtocol.js';
 import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../common/state/sessionActions.js';
-import type { ComponentToState, RootState, StateComponents } from '../common/state/sessionState.js';
+import { readSessionMultiRootMetadata, type ComponentToState, type RootState, type StateComponents } from '../common/state/sessionState.js';
 
 const LOG_PREFIX = '[AgentHost:renderer]';
 
@@ -206,6 +214,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	private _protocolClient: AgentHostProtocolClient | undefined;
 	private _mcpAuthenticationHandler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
 	private readonly _recentFoldersProviders = new Set<() => readonly URI[]>();
+	private readonly _devTunnelSharingHandler = observableValue<IAgentHostDevTunnelSharingHandler | undefined>(this, undefined);
+	private _devTunnelSharingStatus: IAgentHostDevTunnelStatus | undefined;
 	private _connectStarted = false;
 	private _didAcquireInitialMessagePort = false;
 	private _didConnectInitially = false;
@@ -287,6 +297,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		@IEnvironmentService environmentService: IEnvironmentService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@INotificationService private readonly _notificationService: INotificationService,
+		@IWorkspaceContextService private readonly _workspaceContextService: IWorkspaceContextService,
 	) {
 		super();
 		this._ahpLogger = this._configurationService.getValue<boolean>(AgentHostAhpJsonlLoggingSettingId)
@@ -310,6 +321,45 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._register(toDisposable(() => ipcRenderer.removeListener(AgentHostWillRestartIpcChannel, onWillRestart)));
 		this._register(this._configurationService.onDidChangeConfiguration(() => this._forwardOTelPolicy()));
 		this._register(this._otelPolicyReadiness.onDidChange(() => this._forwardOTelPolicy()));
+		this._register(autorun(reader => {
+			// Only the window contribution that shares this computer's Dev Tunnel reports it, so other windows leave management alone.
+			const handler = this._devTunnelSharingHandler.read(reader);
+			if (!handler || this._connection.read(reader) === undefined) {
+				return;
+			}
+			const management = this._getManagementService();
+			// A restarted agent host has to learn the status again.
+			if (this._devTunnelSharingStatus) {
+				management.setDevTunnelStatus(this._devTunnelSharingStatus).catch(error => this._logService.warn(`${LOG_PREFIX} Failed to report the Dev Tunnel status`, error));
+			}
+			reader.store.add(management.onDidRequestDevTunnel(request => void this._handleDevTunnelRequest(management, handler, request)));
+		}));
+	}
+
+	/** Handles the request if this window claims it first, as each window receives it. */
+	private async _handleDevTunnelRequest(management: IAgentHostManagementService, handler: IAgentHostDevTunnelSharingHandler, request: IAgentHostDevTunnelRequest): Promise<void> {
+		try {
+			if (!await management.claimDevTunnelRequest(request.id)) {
+				return;
+			}
+			let response: AgentHostDevTunnelResponse;
+			try {
+				if (request.action === 'share') {
+					if (!request.accountId) {
+						throw new Error('The GitHub environment has no account.');
+					}
+					response = { tunnel: await handler.share(request.accountId) };
+				} else {
+					await handler.stop();
+					response = {};
+				}
+			} catch (error) {
+				response = { error: toErrorMessage(error), ...(error instanceof AgentHostDevTunnelError ? { reason: error.reason } : {}) };
+			}
+			await management.completeDevTunnelRequest(request.id, response);
+		} catch (error) {
+			this._logService.error(`${LOG_PREFIX} Failed to handle a Dev Tunnel request`, error);
+		}
 	}
 
 	startAgentHost(): void {
@@ -534,6 +584,28 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		});
 	}
 
+	registerDevTunnelSharingHandler(handler: IAgentHostDevTunnelSharingHandler): IDisposable {
+		if (this._devTunnelSharingHandler.get()) {
+			throw new Error('Dev Tunnel sharing handler is already registered');
+		}
+		this._devTunnelSharingHandler.set(handler, undefined);
+		return toDisposable(() => {
+			if (this._devTunnelSharingHandler.get() === handler) {
+				this._devTunnelSharingHandler.set(undefined, undefined);
+			}
+		});
+	}
+
+	setDevTunnelSharingStatus(status: IAgentHostDevTunnelStatus): void {
+		if (equals(this._devTunnelSharingStatus, status)) {
+			return;
+		}
+		this._devTunnelSharingStatus = status;
+		if (this._connection.get() !== undefined) {
+			this._getManagementService().setDevTunnelStatus(status).catch(error => this._logService.warn(`${LOG_PREFIX} Failed to report the Dev Tunnel status`, error));
+		}
+	}
+
 	listSessions(): Promise<IAgentSessionMetadata[]> {
 		this._startupTelemetry?.sessionListRequested();
 		if (!this._didStartInitialSessionList) {
@@ -557,13 +629,31 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI> {
+		if (config?.provider === 'copilotcli' && !config.workingDirectories?.length) {
+			config = { ...config, sessionSyncWorkspace: { kind: 'workspaceless' } };
+		} else if (config?.provider === 'copilotcli' && config.workingDirectories?.length === 1 && config.workingDirectories[0].scheme === Schemas.file) {
+			const directory = config.workingDirectories[0];
+			const explicitWorkspace = readSessionMultiRootMetadata(config._meta);
+			const editorFolder = getAgentHostClientType(this._clientInfo) === AgentHostClientType.EditorWindow
+				? this._workspaceContextService.getWorkspaceFolder(directory) : null;
+			const workspaceFile = explicitWorkspace ? URI.parse(explicitWorkspace.workspaceFile)
+				: editorFolder ? this._workspaceContextService.getWorkspace().configuration : undefined;
+			config = {
+				...config,
+				sessionSyncWorkspace: workspaceFile
+					? { kind: 'workspace', uri: workspaceFile }
+					: { kind: 'folder', uri: editorFolder?.uri ?? directory },
+			};
+		}
 		if (config && hasSessionExtensions(config)) {
 			if (!config.provider) {
 				throw new Error('Cannot create local agent host session without a provider.');
 			}
-			const session = config.session ?? AgentSession.uri(config.provider, generateUuid());
+			const client = this._requireClient();
+			const root = client.rootState.value;
+			const session = config.session ?? newAgentHostSessionUri(config.provider, generateUuid(), client.initializeResult.get(), root instanceof Error ? undefined : root);
 			const promise = this._getManagementService().createSessionWithExtensions({ ...config, session });
-			this._requireClient().trackSessionCreate(session, promise);
+			client.trackSessionCreate(session, promise);
 			return promise;
 		}
 		return this._requireClient().createSession(config);
@@ -783,6 +873,18 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client.refreshPluginMarketplaces!(provider, session, name, chat);
 	}
 
+	checkPluginUpdates(provider: string, session: URI, chat?: URI) {
+		return this._getManagementService().checkPluginUpdates(provider, session, chat);
+	}
+
+	updatePlugins(provider: string, plugins?: readonly string[], session?: URI, chat?: URI) {
+		return this._getManagementService().updatePlugins(provider, plugins, session, chat);
+	}
+
+	setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {
+		return this._getManagementService().setPluginMarketplaceAutoUpdate(provider, name, enabled);
+	}
+
 	async searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
 		return (await this._getPluginManagementClient(true)).searchCustomizationMarketplace!(provider, session, request);
 	}
@@ -815,8 +917,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().sessionConfigCompletions(params);
 	}
 
-	completions(params: CompletionsParams): Promise<CompletionsResult> {
-		return this._requireClient().completions(params);
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		return this._requireClient().completions(chat, params);
 	}
 
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {
@@ -1011,7 +1113,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 }
 
 function hasSessionExtensions(config: IAgentCreateSessionConfig): boolean {
-	return config.model !== undefined || config.agent !== undefined || config.importConversation !== undefined;
+	return config.model !== undefined || config.agent !== undefined || config.importConversation !== undefined || config.sessionSyncWorkspace !== undefined;
 }
 
 function hasChatExtensions(options: IAgentCreateChatRequestOptions): boolean {

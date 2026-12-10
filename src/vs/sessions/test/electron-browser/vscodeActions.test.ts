@@ -4,6 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { getWindowId } from '../../../base/browser/dom.js';
+import { mainWindow } from '../../../base/browser/window.js';
 import { mock, upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { INativeHostService } from '../../../platform/native/common/native.js';
@@ -15,6 +17,7 @@ import { URI } from '../../../base/common/uri.js';
 import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Codicon } from '../../../base/common/codicons.js';
@@ -33,6 +36,11 @@ import { IRemoteAgentHostLocationPreferenceService, RemoteAgentHostLocationPrefe
 import { PathStyle } from '../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { ISSHAgentHostConnection, ISSHRemoteAgentHostService } from '../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ITunnelAgentHostService, TunnelGatewayServerType } from '../../../platform/agentHost/common/tunnelAgentHost.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
+import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+import { IProgressService } from '../../../platform/progress/common/progress.js';
+import { JSON_RPC_INTERNAL_ERROR, ProtocolError } from '../../../platform/agentHost/common/state/sessionProtocol.js';
 
 suite('VS Code Actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -51,7 +59,8 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, upcastPartial<IRemoteAgentHostLocationPreferenceService>({ getPreference: () => undefined }));
 		instantiationService.stub(ISSHRemoteAgentHostService, upcastPartial<ISSHRemoteAgentHostService>({ connections: [] }));
 		instantiationService.stub(ITunnelAgentHostService, upcastPartial<ITunnelAgentHostService>({ getSelectedServerType: () => undefined }));
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => undefined }));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
 	});
@@ -112,6 +121,9 @@ suite('VS Code Actions', () => {
 	test('opens every active chat workspace folder in one editor window', async () => {
 		const calls: { folders?: { uri: string; label: string | undefined }[]; forceNewWindow?: boolean; chatSessionToOpen?: string }[] = [];
 		const nativeHostService = new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return [];
+			}
 			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
 				calls.push({
 					folders: Array.isArray(toOpen) ? toOpen.filter(isFolderToOpen).map(openable => ({ uri: openable.folderUri.toString(), label: openable.label })) : undefined,
@@ -138,21 +150,24 @@ suite('VS Code Actions', () => {
 		const gamma = URI.file('/work/gamma');
 		const workspaceFile = (name: string) => URI.file(`/work/${name}.code-workspace`);
 		// The catalogue as the Agents window last read it, which can be behind the files
-		const workspaces: IRecentSessionWorkspace[] = ['ab', 'renamed', 'edited', 'deleted'].map(name => ({ uri: workspaceFile(name), name, folders: [alpha, beta], owned: true, ...(name === 'renamed' ? { previousUris: [workspaceFile('old')] } : {}) }));
+		const workspaces: IRecentSessionWorkspace[] = ['ab', 'renamed', 'edited', 'deleted', 'partial'].map(name => ({ uri: workspaceFile(name), name, folders: [alpha, beta], owned: true, ...(name === 'renamed' ? { previousUris: [workspaceFile('old')] } : {}) }));
 		workspaces.push({ uri: workspaceFile('a'), name: 'a', folders: [alpha], owned: true });
-		const files: [URI, URI[]][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]]];
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			getWorkspace: uri => workspaces.find(workspace => isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => isEqual(previous, uri))),
+		// The folders read from each file, and whether folder entries in it, such as paths on a remote, were not read
+		const files: [URI, URI[], boolean?][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]], [workspaceFile('partial'), [alpha, beta], true]];
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, true, {
 			resolveWorkspaceFile: async uri => {
-				const folders = files.find(([file]) => isEqual(file, uri))?.[1];
+				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
 				if (!folders) {
 					throw new Error('File not found');
 				}
-				return { uri, name: uri.path, folders, owned: true };
+				return { uri, name: uri.path, folders, owned: true, skippedFolders: !!skippedFolders };
 			},
 		}));
 		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
 		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return [];
+			}
 			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
 				calls.push({
 					open: Array.isArray(toOpen) ? toOpen.map(openable => isWorkspaceToOpen(openable) ? `workspace ${openable.workspaceUri.path}` : isFolderToOpen(openable) ? `folder ${openable.folderUri.path}` : 'other') : [],
@@ -173,6 +188,7 @@ suite('VS Code Actions', () => {
 			['chat added a folder', 'ab', [folder(alpha), folder(beta), folder(gamma)]],
 			['workspace file has another folder now', 'edited', [folder(alpha), folder(beta)]],
 			['workspace file deleted', 'deleted', [folder(alpha), folder(beta)]],
+			['workspace file has a folder that was not read', 'partial', [folder(alpha), folder(beta)]],
 			['workspace no longer known', 'removed', [folder(alpha), folder(beta)]],
 			['worktree', 'ab', [folder(alpha, URI.file('/work/alpha.worktrees/session')), folder(beta)]],
 		] satisfies [string, string, ISessionFolder[]][]) {
@@ -198,8 +214,81 @@ suite('VS Code Actions', () => {
 			'chat added a folder': folders('/work/alpha', '/work/beta', '/work/gamma'),
 			'workspace file has another folder now': folders('/work/alpha', '/work/beta'),
 			'workspace file deleted': folders('/work/alpha', '/work/beta'),
+			'workspace file has a folder that was not read': folders('/work/alpha', '/work/beta'),
 			'workspace no longer known': folders('/work/alpha', '/work/beta'),
 			'worktree': folders('/work/alpha.worktrees/session', '/work/beta'),
+		});
+	});
+
+	test('focuses an editor window whose workspace has exactly the session\'s folders', async () => {
+		const alpha = URI.file('/work/alpha');
+		const beta = URI.file('/work/beta');
+		const gamma = URI.file('/work/gamma');
+		const untitled = (id: string) => URI.file(`/user-data/Workspaces/${id}/workspace.json`);
+		const saved = URI.file('/work/ab.code-workspace');
+		const files: [URI, URI[], boolean?][] = [[untitled('ab'), [alpha, beta]], [untitled('abg'), [alpha, beta, gamma]], [untitled('ag'), [alpha, gamma]], [untitled('bg-and-remote'), [beta, gamma], true], [saved, [alpha, beta]]];
+		const workspaceWindow = (id: number, workspace: string): IOpenedMainWindow => ({ ...createWindow(id), workspace: { id: workspace, configPath: untitled(workspace) } });
+		const windows: IOpenedMainWindow[] = [
+			workspaceWindow(getWindowId(mainWindow), 'ag'),
+			workspaceWindow(2, 'abg'),
+			workspaceWindow(3, 'unreadable'),
+			workspaceWindow(4, 'ab'),
+			workspaceWindow(6, 'bg-and-remote'),
+			{ ...createWindow(5), workspace: { id: 'alpha', uri: alpha } },
+		];
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([{ uri: saved, name: 'ab', folders: [alpha, beta], owned: true }], true, {
+			resolveWorkspaceFile: async uri => {
+				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
+				if (!folders) {
+					throw new Error('File not found');
+				}
+				return { uri, name: uri.path, folders, owned: true, skippedFolders: !!skippedFolders };
+			},
+		}));
+		const calls: { open: string[]; forceNewWindow?: boolean; chat?: string }[] = [];
+		instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+			override async getWindows(): Promise<IOpenedMainWindow[]> {
+				return windows;
+			}
+			override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[], options?: IOpenWindowOptions): Promise<void> {
+				calls.push({
+					open: Array.isArray(toOpen) ? toOpen.map(openable => isWorkspaceToOpen(openable) ? `workspace ${openable.workspaceUri.path}` : isFolderToOpen(openable) ? `folder ${openable.folderUri.path}` : 'other') : [],
+					forceNewWindow: options?.forceNewWindow,
+					chat: options?.chatSessionToOpen?.toString(),
+				});
+			}
+		}());
+		const session = createSession('session', true, [alpha]);
+
+		const results: Record<string, { open: string[]; forceNewWindow?: boolean; chat?: string }> = {};
+		for (const [name, folders, workspaceFile] of [
+			['same folders in another order', [beta, alpha], undefined],
+			['three folders', [alpha, beta, gamma], undefined],
+			['only the Agents window has the folders', [alpha, gamma], undefined],
+			['a window has the folders and one that was not read', [beta, gamma], undefined],
+			['one folder', [alpha], undefined],
+			['workspace file the session was created in', [alpha, beta], saved],
+		] satisfies [string, URI[], URI | undefined][]) {
+			const chat = upcastPartial<IChat>({
+				resource: URI.parse('test:/chat'),
+				workspace: constObservable({
+					...session.mainChat.get().workspace.get()!,
+					folders: folders.map(folder => ({ root: folder, workingDirectory: folder, name: folder.path, description: undefined })),
+					workspaceConfig: workspaceFile && { uri: workspaceFile, name: 'ab', folders: [alpha, beta] },
+				}),
+			});
+			await instantiationService.invokeFunction(openSessionInVSCode, session, chat);
+			results[name] = calls.pop()!;
+		}
+
+		const open = (...open: string[]) => ({ open, forceNewWindow: true, chat: 'test:/chat' });
+		assert.deepStrictEqual(results, {
+			'same folders in another order': open('workspace /user-data/Workspaces/ab/workspace.json'),
+			'three folders': open('workspace /user-data/Workspaces/abg/workspace.json'),
+			'only the Agents window has the folders': open('folder /work/alpha', 'folder /work/gamma'),
+			'a window has the folders and one that was not read': open('folder /work/beta', 'folder /work/gamma'),
+			'one folder': open('folder /work/alpha'),
+			'workspace file the session was created in': open('workspace /work/ab.code-workspace'),
 		});
 	});
 
@@ -309,6 +398,67 @@ suite('VS Code Actions', () => {
 				session: 'test:/unsupported',
 				folders: folders.map(folder => folder.toString()),
 			});
+		});
+	}
+
+	const askedToShare = `confirm: Share 'Laptop' through a Dev Tunnel?`;
+	const openedThroughTunnel = 'open: vscode-remote://tunnel%2Blaptop/home/me/project';
+	for (const [name, availability, existingTunnel, confirmed, shareError, expected] of [
+		['shares the computer through a Dev Tunnel after asking', 'available', undefined, true, undefined, [askedToShare, 'share', openedThroughTunnel]],
+		['reuses the Dev Tunnel the computer is shared through', 'available', { name: 'laptop', tunnelId: 'tunnel' }, true, undefined, [openedThroughTunnel]],
+		['opens nothing when the user declines', 'available', undefined, false, undefined, [askedToShare]],
+		['explains in its own words why the computer could not be shared', 'available', undefined, true, new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'No window', { reason: 'noWindow' }), [
+			askedToShare,
+			'share',
+			`error: Couldn't share 'Laptop' through a Dev Tunnel: No VS Code window is open on 'Laptop' to start the Dev Tunnel. Open VS Code on 'Laptop', then try again.`,
+		]],
+		['reports an error without a known reason as is', 'available', undefined, true, new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'Busy'), [askedToShare, 'share', `error: Couldn't share 'Laptop' through a Dev Tunnel: Busy`]],
+		['explains that its agent host does not support it', 'unsupported', undefined, true, undefined, [
+			`error: Can't open folders on 'Laptop' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on 'Laptop' doesn't support sharing 'Laptop' through a Dev Tunnel.`,
+		]],
+		['explains that it needs a connection', 'disconnected', undefined, true, undefined, [
+			`error: Can't open folders on 'Laptop' in an editor window while the Agents window isn't connected to 'Laptop'. Connect to 'Laptop', then try again.`,
+		]],
+	] as const) {
+		test(`opens the folders of a GitHub environment's session through a Dev Tunnel: ${name}`, async () => {
+			const calls: string[] = [];
+			const folders = [toAgentHostUri(URI.file('/home/me/project'), agentHostAuthority('cloudsandbox:environment'))];
+			const provider: ISessionsProvider = upcastPartial<IAgentHostSessionsProvider>({ id: 'agenthost-test', label: 'Laptop', remoteAddress: 'cloudsandbox:environment' });
+			instantiationService.stub(ISessionsProvidersService, { getProvider: <T extends ISessionsProvider>() => provider as T });
+			instantiationService.stub(IRemoteAgentHostService, {
+				getEntryByAddress: () => ({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.CloudSandbox, address: 'cloudsandbox:environment', environmentId: 'environment', environmentKind: 'user-local' } }),
+			});
+			instantiationService.stub(IGitHubEnvironmentDevTunnelService, upcastPartial<IGitHubEnvironmentDevTunnelService>({
+				getSharingAvailability: () => availability,
+				getTunnel: () => existingTunnel,
+				share: async () => {
+					calls.push('share');
+					if (shareError) {
+						throw shareError;
+					}
+					return { name: 'laptop', tunnelId: 'tunnel' };
+				},
+			}));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { calls.push(`error: ${message}`); } }));
+			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
+				confirm: async confirmation => {
+					calls.push(`confirm: ${confirmation.message}`);
+					return { confirmed };
+				},
+			}));
+			instantiationService.stub(IProgressService, upcastPartial<IProgressService>({ withProgress: (_options, task) => task({ report: () => { } }) }));
+			instantiationService.stub(INativeHostService, new class extends mock<INativeHostService>() {
+				override async getWindows(): Promise<IOpenedMainWindow[]> {
+					return [];
+				}
+				override async openWindow(toOpen?: IOpenEmptyWindowOptions | IWindowOpenable[]): Promise<void> {
+					calls.push(`open: ${Array.isArray(toOpen) ? toOpen.filter(isFolderToOpen).map(folder => folder.folderUri.toString()).join(', ') : 'empty'}`);
+				}
+			}());
+
+			await instantiationService.invokeFunction(openSessionInVSCode, createSession('environment-session', true, folders));
+
+			assert.deepStrictEqual(calls, expected);
 		});
 	}
 

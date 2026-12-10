@@ -6,7 +6,7 @@
 import { GroupIdentifier, IWorkbenchEditorConfiguration, IEditorIdentifier, IEditorCloseEvent, IEditorPartOptions, IEditorPartOptionsChangeEvent, SideBySideEditor, EditorCloseContext, IEditorPane, IEditorPartLimitOptions, IEditorPartDecorationOptions, IEditorWillOpenEvent, EditorInputWithOptions } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IMenuActionOptions, MenuId } from '../../../../platform/actions/common/actions.js';
-import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason } from '../../../services/editor/common/editorGroupsService.js';
+import { IEditorGroup, GroupDirection, IMergeGroupOptions, GroupsOrder, GroupsArrangement, IAuxiliaryEditorPart, IEditorPart, IModalEditorPart, GroupActivationReason, ICloseEditorOptions } from '../../../services/editor/common/editorGroupsService.js';
 import { IDisposable } from '../../../../base/common/lifecycle.js';
 import { Dimension } from '../../../../base/browser/dom.js';
 import { Event } from '../../../../base/common/event.js';
@@ -412,6 +412,8 @@ export interface IEditorGroupView extends IDisposable, ISerializableView, IEdito
 
 	openEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined>;
 
+	closeEditor(editor?: EditorInput, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean>;
+
 	relayout(): void;
 }
 
@@ -552,6 +554,12 @@ export interface IInternalEditorCloseOptions extends IInternalEditorTitleControl
 	 * `EditorInputCapabilities.CannotClose`.
 	 */
 	readonly force?: boolean;
+
+	/**
+	 * Closes the editor without asking to save it, for an editor that does
+	 * not hold the changes it reports, such as one that failed to resolve.
+	 */
+	readonly skipConfirmation?: boolean;
 }
 
 export interface IInternalMoveCopyOptions extends IInternalEditorOpenOptions {

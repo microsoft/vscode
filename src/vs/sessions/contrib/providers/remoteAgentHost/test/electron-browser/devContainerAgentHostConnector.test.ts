@@ -135,7 +135,7 @@ suite('Dev Container Agent Host Connector', () => {
 			const reconnected = store.add(target.transportFactory());
 			assert.ok(isClientTransport(reconnected));
 			await reconnected.connect();
-			const connected = { success: true, cancelled: false, sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined, failureCause: undefined, failureConfigCause: undefined, engineErrorCode: undefined };
+			const connected = { success: true, cancelled: false, source: 'sample', initiation: 'user', hostKind: 'local', sandboxed: sandboxEnabled, sample: true, remote: false, engine: 'docker', failureStage: undefined, failureCause: undefined, failureConfigCause: undefined, engineErrorCode: undefined };
 			assert.deepStrictEqual({
 				configs: configs.map(config => ({ resume: config.resume, sandboxEnabled: config.sandboxEnabled, persistUserState: config.persistUserState })),
 				events,
@@ -297,6 +297,10 @@ suite('Dev Container Agent Host Connector', () => {
 			requested: await resolve({ available: both }, 'ask', 'docker', 'wslc'),
 			requestedExisting: await resolve({ available: both, existing: 'docker' }, 'wslc', 'docker', 'wslc'),
 			requestedUnavailable: await resolve({ available: ['docker'] }, 'docker', 'noPrompt', 'wslc'),
+			appleContainer: await resolve({ available: ['docker', 'appleContainer'] }, 'appleContainer'),
+			appleContainerWithoutAppleContainer: await resolve({ available: ['docker'] }, 'appleContainer'),
+			dockerWithOnlyAppleContainer: await resolve({ available: ['appleContainer'] }, 'docker'),
+			requestedAppleContainerUnavailable: await resolve({ available: ['docker'] }, 'docker', 'noPrompt', 'appleContainer'),
 			// Connecting then reports that Docker is not available.
 			none: await resolve({ available: [] }, 'wslc'),
 			picks,
@@ -316,6 +320,10 @@ suite('Dev Container Agent Host Connector', () => {
 			requested: 'wslc',
 			requestedExisting: 'docker',
 			requestedUnavailable: 'Error: WSL containers (wslc) are not available on the machine that runs this Dev Container.',
+			appleContainer: 'appleContainer',
+			appleContainerWithoutAppleContainer: 'docker',
+			dockerWithOnlyAppleContainer: 'appleContainer',
+			requestedAppleContainerUnavailable: 'Error: Apple container is not available on the machine that runs this Dev Container.',
 			none: 'docker',
 			picks: [both, both],
 		});
@@ -326,7 +334,7 @@ suite('Dev Container Agent Host Connector', () => {
 		const resolve = (engines: IDevContainerEngines, setting: unknown, requested?: DevContainerEngine) => resolveDevContainerEngine(engines, setting, async available => {
 			picks.push(available);
 			return 'wslc';
-		}, requested, false);
+		}, requested, engine => engine !== 'wslc');
 		const both: DevContainerEngine[] = ['docker', 'wslc'];
 		assert.deepStrictEqual({
 			wslc: await resolve({ available: both }, 'wslc'),
@@ -345,6 +353,28 @@ suite('Dev Container Agent Host Connector', () => {
 			askWithoutDocker: 'docker',
 			existing: 'wslc',
 			remembered: 'wslc',
+			picks: [],
+		});
+	});
+
+	test('with Apple container turned off, a new Dev Container uses Docker without asking, while existing and remembered Apple containers keep it', async () => {
+		const picks: (readonly DevContainerEngine[])[] = [];
+		const resolve = (engines: IDevContainerEngines, setting: unknown, requested?: DevContainerEngine) => resolveDevContainerEngine(engines, setting, async available => {
+			picks.push(available);
+			return 'appleContainer';
+		}, requested, engine => engine !== 'appleContainer');
+		const both: DevContainerEngine[] = ['docker', 'appleContainer'];
+		assert.deepStrictEqual({
+			appleContainer: await resolve({ available: both }, 'appleContainer'),
+			ask: await resolve({ available: both }, 'ask'),
+			existing: await resolve({ available: both, existing: 'appleContainer' }, 'docker'),
+			remembered: await resolve({ available: both }, 'docker', 'appleContainer'),
+			picks,
+		}, {
+			appleContainer: 'docker',
+			ask: 'docker',
+			existing: 'appleContainer',
+			remembered: 'appleContainer',
 			picks: [],
 		});
 	});
@@ -1084,7 +1114,7 @@ suite('Dev Container Agent Host Connector', () => {
 			await assert.rejects(connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None), /Lifecycle failed/);
 			await assert.rejects(connector.createConnection(URI.file('/project'), 'devcontainer:project', CancellationToken.None), /Service not found/);
 			const unset = { reason: undefined, errorCause: undefined, lifecycleInUp: undefined, step: undefined, target: undefined, skipReasons: undefined, exitCode: undefined, restoredFolders: undefined, movedFolders: undefined, createdFolders: undefined, existingFolders: undefined, skippedFolders: undefined, scriptUser: undefined, capChown: undefined, capDacOverride: undefined, capDacReadSearch: undefined, capFowner: undefined, stateOwner: undefined, volumeOwner: undefined, capDropChown: undefined, privileged: undefined, usernsMode: undefined, readonlyRootfs: undefined, runtime: undefined, errorMessage: undefined, enabled: true, sample: false, remote: false };
-			const failed = { success: false, cancelled: false, reconnect: false, stateVolume: true, stateVolumeSource: 'setting', credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', engineErrorCode: undefined };
+			const failed = { success: false, cancelled: false, reconnect: false, source: 'folder', initiation: 'user', hostKind: 'local', stateVolume: true, stateVolumeSource: 'setting', credentialForwarding: true, sandboxed: false, sample: false, remote: false, engine: 'docker', engineErrorCode: undefined };
 			assert.deepStrictEqual({ persistUserState: configs.map(config => config.persistUserState), events }, {
 				persistUserState: [true, true],
 				events: [
@@ -1187,6 +1217,7 @@ suite('Dev Container Agent Host Connector', () => {
 			{
 				dockerAvailable: false,
 				wslcAvailable: false,
+				appleContainerAvailable: false,
 				devContainerFolderCount: 2,
 			},
 		);
@@ -1218,7 +1249,7 @@ suite('Dev Container Agent Host Connector', () => {
 		assert.deepStrictEqual(failures, [{ connectionId: 'unreachable', stage: 'host', cause: 'hostConnection' }]);
 	});
 
-	test('reports why the first attempt failed to reach the host of a remote container, unless it was cancelled', async () => {
+	test('reports why the first attempt failed to reach the host of a remote container, unless it was cancelled, and how it started', async () => {
 		const entry: IRemoteAgentHostEntry = { name: 'SSH Host', connection: { type: RemoteAgentHostEntryType.SSH, address: 'ssh:server', hostName: 'server' } };
 		const workspaceUri = URI.from({ scheme: AGENT_HOST_SCHEME, authority: agentHostAuthority(getEntryAddress(entry)), path: '/remote/project' });
 		const events: unknown[] = [];
@@ -1253,8 +1284,8 @@ suite('Dev Container Agent Host Connector', () => {
 			new class extends mock<IRequestService>() { }(),
 			new class extends mock<ITelemetryService>() {
 				override publicLog2(eventName: string, data?: ITelemetryData): void {
-					const { success, cancelled, reconnect, remote, failureStage, failureCause } = data as Record<string, unknown>;
-					events.push({ eventName, success, cancelled, reconnect, remote, failureStage, failureCause });
+					const { success, cancelled, reconnect, source, initiation, hostKind, remote, failureStage, failureCause } = data as Record<string, unknown>;
+					events.push({ eventName, success, cancelled, reconnect, source, initiation, hostKind, remote, failureStage, failureCause });
 				}
 			}(),
 			quickInputService,
@@ -1263,7 +1294,8 @@ suite('Dev Container Agent Host Connector', () => {
 
 		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /Could not connect to the SSH host/);
 		waitForConnection = () => Promise.reject(new NonReconnectableTransportError('Permission denied', AgentHostTransportFailureReason.SSHAuthenticationFailed));
-		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None), /Permission denied/);
+		// For example, rebuilding the connection without user action.
+		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', CancellationToken.None, { resume: false, automatic: true }), /Permission denied/);
 		connection = new class extends mock<IAgentConnection>() {
 			override get initializeResult() {
 				return constObservable({ _meta: {} } as ReturnType<IAgentConnection['initializeResult']['get']>);
@@ -1277,10 +1309,10 @@ suite('Dev Container Agent Host Connector', () => {
 			return Promise.reject(new Error('Connection closed'));
 		};
 		await assert.rejects(connector.createConnection(workspaceUri, 'devcontainer:test', tokenSource.token), /Connection closed/);
-		const failed = { eventName: 'vscodeAgents.devContainer/connect', success: false, cancelled: false, reconnect: false, remote: true, failureStage: 'host' };
+		const failed = { eventName: 'vscodeAgents.devContainer/connect', success: false, cancelled: false, reconnect: false, source: 'folder', initiation: 'user', hostKind: 'ssh', remote: true, failureStage: 'host' };
 		assert.deepStrictEqual(events, [
 			{ ...failed, failureCause: 'hostConnection' },
-			{ ...failed, failureCause: 'hostAuthentication' },
+			{ ...failed, initiation: 'automatic', failureCause: 'hostAuthentication' },
 			{ ...failed, failureCause: 'hostUnsupported' },
 			{ ...failed, cancelled: true, failureStage: undefined, failureCause: undefined },
 		]);
@@ -1531,7 +1563,7 @@ suite('Dev Container Agent Host Connector', () => {
 			recentWorkspacesService,
 			async workspaceUris => {
 				environmentInputs.push(workspaceUris.map(uri => uri.path));
-				return { dockerAvailable: true, wslcAvailable: true, devContainerFolderCount: 1 };
+				return { dockerAvailable: true, wslcAvailable: true, appleContainerAvailable: false, devContainerFolderCount: 1 };
 			},
 			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: false }),
 			telemetryService,
@@ -1551,7 +1583,7 @@ suite('Dev Container Agent Host Connector', () => {
 			environmentInputs: [['/first', '/second']],
 			events: [{
 				eventName: 'vscodeAgents.devContainer/environment',
-				data: { dockerAvailable: true, wslcAvailable: true, devContainerFolderCount: 1, devContainerEnabled: false },
+				data: { dockerAvailable: true, wslcAvailable: true, appleContainerAvailable: false, devContainerFolderCount: 1, devContainerEnabled: false },
 			}],
 		});
 	});
@@ -1576,7 +1608,7 @@ suite('Dev Container Agent Host Connector', () => {
 			recentWorkspacesService,
 			async () => {
 				calls.push('getEnvironment');
-				return { dockerAvailable: true, wslcAvailable: false, devContainerFolderCount: 0 };
+				return { dockerAvailable: true, wslcAvailable: false, appleContainerAvailable: false, devContainerFolderCount: 0 };
 			},
 			new TestConfigurationService({ [DevContainerAgentHostEnabledSettingId]: false }),
 			telemetryService,
@@ -1634,7 +1666,7 @@ suite('Dev Container Agent Host Connector', () => {
 			tags: devContainerStateVolumeEnabledProperty.tags,
 			experiment: devContainerStateVolumeEnabledProperty.experiment,
 		}, {
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'onExP'],
 			experiment: { mode: 'auto' },

@@ -28,7 +28,24 @@ export interface IRemoteTunnelService {
 	initialize(mode: TunnelMode): Promise<TunnelStatus>;
 
 	startTunnel(mode: ActiveTunnelMode): Promise<TunnelStatus>;
+	/**
+	 * Shares the computer through a tunnel next to the GitHub environment ({@link ActiveTunnelMode.secondary}) with the
+	 * given session, deciding on the current mode: an active tunnel that isn't disconnected keeps running as it is, and
+	 * a disconnected one restarts with the session but stays the sharing method or a service if it is one.
+	 */
+	startSecondaryTunnel(session: IRemoteTunnelSession): Promise<TunnelStatus>;
 	stopTunnel(): Promise<void>;
+	/**
+	 * Makes a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}) the sharing method, if it
+	 * still is one, without restarting it. Resolves to the resulting mode.
+	 */
+	promoteSecondaryTunnel(): Promise<TunnelMode>;
+	/**
+	 * Stops a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}), if it still is one, so
+	 * that a tunnel promoted to the sharing method in the meantime keeps running. With `unlessConnected`, a tunnel that
+	 * connected by now keeps running too, e.g. because a client got it in the meantime.
+	 */
+	stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void>;
 	getTunnelName(): Promise<string | undefined>;
 
 }
@@ -37,6 +54,11 @@ export interface ActiveTunnelMode {
 	readonly active: true;
 	readonly session: IRemoteTunnelSession;
 	readonly asService: boolean;
+	/**
+	 * Shared next to this computer's GitHub environment, its primary sharing method, at the request of a client of
+	 * that environment. Turning the GitHub environment off turns this tunnel off too.
+	 */
+	readonly secondary?: boolean;
 }
 
 export interface InactiveTunnelMode {

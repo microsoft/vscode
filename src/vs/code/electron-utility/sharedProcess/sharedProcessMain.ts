@@ -96,6 +96,8 @@ import { SSHRemoteAgentHostMainService } from '../../../platform/agentHost/node/
 import { DEV_CONTAINER_AGENT_HOST_CHANNEL, IDevContainerAgentHostMainService } from '../../../platform/agentHost/common/devContainerAgentHost.js';
 import { createDevContainerAgentHostChannel } from '../../../platform/agentHost/common/devContainerAgentHostIpc.js';
 import { DevContainerAgentHostMainService } from '../../../platform/agentHost/node/devContainerAgentHostService.js';
+import { APPLE_CONTAINER_INSTALLER_CHANNEL, IAppleContainerInstallerService } from '../../../platform/agentHost/common/appleContainerInstaller.js';
+import { AppleContainerInstallerService } from '../../../platform/agentHost/node/appleContainerInstaller.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
 import { AgentHostClientForwardingMainService } from '../../../platform/agentHost/node/agentHostClientForwardingMainService.js';
 import { IWSLRemoteAgentHostMainService, WSL_REMOTE_AGENT_HOST_CHANNEL } from '../../../platform/agentHost/common/wslRemoteAgentHost.js';
@@ -437,6 +439,9 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Dev Container Agent Host
 		services.set(IDevContainerAgentHostMainService, new SyncDescriptor(DevContainerAgentHostMainService, undefined, true));
 
+		// Installing Apple's container, an engine for Dev Containers
+		services.set(IAppleContainerInstallerService, new SyncDescriptor(AppleContainerInstallerService, undefined, true));
+
 		// Forwarding this machine's agents and Git credentials to agent hosts
 		services.set(IAgentHostClientForwardingMainService, new SyncDescriptor(AgentHostClientForwardingMainService, undefined, true));
 
@@ -534,6 +539,10 @@ class SharedProcessMain extends Disposable implements IClientConnectionFilter {
 		// Deliver inspection facts before a rejected connect RPC disposes its listeners.
 		const devContainerAgentHostChannel = createDevContainerAgentHostChannel(accessor.get(IDevContainerAgentHostMainService), this._store);
 		this.server.registerChannel(DEV_CONTAINER_AGENT_HOST_CHANNEL, devContainerAgentHostChannel);
+
+		// Installing Apple's container, an engine for Dev Containers
+		const appleContainerInstallerChannel = ProxyChannel.fromService(accessor.get(IAppleContainerInstallerService), this._store);
+		this.server.registerChannel(APPLE_CONTAINER_INSTALLER_CHANNEL, appleContainerInstallerChannel);
 
 		// Forwarding this machine's agents and Git credentials to agent hosts
 		const agentHostClientForwardingChannel = ProxyChannel.fromService(accessor.get(IAgentHostClientForwardingMainService), this._store);

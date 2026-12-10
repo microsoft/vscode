@@ -299,17 +299,13 @@ export class AgentHostReviewService extends Disposable implements IAgentHostRevi
 				}
 
 				let refsToDelete = [...reviewedRefs];
-				if (this._gitService.listRefNamesWithOids) {
-					try {
-						const existingRefs = await this._gitService.listRefNamesWithOids(repositoryRootUri, `${sessionRefPrefix}*/reviewed`, { throwOnError: true });
-						refsToDelete = existingRefs
-							.filter(({ ref }) => reviewedRefs.has(ref) || ref.startsWith(sessionOwnerPrefix) && ref.endsWith('/reviewed'))
-							.map(({ ref }) => ref);
-					} catch (err) {
-						this._logService.warn(`[AgentHostReview][_disposeSessionData] Git ref enumeration failed; cleanup is limited to known reviewed refs for ${session}`, err);
-					}
-				} else {
-					this._logService.warn(`[AgentHostReview][_disposeSessionData] Git ref enumeration is unavailable; cleanup is limited to known reviewed refs for ${session}`);
+				try {
+					const existingRefs = await this._gitService.listRefNamesWithOids(repositoryRootUri, `${sessionRefPrefix}*/reviewed`, { throwOnError: true });
+					refsToDelete = existingRefs
+						.filter(({ ref }) => reviewedRefs.has(ref) || ref.startsWith(sessionOwnerPrefix) && ref.endsWith('/reviewed'))
+						.map(({ ref }) => ref);
+				} catch (err) {
+					this._logService.warn(`[AgentHostReview][_disposeSessionData] Git ref enumeration failed; cleanup is limited to known reviewed refs for ${session}`, err);
 				}
 				if (refsToDelete.length === 0) {
 					continue;

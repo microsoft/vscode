@@ -18,6 +18,7 @@ import { isLocalFolderUri } from '../common/agentHostWorkingDirectories.js';
 import { ClientProxyChangedExtensionMethod, LookupClientProxyBasicAuthorizationExtensionMethod, lookupClientProxyBasicAuthorizationResultValidator, LookupClientProxyKerberosAuthorizationExtensionMethod, lookupClientProxyKerberosAuthorizationResultValidator, ResolveClientProxyExtensionMethod, resolveClientProxyResultValidator } from '../common/clientProxyProtocol.js';
 import { AgentHostClientProxyCapabilityMetaKey, supportsAgentHostClientProxy } from '../common/meta/agentHostClientProxyMeta.js';
 import { AgentHostClientForwardingCapabilityMetaKey, supportsAgentHostClientForwarding } from '../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification, readAgentHostClientAssignmentContext, readClientAssignmentContextChangedParams } from '../common/meta/agentHostClientAssignmentContextMeta.js';
 import { ClientForwardingCloseNotification, clientForwardingCloseParamsValidator, ClientForwardingDataNotification, clientForwardingDataParamsValidator, ClientGitConfigExtensionMethod, clientGitConfigResultValidator, ClientGitCredentialExtensionMethod, clientGitCredentialResultValidator, ClientGpgKeysExtensionMethod, clientGpgKeysResultValidator, DescribeClientForwardingExtensionMethod, describeClientForwardingResultValidator, OpenClientForwardingExtensionMethod } from '../common/clientForwardingProtocol.js';
 import { IAgentHostClientForwardingService } from './agentHostClientForwarding.js';
 import { IAgentHostProxyResolver } from './agentHostProxyResolver.js';
@@ -55,9 +56,10 @@ import { readSideChatWithoutContext } from '../common/meta/agentHostSideChatMeta
 import { withoutAgentPermissionFeedback } from '../common/meta/agentPermissionResponseMeta.js';
 import { readChatWorkspaceValue, readCreateChatWorkspaceMeta } from '../common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { AGENT_HOST_CREATE_SESSION_IMPORT_CHUNK_CHARS, AGENT_HOST_CREATE_SESSION_IMPORT_MAX_STAGED_CHARS, readCreateSessionImportMeta, StageCreateSessionImportChunkExtensionMethod, stageCreateSessionImportChunkParamsValidator, withoutCreateSessionImportMeta } from '../common/meta/agentHostCreateSessionImportMeta.js';
-import { AgentHostScheduledChatExistingConversationCapabilityMetaKey } from '../common/meta/agentHostAutomationsMeta.js';
+import { AgentHostAutomationHistoryCapabilityMetaKey, AgentHostAutomationHistoryDeletionStateCapabilityMetaKey, AgentHostAutomationHistoryReceiptsCapabilityMetaKey, AgentHostAutonomousAutomationsCapabilityMetaKey, AgentHostScheduledChatExistingConversationCapabilityMetaKey, getAgentHostScheduledChat } from '../common/meta/agentHostAutomationsMeta.js';
 import { requestsAgentHostMultipleChatProviders } from '../common/meta/agentHostMultipleChatProvidersMeta.js';
 import { ChatProvidersConfigKey } from '../common/agentHostChatProviders.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY } from '../common/automationConfig.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, readClientConnectionKind, readClientDevDeviceId, readClientMachineId, readClientTelemetryLevel, type IAgentHostClientTelemetryContext } from '../common/agentHostTelemetry.js';
 import { AgentSession, COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentModelInfo, type IAgentSessionMetadata, type IMcpNotification } from '../common/agent.js';
 import type { IAgentHostAuthenticationScope, IAgentHostCredentialPrincipal, IAgentHostCredentialSource } from '../common/agentHostCredentials.js';
@@ -65,8 +67,9 @@ import { AgentHostAuthenticationScope } from './agentHostAuthenticationScope.js'
 import { isManagedSettingsPermissions } from '../common/agentHostManagedSettings.js';
 import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
-import { type IAgentService } from '../common/agentService.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey } from '../common/agentHostExtensionProtocol.js';
+import { type AutomationOperationPrecondition, type IAgentService } from '../common/agentService.js';
+import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -81,7 +84,8 @@ import { AgentChatMoveRefusedError, type AgentChatMoveDestination } from '../com
 import type { CommandMap } from '../common/state/protocol/messages.js';
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { MessageAttachmentKind, type AutomationEntry, type ChatState, type RootConfigState } from '../common/state/protocol/state.js';
-import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction } from '../common/state/sessionActions.js';
+import { ActionEnvelope, ActionType, INotification, isAnnotationsAction, isAutomationAction, isAutomationRunAction, isChangesetAction, isChatAction, isClientModelSourceAction, isSessionAction, isTerminalAction, type ClientAutomationAction } from '../common/state/sessionActions.js';
+import { AutomationTargetKind, type AutomationDefinition, type AutomationSessionTemplate } from '../common/state/protocol/channels-automation/state.js';
 import { compareProtocolVersions, isActionKnownToVersion, PROTOCOL_VERSION } from '../common/state/protocol/version/registry.js';
 import { AgentHostTcpBudget } from '../common/agentHostTcpConnection.js';
 import { agentHostStateReceiveLimits, negotiateChannelFlowControl } from '../common/agentHostChannel.js';
@@ -127,6 +131,7 @@ import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsServ
 import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
+import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
 	buildOtlpLogsChannelUri,
@@ -142,7 +147,7 @@ import {
 } from '../common/otlp/otlpLogEmitter.js';
 import { isFileResourceRead } from '../common/resourceReadLogging.js';
 import { getAgentHostAhpLogDirectoryMeta } from '../common/meta/agentHostDebugLogsMeta.js';
-import type { HostEnvironment, Implementation, SubscribeParams } from '../common/state/protocol/common/commands.js';
+import type { AutomationCapabilities, HostEnvironment, Implementation, SubscribeParams } from '../common/state/protocol/common/commands.js';
 import { AGENT_HOST_CLIENT_CONNECTION_HISTORY_RETENTION, IAgentHostClientConnectionService, type IAgentHostClientConnectionSource, type IAgentHostConnectedClient } from './agentHostClientConnectionService.js';
 import { AgentHostTelemetryReporter } from './agentHostTelemetryReporter.js';
 import { isAgentHostTelemetryService } from './agentHostTelemetryService.js';
@@ -521,7 +526,8 @@ interface IConnectedClient {
 	forwarding?: { readonly onData: Emitter<{ readonly connection: number; readonly data: VSBuffer }>; readonly onClose: Emitter<number> };
 	readonly clientId: string;
 	readonly clientInfo: Implementation | undefined;
-	readonly telemetryContext: IAgentHostClientTelemetryContext;
+	/** Replaced when the client reports a new assignment context. */
+	telemetryContext: IAgentHostClientTelemetryContext;
 	readonly protocolVersion: string;
 	readonly transport: IProtocolTransport;
 	readonly connectionStopWatch: StopWatch;
@@ -676,6 +682,11 @@ export interface IProtocolServerConfig {
 	readonly scopedRelayCredentials?: boolean;
 	/** Trusted listener-owned delegation, available only to an authorized relay caller. */
 	readonly resolveRelayCredentials?: (principal: IAgentHostCredentialPrincipal, resource: string) => IAgentHostCredentialSource | undefined;
+	/**
+	 * Scoped relay clients may manage Automations because their runs execute with host-owned credentials.
+	 * Requests are still limited to authenticated relay owners and granted working directories.
+	 */
+	readonly relayAutomationsUseHostCredentials?: boolean;
 	/** Process launcher that owns this agent host. */
 	readonly hostLaunchKind?: AgentHostLaunchKind;
 
@@ -710,6 +721,8 @@ export interface IProtocolServerConfig {
 	readonly ahpLogDirectory?: URI;
 	/** When set, only these providers' model lists are advertised on this server's ingress. */
 	readonly advertisedModelProviders?: readonly string[];
+	/** Relay clients are the host's owner and seal model source keys to it, so authenticated, non-passive ones may register model sources. */
+	readonly relayModelSources?: boolean;
 	readonly sessionConfigAdapter?: ISessionConfigAdapter;
 	/** Filters session summaries in discovery responses and catalogue notifications for this listener. */
 	readonly sessionSummaryFilter?: (summary: SessionSummary) => boolean;
@@ -744,6 +757,11 @@ export interface IProtocolServerConfig {
 	 * connected client's GitHub account. Never offered to relay clients.
 	 */
 	readonly githubEnvironment?: IProtocolServerGitHubEnvironment;
+	/**
+	 * Shares this host through a Dev Tunnel next to its GitHub environment, at the request of an authenticated relay
+	 * client. Never offered to direct clients.
+	 */
+	readonly devTunnel?: IProtocolServerDevTunnel;
 	/** The build advertised with the upgrade method. Defaults to this process's build. */
 	readonly build?: IAgentHostBuild;
 }
@@ -756,6 +774,20 @@ export interface IProtocolServerGitHubEnvironment {
 	/** Registers for the given account; `name` is the client's name for this host, used for a new registration. */
 	register(accountId: string, credential: string, name?: string): Promise<IAgentHostGitHubEnvironmentRegistration>;
 	unregister(accountId: string): Promise<void>;
+}
+
+export interface IProtocolServerDevTunnel {
+	/** The current status, advertised in the initialize and reconnect results of clients that may share it. */
+	readonly status: IAgentHostDevTunnelStatus;
+	/** Fires when {@link status} changes; sent to those clients as a {@link DevTunnelChangedNotification}. */
+	readonly onDidChangeStatus: Event<IAgentHostDevTunnelStatus>;
+	/**
+	 * Shares this host through a Dev Tunnel, or resolves to the one it is already shared through.
+	 * @param checkAuthorization Throws when the requesting client is no longer authorized, to call after awaited work.
+	 */
+	share(checkAuthorization: () => void): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link share}. */
+	stop(checkAuthorization: () => void): Promise<void>;
 }
 
 /**
@@ -881,6 +913,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 		if (this._config.githubEnvironment) {
 			this._register(this._config.githubEnvironment.onDidChangeStatus(status => this._broadcastGitHubEnvironmentStatus(status)));
+		}
+
+		if (this._config.devTunnel) {
+			this._register(this._config.devTunnel.onDidChangeStatus(status => this._broadcastDevTunnelStatus(status)));
 		}
 	}
 
@@ -1146,6 +1182,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return githubEnvironment && this._servesGitHubEnvironment(transport) ? { [AgentHostGitHubEnvironmentCapabilityMetaKey]: githubEnvironment.status } : {};
 	}
 
+	/** Relay clients are the host's owner, unlike direct clients, which reach the host without its GitHub environment. */
+	private _servesDevTunnel(transport: IProtocolTransport): boolean {
+		return !!this._config.devTunnel && !this._config.relayRoots
+			&& transport.relayClientId !== undefined && !transport.relayPassive;
+	}
+
+	private _getDevTunnelMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostDevTunnelCapabilityMetaKey> {
+		const devTunnel = this._config.devTunnel;
+		return devTunnel && this._servesDevTunnel(transport) ? { [AgentHostDevTunnelCapabilityMetaKey]: devTunnel.status } : {};
+	}
+
+	/** The capabilities whose status can change while a client connects, reported as of the response. */
+	private _getSharingMeta(transport: IProtocolTransport): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostGitHubEnvironmentCapabilityMetaKey | typeof AgentHostDevTunnelCapabilityMetaKey> {
+		return { ...this._getGitHubEnvironmentMeta(transport), ...this._getDevTunnelMeta(transport) };
+	}
+
 	private _getUpgradeMeta(): Pick<IAgentHostExtensionInitializeResultMeta, typeof AgentHostUpgradeMethodCapabilityMetaKey | typeof AgentHostBuildMetaKey> {
 		const build = this._config.build ?? getAgentHostBuild();
 		return { [AgentHostUpgradeMethodCapabilityMetaKey]: VSCODE_UPGRADE_METHOD, ...(build ? { [AgentHostBuildMetaKey]: build } : {}) };
@@ -1279,6 +1331,16 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						[AgentHostChatUrisCapabilityMetaKey]: true,
 						...(this._config.allowExtensionMethods !== false && this._agentService.getSessionStateFile && !transport.relayPassive
 							? { [AgentHostChatStateFileCapabilityMetaKey]: true } : {}),
+						...(this._supportsAutomations(transport.relayPassive) ? {
+							[AgentHostAutonomousAutomationsCapabilityMetaKey]: true,
+							...(this._agentService.deleteAutomation ? {
+								[AgentHostAutomationHistoryCapabilityMetaKey]: true,
+								[AgentHostAutomationHistoryReceiptsCapabilityMetaKey]: true,
+								[AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]: true,
+							} : {}),
+						} : {}),
+						// Clients of a GitHub environment reach its host through a relay with root metadata.
+						...this._getDevTunnelMeta(transport),
 						...transport.relayHandshakeMeta,
 					} : {
 						...getAgentHostExtensionInitializeResultMeta(
@@ -1323,12 +1385,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 						...(this._config.allowExtensionMethods !== false && this._config.requestRestart
 							&& transport.relayClientId === undefined && !transport.relayPassive
 							? { [agentHostRestartCapability]: true } : {}),
-						...this._getGitHubEnvironmentMeta(transport),
+						...this._getSharingMeta(transport),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),
 						...transport.relayHandshakeMeta,
 					}),
+					// Relay-root hosts drop client notifications, so they take the context from the handshake only.
+					...(!this._config.relayRoots ? { [AgentHostClientAssignmentContextMetaKey]: true } : {}),
 					...getAgentHostAhpLogDirectoryMeta(this._config.ahpLogDirectory),
 				},
 				snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, snapshot)),
@@ -1337,7 +1401,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				completionTriggerCharacters: this._config.completionTriggerCharacters ? [...this._config.completionTriggerCharacters] : undefined,
 				terminalCommandPrefix: this._config.terminalCommandPrefix,
 				telemetry: this._config.otlpLogEmitter ? { logs: OTLP_LOGS_CHANNEL_TEMPLATE } : undefined,
-				automations: this._config.relayRoots || this._config.scopedRelayCredentials ? undefined : this._agentService.automationCapabilities,
+				automations: this._supportsAutomations(transport.relayPassive) ? this._relayAutomationCapabilities() : undefined,
 				...(this._supportsMultipleChatProviders(negotiated) ? { multipleChatProviders: {} } : {}),
 				tcpConnections: this._supportsTcpConnections(transport) ? {} : undefined,
 			};
@@ -1346,7 +1410,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				response: pendingSnapshots.length === 0 && !clientForwardingReady ? response : Promise.all([...pendingSnapshots, clientForwardingReady]).then(() => ({
 					...response,
 					// A status change while snapshots load was broadcast before this response, so report the latest.
-					_meta: { ...response._meta, ...this._getGitHubEnvironmentMeta(transport) },
+					_meta: { ...response._meta, ...this._getSharingMeta(transport) },
 					serverSeq: this._stateManager.serverSeq,
 					snapshots: snapshots.map(snapshot => this._projectRelayRootSnapshot(client, this._getSnapshot(snapshot.resource) ?? snapshot)),
 				})).catch(error => {
@@ -1534,6 +1598,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private _handleClientNotification(client: IConnectedClient, message: JsonRpcNotification): void {
 		const method: string = message.method;
+		if (method === ClientAssignmentContextChangedNotification) {
+			const assignmentContext = readClientAssignmentContextChangedParams(message.params);
+			if (assignmentContext !== undefined) {
+				this._updateClientAssignmentContext(client.clientId, assignmentContext);
+			} else {
+				this._logService.warn('[ProtocolServer] Ignoring an invalid client assignment context.');
+			}
+			return;
+		}
 		if (method === ClientForwardingDataNotification) {
 			const { content } = clientForwardingDataParamsValidator.validate(message.params);
 			if (content) {
@@ -1668,10 +1741,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				&& params.lastSeenServerSeq <= this._stateManager.serverSeq
 				&& !this._hasBaselineDebt(params.clientId, params.subscriptions);
 			const responsePromise = this._restoreReconnectSubscriptions(client, params, canReplay, views, sameViewPrincipal).then(result => {
-				// Notifications are not replayed, so a reconnecting client also needs the current GitHub environment status.
-				const githubEnvironmentMeta = this._getGitHubEnvironmentMeta(transport);
-				return (transport.relayHandshakeMeta || Object.keys(githubEnvironmentMeta).length > 0) && typeof result === 'object' && result !== null
-					? { ...result, _meta: { ...githubEnvironmentMeta, ...transport.relayHandshakeMeta } }
+				// Notifications are not replayed, so a reconnecting client also needs the current GitHub environment and Dev Tunnel status.
+				const sharingMeta = this._getSharingMeta(transport);
+				return (transport.relayHandshakeMeta || Object.keys(sharingMeta).length > 0) && typeof result === 'object' && result !== null
+					? { ...result, _meta: { ...sharingMeta, ...transport.relayHandshakeMeta } }
 					: result;
 			}).catch(error => {
 				this._rollbackFailedInitialization(client, existingRecord);
@@ -2395,6 +2468,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return result.trusted === true;
 	}
 
+	usesRelayWorkspaceGrants(clientId: string): boolean {
+		return !!this._config.scopedRelayCredentials && this._getActiveClient(clientId)?.transport.relayClientId !== undefined;
+	}
+
+	/** Rechecked before each scheduled run of an Automation a relay client authored, so a revoked grant stops it. */
+	async getRelayAutomationRejection(definition: AutomationDefinition): Promise<string | undefined> {
+		return this._config.scopedRelayCredentials ? this._getRelayAutomationDefinitionRejection(definition) : undefined;
+	}
+
 	async listRecentFolders(clientId: string): Promise<readonly URI[]> {
 		const client = this._getActiveClient(clientId);
 		// A relay client's folders are of its own machine, and must not name folders on this host for it.
@@ -2438,6 +2520,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const connectionKind = transport.clientConnectionKind ?? readClientConnectionKind(meta);
 		const machineId = readClientMachineId(meta);
 		const devDeviceId = readClientDevDeviceId(meta);
+		const assignmentContext = readAgentHostClientAssignmentContext({ _meta: meta });
 		return {
 			clientType: getAgentHostClientType(clientInfo),
 			connectionKind: connectionKind === AgentHostClientConnectionKind.Unknown ? fallbackConnectionKind : connectionKind,
@@ -2445,7 +2528,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			hostLaunchKind: this._config.hostLaunchKind ?? AgentHostLaunchKind.Unknown,
 			...(machineId ? { machineId } : {}),
 			...(devDeviceId ? { devDeviceId } : {}),
+			...(assignmentContext !== undefined ? { assignmentContext } : {}),
 		};
+	}
+
+	/** Attributes the client's later events to its updated assignment context, on every one of its transports. */
+	private _updateClientAssignmentContext(clientId: string, assignmentContext: string): void {
+		const record = this._clients.get(clientId);
+		if (record?.state !== 'active') {
+			return;
+		}
+		for (const connection of record.connections) {
+			connection.telemetryContext = { ...connection.telemetryContext, assignmentContext };
+		}
 	}
 
 	private _applyClientTelemetryLevel(meta: Record<string, unknown> | undefined): void {
@@ -2638,6 +2733,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 		},
 		createSession: async (_client, params) => {
+			// An assignment context update during the awaits below must not change this request's attribution.
+			const telemetryContext = _client.telemetryContext;
 			const checkAuthorization = this._captureRelayAuthorization(_client);
 			this._requireRelayMutation(_client);
 			let workingDirectories = params.workingDirectories;
@@ -2688,7 +2785,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			if (createdSession.toString() !== URI.parse(params.channel).toString()) {
 				this._logService.warn(`[ProtocolServer] createSession: provider returned URI ${createdSession.toString()} but client requested ${params.channel}`);
 			}
-			this._telemetryReporter.sessionCreated(this._stateManager.getSessionSummary(createdSession.toString())?.provider ?? params.provider, _client.telemetryContext);
+			this._telemetryReporter.sessionCreated(this._stateManager.getSessionSummary(createdSession.toString())?.provider ?? params.provider, telemetryContext);
 			return null;
 		},
 		disposeSession: async (_client, params) => {
@@ -2696,6 +2793,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return null;
 		},
 		createChat: async (_client, params) => {
+			// An assignment context update during the awaits below must not change this request's attribution.
+			const telemetryContext = _client.telemetryContext;
 			const state = this._stateManager.getSessionState(params.channel);
 			if (!state) {
 				throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Session not found: ${params.channel}`);
@@ -2781,7 +2880,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 					? undefined
 					: {
 						clientId: _client.clientId,
-						telemetryContext: _client.telemetryContext,
+						telemetryContext,
 					},
 			);
 			await (workspace !== undefined ? withChatWorkspaceErrors(create) : create());
@@ -2871,10 +2970,11 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return this._agentService.listAutomationTriggerDefinitions(params);
 		},
 		runAutomation: async (_client, params) => {
-			if (this._config.scopedRelayCredentials) {
-				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Automations do not support client-owned credentials');
+			if (!this._config.scopedRelayCredentials) {
+				return this._agentService.runAutomation(params);
 			}
-			return this._agentService.runAutomation(params);
+			const precondition = await this._checkRelayAutomation(_client, params.automation);
+			return this._agentService.runAutomation(params, precondition);
 		},
 		fetchAutomationRuns: async (_client, params) => {
 			return this._agentService.fetchAutomationRuns(params);
@@ -2945,9 +3045,30 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return {};
 		},
 		authenticate: async (_client, params) => {
-			// Model sources are shared across the host, so a relay client's key or source would reach other principals.
 			if (isModelSourceAuthenticateTarget(params.target) && (_client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-				throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				if (!this._acceptsRelayModelSources(_client) || !_client.transport.relayAuthenticate) {
+					throw new ProtocolError(AhpErrorCodes.PermissionDenied, 'Model source credentials are not accepted from relay clients');
+				}
+				const checkModelSourceAuthorization = this._captureRelayAuthorization(_client);
+				const { modelSourceRegistration, ...opened } = await _client.transport.relayAuthenticate(params);
+				if (_client.disposables.isDisposed) {
+					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay connection ended during authentication');
+				}
+				checkModelSourceAuthorization();
+				// The sealed digest names the source and registration its sender meant, so a relay can't redirect the key.
+				const target = params.target;
+				const findSource = () => this._stateManager.rootState.modelSources?.find(modelSource => modelSource.id === target.modelSourceId);
+				const source = findSource();
+				const registration = source?.registration;
+				if (!source || !registration || modelSourceRegistration !== await getModelSourceRegistrationDigest(target.modelSourceId, { provider: source.provider, registration })) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'The sealed model source credential is for another registration');
+				}
+				checkModelSourceAuthorization();
+				if (_client.disposables.isDisposed || findSource()?.registration !== registration) {
+					throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, 'The model source changed during authentication');
+				}
+				await this._agentService.authenticate(opened, undefined, _client.clientId);
+				return {};
 			}
 			if (this._config.scopedRelayCredentials) {
 				if (_client.transport.relayPassive && params.resource !== _client.transport.relayAuthentication?.resource) {
@@ -3268,13 +3389,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private async _dispatchClientAction(client: IConnectedClient, params: DispatchActionParams): Promise<void> {
 		const checkAuthorization = this._captureRelayAuthorization(client);
+		// A queued action keeps the assignment context it arrived with, even if an update overtakes it.
+		const telemetryContext = client.telemetryContext;
 		if (client.transport.relayClientId !== undefined && this._config.relayResourceRoots) {
-			return this._relayClientDispatchSequencer.queue(client.clientId, () => this._dispatchClientActionNow(client, params, checkAuthorization));
+			return this._relayClientDispatchSequencer.queue(client.clientId, () => this._dispatchClientActionNow(client, params, checkAuthorization, telemetryContext));
 		}
-		return this._dispatchClientActionNow(client, params, checkAuthorization);
+		return this._dispatchClientActionNow(client, params, checkAuthorization, telemetryContext);
 	}
 
-	private async _dispatchClientActionNow(client: IConnectedClient, params: DispatchActionParams, checkAuthorization: () => void): Promise<void> {
+	private async _dispatchClientActionNow(client: IConnectedClient, params: DispatchActionParams, checkAuthorization: () => void, telemetryContext: IAgentHostClientTelemetryContext): Promise<void> {
 		checkAuthorization();
 		this._logService.trace(`[ProtocolServer] dispatchAction: ${JSON.stringify(params.action.type)}`);
 		let action = params.action;
@@ -3289,8 +3412,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			rejection = `Server-only action: ${action.type}`;
 		} else if (isClientModelSourceAction(action) && !this._agentService.dispatchModelSourceAction) {
 			rejection = `Unsupported action: ${action.type}`;
-		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials)) {
-			// Model sources are shared across the host, so a relay client's source would reach other principals.
+		} else if (isClientModelSourceAction(action) && (client.transport.relayClientId !== undefined || this._config.scopedRelayCredentials) && !this._acceptsRelayModelSources(client)) {
+			// Model sources are shared across the host, so only the owner's relay clients may register them.
 			rejection = 'Model sources are unavailable to relay clients';
 		}
 		if (!rejection && client.transport.relayClientId !== undefined && this._config.relayResourceRoots && action.type === ActionType.SessionWorkingDirectorySet) {
@@ -3302,6 +3425,23 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				this._logService.warn('[ProtocolServer] Invalid relay working-directory resource', error);
 				rejection = 'Working-directory resource could not be authorized';
 			}
+		}
+		let automationPrecondition: AutomationOperationPrecondition | undefined;
+		if (!rejection && isAutomationAction(action) && action.type !== ActionType.AutomationSet && this._config.scopedRelayCredentials) {
+			try {
+				action = this._normalizeRelayAutomationAction(action);
+				if (action.type !== ActionType.AutomationCreateRequested) {
+					automationPrecondition = this._createRelayAutomationPrecondition(action.resource);
+				}
+				rejection = await this._getRelayAutomationRejection(client, action);
+			} catch (error) {
+				if (!(error instanceof ProtocolError)) {
+					throw error;
+				}
+				rejection = error.message;
+			}
+		} else if (!rejection && action.type === ActionType.AutomationRunCancelRequested && this._config.scopedRelayCredentials) {
+			rejection = await this._getRelayAutomationRunRejection(client, params.channel);
 		}
 		if (client.disposables.isDisposed) {
 			return;
@@ -3356,14 +3496,14 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				this._stateManager.rejectClientAction(params.channel, action, origin, error.message);
 				return;
 			}
-			return this._agentService.dispatchAction(params.channel, action, client.clientId, params.clientSeq, client.telemetryContext,
-				this._config.scopedRelayCredentials ? this._getScopedAuthentication(client) : undefined);
+			return this._agentService.dispatchAction(params.channel, action, client.clientId, params.clientSeq, telemetryContext,
+				this._config.scopedRelayCredentials && !isAutomationAction(action) ? this._getScopedAuthentication(client) : undefined, automationPrecondition);
 		} else if (isClientModelSourceAction(action)) {
 			if (!isAhpRootChannel(params.channel)) {
 				this._stateManager.rejectClientAction(params.channel, action, origin, 'Model source actions require the root channel.');
 				return;
 			}
-			this._agentService.dispatchModelSourceAction?.(action, client.clientId, params.clientSeq, client.telemetryContext);
+			this._agentService.dispatchModelSourceAction?.(action, client.clientId, params.clientSeq, telemetryContext);
 		}
 	}
 
@@ -3713,6 +3853,209 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return check;
 	}
 
+	/**
+	 * Whether this connection may manage Automations. Scoped relays need host-owned execution credentials and this
+	 * machine's own opt-in; the opt-in is read on every check so turning it off denies further relay requests.
+	 */
+	private _supportsAutomations(passive: boolean | undefined): boolean {
+		return !passive && !this._config.relayRoots && (!this._config.scopedRelayCredentials
+			|| (this._config.relayAutomationsUseHostCredentials === true && this._isGitHubEnvironmentAutomationsEnabled()));
+	}
+
+	private _isGitHubEnvironmentAutomationsEnabled(): boolean {
+		return this._stateManager.rootState.config?.values[AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY] === true;
+	}
+
+	/** Scoped relays may only create new sessions, so they are not offered previous-session targets. */
+	private _relayAutomationCapabilities(): AutomationCapabilities | undefined {
+		const capabilities = this._agentService.automationCapabilities;
+		if (!this._config.scopedRelayCredentials || !capabilities?.targets?.previousSession) {
+			return capabilities;
+		}
+		const { previousSession: _previousSession, ...targets } = capabilities.targets;
+		return { ...capabilities, targets };
+	}
+
+	private _checkAutomationClient(client: IConnectedClient): void {
+		if (!this._config.scopedRelayCredentials) {
+			return;
+		}
+		if (!this._supportsAutomations(client.transport.relayPassive)) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, this._config.relayAutomationsUseHostCredentials === true && !this._isGitHubEnvironmentAutomationsEnabled()
+				? 'Automations from GitHub Environments are not enabled on this host'
+				: 'Automations do not support client-owned credentials');
+		}
+		if (client.transport.relayAuthentication?.authenticated !== true || !client.transport.relayAuthentication.owner) {
+			throw new ProtocolError(AHP_AUTH_REQUIRED, 'Automations require a validated relay owner');
+		}
+	}
+
+	/**
+	 * Relay Automation configuration may arrive in the relay's vocabulary; it is stored host-native, which is what
+	 * Automation clients read back. A workspace-less target is kept as submitted, so grant checks reject it instead
+	 * of saving a different target in the host's default folder.
+	 */
+	private _normalizeRelayAutomationAction(action: ClientAutomationAction): ClientAutomationAction {
+		const adapter = this._config.sessionConfigAdapter;
+		if (!adapter) {
+			return action;
+		}
+		const normalize = (session: AutomationSessionTemplate): AutomationSessionTemplate => session.config ? { ...session, config: adapter.fromClientValues(session.config) } : session;
+		if (action.type === ActionType.AutomationCreateRequested) {
+			return { ...action, definition: { ...action.definition, session: normalize(action.definition.session) } };
+		}
+		if (action.type === ActionType.AutomationUpdateRequested && action.changes.session) {
+			return { ...action, changes: { ...action.changes, session: normalize(action.changes.session) } };
+		}
+		return action;
+	}
+
+	private async _getRelayAutomationRejection(client: IConnectedClient, action: ClientAutomationAction): Promise<string | undefined> {
+		try {
+			this._checkAutomationClient(client);
+		} catch (error) {
+			return toErrorMessage(error);
+		}
+		const existing = this._getAutomationDefinition(action.resource);
+		if (action.type === ActionType.AutomationCreateRequested) {
+			return this._getRelayAutomationDefinitionRejection(action.definition);
+		}
+		// An update must not move an Automation the relay cannot reach into its grants.
+		const rejection = existing && await this._getRelayAutomationDefinitionRejection(existing);
+		if (rejection || action.type !== ActionType.AutomationUpdateRequested) {
+			return rejection || undefined;
+		}
+		return this._getRelayAutomationDefinitionRejection({ ...existing, ...action.changes });
+	}
+
+	private async _getRelayAutomationRunRejection(client: IConnectedClient, run: string): Promise<string | undefined> {
+		try {
+			this._checkAutomationClient(client);
+		} catch (error) {
+			return toErrorMessage(error);
+		}
+		const automation = this._stateManager.getAutomationRunState(run)?.automation;
+		const definition = automation && this._getAutomationDefinition(automation);
+		return definition ? this._getRelayAutomationDefinitionRejection(definition) : undefined;
+	}
+
+	/** Rejects relay access to an existing Automation that runs outside the relay's grants. */
+	private async _checkRelayAutomation(client: IConnectedClient, automation: unknown): Promise<AutomationOperationPrecondition | undefined> {
+		this._checkAutomationClient(client);
+		if (!this._config.scopedRelayCredentials || typeof automation !== 'string') {
+			return undefined;
+		}
+		const checkAuthorization = this._captureRelayAuthorization(client);
+		const precondition = this._createRelayAutomationPrecondition(automation);
+		const definition = this._getAutomationDefinition(automation);
+		const rejection = definition && await this._getRelayAutomationDefinitionRejection(definition);
+		if (rejection) {
+			this._logService.warn(`[ProtocolServer] rejecting relay Automation request: ${rejection}`);
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, rejection);
+		}
+		// Grant checks await the file system; authorization must still hold before the operation starts.
+		checkAuthorization();
+		return precondition;
+	}
+
+	/**
+	 * Grant checks run before an operation enters the host's Automation queue. This repeats them inside it, against
+	 * the version that was checked: the operation is rejected if the Automation changed meanwhile, or if it would
+	 * delete a session outside the relay's grants.
+	 */
+	private _createRelayAutomationPrecondition(resource: string): AutomationOperationPrecondition {
+		const checked = this._getAutomationEntry(resource)?.modifiedAt;
+		return async (automation, deletedSessions) => {
+			let rejection = automation.modifiedAt !== checked ? 'Automation changed after it was authorized; try again' : undefined;
+			for (const session of deletedSessions) {
+				rejection ??= await this._getRelayHistorySessionRejection(session);
+			}
+			if (rejection) {
+				this._logService.warn(`[ProtocolServer] rejecting relay Automation request: ${rejection}`);
+				throw new ProtocolError(AhpErrorCodes.PermissionDenied, rejection);
+			}
+		};
+	}
+
+	private async _getRelayHistorySessionRejection(session: string): Promise<string | undefined> {
+		if (!this._config.relayResourceRoots) {
+			return undefined;
+		}
+		const directories = (this._stateManager.getSessionSummary(session) ?? this._stateManager.getSurfacedSessionSummary(session))?.workingDirectories;
+		if (!directories?.length) {
+			return 'Automation history includes a session that could not be authorized';
+		}
+		for (const directory of directories) {
+			try {
+				if (!await this._isGrantedRelayResource(directory, false)) {
+					return 'Automation history includes a session outside the host workspace grants';
+				}
+			} catch (error) {
+				this._logService.warn('[ProtocolServer] Invalid relay Automation history working-directory resource', error);
+				return 'Automation history includes a session that could not be authorized';
+			}
+		}
+		return undefined;
+	}
+
+	private _getAutomationEntry(resource: string): AutomationEntry | undefined {
+		const key = URI.parse(resource).toString();
+		return this._stateManager.getAutomationCatalogState()?.entries.find(entry => URI.parse(entry.resource).toString() === key);
+	}
+
+	private _getAutomationDefinition(resource: string): Partial<AutomationDefinition> | undefined {
+		return this._getAutomationEntry(resource)?.definition;
+	}
+
+	/** Relay Automations may only create sessions in granted workspaces; they never continue an existing chat. */
+	private async _getRelayAutomationDefinitionRejection(definition: Partial<AutomationDefinition>): Promise<string | undefined> {
+		const scheduledChat = getAgentHostScheduledChat(definition);
+		if (definition.target?.kind === AutomationTargetKind.Chat || definition.target?.kind === AutomationTargetKind.PreviousSession
+			|| scheduledChat === null || scheduledChat?.conversation) {
+			return 'Automations that continue an existing chat are unavailable to relay clients';
+		}
+		// Relay sessions only use advertised providers, which are the ones that support scoped credentials.
+		const provider = definition.session?.provider;
+		if (provider !== undefined && this._config.advertisedModelProviders && !this._config.advertisedModelProviders.includes(provider)) {
+			return 'Automation provider is unavailable to relay clients';
+		}
+		if (!this._config.relayResourceRoots) {
+			return undefined;
+		}
+		const directories = definition.session?.workingDirectories ?? [];
+		if (directories.length === 0) {
+			return 'Automations require a host workspace grant';
+		}
+		for (const directory of directories) {
+			try {
+				if (!await this._isGrantedRelayResource(directory, false)) {
+					return 'Automation working directory is outside the host workspace grants';
+				}
+			} catch (error) {
+				this._logService.warn('[ProtocolServer] Invalid relay Automation working-directory resource', error);
+				return 'Automation working directory could not be authorized';
+			}
+		}
+		// Runs hand resource attachments to the agent and its sandbox, so they need the same read grant as a direct read.
+		for (const attachment of definition.message?.attachments ?? []) {
+			if (attachment.type === MessageAttachmentKind.Simple || attachment.type === MessageAttachmentKind.EmbeddedResource) {
+				continue;
+			}
+			if (attachment.type !== MessageAttachmentKind.Resource) {
+				return 'Automation attachment is unavailable to relay clients';
+			}
+			try {
+				if (URI.parse(attachment.uri, true).scheme !== Schemas.file || !await this._isGrantedRelayResource(attachment.uri, true)) {
+					return 'Automation attachment is outside the host workspace grants';
+				}
+			} catch (error) {
+				this._logService.warn('[ProtocolServer] Invalid relay Automation attachment resource', error);
+				return 'Automation attachment could not be authorized';
+			}
+		}
+		return undefined;
+	}
+
 	private _getScopedAuthentication(client: IConnectedClient): IAgentHostAuthenticationScope {
 		if (client.authenticationScope) {
 			return client.authenticationScope;
@@ -3802,9 +4145,22 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	}
 
 	private _projectScopedModels(client: IConnectedClient, agents: RootState['agents']): RootState['agents'] {
-		return this._config.scopedRelayCredentials
-			? agents.map(agent => ({ ...agent, models: [...(client.scopedModels?.get(agent.provider) ?? [])] }))
-			: agents;
+		if (!this._config.scopedRelayCredentials) {
+			return agents;
+		}
+		return agents.map(agent => {
+			const models = client.scopedModels?.get(agent.provider);
+			// Model sources serve all of the owner's connections.
+			const sourced = models && this._config.relayModelSources
+				? agent.models.filter(model => model.modelSourceId !== undefined && !models.some(candidate => candidate.id === model.id))
+				: [];
+			return { ...agent, models: [...(models ?? []), ...sourced] };
+		});
+	}
+
+	private _acceptsRelayModelSources(client: IConnectedClient): boolean {
+		return this._config.relayModelSources === true && client.transport.relayPassive !== true
+			&& client.transport.relayAuthentication?.authenticated === true;
 	}
 
 	private _logRelayAuthorizationFailure(client: IConnectedClient, error: unknown, phase: 'admission' | 'recheck'): void {
@@ -4214,7 +4570,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
-	private _handleDeleteAutomationRequest(params: unknown): Promise<readonly string[]> | undefined {
+	private _handleDeleteAutomationRequest(params: unknown, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> | undefined {
 		if (!this._agentService.deleteAutomation) {
 			return undefined;
 		}
@@ -4238,7 +4594,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				}
 				return resource;
 			});
-			return this._agentService.deleteAutomation(automation, deleteHistory, sessions, requestId);
+			return this._agentService.deleteAutomation(automation, deleteHistory, sessions, requestId, precondition);
 		} catch (error) {
 			return Promise.reject(error);
 		}
@@ -4588,6 +4944,19 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return githubEnvironment.unregister(validated.content.accountId);
 		}
+		if (method === ShareDevTunnelExtensionMethod || method === StopDevTunnelExtensionMethod) {
+			const devTunnel = this._config.devTunnel;
+			if (!devTunnel || !this._servesDevTunnel(client.transport)) {
+				return Promise.reject(new ProtocolError(AhpErrorCodes.PermissionDenied, 'Dev Tunnel sharing is not available on this connection'));
+			}
+			let checkAuthorization: () => void;
+			try {
+				checkAuthorization = this._captureRelayAuthorization(client);
+			} catch (error) {
+				return Promise.reject(error);
+			}
+			return method === ShareDevTunnelExtensionMethod ? devTunnel.share(checkAuthorization) : devTunnel.stop(checkAuthorization);
+		}
 		if (client.transport.relayClientId !== undefined) {
 			const request = this._config.extension?.requests.get(method);
 			if (request?.requiresChannel) {
@@ -4625,8 +4994,20 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === ImportSessionExtensionMethod) {
 			return this._handleImportSessionRequest(params);
 		}
-		if ((method === DeleteAutomationExtensionMethod || method === AcknowledgeAutomationDeletionExtensionMethod) && this._config.scopedRelayCredentials) {
-			return Promise.reject(new ProtocolError(AhpErrorCodes.PermissionDenied, 'Automations do not support client-owned credentials'));
+		if (method === DeleteAutomationExtensionMethod && this._config.scopedRelayCredentials && this._agentService.deleteAutomation) {
+			const { automation, legacySessions } = params && typeof params === 'object' ? params as { automation?: unknown; legacySessions?: unknown } : {};
+			// The host cannot verify that client-supplied legacy sessions belong to the Automation.
+			if (this._config.scopedRelayCredentials && Array.isArray(legacySessions) && legacySessions.length > 0) {
+				return Promise.reject(new ProtocolError(AhpErrorCodes.PermissionDenied, 'Relay clients cannot delete legacy Automation sessions'));
+			}
+			return this._checkRelayAutomation(client, automation).then(precondition => this._handleDeleteAutomationRequest(params, precondition));
+		}
+		if (method === AcknowledgeAutomationDeletionExtensionMethod) {
+			try {
+				this._checkAutomationClient(client);
+			} catch (error) {
+				return Promise.reject(error);
+			}
 		}
 		if (method === DeleteAutomationExtensionMethod) {
 			return this._handleDeleteAutomationRequest(params);
@@ -5531,6 +5912,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			const client = this._getActiveClientFromRecord(record);
 			if (client && this._servesGitHubEnvironment(client.transport)) {
 				client.channels.send({ jsonrpc: '2.0', method: GitHubEnvironmentChangedNotification, params: status });
+			}
+		}
+	}
+
+	private _broadcastDevTunnelStatus(status: IAgentHostDevTunnelStatus): void {
+		for (const record of this._clients.values()) {
+			const client = this._getActiveClientFromRecord(record);
+			if (client && this._servesDevTunnel(client.transport)) {
+				client.channels.send({ jsonrpc: '2.0', method: DevTunnelChangedNotification, params: status });
 			}
 		}
 	}

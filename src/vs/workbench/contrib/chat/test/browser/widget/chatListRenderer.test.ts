@@ -286,6 +286,26 @@ suite('ChatListRenderer', () => {
 				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [4, 3, 3, 1]);
 			});
 
+			test('completed response folding keeps the answer above a continuation routing notice', async () => {
+				const tool = new ChatToolInvocation(
+					{ invocationMessage: 'Finish bookkeeping' },
+					{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+					'bookkeeping', undefined, {},
+				);
+				await tool.didExecuteTool(undefined);
+				const notice = { kind: 'autoModeResolution', resolved: { id: 'gpt-6-luna', name: 'GPT-6 Luna' }, fusion: true } as const;
+				const answer = { kind: 'markdownContent', content: new MarkdownString('Detailed response') } as const;
+				const summary = { kind: 'markdownContent', content: new MarkdownString('Task completed: Done.') } as const;
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const cases: IChatRendererContent[][] = [
+					[notice, answer, notice, summary],
+					[notice, answer, notice, thinking, tool, summary],
+					[notice, answer, notice, tool, tool, summary],
+					[notice, summary],
+				];
+				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [1, 1, 5, 1]);
+			});
+
 			test('preserves the single-tool answer boundary when session outcomes move', async () => {
 				const outcome = new ChatToolInvocation(
 					{ invocationMessage: 'Created session', toolSpecificData: { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' } },
@@ -17172,6 +17192,41 @@ suite('ChatListRenderer', () => {
 							selectedButtonKind: selectedOption === 'skip' ? ConfirmationOptionKind.Deny : ConfirmationOptionKind.Approve,
 						},
 					});
+				});
+			}
+		}
+
+		for (const carousel of [true, false]) {
+			for (const terminal of [true, false]) {
+				test(`wraps a long literal ${terminal ? 'terminal' : 'tool'} confirmation message under a short title ${carousel ? 'in the carousel' : 'inline'}`, () => {
+					const context = createConfirmationRenderer();
+					configureTerminalProgressRenderer(context);
+					context.confirmationContainer.style.width = '320px';
+					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
+					// A plain string is the model's own text: its Markdown stays literal and its spaces do not break.
+					const message = `Reason: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+					const title = terminal ? 'Run in terminal?' : 'Apply file changes?';
+					const tool = toolCallStateToInvocation({
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'long-reason',
+						toolName: terminal ? 'shell' : 'fileEdit',
+						displayName: terminal ? 'Run shell command' : 'Apply file changes',
+						invocationMessage: message,
+						toolInput: terminal ? 'npm install' : 'Edit a.ts',
+						confirmationTitle: title,
+						...(terminal ? { _meta: { toolKind: 'terminal' } } : {}),
+					}, undefined, context.model.sessionResource, 'local');
+					context.model.acceptResponseProgress(context.request, tool);
+					context.render();
+
+					const container = carousel ? context.confirmationContainer : context.template.value;
+					const body = container.querySelector<HTMLElement>(terminal ? '.chat-confirmation-message-terminal-reason' : '.message-wrapper');
+					assert.ok(body);
+					assert.deepStrictEqual({
+						title: container.querySelector(carousel ? '.chat-tool-carousel-collapsed-title' : '.chat-confirmation-widget-title .chat-title')?.textContent?.trim(),
+						message: body.textContent?.replaceAll('\u00a0', ' ').trim(),
+						cutOff: body.scrollWidth > body.clientWidth,
+					}, { title, message, cutOff: false });
 				});
 			}
 		}

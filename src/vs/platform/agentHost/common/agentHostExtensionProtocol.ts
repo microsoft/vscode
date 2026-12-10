@@ -44,6 +44,7 @@ import type { IAgentHostCustomizationManagementCommandMap } from './agentHostCus
 import type { IAgentHostCatalogManagementCommandMap } from './agentHostCatalogManagement.js';
 import { AgentHostPluginManagementCapability } from './meta/agentHostCustomizationManagementMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
+import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import { AgentHostBuildMetaKey, AgentHostUpgradeMethodCapabilityMetaKey, type IAgentHostBuild } from './meta/agentHostUpgradeMeta.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 
@@ -72,7 +73,7 @@ export const DevContainerUserStateNotification = 'vscode/devContainers/userState
 export const DevContainerConnectFailureNotification = 'vscode/devContainers/connectFailure';
 
 export const devContainerConnectionParamsValidator = vObj({ connectionId: vString() });
-const devContainerEngineValidator = vEnum('docker', 'wslc');
+const devContainerEngineValidator = vEnum('docker', 'wslc', 'appleContainer');
 export const devContainerConnectParamsValidator = vObj({ connectionId: vString(), workspaceFolder: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), requireRunning: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 export const devContainerConnectEnvironmentParamsValidator = vObj({ connectionId: vString(), environmentId: vString(), image: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 /** Selects the workspace or the environment whose existing engine to report; without either, only the available engines are reported. */
@@ -182,6 +183,20 @@ export const GitHubEnvironmentChangedNotification = 'vscode/githubEnvironment/ch
 export const registerGitHubEnvironmentParamsValidator = vObj({ accountId: vString(), credential: vString(), name: vOptionalProp(vString()) });
 export const unregisterGitHubEnvironmentParamsValidator = vObj({ accountId: vString() });
 /**
+ * Asks a host reached through its GitHub environment to also share itself through a Dev Tunnel, with the host's own
+ * Dev Tunnels sign-in for the environment's GitHub account, so that editor windows can connect to it. Resolves to the
+ * tunnel, also when the host already shares one. Gated by `vscode.devTunnel`; only authenticated relay clients may
+ * call it.
+ */
+export const ShareDevTunnelExtensionMethod = 'vscode/shareDevTunnel';
+/** Stops a Dev Tunnel shared with {@link ShareDevTunnelExtensionMethod}; the GitHub environment stays shared. */
+export const StopDevTunnelExtensionMethod = 'vscode/stopDevTunnel';
+/**
+ * Host → client: the Dev Tunnel the host is shared through next to its GitHub environment changed. Params are an
+ * `IAgentHostDevTunnelStatus`.
+ */
+export const DevTunnelChangedNotification = 'vscode/devTunnel/changed';
+/**
  * Moves a single-chat session under another session (Block 4); advertised by `vscode.sessionMove` whether or not moving
  * chats is enabled, which can change after a client connected. A move while it is off is refused with `disabled`.
  */
@@ -250,6 +265,8 @@ export interface IAgentHostExtensionInitializeResultMeta extends Record<string, 
 	readonly [AgentHostPluginManagementCapability]?: true;
 	/** Present when this direct client may register the host as a GitHub environment; the host's current status. */
 	readonly [AgentHostGitHubEnvironmentCapabilityMetaKey]?: IAgentHostGitHubEnvironmentStatus;
+	/** Present when this relay client may ask the host to also share itself through a Dev Tunnel; the host's current status. */
+	readonly [AgentHostDevTunnelCapabilityMetaKey]?: IAgentHostDevTunnelStatus;
 	/** Present when a managing VS Code CLI can update this server; the method to request it. */
 	readonly [AgentHostUpgradeMethodCapabilityMetaKey]?: string;
 	/** Present with the upgrade method when this server knows its build. */
@@ -458,6 +475,8 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 		params: ValidatorType<typeof unregisterGitHubEnvironmentParamsValidator>;
 		result: void;
 	};
+	[ShareDevTunnelExtensionMethod]: { params: Record<string, never>; result: IAgentHostDevTunnel };
+	[StopDevTunnelExtensionMethod]: { params: Record<string, never>; result: void };
 	[InstallSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RotateSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
 	[RemoveSandboxCertificateExtensionMethod]: { params: ValidatorType<typeof sandboxCertificateParamsValidator>; result: void };
@@ -566,6 +585,7 @@ export interface IAgentHostExtensionCommandMap extends IAgentHostCustomizationMa
 export interface IAgentHostExtensionNotificationMap {
 	[ArtifactIntegrationUpdateNotification]: ArtifactIntegrationUpdate;
 	[GitHubEnvironmentChangedNotification]: IAgentHostGitHubEnvironmentStatus;
+	[DevTunnelChangedNotification]: IAgentHostDevTunnelStatus;
 	[DevContainerRelayMessageNotification]: ValidatorType<typeof devContainerRelayMessageValidator>;
 	[DevContainerRelayCloseNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;
 	[DevContainerCloseConnectionNotification]: ValidatorType<typeof devContainerConnectionParamsValidator>;

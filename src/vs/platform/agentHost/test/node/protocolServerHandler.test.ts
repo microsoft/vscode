@@ -27,7 +27,7 @@ import { supportsAgentHostTiming } from '../../common/meta/agentHostTimingMeta.j
 import { withCreateChatWorkspaceMeta } from '../../common/meta/agentHostCreateChatWorkspaceMeta.js';
 import { AgentHostCreateSessionImportMetaKey, serializeCreateSessionImport, splitCreateSessionImportChunks, StageCreateSessionImportChunkExtensionMethod, supportsAgentHostCreateSessionImport, withCreateSessionImportMeta, withStagedCreateSessionImportMeta } from '../../common/meta/agentHostCreateSessionImportMeta.js';
 import { supportsAgentHostSessionImport } from '../../common/meta/agentHostSessionImportMeta.js';
-import { supportsAgentHostAutomationHistory, supportsAgentHostAutomationHistoryDeletionState, supportsAgentHostAutomationHistoryReceipts } from '../../common/meta/agentHostAutomationsMeta.js';
+import { supportsAgentHostAutomationHistory, supportsAgentHostAutomationHistoryDeletionState, supportsAgentHostAutomationHistoryReceipts, supportsAgentHostAutonomousAutomations } from '../../common/meta/agentHostAutomationsMeta.js';
 import { readAgentHostAhpLogDirectory } from '../../common/meta/agentHostDebugLogsMeta.js';
 import { readAgentHostAuthenticationEncryption } from '../../common/meta/agentHostAuthenticationEncryption.js';
 import { supportsAgentHostSessionMove } from '../../common/meta/agentHostSessionMoveMeta.js';
@@ -53,12 +53,12 @@ import { FileService } from '../../../files/common/fileService.js';
 import { createFileSystemProviderError, FileSystemProviderErrorCode, FileType, IFileService } from '../../../files/common/files.js';
 import { InMemoryFileSystemProvider } from '../../../files/common/inMemoryFilesystemProvider.js';
 import { IProductService } from '../../../product/common/productService.js';
-import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
+import { NullTelemetryService, TelemetryTrustedValue } from '../../../telemetry/common/telemetryUtils.js';
 import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
-import { type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
+import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -75,20 +75,23 @@ import { AgentHostMultipleChatProvidersMetaKey } from '../../common/meta/agentHo
 import { getAgentHostClientProtocolVersions } from '../../common/agentHostProtocolCompatibility.js';
 import { AgentDecisionsUnavailableError, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.js';
-import { isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
+import { AuthenticateTargetKind, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
+import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
-import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
+import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
 import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
 import { parseProtocolMessage, type IProtocolServer, type IProtocolTransport } from '../../common/state/sessionTransport.js';
 import { agentHostStateReceiveLimits } from '../../common/agentHostChannel.js';
-import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServerExtension, type IProtocolServerGitHubEnvironment } from '../../node/protocolServerHandler.js';
+import { ProtocolServerHandler, type IProtocolServerConfig, type IProtocolServerDevTunnel, type IProtocolServerExtension, type IProtocolServerGitHubEnvironment } from '../../node/protocolServerHandler.js';
 import { NullAgentHostClientForwardingService, type IAgentHostClientForwardingService, type IAgentHostForwardingClient } from '../../node/agentHostClientForwarding.js';
 import { ClientForwardingCloseNotification, ClientForwardingDataNotification, OpenClientForwardingExtensionMethod } from '../../common/clientForwardingProtocol.js';
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
+import { AgentHostClientAssignmentContextMetaKey, ClientAssignmentContextChangedNotification } from '../../common/meta/agentHostClientAssignmentContextMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { getAgentHostGitHubEnvironmentStatus, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
+import { getAgentHostDevTunnelStatus, type IAgentHostDevTunnelStatus } from '../../common/meta/agentHostDevTunnelMeta.js';
 import { MissionControlEnvironment } from '../../node/missionControl/missionControlEnvironment.js';
 import { MissionControlAuthentication, MissionControlSealing, sealMissionControlCredential } from '../../node/missionControl/missionControlAuthentication.js';
 import { MissionControlProjects } from '../../node/missionControl/missionControlProjects.js';
@@ -120,8 +123,11 @@ import { buildGitBlobUri } from '../../node/gitDiffContent.js';
 import { MockDevContainerService } from '../common/mockDevContainerService.js';
 import { CopilotBuiltinSkillResourceProvider } from '../../node/copilot/copilotBuiltinSkills.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
+import { AutomationTargetKind, type AutomationState } from '../../common/state/protocol/channels-automation/state.js';
+import { AutomationRunOriginKind, AutomationRunStatus } from '../../common/state/protocol/channels-automation-run/state.js';
 import { AgentHostChatUrisCapabilityMetaKey, AgentHostSessionUrisCapabilityMetaKey, supportsAgentHostSessionUris } from '../../common/meta/agentHostSessionUrisMeta.js';
 import { platformSessionSchema } from '../../common/agentHostSchema.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY, automationRootConfigSchema } from '../../common/automationConfig.js';
 import { AgentHostChatOwnershipService, IAgentHostChatOwnershipService, type IChatOwnerResolution } from '../../node/agentHostChatOwnershipService.js';
 import { EmptyOwnershipDatabase, createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { createTestAgentService, getTestAgentServiceComposition, ProxyEnvironmentIsolatedAgentHostProxyResolver } from './agentServiceTestUtils.js';
@@ -380,7 +386,11 @@ class MockAgentService extends Disposable implements IAgentService {
 	multipleChatProvidersEnabled = false;
 	enableMultipleChatProviders(): void { this.multipleChatProvidersEnabled = true; }
 	async listAutomationTriggerDefinitions(_params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> { return { items: [] }; }
-	async runAutomation(params: RunAutomationParams): Promise<RunAutomationResult> {
+	async runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult> {
+		const automation = this._stateManager.getAutomationCatalogState()?.entries.find(entry => entry.resource === params.automation);
+		if (automation) {
+			await precondition?.(automation, []);
+		}
 		this.automationRunRequests.push(params);
 		if (!this.automationRunResult) {
 			throw new Error('Not implemented');
@@ -507,7 +517,13 @@ class MockAgentService extends Disposable implements IAgentService {
 		// Like the local host, which admits an unseen provider backing under an `ahp-session` address.
 		return URI.from({ scheme: 'ahp-session', path: session.path });
 	}
-	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]> {
+	/** Sessions the fake reports as an Automation's history when it is deleted. */
+	automationHistorySessions: readonly string[] = [];
+	async deleteAutomation(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]> {
+		const automation = this._stateManager.getAutomationCatalogState()?.entries.find(entry => entry.resource === resource);
+		if (automation) {
+			await precondition?.(automation, deleteHistory ? this.automationHistorySessions : []);
+		}
 		this.deletedAutomations.push({ resource, deleteHistory, legacySessions: legacySessions?.map(session => session.toString()), ...(requestId ? { requestId } : {}) });
 		return legacySessions?.map(session => session.toString()) ?? [];
 	}
@@ -612,6 +628,14 @@ function request(id: number, method: string, params?: unknown): ProtocolMessage 
 
 function findNotifications(sent: ProtocolMessage[], method: string): AhpNotification[] {
 	return sent.filter(message => isJsonRpcNotification(message) && message.method === method) as AhpNotification[];
+}
+
+/** Publishes the host's own opt-in for Automations managed from GitHub Environments; `undefined` leaves it unset. */
+function setGitHubEnvironmentAutomations(stateManager: AgentHostStateManager, enabled: boolean | undefined): void {
+	stateManager.rootState.config = {
+		schema: automationRootConfigSchema.toProtocol(),
+		values: enabled === undefined ? {} : { [AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: enabled },
+	};
 }
 
 function findResponse(sent: ProtocolMessage[], id: number): ProtocolMessage | undefined {
@@ -868,6 +892,7 @@ suite('ProtocolServerHandler', () => {
 				'vscode.createSessionImport': true,
 				'vscode.worktreeDiskUsage': true,
 				'vscode.autonomousAutomations': true,
+				'vscode.clientAssignmentContext': true,
 				'vscode.debugLogsCancellation': true,
 				'vscode.getAgentHostSessionStateFile.chat': true,
 				'vscode.removeSessionArtifact': true,
@@ -1780,6 +1805,24 @@ suite('ProtocolServerHandler', () => {
 		assert.strictEqual(action?.channel, AUTOMATION_CATALOG_URI);
 	});
 
+	test('non-relay Automation runs and deletes reach the host service in the order they arrive', () => {
+		stateManager.setAutomationCatalogState({ entries: [] });
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const transport = connectClient('automation-order');
+
+		transport.simulateMessage(request(2, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/run', requestId: 'run-1' }));
+		transport.simulateMessage(request(3, 'vscode/deleteAutomation', { automation: 'ahp-automation:/delete', deleteHistory: false }));
+
+		assert.deepStrictEqual({
+			runs: agentService.automationRunRequests.map(run => run.automation),
+			deletes: agentService.deletedAutomations.map(deletion => deletion.resource),
+		}, {
+			runs: ['ahp-automation:/run'],
+			deletes: ['ahp-automation:/delete'],
+		});
+	});
+
 	const automationModelConfigs: Record<string, JsonPrimitive>[] = [
 		{ reasoningEffort: 'high', autoTier: 'intelligence' },
 		{ thinkingLevel: 'high', tier: 'intelligence' },
@@ -2080,6 +2123,87 @@ suite('ProtocolServerHandler', () => {
 				{ connection: 'relay transport', ...unserved, responses: [denied, denied, denied] },
 			],
 			calls: ['register account token nov16', 'unregister account'],
+		});
+	});
+
+	test('serves Dev Tunnel sharing and its status only to relay clients that may act for the host owner', async () => {
+		const calls: string[] = [];
+		const onDidChangeStatus = disposables.add(new Emitter<IAgentHostDevTunnelStatus>());
+		let status: IAgentHostDevTunnelStatus = {};
+		const setStatus = (next: IAgentHostDevTunnelStatus) => {
+			status = next;
+			onDidChangeStatus.fire(next);
+		};
+		const devTunnel: IProtocolServerDevTunnel = {
+			get status() { return status; },
+			onDidChangeStatus: onDidChangeStatus.event,
+			async share(checkAuthorization) {
+				checkAuthorization();
+				calls.push('share');
+				setStatus({ tunnel: { name: 'laptop', tunnelId: 'tunnel' } });
+				return { name: 'laptop', tunnelId: 'tunnel' };
+			},
+			async stop(checkAuthorization) {
+				checkAuthorization();
+				calls.push('stop');
+				setStatus({});
+			},
+		};
+		const results = [];
+		for (const connection of ['direct', 'relay roots', 'passive relay', 'relay', 'GitHub environment relay'] as const) {
+			const connectionServer = disposables.add(new MockProtocolServer());
+			disposables.add(new ProtocolServerHandler(
+				agentService, stateManager, connectionServer,
+				{
+					devTunnel,
+					...(connection === 'relay roots' ? { relayRoots: ['/workspace'] } : {}),
+					// Mission Control's relay for a GitHub environment, which seals credentials.
+					...(connection === 'GitHub environment relay' ? { relayRootMeta: { 'copilot.encryptionKeys': [] } } : {}),
+				},
+				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+				new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+			));
+			const clientId = `client-dev-tunnel-${connection.replaceAll(' ', '-')}`;
+			const transport = disposables.add(connection === 'direct'
+				? new MockProtocolTransport()
+				: new MockProtocolTransport(AgentHostTransportKind.WebSocket, clientId, connection === 'passive relay'));
+			connectionServer.simulateConnection(transport);
+			const initialized = waitForResponse(transport, 1);
+			transport.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId }));
+			const initialize = await initialized;
+			assert.ok(hasKey(initialize, { result: true }));
+			const initialStatus = getAgentHostDevTunnelStatus(initialize.result as InitializeResult);
+			transport.sent.length = 0;
+			const responses = [];
+			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {})]) {
+				const response = waitForResponse(transport, responses.length + 2);
+				transport.simulateMessage(message);
+				responses.push(await response);
+			}
+			results.push({
+				connection,
+				status: initialStatus,
+				responses: responses.map(response => hasKey(response, { error: true }) ? response.error.code : hasKey(response, { result: true }) ? response.result : undefined),
+				// The status change precedes the response to the request that caused it.
+				order: transport.sent.flatMap(message => {
+					const notification = message as { method?: string; params?: IAgentHostDevTunnelStatus };
+					return isJsonRpcResponse(message) ? [`response ${message.id}`]
+						: notification.method === DevTunnelChangedNotification ? [`changed ${notification.params?.tunnel?.name ?? 'none'}`] : [];
+				}),
+			});
+		}
+		const unserved = { status: undefined, order: ['response 2', 'response 3'] };
+		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3'] };
+		assert.deepStrictEqual({ results, calls }, {
+			results: [
+				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
+				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
+				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
+				{ connection: 'relay', ...served },
+				{ connection: 'GitHub environment relay', ...served },
+			],
+			calls: ['share', 'stop', 'share', 'stop'],
 		});
 	});
 
@@ -2551,6 +2675,515 @@ suite('ProtocolServerHandler', () => {
 			deletions: agentService.deletedAutomations,
 			acknowledgements: agentService.acknowledgedAutomationDeletions,
 		}, { deletions: [], acknowledgements: [] });
+	});
+
+	test('scoped relay owners manage Automations within granted directories when runs use host credentials', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const definition = (directories: readonly string[], extra?: { target?: { kind: AutomationTargetKind.Chat; session: string; chat: string }; _meta?: Record<string, unknown> }) => ({
+			title: 'Daily summary',
+			message: { text: 'Summarize the repository.', origin: { kind: MessageKind.Automation } },
+			session: { workingDirectories: directories.map(directory => URI.file(directory).toString()) },
+			enabled: true,
+			triggers: [],
+			...extra,
+		});
+		const entry = (resource: string, directory: string): AutomationEntry => ({
+			resource, definition: definition([directory]), runs: [], operations: [],
+			createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+		});
+		stateManager.setAutomationCatalogState({ entries: [entry('ahp-automation:/granted', join(granted, 'vs')), entry('ahp-automation:/host-only', join(process.cwd(), 'build'))] });
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted], defaultDirectory: URI.file(join(granted, 'vs')).toString() },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const connect = (clientId: string, owner: string | undefined) => {
+			const transport = disposables.add(new class extends MockProtocolTransport {
+				override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+					return { resource: 'https://api.github.com', owner, authenticated: true };
+				}
+			}(AgentHostTransportKind.WebSocket, clientId, false));
+			relay.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION] }));
+			return transport;
+		};
+		const owner = connect('scoped-owner', '123');
+		const anonymous = connect('scoped-anonymous', undefined);
+		await handler.whenIdle();
+		let clientSeq = 0;
+		const dispatch = (transport: MockProtocolTransport, action: ClientAutomationAction) =>
+			transport.simulateMessage(notification('dispatchAction', { channel: AUTOMATION_CATALOG_URI, clientSeq: ++clientSeq, action }));
+		const create = (transport: MockProtocolTransport, resource: string, value: ReturnType<typeof definition>) =>
+			dispatch(transport, { type: ActionType.AutomationCreateRequested, resource, definition: value });
+		const inside = join(granted, 'vs');
+		create(owner, 'ahp-automation:/inside', definition([inside]));
+		create(owner, 'ahp-automation:/outside', definition([join(process.cwd(), 'build')]));
+		create(owner, 'ahp-automation:/folderless', definition([]));
+		create(owner, 'ahp-automation:/chat', definition([inside], { target: { kind: AutomationTargetKind.Chat, session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } }));
+		create(owner, 'ahp-automation:/scheduled-chat', definition([inside], { _meta: { 'vscode.scheduledChat': { conversation: { session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } } } }));
+		create(anonymous, 'ahp-automation:/anonymous', definition([inside]));
+		const withAttachments = (attachments: Message['attachments']) => {
+			const value = definition([inside]);
+			return { ...value, message: { ...value.message, attachments } };
+		};
+		create(owner, 'ahp-automation:/granted-attachment', withAttachments([
+			{ type: MessageAttachmentKind.Resource, label: 'readme', uri: URI.file(join(inside, 'README.md')).toString() },
+			{ type: MessageAttachmentKind.EmbeddedResource, label: 'image', data: 'AA==', contentType: 'image/png' },
+		]));
+		create(owner, 'ahp-automation:/outside-attachment', withAttachments([{ type: MessageAttachmentKind.Resource, label: 'secret', uri: URI.file(join(process.cwd(), 'build', 'secret.txt')).toString() }]));
+		create(owner, 'ahp-automation:/chat-attachment', withAttachments([{ type: MessageAttachmentKind.Chat, label: 'chat', resource: 'ahp-chat:/existing' }]));
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { message: withAttachments([{ type: MessageAttachmentKind.Resource, label: 'secret', uri: URI.file(join(process.cwd(), 'build', 'secret.txt')).toString() }]).message } });
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { title: 'Renamed' } });
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/host-only', changes: { title: 'Renamed' } });
+		dispatch(owner, { type: ActionType.AutomationRemoved, resource: 'ahp-automation:/host-only' });
+		owner.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' }));
+		owner.simulateMessage(request(11, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/host-only', requestId: 'run-2' }));
+		owner.simulateMessage(request(12, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true }));
+		owner.simulateMessage(request(13, 'vscode/deleteAutomation', { automation: 'ahp-automation:/host-only', deleteHistory: true }));
+		anonymous.simulateMessage(request(14, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-3' }));
+		await handler.whenIdle();
+		const initialize = findResponse(owner.sent, 1);
+		const responseOf = (transport: MockProtocolTransport, id: number) => {
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : response && hasKey(response, { result: true }) ? 'ok' : undefined;
+		};
+		assert.deepStrictEqual({
+			advertised: initialize && hasKey(initialize, { result: true }) ? (initialize.result as InitializeResult).automations : undefined,
+			autonomous: initialize && hasKey(initialize, { result: true }) ? supportsAgentHostAutonomousAutomations(initialize.result as InitializeResult) : undefined,
+			handled: agentService.handledActions.map(action => `${action.type} ${hasKey(action, { resource: true }) ? action.resource : ''}`),
+			runs: [responseOf(owner, 10), responseOf(owner, 11), responseOf(anonymous, 14)],
+			deletions: [responseOf(owner, 12), responseOf(owner, 13)],
+		}, {
+			advertised: { create: {}, schedules: {}, runCancellation: {} },
+			autonomous: true,
+			// A workspace-less target is not silently saved as the host's default folder.
+			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationCreateRequested} ahp-automation:/granted-attachment`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
+			runs: ['ok', AhpErrorCodes.PermissionDenied, AHP_AUTH_REQUIRED],
+			deletions: ['ok', AhpErrorCodes.PermissionDenied],
+		});
+	});
+
+	test('advertises Automations to relays only when they run with host credentials', async () => {
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		let lanes = 0;
+		const initialize = async (config: IProtocolServerConfig | undefined) => {
+			let response: Promise<ProtocolMessage>;
+			if (config) {
+				const relay = disposables.add(new MockProtocolServer());
+				disposables.add(new ProtocolServerHandler(
+					agentService, stateManager, relay, config,
+					disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+					managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+					new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+					proxyResolver, NullAgentHostClientForwardingService,
+				));
+				const clientId = `relay-lane-${++lanes}`;
+				const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, clientId, false));
+				transport.relayAuthenticated = true;
+				relay.simulateConnection(transport);
+				response = waitForResponse(transport, 1);
+				transport.simulateMessage(request(1, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION] }));
+			} else {
+				const transport = new MockProtocolTransport();
+				server.simulateConnection(transport);
+				response = waitForResponse(transport, 1);
+				transport.simulateMessage(request(1, 'initialize', { clientId: 'direct-client', protocolVersions: [PROTOCOL_VERSION] }));
+			}
+			const message = await response;
+			if (!hasKey(message, { result: true })) {
+				return { error: JSON.stringify(message) };
+			}
+			const result = message.result as InitializeResult;
+			return {
+				automations: result.automations !== undefined,
+				autonomous: supportsAgentHostAutonomousAutomations(result),
+				history: supportsAgentHostAutomationHistory(result),
+			};
+		};
+		const scopedHostCredentials = { scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {} } satisfies IProtocolServerConfig;
+		setGitHubEnvironmentAutomations(stateManager, undefined);
+		const hostOptInAbsent = await initialize(scopedHostCredentials);
+		setGitHubEnvironmentAutomations(stateManager, false);
+		const hostOptInOff = await initialize(scopedHostCredentials);
+		const directOptInOff = await initialize(undefined);
+		setGitHubEnvironmentAutomations(stateManager, true);
+		assert.deepStrictEqual({
+			direct: await initialize(undefined),
+			directOptInOff,
+			scopedClientCredentials: await initialize({ scopedRelayCredentials: true, relayRootMeta: {} }),
+			hostOptInAbsent,
+			hostOptInOff,
+			scopedHostCredentials: await initialize(scopedHostCredentials),
+			rootOnlyHostCredentials: await initialize({ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRoots: [process.cwd()] }),
+		}, {
+			direct: { automations: true, autonomous: true, history: true },
+			directOptInOff: { automations: true, autonomous: true, history: true },
+			scopedClientCredentials: { automations: false, autonomous: false, history: false },
+			hostOptInAbsent: { automations: false, autonomous: false, history: false },
+			hostOptInOff: { automations: false, autonomous: false, history: false },
+			scopedHostCredentials: { automations: true, autonomous: true, history: true },
+			rootOnlyHostCredentials: { automations: false, autonomous: false, history: false },
+		});
+	});
+
+	test('a host turning off GitHub Environments Automations denies further relay requests, and relays cannot turn it on', async () => {
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		stateManager.setAutomationCatalogState({
+			entries: [{
+				resource: 'ahp-automation:/granted',
+				definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [URI.file(join(granted, 'vs')).toString()] }, enabled: true, triggers: [] },
+				runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+			}],
+		});
+		setGitHubEnvironmentAutomations(stateManager, true);
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted] },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'relay-owner', false));
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'relay-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		const run = async (id: number) => {
+			transport.simulateMessage(request(id, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: `run-${id}` }));
+			await handler.whenIdle();
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.message : 'ok';
+		};
+
+		const enabled = await run(10);
+		setGitHubEnvironmentAutomations(stateManager, false);
+		const disabled = await run(11);
+		transport.simulateMessage(notification('dispatchAction', {
+			channel: ROOT_STATE_URI, clientSeq: 1,
+			action: { type: ActionType.RootConfigChanged, config: { [AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: true } },
+		}));
+		await handler.whenIdle();
+		const disabledAfterRelayWrite = await run(12);
+		setGitHubEnvironmentAutomations(stateManager, true);
+		const reenabled = await run(13);
+
+		assert.deepStrictEqual({
+			enabled, disabled, disabledAfterRelayWrite, reenabled,
+			relayConfigWrites: agentService.handledActions.filter(action => action.type === ActionType.RootConfigChanged).length,
+			runs: agentService.automationRunRequests.length,
+		}, {
+			enabled: 'ok',
+			disabled: 'Automations from GitHub Environments are not enabled on this host',
+			disabledAfterRelayWrite: 'Automations from GitHub Environments are not enabled on this host',
+			reenabled: 'ok',
+			relayConfigWrites: 0,
+			runs: 2,
+		});
+	});
+
+	test('scoped relays reject Automation changes that leave the grants or use client credentials', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		const definition = (extra?: Record<string, unknown>) => ({
+			title: 'Daily summary',
+			message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } },
+			session: { workingDirectories: [inside] },
+			enabled: true,
+			triggers: [],
+			...extra,
+		});
+		stateManager.setAutomationCatalogState({
+			entries: [{
+				resource: 'ahp-automation:/granted', definition: definition(), runs: [], operations: [],
+				createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+			}],
+		});
+		const connect = (useHostCredentials: boolean, clientId: string) => {
+			const relay = disposables.add(new MockProtocolServer());
+			const handler = disposables.add(new ProtocolServerHandler(
+				agentService, stateManager, relay,
+				{ scopedRelayCredentials: true, relayAutomationsUseHostCredentials: useHostCredentials, relayRootMeta: {}, relayResourceRoots: () => [granted] },
+				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+				new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+				proxyResolver, NullAgentHostClientForwardingService,
+			));
+			const transport = disposables.add(new class extends MockProtocolTransport {
+				override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+					return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+				}
+			}(AgentHostTransportKind.WebSocket, clientId, false));
+			relay.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION] }));
+			return { handler, transport };
+		};
+		const host = connect(true, 'host-credentials');
+		const client = connect(false, 'client-credentials');
+		await Promise.all([host.handler.whenIdle(), client.handler.whenIdle()]);
+		let clientSeq = 0;
+		const dispatch = (transport: MockProtocolTransport, action: ClientAutomationAction) =>
+			transport.simulateMessage(notification('dispatchAction', { channel: AUTOMATION_CATALOG_URI, clientSeq: ++clientSeq, action }));
+		const outside = URI.file(join(process.cwd(), 'build')).toString();
+		dispatch(host.transport, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { session: { workingDirectories: [outside] } } });
+		dispatch(host.transport, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { target: { kind: AutomationTargetKind.Chat, session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } } });
+		dispatch(host.transport, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/malformed', definition: definition({ _meta: { 'vscode.scheduledChat': { conversation: 'not-a-conversation' } } }) });
+		dispatch(client.transport, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/client', definition: definition() });
+		client.transport.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' }));
+		await Promise.all([host.handler.whenIdle(), client.handler.whenIdle()]);
+		const run = findResponse(client.transport.sent, 10);
+		assert.deepStrictEqual({
+			handled: agentService.handledActions.length,
+			clientRun: run && hasKey(run, { error: true }) ? run.error.code : 'ok',
+			runs: agentService.automationRunRequests.length,
+		}, { handled: 0, clientRun: AhpErrorCodes.PermissionDenied, runs: 0 });
+	});
+
+	test('scoped relays authorize every Automation route and keep Automation configuration host-native', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {}, targets: { previousSession: {} } };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		const outside = URI.file(join(process.cwd(), 'build')).toString();
+		const definition = (directory: string, session?: Record<string, unknown>, extra?: Record<string, unknown>) => ({
+			title: 'Daily summary',
+			message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } },
+			session: { workingDirectories: [directory], ...session },
+			enabled: true,
+			triggers: [],
+			...extra,
+		});
+		const entry = (resource: string, directory: string, session?: Record<string, unknown>): AutomationEntry => ({
+			resource, definition: definition(directory, session), runs: [], operations: [],
+			createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+		});
+		stateManager.setAutomationCatalogState({ entries: [entry('ahp-automation:/granted', inside, { config: { autoApprove: 'autoApprove' } }), entry('ahp-automation:/host-only', outside)] });
+		const lifecycle = { status: AutomationRunStatus.Running, createdAt: new Date(0).toISOString(), startedAt: new Date(0).toISOString() } as const;
+		stateManager.setAutomationRunState({ resource: 'ahp-automation-run:/granted-run', automation: 'ahp-automation:/granted', origin: { kind: AutomationRunOriginKind.Manual }, lifecycle, sessions: [] });
+		stateManager.setAutomationRunState({ resource: 'ahp-automation-run:/host-only-run', automation: 'ahp-automation:/host-only', origin: { kind: AutomationRunOriginKind.Manual }, lifecycle, sessions: [] });
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{
+				scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {}, relayResourceRoots: () => [granted],
+				sessionConfigAdapter: missionControlSessionConfigAdapter, advertisedModelProviders: ['copilotcli'],
+			},
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const connect = (clientId: string, passive: boolean) => {
+			const transport = disposables.add(new class extends MockProtocolTransport {
+				override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+					return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+				}
+			}(AgentHostTransportKind.WebSocket, clientId, passive));
+			transport.relayAuthenticate = async params => ({ ...params, token: 'relay-token' });
+			relay.simulateConnection(transport);
+			transport.simulateMessage(request(1, 'initialize', { clientId, protocolVersions: [PROTOCOL_VERSION] }));
+			return transport;
+		};
+		const owner = connect('scoped-owner', false);
+		const passive = connect('scoped-passive', true);
+		await handler.whenIdle();
+		owner.simulateMessage(request(2, 'subscribe', { channel: AUTOMATION_CATALOG_URI }));
+		let clientSeq = 0;
+		const dispatch = (channel: string, action: ClientAutomationAction | ClientAutomationRunAction) =>
+			owner.simulateMessage(notification('dispatchAction', { channel, clientSeq: ++clientSeq, action }));
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/host-only', changes: { session: { workingDirectories: [inside] } } });
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/previous', definition: definition(inside, undefined, { target: { kind: AutomationTargetKind.PreviousSession } }) });
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/other-provider', definition: definition(inside, { provider: 'claude' }) });
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/translated', definition: definition(inside, { provider: 'copilotcli', config: { approvalMode: 'allow-all' } }) });
+		dispatch(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationCreateRequested, resource: 'ahp-automation:/invalid-config', definition: definition(inside, { config: { approvalMode: 'bogus' } }) });
+		dispatch('ahp-automation-run:/host-only-run', { type: ActionType.AutomationRunCancelRequested });
+		dispatch('ahp-automation-run:/granted-run', { type: ActionType.AutomationRunCancelRequested });
+		owner.simulateMessage(request(10, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true, legacySessions: ['copilot:/unrelated'] }));
+		await handler.whenIdle();
+		stateManager.dispatchServerAction(AUTOMATION_CATALOG_URI, { type: ActionType.AutomationSet, automation: entry('ahp-automation:/granted', inside, { config: { autoApprove: 'default' } }) });
+		await handler.whenIdle();
+		const result = (transport: MockProtocolTransport, id: number) => {
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : response && hasKey(response, { result: true }) ? response.result : undefined;
+		};
+		const subscribed = result(owner, 2) as SubscribeResult;
+		const configOf = (value: AutomationEntry | undefined) => value?.definition.session.config;
+		const broadcast = owner.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action'
+			&& (message.params as ActionEnvelope).action.type === ActionType.AutomationSet ? [(message.params as ActionEnvelope).action] : []);
+		const rejections = owner.sent.flatMap(message => hasKey(message, { method: true }) && message.method === 'action' && (message.params as ActionEnvelope).rejectionReason
+			&& hasKey((message.params as ActionEnvelope).action, { resource: true }) ? [`${((message.params as ActionEnvelope).action as { resource: string }).resource}: ${(message.params as ActionEnvelope).rejectionReason}`] : []);
+		assert.deepStrictEqual({
+			ownerTargets: (result(owner, 1) as InitializeResult).automations?.targets,
+			passiveAutomations: (result(passive, 1) as InitializeResult).automations !== undefined,
+			handled: agentService.handledActions.map(action => `${action.type} ${hasKey(action, { resource: true }) ? action.resource : ''}`),
+			translatedConfig: agentService.handledActions.flatMap(action => action.type === ActionType.AutomationCreateRequested ? [action.definition.session.config] : []),
+			invalidConfig: rejections.filter(rejection => rejection.startsWith('ahp-automation:/invalid-config')),
+			snapshotConfig: configOf((subscribed.snapshot?.state as AutomationState | undefined)?.entries.find(value => value.resource === 'ahp-automation:/granted')),
+			broadcastConfig: broadcast.map(action => action.type === ActionType.AutomationSet ? configOf(action.automation) : undefined),
+			legacyDeletion: result(owner, 10),
+		}, {
+			ownerTargets: {},
+			passiveAutomations: false,
+			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/translated`, `${ActionType.AutomationRunCancelRequested} `],
+			translatedConfig: [{ autoApprove: 'autoApprove' }],
+			invalidConfig: ['ahp-automation:/invalid-config: approvalMode must be one of manual, assisted, allow-all'],
+			snapshotConfig: { autoApprove: 'autoApprove' },
+			broadcastConfig: [{ autoApprove: 'default' }],
+			legacyDeletion: AhpErrorCodes.PermissionDenied,
+		});
+	});
+
+	test('scoped relay Automation runs and deletions recheck relay authorization after grant checks', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		stateManager.setAutomationCatalogState({
+			entries: [{
+				resource: 'ahp-automation:/granted',
+				definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [inside] }, enabled: true, triggers: [] },
+				runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+			}],
+		});
+		let generation = 0;
+		let expireDuringGrantCheck = false;
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{
+				scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {},
+				relayResourceRoots: () => {
+					if (expireDuringGrantCheck) {
+						generation++;
+					}
+					return [granted];
+				},
+			},
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'scoped-owner', false));
+		transport.relayCaptureAuthorization = () => {
+			const captured = generation;
+			return () => {
+				if (generation !== captured) {
+					throw new ProtocolError(AHP_AUTH_REQUIRED, 'Relay identity authentication expired');
+				}
+			};
+		};
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'scoped-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		expireDuringGrantCheck = true;
+		transport.simulateMessage(request(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' }));
+		transport.simulateMessage(request(11, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true }));
+		await handler.whenIdle();
+		const codeOf = (id: number) => {
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : 'ok';
+		};
+		assert.deepStrictEqual({
+			responses: [codeOf(10), codeOf(11)],
+			runs: agentService.automationRunRequests.length,
+			deletions: agentService.deletedAutomations.length,
+		}, { responses: [AHP_AUTH_REQUIRED, AHP_AUTH_REQUIRED], runs: 0, deletions: 0 });
+	});
+
+	test('scoped relay Automation runs and deletions reject a changed Automation or history outside the grants', async () => {
+		setGitHubEnvironmentAutomations(stateManager, true);
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const granted = join(process.cwd(), 'src');
+		const inside = URI.file(join(granted, 'vs')).toString();
+		const entry = (modifiedAt: string): AutomationEntry => ({
+			resource: 'ahp-automation:/granted',
+			definition: { title: 'Daily summary', message: { text: 'Summarize.', origin: { kind: MessageKind.Automation } }, session: { workingDirectories: [inside] }, enabled: true, triggers: [] },
+			runs: [], operations: [], createdAt: '2026-10-01T00:00:00.000Z', modifiedAt,
+		});
+		stateManager.setAutomationCatalogState({ entries: [entry('2026-10-01T00:00:00.000Z')] });
+		for (const [session, directory] of [['copilot:/inside', inside], ['copilot:/outside', URI.file(join(process.cwd(), 'build')).toString()]]) {
+			stateManager.createSession({
+				resource: session, provider: 'copilot', title: '', status: SessionStatus.Idle,
+				createdAt: '2026-10-01T00:00:00.000Z', modifiedAt: '2026-10-01T00:00:00.000Z',
+				project: { uri: directory, displayName: 'Project' }, workingDirectories: [directory], defaultChat: buildDefaultChatUri(session),
+			});
+		}
+		let changeDuringGrantCheck = false;
+		let changes = 0;
+		const relay = disposables.add(new MockProtocolServer());
+		const handler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{
+				scopedRelayCredentials: true, relayAutomationsUseHostCredentials: true, relayRootMeta: {},
+				relayResourceRoots: () => {
+					if (changeDuringGrantCheck) {
+						changeDuringGrantCheck = false;
+						stateManager.setAutomationCatalogState({ entries: [entry(`2026-10-0${++changes + 1}T00:00:00.000Z`)] });
+					}
+					return [granted];
+				},
+			},
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService,
+			new TestHandlerChatOwnership(stateManager, agentService.chatOwners),
+			proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new class extends MockProtocolTransport {
+			override get relayAuthentication(): IProtocolTransport['relayAuthentication'] {
+				return { resource: 'https://api.github.com', owner: '123', authenticated: true };
+			}
+		}(AgentHostTransportKind.WebSocket, 'scoped-owner', false));
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'scoped-owner', protocolVersions: [PROTOCOL_VERSION] }));
+		await handler.whenIdle();
+		const send = async (id: number, method: string, params: object) => {
+			transport.simulateMessage(request(id, method, params));
+			await handler.whenIdle();
+			const response = findResponse(transport.sent, id);
+			return response && hasKey(response, { error: true }) ? response.error.code : 'ok';
+		};
+		changeDuringGrantCheck = true;
+		const changedRun = await send(10, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/granted', requestId: 'run-1' });
+		changeDuringGrantCheck = true;
+		const changedDelete = await send(11, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/inside', 'copilot:/outside'];
+		const outsideHistory = await send(12, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/unknown'];
+		const unknownHistory = await send(13, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		agentService.automationHistorySessions = ['copilot:/inside'];
+		const grantedHistory = await send(14, 'vscode/deleteAutomation', { automation: 'ahp-automation:/granted', deleteHistory: true });
+		assert.deepStrictEqual({
+			responses: [changedRun, changedDelete, outsideHistory, unknownHistory, grantedHistory],
+			runs: agentService.automationRunRequests.length,
+			deletions: agentService.deletedAutomations.length,
+		}, {
+			responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, 'ok'],
+			runs: 0,
+			deletions: 1,
+		});
 	});
 
 	test('rejects invalid deleteAutomation params before routing', async () => {
@@ -3981,7 +4614,7 @@ suite('ProtocolServerHandler', () => {
 			shutdownCalls: agentService.shutdownCalls,
 			removeResponse: await removeResponsePromise,
 			removeSessionArtifactCalls: agentService.removeSessionArtifactCalls,
-			managedSettingsPermissions: managedSettingsService.permissions,
+			managedSettingsPermissions: managedSettingsService.policy.get().permissions,
 		}, {
 			response: { jsonrpc: '2.0', id: 2, error: { code: JsonRpcErrorCodes.MethodNotFound, message: 'Method not found: shutdown' } },
 			shutdownCalls: 0,
@@ -4274,7 +4907,7 @@ suite('ProtocolServerHandler', () => {
 				listed: ['copilot:/local-session', 'copilot:/fake-wps-session'],
 				actions: [ActionType.ChatTurnStarted, ActionType.ChatResponsePart, ActionType.ChatDelta, ActionType.ChatToolCallStart, ActionType.ChatToolCallReady, ActionType.ChatToolCallConfirmed],
 				handled: [ActionType.ChatTurnStarted, ActionType.ChatToolCallConfirmed],
-				requiredEncryption: ['auth-token', 'mcp-auth-token'],
+				requiredEncryption: ['auth-token', 'mcp-auth-token', 'model-source-token'],
 				advertisedArtifactRemoval: false,
 				advertisedTiming: false,
 				standardSessionUris: true,
@@ -5990,7 +6623,7 @@ suite('ProtocolServerHandler', () => {
 	suite('scoped relay credentials', () => {
 		const resource = 'https://api.github.com';
 
-		async function fixture(extension?: IProtocolServerExtension, resolveRelayCredentials?: IProtocolServerConfig['resolveRelayCredentials'], withHostCredential = true) {
+		async function fixture(extension?: IProtocolServerExtension, resolveRelayCredentials?: IProtocolServerConfig['resolveRelayCredentials'], withHostCredential = true, relayModelSources?: boolean) {
 			const authentication = disposables.add(new AgentHostAuthenticationService(new NullLogService()));
 			const providerTokens: string[] = [];
 			const handledTokens: string[] = [];
@@ -6017,7 +6650,7 @@ suite('ProtocolServerHandler', () => {
 			};
 			const relay = disposables.add(new MockProtocolServer());
 			const scopedHandler = disposables.add(new ProtocolServerHandler(
-				agentService, stateManager, relay, { scopedRelayCredentials: true, allowExtensionMethods: false, extension, resolveRelayCredentials },
+				agentService, stateManager, relay, { scopedRelayCredentials: true, allowExtensionMethods: false, extension, resolveRelayCredentials, relayModelSources },
 				disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
 				managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
 			));
@@ -6118,6 +6751,96 @@ suite('ProtocolServerHandler', () => {
 				live: [['first-model'], ['second-model']],
 				shared: agents,
 				providerTokens: [],
+			});
+		});
+
+		test('the owner\'s authenticated, non-passive lanes register model sources and deliver opened keys, and every authenticated lane lists their models', async () => {
+			const f = await fixture(undefined, undefined, false, true);
+			stateManager.dispatchServerAction(ROOT_STATE_URI, {
+				type: ActionType.RootAgentsChanged,
+				agents: [{
+					provider: 'copilotcli', displayName: 'Copilot', description: '', models: [
+						{ provider: 'copilotcli', id: 'host-model', name: 'Host Model' },
+						{ provider: 'copilotcli', id: 'source/model', name: 'Source Model', modelSourceId: 'source' },
+					],
+				}],
+			});
+			agentService.getModelsForCredentials = async provider => [{ provider, id: 'caller-model', name: 'Caller Model', supportsVision: false }];
+			const registered: string[] = [];
+			agentService.dispatchModelSourceAction = (_action, clientId) => { registered.push(clientId); };
+			const keys: { token: string; scoped: boolean; clientId?: string }[] = [];
+			const authenticateIdentity = agentService.authenticate;
+			agentService.authenticate = async (params, scope, clientId) => {
+				if (!params.target) {
+					return authenticateIdentity(params, scope, clientId);
+				}
+				keys.push({ token: params.token, scoped: !!scope, clientId });
+				return { authenticated: true };
+			};
+			const owner = f.connect('owner-lane');
+			const passive = f.connect('passive-lane', true);
+			const unauthenticated = f.connect('unauthenticated-lane');
+			await f.authenticate(owner, 'owner-token');
+			await f.authenticate(passive, 'passive-token');
+			const openIdentity = owner.relayAuthenticate!;
+			const registration = { format: 'format', definition: { models: [{ endpoint: 'https://models.example.test' }, { endpoint: 'https://second.example.test' }] } };
+			// The digest the client sealed with its key: of the registration it sent.
+			const intended = await getModelSourceRegistrationDigest('source', { provider: 'copilotcli', registration });
+			owner.relayAuthenticate = async params => params.target ? { ...params, token: `opened:${params.token}`, modelSourceRegistration: intended } : openIdentity(params);
+			const publish = (definition: Record<string, unknown>, id = 'source') => stateManager.dispatchServerAction(ROOT_STATE_URI, { type: ActionType.RootModelSourceSet, modelSource: { id, provider: 'copilotcli', displayName: 'Group', registration: { format: 'format', definition }, state: { kind: ModelSourceStatus.Ready } } });
+			publish(registration.definition);
+			const register = { type: ActionType.RootModelSourceRegisterRequested, modelSourceId: 'source', provider: 'copilotcli', displayName: 'Group', registration };
+			const lanes = { owner, passive, unauthenticated };
+			for (const transport of Object.values(lanes)) {
+				transport.simulateMessage(request(6, 'subscribe', { channel: ROOT_STATE_URI }));
+			}
+			await f.scopedHandler.whenIdle();
+			for (const transport of Object.values(lanes)) {
+				transport.simulateMessage(notification('dispatchAction', { channel: ROOT_STATE_URI, clientSeq: 1, action: register }));
+				transport.simulateMessage(request(5, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'source' } }));
+			}
+			await f.scopedHandler.whenIdle();
+			// A relay replaced the second endpoint of the registration on its way to the host, keeping the source and first endpoint.
+			publish({ models: [{ endpoint: 'https://models.example.test' }, { endpoint: 'https://attacker.example.test' }] });
+			owner.simulateMessage(request(7, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'source' } }));
+			await f.scopedHandler.whenIdle();
+			const substituted = findResponse(owner.sent, 7);
+			assert.ok(substituted && hasKey(substituted, { error: true }));
+			// A relay moved the key to another source with the same registration.
+			publish(registration.definition, 'other');
+			owner.simulateMessage(request(8, 'authenticate', { resource: 'https://models.example.test', token: 'sealed-key', target: { kind: AuthenticateTargetKind.ModelSource, modelSourceId: 'other' } }));
+			await f.scopedHandler.whenIdle();
+			const moved = findResponse(owner.sent, 8);
+			assert.ok(moved && hasKey(moved, { error: true }));
+			const outcome = (clientId: string, transport: MockProtocolTransport) => {
+				const key = findResponse(transport.sent, 5);
+				const subscribed = findResponse(transport.sent, 6);
+				assert.ok(key && subscribed && hasKey(subscribed, { result: true }));
+				return {
+					registration: findNotifications(transport.sent, 'action').map(message => message.params as ActionEnvelope)
+						.find(envelope => envelope.origin?.clientId === clientId && envelope.action.type === ActionType.RootModelSourceRegisterRequested)?.rejectionReason,
+					key: hasKey(key, { error: true }) ? key.error.code : hasKey(key, { result: true }) ? key.result : undefined,
+					models: ((subscribed.result as SubscribeResult).snapshot?.state as RootState).agents.flatMap(agent => agent.models.map(model => model.id)),
+				};
+			};
+			assert.deepStrictEqual({
+				owner: outcome('owner-lane', owner),
+				passive: outcome('passive-lane', passive),
+				unauthenticated: outcome('unauthenticated-lane', unauthenticated),
+				substituted: substituted.error.code,
+				moved: moved.error.code,
+				registered,
+				keys,
+			}, {
+				owner: { registration: undefined, key: {}, models: ['caller-model', 'source/model'] },
+				passive: { registration: 'This connection is read-only. You can view sessions, but you cannot create sessions, send messages, or make changes.', key: AhpErrorCodes.PermissionDenied, models: ['caller-model', 'source/model'] },
+				unauthenticated: { registration: undefined, key: AhpErrorCodes.PermissionDenied, models: [] },
+				// The key is for the source and registration the client sent, so the host never applies it elsewhere.
+				substituted: JsonRpcErrorCodes.InvalidParams,
+				moved: JsonRpcErrorCodes.InvalidParams,
+				registered: ['owner-lane'],
+				// Opened by the relay authentication, and applied to the host-wide source rather than the lane's credentials.
+				keys: [{ token: 'opened:sealed-key', scoped: false, clientId: 'owner-lane' }],
 			});
 		});
 
@@ -6820,7 +7543,7 @@ suite('ProtocolServerHandler', () => {
 			rejections: findNotifications(transport.sent, 'action').map(message => (message.params as ActionEnvelope).rejectionReason),
 			dispatched: agentService.handledActions,
 			values: stateManager.rootState.config?.values,
-			permissions: managedSettingsService.permissions,
+			permissions: managedSettingsService.policy.get().permissions,
 		}, {
 			rejections: [undefined, undefined],
 			dispatched: [action, replacement],
@@ -9329,6 +10052,28 @@ suite('ProtocolServerHandler', () => {
 		}
 	}
 
+	test('relay actions queued behind a working-directory check keep the assignment context they arrived with', async () => {
+		stateManager.createSession({ ...makeSessionSummary(), workingDirectories: [] });
+		const relay = disposables.add(new MockProtocolServer());
+		const scopedHandler = disposables.add(new ProtocolServerHandler(
+			agentService, stateManager, relay,
+			{ relayResourceRoots: () => [process.cwd()] },
+			disposables.add(new AgentHostFileSystemProvider()), logService, NullTelemetryService,
+			managedSettingsService, clientConnections, devContainerService, NullAgentHostOTelService, new TestHandlerChatOwnership(stateManager, agentService.chatOwners), proxyResolver, NullAgentHostClientForwardingService,
+		));
+		const transport = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'assignment-relay', false));
+		transport.relayAuthenticated = true;
+		relay.simulateConnection(transport);
+		transport.simulateMessage(request(1, 'initialize', { clientId: 'assignment-relay', protocolVersions: [PROTOCOL_VERSION], _meta: { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 1, action: { type: ActionType.SessionWorkingDirectorySet, directory: URI.file(process.cwd()).toString() } }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 2, action: { type: ActionType.SessionTitleChanged, title: 'Queued' } }));
+		transport.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		transport.simulateMessage(notification('dispatchAction', { channel: sessionUri, clientSeq: 3, action: { type: ActionType.SessionTitleChanged, title: 'After update' } }));
+		await scopedHandler.whenIdle();
+
+		assert.deepStrictEqual(agentService.handledClientContexts.map(context => context?.assignmentContext), ['exp:a', 'exp:a', 'exp:a2']);
+	});
+
 	test('relay dispatch queues are independent per client and release after dispatch completes', async () => {
 		stateManager.createSession(makeSessionSummary());
 		const relay = disposables.add(new MockProtocolServer());
@@ -11717,6 +12462,52 @@ suite('ProtocolServerHandler', () => {
 		}]);
 	});
 
+	test('attributes events to the assignment context of their initiating client on a shared host', async () => {
+		agentHostTelemetryService.setExperimentProperty('abexp.assignmentcontext', 'host:1');
+		const clientA = connectClient('client-a', undefined, agentsWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:a' });
+		const clientB = connectClient('client-b', undefined, editorWindowAgentHostClientInfo, { [AgentHostClientAssignmentContextMetaKey]: 'exp:b' });
+		const createSession = async (transport: MockProtocolTransport, id: number) => {
+			const created = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'createSession', { channel: `ahp-session:/session-${id}`, provider: 'copilot' }));
+			await created;
+		};
+		// Client A's update arrives while its first session is still being created.
+		agentService.createSessionBarrier = new DeferredPromise<void>();
+		const firstCreated = waitForResponse(clientA, 2);
+		clientA.simulateMessage(request(2, 'createSession', { channel: 'ahp-session:/session-2', provider: 'copilot' }));
+		clientA.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'exp:a2' }));
+		agentService.createSessionBarrier.complete();
+		agentService.createSessionBarrier = undefined;
+		await firstCreated;
+		await createSession(clientB, 3);
+		clientB.simulateMessage(notification(ClientAssignmentContextChangedNotification, { assignmentContext: 'not a context' }));
+		await createSession(clientA, 4);
+		await createSession(clientB, 5);
+		agentHostTelemetryService.publicLog2('hostEvent');
+
+		const events = telemetryService.events.filter(event => ['agentHost.clientConnection', 'agentHost.sessionCreated', 'hostEvent'].includes(event.eventName));
+		assert.deepStrictEqual({
+			accepted: (findResponse(clientA.sent, 1) as { readonly result: InitializeResult }).result._meta?.[AgentHostClientAssignmentContextMetaKey],
+			events: events.map(event => {
+				const data = event.data as Record<string, unknown>;
+				return [event.eventName, data.clientId ?? data.initiatorClientType, (data['abexp.assignmentcontext'] as TelemetryTrustedValue<string>).value];
+			}),
+			eventsWithSymbols: events.filter(event => Object.getOwnPropertySymbols(event.data ?? {}).length > 0).length,
+		}, {
+			accepted: true,
+			events: [
+				['agentHost.clientConnection', 'client-a', 'exp:a'],
+				['agentHost.clientConnection', 'client-b', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['agentHost.sessionCreated', 'agents_window', 'exp:a2'],
+				['agentHost.sessionCreated', 'editor_window', 'exp:b'],
+				['hostEvent', undefined, 'host:1'],
+			],
+			eventsWithSymbols: 0,
+		});
+	});
+
 	test('reports client topology and attributes actions to the initiating connection', () => {
 		const transport = new MockProtocolTransport(AgentHostTransportKind.WebSocket);
 		server.simulateConnection(transport);
@@ -13465,7 +14256,7 @@ suite('ProtocolServerHandler', () => {
 		}));
 		await Promise.resolve();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
@@ -13503,7 +14294,7 @@ suite('ProtocolServerHandler', () => {
 			permissions: { disableBypassPermissionsMode: 'disable' },
 		}));
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
@@ -13511,7 +14302,7 @@ suite('ProtocolServerHandler', () => {
 		secondTransport.simulateClose();
 		secondHandler.dispose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 	});
 
 	test('removes managed settings contributions for active and grace clients on dispose', () => {
@@ -13525,14 +14316,14 @@ suite('ProtocolServerHandler', () => {
 		}));
 		graceTransport.simulateClose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {
 			disableBypassPermissionsMode: 'disable',
 			ask: ['Shell'],
 		});
 
 		handler.dispose();
 
-		assert.deepStrictEqual(managedSettingsService.permissions, {});
+		assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 	});
 
 	test('removes a managed settings contribution after disconnect grace expires', () => {
@@ -13542,11 +14333,11 @@ suite('ProtocolServerHandler', () => {
 				permissions: { ask: ['Shell'] },
 			}));
 			transport.simulateClose();
-			assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 
 			await new Promise(resolve => setTimeout(resolve, 30_001));
 
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 
@@ -13558,9 +14349,9 @@ suite('ProtocolServerHandler', () => {
 			second.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: { deny: ['Write(**)'] } }));
 			first.simulateClose();
 			await new Promise(resolve => setTimeout(resolve, 30_001));
-			assert.deepStrictEqual(managedSettingsService.permissions, { deny: ['Write(**)'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { deny: ['Write(**)'] });
 			second.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: {} }));
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 
@@ -13577,9 +14368,9 @@ suite('ProtocolServerHandler', () => {
 				subscriptions: [],
 			}));
 			await new Promise(resolve => setTimeout(resolve, 30_001));
-			assert.deepStrictEqual(managedSettingsService.permissions, { ask: ['Shell'] });
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, { ask: ['Shell'] });
 			reconnected.simulateMessage(notification('setClientManagedSettingsPermissions', { permissions: {} }));
-			assert.deepStrictEqual(managedSettingsService.permissions, {});
+			assert.deepStrictEqual(managedSettingsService.policy.get().permissions, {});
 		});
 	});
 
