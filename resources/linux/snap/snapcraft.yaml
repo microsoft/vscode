@@ -11,14 +11,11 @@ issues: https://github.com/microsoft/vscode/issues
 source-code: https://github.com/microsoft/vscode
 website: https://code.visualstudio.com/
 
-platforms:
-  @@ARCHITECTURE@@:
-    build-on: [@@BUILD_ON@@]
-    build-for: [@@ARCHITECTURE@@]
+@@ARCHITECTURES@@
 
 grade: stable
 confinement: classic
-base: core24
+base: @@SNAP_BASE@@
 compression: lzo
 
 lint:
@@ -35,13 +32,13 @@ parts:
       - enable-patchelf
     stage-packages:
       - ca-certificates
-      - libasound2t64
-      - libatk-bridge2.0-0t64
-      - libatk1.0-0t64
-      - libatspi2.0-0t64
+      - @@LIBASOUND@@
+      - @@LIBATK_BRIDGE@@
+      - @@LIBATK@@
+      - @@LIBATSPI@@
       - libcairo2
       - libcanberra-gtk3-module
-      - libcurl4t64
+      - @@LIBCURL@@
       - libegl1
       - libdrm2
       - libgbm1
@@ -51,11 +48,11 @@ parts:
       - libegl-mesa0
       - libglx-mesa0
       - libglu1-mesa
-      - libglut3.12
+      - @@LIBGLUT@@
       - libvulkan1
       - mesa-vulkan-drivers
-      - libglib2.0-0t64
-      - libgtk-3-0t64
+      - @@LIBGLIB@@
+      - @@LIBGTK@@
       - libgtk-3-bin
       - libgtk-3-common
       - libibus-1.0-5
@@ -66,8 +63,7 @@ parts:
       - librsvg2-common
       - libdecor-0-0
       - libdecor-0-plugin-1-cairo
-      - libdecor-0-plugin-1-gtk
-      - libpipewire-0.3-0t64
+@@LIBDECOR_GTK@@      - @@LIBPIPEWIRE@@
       - libpipewire-0.3-modules
       - libpulse0
       - libpulse-mainloop-glib0
@@ -100,17 +96,17 @@ parts:
       - -usr/share/man
     override-build: |
       craftctl default
-      patchelf --force-rpath --set-rpath '$ORIGIN/../../lib/@@MULTIARCH@@:$ORIGIN:/snap/core24/current/lib/@@MULTIARCH@@' "$CRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome_crashpad_handler"
+      patchelf --force-rpath --set-rpath '$ORIGIN/../../lib/@@MULTIARCH@@:$ORIGIN:/snap/@@SNAP_BASE@@/current/lib/@@MULTIARCH@@' "$CRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome_crashpad_handler"
       chmod 0755 "$CRAFT_PART_INSTALL/usr/share/@@NAME@@/chrome-sandbox"
   cleanup:
     after:
       - code
     plugin: nil
     build-snaps:
-      - core24
+      - @@SNAP_BASE@@
     override-prime: |
       set -eux
-      for snap in "core24"; do
+      for snap in "@@SNAP_BASE@@"; do
         (
           cd "/snap/$snap/current"
           find . -type f,l -exec sh -c 'prime=$1; shift; for p; do target="$prime/$p"; if [ -L "$target" ] || [ -f "$target" ]; then rm -f "$target"; fi; done' _ "$CRAFT_PRIME" {} +
@@ -120,7 +116,7 @@ parts:
       ARCH_TRIPLET="@@MULTIARCH@@"
       for f in "$CRAFT_PRIME/usr/lib/$ARCH_TRIPLET"/libpulse.so.0.*; do
         if [ -f "$f" ] && [ ! -L "$f" ]; then
-          patchelf --force-rpath --set-rpath '$ORIGIN:$ORIGIN/pulseaudio:/snap/core24/current/lib/'"$ARCH_TRIPLET" "$f"
+          patchelf --force-rpath --set-rpath '$ORIGIN:$ORIGIN/pulseaudio:/snap/@@SNAP_BASE@@/current/lib/'"$ARCH_TRIPLET" "$f"
         fi
       done
       for f in \
@@ -128,11 +124,9 @@ parts:
         "$CRAFT_PRIME"/usr/share/@@NAME@@/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*/runtime.node \
         "$CRAFT_PRIME"/usr/share/@@NAME@@/resources/app/node_modules.asar.unpacked/@microsoft/copilot-sdk-linux-*/prebuilds/linux-*/libssl.so.3; do
         if [ -f "$f" ]; then
-          patchelf --force-rpath --set-rpath '$ORIGIN:/snap/core24/current/lib/'"$ARCH_TRIPLET" "$f"
+          patchelf --force-rpath --set-rpath '$ORIGIN:/snap/@@SNAP_BASE@@/current/lib/'"$ARCH_TRIPLET" "$f"
         fi
       done
-
-
 apps:
   @@NAME@@:
     command: electron-launch $SNAP/usr/share/@@NAME@@/bin/@@NAME@@ --no-sandbox
