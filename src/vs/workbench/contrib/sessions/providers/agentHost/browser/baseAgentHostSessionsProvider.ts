@@ -33,6 +33,7 @@ import { AgentSession, type AgentProvider, AuthenticateParams, AuthenticateResul
 import { AgentMergeSessionOverrides, AgentMergeSessionState, readAgentMergeFolderState, readAgentMergeFolderStates } from '../../../../../../platform/agentHost/common/agentMerge.js';
 import { readAgentSdkSetupInfos } from '../../../../../../platform/agentHost/common/agentSdkSetup.js';
 import { AgentHostPrewarmSessionsSettingId, type IAgentCanvasInfo, IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
+import { withPendingDraftIsolation } from '../../../../../../platform/agentHost/common/meta/agentHostDraftIsolation.js';
 import { readSessionArtifacts } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
 import { fromAgentHostUri, identityAgentHostResourceUriMapper, type AgentHostUriMapper, type IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import type { IAgentHostManagedWorktree } from '../../../../../../platform/agentHost/common/agentHostWorktreeCleanup.js';
@@ -4548,13 +4549,16 @@ class NewSession extends Disposable {
 				this._connection = connection;
 				const activeClient = this._activeClientScope.activeClient(connection.clientId, connection.resourceUris).get();
 				createdWithActiveClient = activeClient;
+				// Even without pre-warming, a Folder draft can switch to Worktree before Send.
+				// An unresolved workspace schema might still offer both choices.
+				const isolationPending = !!this.workspaceUri && (!this._hasResolvedConfig || this._getIsolationProperty()?.schema.enum?.includes('worktree'));
 				const createdSession = await connection.createSession({
 					provider: this.agentProvider,
 					session: backendUri,
 					...(this._selectedModelId ? { model: this.getSelectedModel() } : {}),
 					workingDirectories: this.workingDirectories.length ? [...this.workingDirectories] : undefined,
 					config: this._getEagerCreateConfigValues(),
-					_meta: this._initialMetadata,
+					_meta: isolationPending ? withPendingDraftIsolation(this._initialMetadata) : this._initialMetadata,
 					// MCP-style opt-in: offer to receive `progress` for any
 					// long-running bring-up (chiefly the lazy first-use SDK
 					// download, which fires later at first-message

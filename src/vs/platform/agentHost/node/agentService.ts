@@ -94,6 +94,7 @@ import { AgentSessionRegistry, IRegisteredSession, IStoredRegisteredSession } fr
 import { IAgentHostSessionStateStore, type ISessionStateChatMove, type ISessionStateWorktreeListChanges, readSessionBaseBranch, SessionStateDeletedError, SessionStateMirrorFlush, sessionStatePatch, type SessionStateValuesPrefetch } from '../common/agentHostSessionStateStore.js';
 import { getSessionStateValueKey } from './agentHostSessionStateMirror.js';
 import { IAgentHostGitService, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef, tryResolvePrimaryWorktreeRoot } from '../common/agentHostGitService.js';
+import { hasPendingDraftIsolation } from '../common/meta/agentHostDraftIsolation.js';
 import { getChatsInUse } from './agentHostChatsInUse.js';
 import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
@@ -11557,6 +11558,7 @@ export class AgentService extends Disposable implements IAgentService {
 			...(config.config ? { config: config.config } : {}),
 			...(config.activeClient ? { activeClient: config.activeClient } : {}),
 			...(!config.importConversation ? { deferBacking: true } : {}),
+			...(hasPendingDraftIsolation(config) ? { isolationPending: true } : {}),
 			...(config.importConversation ? { importConversation: config.importConversation } : {}),
 		};
 	}

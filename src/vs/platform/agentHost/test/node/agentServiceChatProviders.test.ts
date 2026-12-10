@@ -22,7 +22,7 @@ import type { ResolveSessionConfigResult } from '../../common/state/protocol/com
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
-import { buildChatUri, MessageKind } from '../../common/state/sessionState.js';
+import { buildChatUri, MessageKind, SessionLifecycle } from '../../common/state/sessionState.js';
 import { decodeAgentHostCatalogPayload } from '../../node/agentHostCatalogProjection.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import type { AgentService } from '../../node/agentService.js';
@@ -30,10 +30,11 @@ import { createNoopGitService, createSessionDataService, TestSessionDatabase } f
 import { disposeTestSessionStateDatabases } from './chatMetadataTestHelpers.js';
 import { seedMultipleChatProvidersFromEnvironment } from '../../node/agentConfigurationService.js';
 import { AgentHostMultipleChatProvidersEnabledEnvVar } from '../../common/agentService.js';
-import { createTestAgentService, getTestAgentHostDatabase, getTestSessionStateStore, getTestAgentHostProviderService, getTestAgentServiceComposition, getTestAgentStateManager, registerTestAgentProvider } from './agentServiceTestUtils.js';
+import { createTestAgentHostWorktreeIsolation, createTestAgentService, getTestAgentHostDatabase, getTestSessionStateStore, getTestAgentHostProviderService, getTestAgentServiceComposition, getTestAgentStateManager, registerTestAgentProvider, setTestAgentHostWorktreeIsolation } from './agentServiceTestUtils.js';
 import { MockAgent } from './mockAgent.js';
 import { AcpAgent } from '../../node/acp/acpAgent.js';
 import { FakeAcpAgentProcess } from './acp/acpTestUtils.js';
+import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 
 /** A multi-chat agent whose chat config has a chat-settable `mode` and a session-only `isolationHint`. */
 class ChatAgent extends MockAgent {
@@ -142,6 +143,68 @@ suite('AgentService - chats with their own agent', () => {
 		assert.deepStrictEqual(calls.map(c => c.method), ['session/new', 'session/prompt']);
 		assert.deepStrictEqual(calls[0].params, { cwd: '/repo', mcpServers: [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
 	});
+
+	for (const scenario of ['minted worktree', 'eager worktree', 'eager folder', 'discarded draft'] as const) {
+		test(`binds ACP to the final directory: ${scenario}`, async () => {
+			const { service } = createService(true);
+			const { configurationService, customizationEnablementService, stateManager } = getTestAgentServiceComposition(service);
+			configurationService.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: true });
+			const repo = URI.file('/repo');
+			const worktree = URI.file('/worktrees/task');
+			const resolving = new DeferredPromise<void>();
+			const release = new DeferredPromise<void>();
+			const pending = new Set<string>();
+			let resolved: URI | undefined;
+			setTestAgentHostWorktreeIsolation(service, createTestAgentHostWorktreeIsolation({
+				notePending: id => { pending.add(id); },
+				clearPending: id => { pending.delete(id); },
+				isWorkingDirectoryPending: id => pending.has(id),
+				resolveOnFirstSend: async ({ sessionId }) => {
+					if (pending.has(sessionId)) {
+						resolving.complete();
+						await release.p;
+						pending.delete(sessionId);
+						resolved = worktree;
+					}
+					return resolved;
+				},
+				getResolvedWorktree: () => resolved,
+			}));
+			const peer = disposables.add(new FakeAcpAgentProcess());
+			peer.handlers.set('initialize', () => ({ protocolVersion: 1, agentCapabilities: {} }));
+			peer.handlers.set('session/new', () => ({ sessionId: 'native' }));
+			peer.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+			const provider = disposables.add(new AcpAgent({ id: 'fixture', command: 'fixture' }, () => peer.transport, new NullLogService(), configurationService, customizationEnablementService));
+			registerTestAgentProvider(service, provider);
+			const calls = () => peer.received.filter(call => call.method !== 'initialize');
+			const eager = scenario !== 'minted worktree';
+			const session = await service.createSession({
+				legacyChatUris: false, provider: provider.id, workingDirectories: [repo],
+				config: { [SessionConfigKey.Isolation]: eager ? 'folder' : 'worktree' },
+				_meta: eager ? { 'vscode.isolationPending': true } : undefined,
+			});
+			assert.deepStrictEqual({ lifecycle: stateManager.getSessionState(session.toString())?.lifecycle, calls: calls() }, { lifecycle: SessionLifecycle.Creating, calls: [] });
+			if (scenario === 'discarded draft') {
+				await service.disposeSession(session);
+				assert.deepStrictEqual(calls(), []);
+				return;
+			}
+			if (scenario === 'eager worktree') {
+				service.dispatchAction(session.toString(), { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.Isolation]: 'worktree' } }, 'client', 1);
+			}
+			const chat = stateManager.getDefaultChat(session.toString())!;
+			const finished = Event.toPromise(Event.filter(service.onDidAction, e => e.channel === chat && (e.action.type === ActionType.ChatTurnComplete || e.action.type === ActionType.ChatError)));
+			service.dispatchAction(chat, chatTurnStarted('first', 'hello'), 'client', 2);
+			if (scenario !== 'eager folder') {
+				await Promise.race([resolving.p, finished.then(() => assert.fail('turn ended before worktree resolution'))]);
+				assert.deepStrictEqual(calls(), []);
+				release.complete();
+			}
+			assert.strictEqual((await finished).action.type, ActionType.ChatTurnComplete);
+			assert.deepStrictEqual(calls().map(c => c.method), ['session/new', 'session/prompt']);
+			assert.deepStrictEqual(calls()[0].params, { cwd: (scenario === 'eager folder' ? repo : worktree).fsPath, mcpServers: [] });
+		});
+	}
 
 	async function createSessionWithSecondChat(service: AgentService, name = 'second-chat') {
 		const session = await service.createSession({ legacyChatUris: true, provider: 'copilot', workingDirectories: [URI.file('/repo')] });

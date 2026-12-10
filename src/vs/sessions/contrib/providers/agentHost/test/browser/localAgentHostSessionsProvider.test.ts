@@ -6909,6 +6909,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await timeout(0);
 
 		assert.deepStrictEqual(agentHost.createSessionConfigs.at(-1)?.metadata, {
+			'vscode.isolationPending': true,
 			github: { owner: 'microsoft', repo: 'vscode', pullRequestUrl: 'https://github.com/microsoft/vscode/pull/42' },
 		});
 	});
@@ -10864,13 +10865,15 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
-	for (const [prewarm, sendIsolation] of [[true, 'worktree'], [true, 'folder'], [false, 'worktree']] as const) {
-		test(`a worktree draft is created in the picked folder only when sessions pre-warm, and Send picks the isolation (prewarm=${prewarm}, send=${sendIsolation})`, async () => {
+	for (const [prewarm, initial, sendIsolation] of [[true, 'worktree', 'worktree'], [true, 'worktree', 'folder'], [false, 'worktree', 'worktree'], [false, 'folder', 'worktree']] as const) {
+		test(`an eager workspace draft leaves isolation open until Send (prewarm=${prewarm}, initial=${initial}, send=${sendIsolation})`, async () => {
 			const configurationService = new TestConfigurationService();
 			await configurationService.setUserConfiguration(AgentHostPrewarmSessionsSettingId, prewarm);
+			await configurationService.setUserConfiguration(USE_WORKTREE_SETTING, initial === 'worktree');
+			const branch = (isolation: string) => isolation === 'worktree' ? 'origin/main' : 'feature';
 			agentHost.resolveSessionConfigResult = {
 				schema: createVSCodeSessionConfigSchema(),
-				values: { isolation: 'worktree', branch: 'origin/main' },
+				values: { isolation: initial, branch: branch(initial) },
 			};
 			let sentConfig: Record<string, unknown> | undefined;
 			const provider = createProvider(disposables, agentHost, undefined, {
@@ -10883,25 +10886,25 @@ suite('LocalAgentHostSessionsProvider', () => {
 				},
 			});
 			const session = provider.createNewSession(URI.file('/home/user/project'), provider.sessionTypes[0].id);
-			await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
-			if (sendIsolation === 'folder') {
+			await waitForSessionConfig(provider, session, config => config?.values.isolation === initial);
+			if (sendIsolation !== initial) {
 				agentHost.resolveSessionConfigResult = {
 					schema: createVSCodeSessionConfigSchema(),
-					values: { isolation: 'folder', branch: 'feature' },
+					values: { isolation: sendIsolation, branch: branch(sendIsolation) },
 				};
-				await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, 'folder');
+				await provider.setSessionConfigValue(session.sessionId, session.mainChat.get().resource, SessionConfigKey.Isolation, sendIsolation);
 			}
 			const chat = await provider.createNewChat(session.sessionId);
 			await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
 
 			assert.deepStrictEqual({
 				created: agentHost.createSessionConfigs.map(created => created.config),
+				isolationPending: agentHost.createSessionConfigs.at(-1)?.metadata?.['vscode.isolationPending'],
 				sent: { isolation: sentConfig?.[SessionConfigKey.Isolation], branch: sentConfig?.[SessionConfigKey.Branch] },
 			}, {
-				created: [prewarm ? { isolation: 'folder' } : { isolation: 'worktree', branch: 'origin/main' }],
-				sent: sendIsolation === 'worktree'
-					? { isolation: 'worktree', branch: 'origin/main' }
-					: { isolation: 'folder', branch: 'feature' },
+				created: [prewarm ? { isolation: 'folder' } : { isolation: initial, branch: branch(initial) }],
+				isolationPending: true,
+				sent: { isolation: sendIsolation, branch: branch(sendIsolation) },
 			});
 		});
 	}
@@ -11546,7 +11549,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 		await timeout(0);
 
-		assert.deepStrictEqual(agentHost.createSessionConfigs[0]?.metadata, withSessionCreationReference({ existing: 'value' }, {
+		assert.deepStrictEqual(agentHost.createSessionConfigs[0]?.metadata, withSessionCreationReference({ existing: 'value', 'vscode.isolationPending': true }, {
 			session: 'agent-host-copilotcli:/parent',
 			chat: 'agent-host-chat:/parent/default',
 			turnId: 'turn-1',

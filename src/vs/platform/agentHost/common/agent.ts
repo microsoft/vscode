@@ -1367,6 +1367,8 @@ export interface IAgentCreateChatOptions {
 	readonly activeClient?: SessionActiveClient;
 	/** Defer creating the provider SDK backing until the chat's first send. */
 	readonly deferBacking?: boolean;
+	/** The creation folder is provisional: the client can select a worktree on first send. */
+	readonly isolationPending?: boolean;
 	/** Existing conversation turns to import into this chat. */
 	readonly importConversation?: IAgentCreateSessionConfig['importConversation'];
 	/**
