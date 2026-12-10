@@ -100,6 +100,7 @@ jobs:
       - name: Download the workspace image scripts
         id: image-scripts
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +115,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -129,8 +130,8 @@ jobs:
       # The image is an ext4 volume, which a loop device mounts at the parent of the workspace. image.ts
       # gives up before the timeout of the step, which could stop it with the image half mounted, and
       # then unmounts it and detaches the loop device as after any other error, so that the job sets up
-      # as without an image. Pull requests to release branches look for images of their own branch,
-      # which pr-workspace-images.yml doesn't build.
+      # as without an image. Pull requests to release branches use the images of their own branch, which
+      # pr-workspace-images-release.yml builds.
       - name: Restore the workspace image
         id: image
         if: steps.image-scripts.outcome == 'success'
@@ -146,6 +147,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -170,6 +172,15 @@ jobs:
           # Allow unprivileged user namespaces for Chromium's namespace sandbox
           # Ubuntu 24.04 restricts this by default via AppArmor
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 26.04 also loads the bwrap-userns-restrict AppArmor profile, whatever the sysctl above.
+          # Its unpriv_bwrap profile denies every capability to the commands that bwrap runs, so the chat
+          # terminal sandbox's apply-seccomp, which needs CAP_SYS_ADMIN in a nested user namespace, fails
+          # every sandboxed command. Disable the profile, as on Ubuntu 24.04, which doesn't load it
+          if sudo grep -q '^bwrap ' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+            sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+            sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict
+            echo "Disabled the bwrap-userns-restrict AppArmor profile"
+          fi
           # Start X server
           sudo cp build/azure-pipelines/linux/xvfb.init /etc/init.d/xvfb
           sudo chmod +x /etc/init.d/xvfb
@@ -552,6 +563,11 @@ jobs:
       - name: Use the runner's Node.js for the server
         if: ${{ (env.BROWSER_TESTS == 'true' || env.REMOTE_TESTS == 'true') && (env.INTEGRATION_TESTS == 'true' || env.SMOKE_TESTS == 'true') }}
         run: node build/azure-pipelines/common/useRunnerNodeForServer.ts
+
+      - name: 🧪 Run notebook LaTeX renderer test (Browser, Chromium)
+        if: ${{ env.BROWSER_TESTS == 'true' && env.INTEGRATION_TESTS == 'true' }}
+        timeout-minutes: 5
+        run: node --test extensions/markdown-language-features/scripts/notebookLatex.browser.test.mts
 
       - name: 🧪 Run integration tests (Browser, Chromium)
         if: ${{ env.BROWSER_TESTS == 'true' && env.INTEGRATION_TESTS == 'true' }}

@@ -41,6 +41,7 @@ const documentation: Record<ICustomizationRemote['kind'], { readonly label: stri
 	wsl: { label: localize('remotes.connectionHelp.wsl', "WSL troubleshooting"), href: 'https://learn.microsoft.com/en-us/windows/wsl/troubleshooting' },
 	tunnel: { label: localize('remotes.connectionHelp.tunnel', "Dev Tunnel connection guide"), href: 'https://code.visualstudio.com/docs/agents/run/remote-agent-sessions#_connect-via-dev-tunnel' },
 	environment: { label: localize('remotes.connectionHelp.environment', "GitHub environment troubleshooting"), href: 'https://code.visualstudio.com/docs/agents/run/remote-agent-sessions#_troubleshoot-github-environments' },
+	webSocket: troubleshootingDocumentation,
 	extension: troubleshootingDocumentation,
 	devContainer: troubleshootingDocumentation,
 };
@@ -179,7 +180,7 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 	let command: IRemoteTroubleshootingGuide['command'];
 	let primary: RemoteTroubleshootingAction | undefined;
 	if (connected) {
-		primary = remote.pickerUnavailableReason ? undefined : 'newSession';
+		primary = remote.pickerUnavailableReason && !remote.devContainerFolder ? undefined : 'newSession';
 		if (!remote.connectsWithHost) {
 			actions.push('disconnect');
 		}
@@ -347,6 +348,16 @@ export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info
 				actions.push('refresh', 'openEnvironmentSettings');
 				if (remote.canRemove && remote.availability === 'offline') {
 					actions.push('removeEnvironment');
+				}
+			}
+			break;
+		}
+		case 'webSocket': {
+			if (!connected && !pending) {
+				if (incompatible && !upgradeMethod) {
+					guidance.push(localize('remotes.webSocketIncompatible', "Update the agent host server at {0}, then retry.", remote.detail));
+				} else if (failed) {
+					guidance.push(localize('remotes.webSocketGeneric', "Check that the agent host server is running at {0} and can be reached from this computer, and that its address and connection token in your settings are current. Then retry.", remote.detail));
 				}
 			}
 			break;

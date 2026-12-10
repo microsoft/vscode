@@ -19,6 +19,7 @@ import { ILogService } from '../../../../log/common/log.js';
 import { AgentSession, AgentWorkingDirectoryChangedError, type IAgentChatContext, type IAgent, type IAgentSessionProjectInfo } from '../../../common/agent.js';
 import { IAgentHostGitStateService } from '../../../common/agentHostGitStateService.js';
 import { AgentHostGlobalAutoApproveEnabledConfigKey, platformRootSchema, platformSessionSchema } from '../../../common/agentHostSchema.js';
+import { isLocalFolderUri } from '../../../common/agentHostWorkingDirectories.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../common/meta/agentWorkspaceContinuationMeta.js';
 import { ISessionDatabase, ISessionDataService } from '../../../common/sessionDataService.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
@@ -44,8 +45,51 @@ const CHAT_ISOLATION_QUARANTINED_KEY = 'agentHost.chatIsolationQuarantined';
 
 export interface IChatIsolationHost {
 	readonly prepareChatWorkingDirectory: IAgentServiceSessionServerToolAccessor['prepareChatWorkingDirectory'];
-	setChatWorkingDirectory(session: URI, chat: URI, directory: URI, replaceSessionWorkspace: boolean, expectedSessionDirectories?: readonly string[]): Promise<void>;
+	/** Moves `chat` to `directory`, keeping `additionalDirectories` (its other folders) after it when given. */
+	setChatWorkingDirectory(session: URI, chat: URI, directory: URI, replaceSessionWorkspace: boolean, expectedSessionDirectories?: readonly string[], additionalDirectories?: readonly URI[]): Promise<void>;
 	runWithChatCatalogLock<T>(session: URI, operation: () => Promise<T>): Promise<T>;
+	/** Moves an additional folder of `chat` into a worktree of its own and returns the folder to work in. */
+	isolateChatFolder?(session: URI, chat: URI, folder: URI, credentials: IAgentHostCredentialSource | undefined): Promise<URI>;
+	/** Whether a move of folders of `chat` on their own is already scheduled, which a move of the chat must not race. */
+	hasPendingFolderIsolation?(chat: URI): boolean;
+	/**
+	 * Records the pull request checked out in the folder `chat` moved to as its artifact, associates it with that folder
+	 * when the folder's GitHub repository is the pull request's, and, given `baseBranch`, compares the chat's Branch
+	 * Changes against it.
+	 */
+	linkChatPullRequest?(session: URI, chat: URI, pullRequestUrl: string, credentials: IAgentHostCredentialSource | undefined, baseBranch: string | undefined): Promise<void>;
+}
+
+/** How {@link ISessionWorkspaceConversionService.requestChatIsolation} moves a chat. */
+export interface IChatIsolationRequestOptions {
+	/** The chat's primary folder the user confirmed moving; the request fails when it is no longer its primary folder. */
+	readonly primary?: URI;
+	/** Other folders of the chat to move into worktrees of their own once the chat moved. */
+	readonly isolateFolders?: readonly URI[];
+	/** The source of the turn that asked, which sponsors the worktrees and the continuation. */
+	readonly credentials?: IAgentHostCredentialSource;
+}
+
+/** How {@link ISessionWorkspaceConversionService.requestSessionWorkspaceUpdate} changes a chat's workspace. */
+export interface ISessionWorkspaceUpdateOptions {
+	/**
+	 * The pull request the chat moves to: a new worktree checks it out, or the requested folder already has it checked
+	 * out. It is linked to the chat once the chat moved.
+	 */
+	readonly pullRequestUrl?: string;
+	/**
+	 * Prepares the requested folder for the chat, such as by checking out a branch, once the user trusts it and before the
+	 * chat moves into it. The preparation is restored when the change then fails before the chat moved.
+	 */
+	readonly prepareFolder?: () => Promise<IPreparedSessionWorkspaceFolder>;
+}
+
+/** What {@link ISessionWorkspaceUpdateOptions.prepareFolder} changed in the requested folder. */
+export interface IPreparedSessionWorkspaceFolder {
+	/** The branch the chat's Branch Changes compare against once it moved into the folder. */
+	readonly baseBranch?: string;
+	/** Undoes the preparation. */
+	restore(): Promise<void>;
 }
 
 /** Where an isolated chat works, its session, and, once resolved with git, the repository the worktree is of. */
@@ -66,7 +110,19 @@ interface IPendingSessionWorkspaceConversion {
 	readonly workspaceFolder: URI;
 	readonly previousWorkingDirectory?: URI;
 	readonly previousWorkingDirectories?: readonly URI[];
+	/** The other folders of a chat of several folders whose primary folder moves; it keeps them. */
+	readonly keptFolders?: readonly URI[];
+	/** Folders among {@link keptFolders} to move into worktrees of their own once the chat moved. */
+	readonly isolateFolders?: readonly URI[];
+	/** What became of each of {@link isolateFolders}, for the continuation. */
+	isolatedFolderOutcomes?: string[];
 	readonly isolation: boolean;
+	/** The pull request the new worktree checks out, or that is checked out in the requested folder. */
+	readonly pullRequestUrl?: string;
+	/** See {@link ISessionWorkspaceUpdateOptions.prepareFolder}. */
+	readonly prepareFolder?: () => Promise<IPreparedSessionWorkspaceFolder>;
+	/** The {@link IPreparedSessionWorkspaceFolder.baseBranch} of the requested folder's preparation, once it ran. */
+	preparedBaseBranch?: string;
 	readonly initiatingClientId: string;
 	readonly prompt: string | undefined;
 	readonly showTransition: boolean;
@@ -111,10 +167,14 @@ export interface ISessionWorkspaceConversionService {
 	/** Provider support for tool registration, independent of session creation and execution readiness. */
 	supportsChatIsolation(session: URI): boolean;
 	canIsolateChat(chat: URI): boolean;
-	requestChatIsolation(chat: URI, turnId: string, initiatingClientId?: string): void;
+	/** Moves the chat to a new worktree of its primary folder, keeping its other folders (see {@link IChatIsolationRequestOptions}). */
+	requestChatIsolation(chat: URI, turnId: string, initiatingClientId?: string, options?: IChatIsolationRequestOptions): void;
 	restoreChatIsolation(session: ProtocolURI, chat: ProtocolURI, storageResource: ProtocolURI): Promise<void>;
-	/** Returns false when the chat already uses the requested folder without needing a workspace change. */
-	requestSessionWorkspaceUpdate(chat: URI, turnId: string, workspaceFolder: URI, isolation: boolean, initiatingClientId?: string, credentials?: IAgentHostCredentialSource): boolean;
+	/**
+	 * Returns false when the chat already uses the requested folder without needing a workspace change. See
+	 * {@link ISessionWorkspaceUpdateOptions} for a change to a checkout of a pull request.
+	 */
+	requestSessionWorkspaceUpdate(chat: URI, turnId: string, workspaceFolder: URI, isolation: boolean, initiatingClientId?: string, credentials?: IAgentHostCredentialSource, options?: ISessionWorkspaceUpdateOptions): boolean;
 	isPending(chat: ProtocolURI, sessionWide?: boolean): boolean;
 	/**
 	 * Fires the chat a pending or quarantined workspace change was recorded or cleared for: its own, or its session's
@@ -337,15 +397,16 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		const directories = state?.chats.find(candidate => candidate.resource === chat.toString())?.workingDirectories
 			?? (owner !== undefined ? this._stateManager.getSessionSummary(owner)?.workingDirectories : undefined);
 		const movesElsewhere = !!workspaceFolder && !!directories?.length && !isEqual(workspaceFolder, URI.parse(directories[0]));
-		return this._canChangeChatWorkspace(chat) && !!state && this._worktreeIsolation.supported
+		return this._canChangeChatWorkspace(chat, !workspaceFolder) && !!state && this._worktreeIsolation.supported
 			&& (movesElsewhere || !this._isChatWorkspaceless(owner!, chat))
-			&& (!!workspaceFolder || directories?.length === 1)
+			&& (!!workspaceFolder || !!directories?.length)
 			&& !(!movesElsewhere && state.config?.values[SessionConfigKey.Isolation] === 'worktree'
 				&& directories?.[0] === this._stateManager.getSessionSummary(owner!)?.workingDirectories?.[0])
 			&& (!this._isolatedChats.has(chat.toString()) || (movesElsewhere && hasSingleUserChat(state.chats)));
 	}
 
-	private _canChangeChatWorkspace(chat: URI): boolean {
+	/** Whether the chat's workspace can change; `keepsOtherFolders` when it moves only its primary folder, keeping its others. */
+	private _canChangeChatWorkspace(chat: URI, keepsOtherFolders = false): boolean {
 		const owner = this._chatOwnership.getChatOwner(chat.toString());
 		const state = owner !== undefined ? this._stateManager.getSessionState(owner) : undefined;
 		const summary = state?.chats.find(candidate => candidate.resource === chat.toString());
@@ -369,29 +430,45 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			&& !readSessionExternal(state._meta)
 			&& (state.status & SessionStatus.IsArchived) !== SessionStatus.IsArchived
 			&& !!directories?.length && directories.every(directory => URI.parse(directory).scheme === Schemas.file)
-			&& (directories.length === 1 || (inheritsSessionWorkspace && supportsMultipleWorkingDirectories))
+			&& (directories.length === 1 || ((inheritsSessionWorkspace || keepsOtherFolders) && supportsMultipleWorkingDirectories))
 			&& (hasSingleUserChat(state.chats) || supportsMultipleWorkingDirectories)
 			&& !this.isPending(chat.toString());
 	}
 
-	requestChatIsolation(chat: URI, turnId: string, initiatingClientId?: string): void {
+	requestChatIsolation(chat: URI, turnId: string, initiatingClientId?: string, { primary, isolateFolders = [], credentials }: IChatIsolationRequestOptions = {}): void {
 		const clientRequiredMessage = localize('agentHost.chatIsolationRequiresTurn', "Changing a chat's workspace with this tool requires an active turn initiated by a connected client.");
 		if (this._stateManager.getActiveTurnId(chat.toString()) !== turnId) {
 			throw new Error(clientRequiredMessage);
 		}
 		initiatingClientId = this._resolveInitiatingClientId(chat, initiatingClientId, clientRequiredMessage);
 		if (!this.canIsolateChat(chat)) {
-			throw new Error(localize('agentHost.chatIsolationRequirements', "This chat's workspace cannot be changed to a new worktree. It must work in one local folder and must not already use a worktree or be changing workspace."));
+			throw new Error(localize('agentHost.chatIsolationRequirements', "This chat's workspace cannot be changed to a new worktree. Its primary folder must be a local folder, and it must not already use a worktree or be changing workspace."));
 		}
 		const owner = this._chatOwnership.requireChatOwner(chat.toString());
 		const state = this._stateManager.getSessionState(owner)!;
 		const summary = state.chats.find(candidate => candidate.resource === chat.toString())!;
+		// As canIsolateChat reads them
+		const folders = (summary.workingDirectories ?? this._stateManager.getSessionSummary(owner)?.workingDirectories)!.map(folder => URI.parse(folder));
+		const keptFolders = folders.slice(1);
+		// The folders changed while the tool looked them up
+		if (primary && !isEqual(folders[0], primary)) {
+			throw new Error(localize('agentHost.chatIsolationPrimaryChanged', "This chat's main folder changed to {0}; ask again to move it.", folders[0].fsPath));
+		}
+		if (isolateFolders.some(folder => !keptFolders.some(candidate => isEqual(candidate, folder)))) {
+			throw new Error(localize('agentHost.chatIsolationFolders', "Only other folders of this chat can move into worktrees with it."));
+		}
+		if (this._chatIsolationHost?.hasPendingFolderIsolation?.(chat)) {
+			throw new Error(localize('agentHost.chatIsolationFoldersPending', "Other folders of this chat are already moving into worktrees in this turn; name all the folders to move in one request."));
+		}
 		this._trackChat(chat.toString());
 		this._pending.set(chat.toString(), {
 			chat, owner, turnId, chatOnly: true,
-			replaceSessionWorkspace: hasSingleUserChat(state.chats),
-			workspaceFolder: URI.parse((summary.workingDirectories ?? this._stateManager.getSessionSummary(owner)?.workingDirectories)![0]),
+			// A chat of several folders keeps the others, so it never replaces the session's folders by its new one
+			replaceSessionWorkspace: !keptFolders.length && hasSingleUserChat(state.chats),
+			workspaceFolder: folders[0],
+			...(keptFolders.length ? { previousWorkingDirectories: folders, keptFolders, isolateFolders } : {}),
 			isolation: true, initiatingClientId,
+			...(credentials ? { credentials } : {}),
 			prompt: this._stateManager.getChatState(chat.toString())?.activeTurn?.message.text,
 			showTransition: true, phase: 'requested',
 		});
@@ -449,35 +526,12 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		}
 	}
 
-	requestSessionWorkspaceUpdate(chat: URI, turnId: string, workspaceFolder: URI, isolation: boolean, initiatingClientId?: string, credentials?: IAgentHostCredentialSource): boolean {
+	requestSessionWorkspaceUpdate(chat: URI, turnId: string, workspaceFolder: URI, isolation: boolean, initiatingClientId?: string, credentials?: IAgentHostCredentialSource, { pullRequestUrl, prepareFolder }: ISessionWorkspaceUpdateOptions = {}): boolean {
 		initiatingClientId = this._resolveInitiatingClientId(chat, initiatingClientId);
-		const session = this._chatOwnership.getChatOwner(chat.toString());
-		const state = session !== undefined ? this._stateManager.getSessionState(session) : undefined;
-		// A workspace-less session converts as a whole only when its default chat, working in the session's folder rather than folders of its own, asks while all its chats share that folder; any other chat, or any chat next to one with its own folder, changes alone.
-		const chatOnly = !!state && !(readSessionWorkspaceless(state._meta) && this._chatOwnership.isDefaultChat(session!, chat.toString()) && state.chats.find(candidate => candidate.resource === chat.toString())?.workingDirectories === undefined && this._isChatWorkspaceless(session!, chat) && !hasChatWithOwnFolder(state.chats, state.workingDirectories?.[0]));
-		if (chatOnly) {
-			if (!this._canChangeChatWorkspace(chat)) {
-				throw new Error(localize('agentHost.chatWorkspaceUnavailable', "This chat's workspace cannot be changed."));
-			}
-			if (isolation && !this.canIsolateChat(chat, workspaceFolder)) {
-				throw new Error(localize('agentHost.chatWorkspaceIsolationUnavailable', "This chat's workspace cannot be changed to a new worktree of {0}. The chat already uses a worktree of it, or worktrees are not available for it.", workspaceFolder.fsPath));
-			}
-			if (workspaceFolder.scheme !== Schemas.file || !workspaceFolder.path.startsWith('/') || workspaceFolder.query || workspaceFolder.fragment) {
-				throw new Error(localize('agentHost.chatWorkspaceInvalid', "Select an existing folder on the chat's host."));
-			}
-		} else {
-			this._validateConversion(chat, workspaceFolder);
-		}
-		const activeTurnId = this._stateManager.getActiveTurnId(chat.toString());
-		if (activeTurnId !== turnId) {
-			throw new Error('Session workspace conversion must be requested from the active turn.');
-		}
+		const { session, state, chatOnly } = this._validateSessionWorkspaceUpdate(chat, turnId, workspaceFolder, isolation);
 		const chatState = this._stateManager.getChatState(chat.toString());
 		const prompt = chatState?.activeTurn?.message.text;
 		const key = chat.toString();
-		if (this.isPending(key)) {
-			throw new Error('A workspace conversion is already pending for this session.');
-		}
 		const directories = state && this._chatFolders(key, state);
 		if (chatOnly && !isolation && directories?.length === 1 && extUriBiasedIgnorePathCase.isEqual(workspaceFolder, URI.parse(directories[0]))) {
 			return false;
@@ -489,15 +543,80 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		this._pending.set(key, {
 			chat, owner: session, turnId, workspaceFolder, isolation, initiatingClientId, prompt,
 			...(credentials ? { credentials } : {}),
+			...(pullRequestUrl ? { pullRequestUrl } : {}),
+			...(prepareFolder ? { prepareFolder } : {}),
 			showTransition: chatOnly || !!chatState?.turns.length, phase: 'requested',
 			...(chatOnly ? {
-				chatOnly: true, replaceSessionWorkspace: hasSingleUserChat(state.chats),
+				chatOnly: true, replaceSessionWorkspace: hasSingleUserChat(state!.chats),
 				previousWorkingDirectory: URI.parse(directories![0]),
 				previousWorkingDirectories: directories!.map(directory => URI.parse(directory)),
 			} : {}),
 		});
 		this._onDidChangePending.fire(key);
 		return true;
+	}
+
+	/**
+	 * Throws when the chat's workspace cannot change from `turnId`, started by a connected client, or, given
+	 * `workspaceFolder`, not to a new worktree of it: so that a tool can check before asking the user where to move it.
+	 * {@link requestSessionWorkspaceUpdate} checks again.
+	 */
+	assertCanUpdateSessionWorkspace(chat: URI, turnId: string, initiatingClientId: string | undefined, workspaceFolder?: URI): void {
+		this._resolveInitiatingClientId(chat, initiatingClientId);
+		this._validateSessionWorkspaceUpdate(chat, turnId, workspaceFolder, workspaceFolder !== undefined);
+	}
+
+	/**
+	 * Throws when the chat's workspace cannot change from `turnId`, or, given `workspaceFolder`, not to that folder
+	 * (`isolation`: to a new worktree of it).
+	 */
+	private _validateSessionWorkspaceUpdate(chat: URI, turnId: string, workspaceFolder: URI | undefined, isolation: boolean) {
+		const session = this._chatOwnership.getChatOwner(chat.toString());
+		const state = session !== undefined ? this._stateManager.getSessionState(session) : undefined;
+		// A workspace-less session converts as a whole only when its default chat, working in the session's folder rather than folders of its own, asks while all its chats share that folder; any other chat, or any chat next to one with its own folder, changes alone.
+		const chatOnly = !!state && !(readSessionWorkspaceless(state._meta) && this._chatOwnership.isDefaultChat(session!, chat.toString()) && state.chats.find(candidate => candidate.resource === chat.toString())?.workingDirectories === undefined && this._isChatWorkspaceless(session!, chat) && !hasChatWithOwnFolder(state.chats, state.workingDirectories?.[0]));
+		if (chatOnly) {
+			if (!this._canChangeChatWorkspace(chat)) {
+				throw new Error(localize('agentHost.chatWorkspaceUnavailable', "This chat's workspace cannot be changed."));
+			}
+			if (workspaceFolder && isolation && !this.canIsolateChat(chat, workspaceFolder)) {
+				throw new Error(localize('agentHost.chatWorkspaceIsolationUnavailable', "This chat's workspace cannot be changed to a new worktree of {0}. The chat already uses a worktree of it, or worktrees are not available for it.", workspaceFolder.fsPath));
+			}
+			if (workspaceFolder && !isLocalFolderUri(workspaceFolder)) {
+				throw new Error(localize('agentHost.chatWorkspaceInvalid', "Select an existing folder on the chat's host."));
+			}
+		} else {
+			this._validateConversion(chat, workspaceFolder);
+		}
+		const activeTurnId = this._stateManager.getActiveTurnId(chat.toString());
+		if (activeTurnId !== turnId) {
+			throw new Error('Session workspace conversion must be requested from the active turn.');
+		}
+		if (this.isPending(chat.toString())) {
+			throw new Error('A workspace conversion is already pending for this session.');
+		}
+		return { session, state, chatOnly };
+	}
+
+	/**
+	 * Asks the client that started the chat's turn to trust `folder`, unless the chat's tools are auto-approved, and
+	 * throws when it is not trusted. Call it before running anything in a folder the chat may move to;
+	 * {@link requestSessionWorkspaceUpdate} asks again before the chat moves, which a trusted folder answers at once.
+	 */
+	async requireWorkspaceTrust(chat: URI, folder: URI, initiatingClientId?: string): Promise<void> {
+		const session = this._chatOwnership.getChatOwner(chat.toString());
+		if (session === undefined) {
+			throw new Error(`Cannot require workspace trust for an unregistered chat: ${chat.toString()}`);
+		}
+		if (this._isWorkspaceTrustRequired(session, chat)) {
+			await this._requireWorkspaceTrust(true, this._resolveInitiatingClientId(chat, initiatingClientId), folder);
+		}
+	}
+
+	/** Whether moving the chat to a folder needs the user to trust it: its tools are not auto-approved. */
+	private _isWorkspaceTrustRequired(session: string, chat: URI): boolean {
+		return this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) !== true
+			&& (this._configurationService.getChatEffectiveValue({ session, chat: chat.toString() }, platformSessionSchema, SessionConfigKey.AutoApprove) ?? 'default') !== 'autoApprove';
 	}
 
 	private _resolveInitiatingClientId(chat: URI, initiatingClientId: string | undefined, errorMessage = 'Session workspace conversion requires a turn initiated by a connected VS Code client.'): string {
@@ -547,6 +666,15 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		}
 	}
 
+	/** Runs the {@link IPreparedSessionWorkspaceFolder.restore} of a preparation the chat did not move into. */
+	private async _restoreFolder(pending: IPendingSessionWorkspaceConversion, prepared: IPreparedSessionWorkspaceFolder | undefined): Promise<void> {
+		try {
+			await prepared?.restore();
+		} catch (error) {
+			this._logService.warn(`[SessionWorkspaceConversionService] Failed to restore ${pending.workspaceFolder.toString()} after ${pending.chat.toString()} did not move into it: ${toErrorMessage(error)}`);
+		}
+	}
+
 	async updateSessionWorkspace(chat: ProtocolURI, turnId: string | undefined): Promise<void> {
 		const key = this._pendingKey(chat);
 		const pending = this._pending.get(key);
@@ -567,6 +695,8 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 					? await this._chatIsolationHost!.runWithChatCatalogLock(URI.parse(pending.owner), () => this._convertChat(pending, continuation!))
 					: await this._convertChat(pending, continuation)
 				: await this._convert(pending, continuation);
+			await this._isolateFolders(pending);
+			await this._linkPullRequest(pending);
 			this._pending.delete(key);
 			this._onDidChangePending.fire(key);
 			await this._continueConversion(continuation, pending, true);
@@ -594,6 +724,39 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 				}
 				await this._continueConversion(continuation, pending, false, conversionError);
 			}
+		}
+	}
+
+	/** Moves the folders the moved chat asked to isolate too, one at a time, recording each outcome for the continuation. */
+	private async _isolateFolders(pending: IPendingSessionWorkspaceConversion): Promise<void> {
+		if (!pending.isolateFolders?.length) {
+			return;
+		}
+		const outcomes: string[] = [];
+		for (const folder of pending.isolateFolders) {
+			try {
+				if (!this._chatIsolationHost?.isolateChatFolder) {
+					throw new Error('Folder isolation is unavailable.');
+				}
+				const isolated = await this._chatIsolationHost.isolateChatFolder(URI.parse(pending.owner), pending.chat, folder, pending.credentials);
+				outcomes.push(`${JSON.stringify(folder.fsPath)} is now ${JSON.stringify(isolated.fsPath)}; make every change to it there only`);
+			} catch (error) {
+				this._logService.warn(`[SessionWorkspaceConversionService] Failed to isolate ${folder.toString()} of ${pending.chat.toString()}: ${toErrorMessage(error)}`);
+				outcomes.push(`${JSON.stringify(folder.fsPath)} could not be moved into a worktree (${toErrorMessage(error)}); do not change it, and tell the user`);
+			}
+		}
+		pending.isolatedFolderOutcomes = outcomes;
+	}
+
+	/** Links the pull request checked out in the chat's new workspace; the move stands even when linking fails. */
+	private async _linkPullRequest(pending: IPendingSessionWorkspaceConversion): Promise<void> {
+		if (!pending.pullRequestUrl || !this._chatIsolationHost?.linkChatPullRequest) {
+			return;
+		}
+		try {
+			await this._chatIsolationHost.linkChatPullRequest(URI.parse(pending.owner), pending.chat, pending.pullRequestUrl, pending.credentials, pending.preparedBaseBranch);
+		} catch (error) {
+			this._logService.warn(`[SessionWorkspaceConversionService] Failed to link ${pending.pullRequestUrl} to ${pending.chat.toString()}: ${toErrorMessage(error)}`);
 		}
 	}
 
@@ -626,8 +789,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 				throw new Error(localize('agentHost.chatWorkspaceChanged', "The chat changed while preparing its new workspace."));
 			}
 		};
-		const trustRequired = this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) !== true
-			&& (this._configurationService.getChatEffectiveValue({ session: session.toString(), chat: chat.toString() }, platformSessionSchema, SessionConfigKey.AutoApprove) ?? 'default') !== 'autoApprove';
+		const trustRequired = this._isWorkspaceTrustRequired(pending.owner, chat);
 		assertWorkspace();
 		await this._requireWorkspaceTrust(trustRequired, initiatingClientId, workspaceFolder);
 		assertWorkspace();
@@ -648,10 +810,21 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		}
 		const database = this._sessionDataService.openDatabase(storage);
 		let providerChanged = false;
+		let preparedFolder: IPreparedSessionWorkspaceFolder | undefined;
 		let prepared: Awaited<ReturnType<IChatIsolationHost['prepareChatWorkingDirectory']>> | undefined;
 		let workspace: IResolvedWorkspace | undefined;
 		let workspaceMetadata: Readonly<Record<string, string>> | undefined;
+		const release = async () => {
+			try {
+				await prepared?.release();
+			} finally {
+				await this._restoreFolder(pending, preparedFolder);
+			}
+		};
 		try {
+			preparedFolder = await pending.prepareFolder?.();
+			pending.preparedBaseBranch = preparedFolder?.baseBranch;
+			assertWorkspace();
 			if (pending.replaceSessionWorkspace) {
 				const sessionDirectory = this._stateManager.getSessionSummary(session.toString())?.workingDirectories?.[0];
 				if (pending.isolation && pending.previousWorkingDirectory && sessionDirectory && isEqual(pending.previousWorkingDirectory, URI.parse(sessionDirectory))
@@ -660,7 +833,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 					await this._worktreeIsolation.retainSessionWorktree(session, AgentSession.id(session));
 					assertWorkspace();
 				}
-				workspace = await this._resolveWorkspace(session, chat, workspaceFolder, pending.isolation, trustRequired, initiatingClientId, pending.prompt, this._stateManager.getSessionState(session.toString())?.config?.values, pending.credentials);
+				workspace = await this._resolveWorkspace(session, chat, workspaceFolder, pending.isolation, trustRequired, initiatingClientId, pending.prompt, this._stateManager.getSessionState(session.toString())?.config?.values, pending.credentials, pending.pullRequestUrl);
 				if (!pending.isolation) {
 					const externalWorktree = await this._worktreeIsolation.resolveExternalWorktreeProject(workspaceFolder);
 					workspace = { ...workspace, project: externalWorktree?.project ?? { uri: workspaceFolder, displayName: basename(workspaceFolder) } };
@@ -681,6 +854,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			} else {
 				prepared = await host.prepareChatWorkingDirectory(session, workspaceFolder, {
 					isolation: pending.isolation ? 'worktree' : 'folder', forceNewWorktree: pending.isolation, prompt: pending.prompt ?? '',
+					...(pending.isolation && pending.pullRequestUrl ? { pullRequestUrl: pending.pullRequestUrl } : {}),
 					...(pending.credentials ? { credentialSource: pending.credentials } : {}),
 				});
 				if (pending.isolation) {
@@ -694,6 +868,8 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			const context = { ...this._chatContext(session, chat), ...(pending.credentials ? { credentials: pending.credentials } : {}) };
 			if (pending.replaceSessionWorkspace) {
 				await provider.setChatWorkingDirectory!(chat, context, prepared.directory, { replaceSessionWorkspace: true });
+			} else if (pending.keptFolders?.length) {
+				await provider.setChatWorkingDirectory!(chat, context, prepared.directory, { additionalDirectories: pending.keptFolders });
 			} else {
 				await provider.setChatWorkingDirectory!(chat, context, prepared.directory);
 			}
@@ -706,8 +882,9 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			if (workspace?.branchName) {
 				this._stateManager.setSessionMeta(session.toString(), this._gitStateService.getMaterializedWorktreeMeta(session.toString(), workspace.branchName));
 			}
-			await host.setChatWorkingDirectory(session, chat, prepared.directory, pending.replaceSessionWorkspace === true, sessionDirectoriesBeforeProviderMove);
-			assertWorkspace([prepared.directory]);
+			await host.setChatWorkingDirectory(session, chat, prepared.directory, pending.replaceSessionWorkspace === true, sessionDirectoriesBeforeProviderMove, pending.keptFolders);
+			const movedFolders = [prepared.directory, ...pending.keptFolders ?? []];
+			assertWorkspace(movedFolders);
 			let configValues: Record<string, unknown> | undefined;
 			while (true) {
 				const currentValues = this._stateManager.getSessionState(session.toString())?.config?.values;
@@ -730,7 +907,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 				if (pending.transition) {
 					pending.transitionPersisted = true;
 				}
-				assertWorkspace([prepared.directory]);
+				assertWorkspace(movedFolders);
 				if (!workspace || equals(currentValues, this._stateManager.getSessionState(session.toString())?.config?.values)) {
 					break;
 				}
@@ -764,12 +941,12 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 					this._logService.error(`[SessionWorkspaceConversionService] Failed to refresh customizations for ${session.toString()}: ${toErrorMessage(error)}`);
 				}
 			}
-			assertWorkspace([prepared.directory]);
+			assertWorkspace(movedFolders);
 			return prepared.directory;
 		} catch (error) {
 			if (this._pending.get(chat.toString()) !== pending) {
 				if (!providerChanged) {
-					await prepared?.release();
+					await release();
 				}
 				throw error;
 			}
@@ -786,7 +963,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			} catch (persistenceError) {
 				throw new UnsafeProviderWorkingDirectoryError(localize('agentHost.chatWorkspaceAndQuarantineFailed', "Changing the chat's workspace failed: {0}; failed to clear quarantine: {1}", toErrorMessage(error), toErrorMessage(persistenceError)));
 			}
-			await prepared?.release();
+			await release();
 			throw error;
 		} finally {
 			database.dispose();
@@ -801,16 +978,28 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			throw new Error(`Provider does not support changing the working directory: ${AgentSession.provider(session) ?? '(unknown)'}`);
 		}
 		const sessionKey = session.toString();
-		const workspaceTrustRequired = this._configurationService.getRootValue(platformRootSchema, AgentHostGlobalAutoApproveEnabledConfigKey) !== true
-			&& (this._configurationService.getChatEffectiveValue({ session: sessionKey, chat: chat.toString() }, platformSessionSchema, SessionConfigKey.AutoApprove) ?? 'default') !== 'autoApprove';
+		const workspaceTrustRequired = this._isWorkspaceTrustRequired(sessionKey, chat);
 		await this._requireWorkspaceTrust(workspaceTrustRequired, initiatingClientId, workspaceFolder);
-		const resolvedWorkspace = await this._resolveWorkspace(session, chat, workspaceFolder, isolation, workspaceTrustRequired, initiatingClientId, prompt, state.config?.values);
+		// Nothing is prepared or moved for a session that changed while the user was asked.
+		if (!this._getUnchangedConversionState(session, chat, previousWorkingDirectory)) {
+			throw new Error('The workspace-less session changed while waiting for workspace trust.');
+		}
+		const preparedFolder = await pending.prepareFolder?.();
+		pending.preparedBaseBranch = preparedFolder?.baseBranch;
+		let resolvedWorkspace: IResolvedWorkspace;
+		try {
+			resolvedWorkspace = await this._resolveWorkspace(session, chat, workspaceFolder, isolation, workspaceTrustRequired, initiatingClientId, prompt, state.config?.values, pending.credentials, pending.pullRequestUrl);
+		} catch (error) {
+			await this._restoreFolder(pending, preparedFolder);
+			throw error;
+		}
 		let authoritativeWorkingDirectory = resolvedWorkspace.workingDirectory;
 		let providerAlignmentError: AgentWorkingDirectoryChangedError | undefined;
 		try {
 			await provider.setWorkingDirectory(chat, this._chatContext(session, chat), resolvedWorkspace.workingDirectory);
 		} catch (error) {
 			if (!(error instanceof AgentWorkingDirectoryChangedError)) {
+				await this._restoreFolder(pending, preparedFolder);
 				const cleanupError = resolvedWorkspace.isolated ? await this._removeWorktree(session) : undefined;
 				if (cleanupError) {
 					throw new Error(`${toErrorMessage(error)}; failed to clean up the isolated worktree: ${toErrorMessage(cleanupError)}`);
@@ -821,6 +1010,8 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			providerAlignmentError = error;
 		}
 		if (!isEqual(authoritativeWorkingDirectory, resolvedWorkspace.workingDirectory)) {
+			// The provider works elsewhere, so the chat does not move into the prepared folder.
+			await this._restoreFolder(pending, preparedFolder);
 			try {
 				await this._requireWorkspaceTrust(workspaceTrustRequired, initiatingClientId, authoritativeWorkingDirectory);
 			} catch (error) {
@@ -1037,6 +1228,7 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		prompt: string | undefined,
 		currentConfig: Record<string, unknown> | undefined,
 		credentials?: IAgentHostCredentialSource,
+		pullRequestUrl?: string,
 	): Promise<IResolvedWorkspace> {
 		if (!isolation) {
 			const configValues: Record<string, unknown> = { ...currentConfig, [SessionConfigKey.Isolation]: 'folder' };
@@ -1055,6 +1247,11 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 
 		const requestedConfig: Record<string, unknown> = { ...currentConfig, [SessionConfigKey.Isolation]: 'worktree' };
 		delete requestedConfig[SessionConfigKey.Branch];
+		// The session's own pull request, if it was created from one, is not what this worktree checks out.
+		delete requestedConfig[SessionConfigKey.PullRequestUrl];
+		if (pullRequestUrl) {
+			requestedConfig[SessionConfigKey.PullRequestUrl] = pullRequestUrl;
+		}
 		const isolationConfig = await this._worktreeIsolation.resolveIsolationConfig({
 			workingDirectory: workspaceFolder,
 			config: requestedConfig,
@@ -1153,12 +1350,12 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 		return state;
 	}
 
-	private _validateConversion(chat: URI, workspaceFolder: URI) {
+	private _validateConversion(chat: URI, workspaceFolder: URI | undefined) {
 		const owner = this._chatOwnership.getChatOwner(chat.toString());
 		if (owner === undefined) {
 			throw new Error(`Cannot change the working directory for invalid chat resource: ${chat.toString()}`);
 		}
-		if (workspaceFolder.scheme !== Schemas.file || !workspaceFolder.path.startsWith('/')) {
+		if (workspaceFolder && (workspaceFolder.scheme !== Schemas.file || !workspaceFolder.path.startsWith('/'))) {
 			throw new Error('The workspace folder must be an absolute local path or file URI.');
 		}
 		const session = URI.parse(owner, true);
@@ -1225,12 +1422,13 @@ export class SessionWorkspaceConversionService extends Disposable implements ISe
 			return;
 		}
 		const errorMessage = error === undefined ? undefined : toErrorMessage(error).replace(/\.+$/, '');
+		const pullRequest = pending.pullRequestUrl ? ` It has pull request ${pending.pullRequestUrl} checked out.` : '';
 		const text = converted
 			? pending.chatOnly
 				? pending.isolation
-					? `Only this chat now uses the worktree at ${pending.resolvedWorkingDirectory!.fsPath}. Other chats and their folders are unchanged. The session workspace includes this worktree. Continue the user's original task here without requesting another worktree.`
-					: `Only this chat now uses the workspace at ${pending.resolvedWorkingDirectory!.fsPath}. Other chats and their folders are unchanged. Continue the user's original task here. Do not change this workspace again unless the user explicitly asks.`
-				: `The current session is now attached to ${(pending.resolvedWorkingDirectory ?? pending.workspaceFolder).fsPath}${pending.isolation ? ' in an isolated worktree' : ''}. Continue the user's original task in this workspace. Do not request another session or workspace conversion.`
+					? `Only this chat now uses the worktree at ${pending.resolvedWorkingDirectory!.fsPath}${pending.keptFolders?.length ? ` instead of ${pending.workspaceFolder.fsPath}` : ''}.${pullRequest} Other chats and their folders are unchanged. The session workspace includes this worktree.${pending.isolatedFolderOutcomes?.length ? ` ${pending.isolatedFolderOutcomes.join('. ')}.` : ''} Continue the user's original task here without requesting another worktree.`
+					: `Only this chat now uses the workspace at ${pending.resolvedWorkingDirectory!.fsPath}.${pullRequest} Other chats and their folders are unchanged. Continue the user's original task here. Do not change this workspace again unless the user explicitly asks.`
+				: `The current session is now attached to ${(pending.resolvedWorkingDirectory ?? pending.workspaceFolder).fsPath}${pending.isolation ? ' in an isolated worktree' : ''}.${pullRequest} Continue the user's original task in this workspace. Do not request another session or workspace conversion.`
 			: `The requested workspace setup did not complete successfully: ${errorMessage}. Do not run the user's task. Tell the user that workspace setup failed and include this error.`;
 		const label = converted
 			? localize('agentHost.workspaceSetLabel', "Workspace Set")

@@ -172,10 +172,10 @@ import { IHistoryService } from '../../services/history/common/history.js';
 import { IHostService, IToastOptions, IToastResult } from '../../services/host/browser/host.js';
 import { LabelService } from '../../services/label/common/labelService.js';
 import { ILanguageDetectionService } from '../../services/languageDetection/common/languageDetectionWorkerService.js';
-import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, PanelAlignment, Position as PartPosition, Parts, SINGLE_WINDOW_PARTS } from '../../services/layout/browser/layoutService.js';
+import { IPartVisibilityChangeEvent, IPartsLayoutState, IWorkbenchLayoutService, PanelAlignment, Position as PartPosition, Parts, SINGLE_WINDOW_PARTS } from '../../services/layout/browser/layoutService.js';
 import { ILifecycleService, InternalBeforeShutdownEvent, IWillShutdownEventJoiner, ShutdownReason, WillShutdownEvent } from '../../services/lifecycle/common/lifecycle.js';
 import { IUnattendedRestartService, UnattendedRestartService } from '../../services/lifecycle/common/unattendedRestart.js';
-import { IPaneCompositePartService } from '../../services/panecomposite/browser/panecomposite.js';
+import { IPaneCompositePartService, IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 import { IPathService } from '../../services/path/common/pathService.js';
 import { ICopilotHomeService } from '../../../platform/environment/common/copilotHome.js';
 import { QuickInputService } from '../../services/quickinput/browser/quickInputService.js';
@@ -200,8 +200,10 @@ import { InMemoryWorkingCopyBackupService } from '../../services/workingCopy/com
 import { IWorkingCopyEditorService, WorkingCopyEditorService } from '../../services/workingCopy/common/workingCopyEditorService.js';
 import { IWorkingCopyFileService, WorkingCopyFileService } from '../../services/workingCopy/common/workingCopyFileService.js';
 import { IWorkingCopyService, WorkingCopyService } from '../../services/workingCopy/common/workingCopyService.js';
-import { TestChatEntitlementService, TestContextService, TestExtensionService, TestFileService, TestHistoryService, TestLifecycleService, TestLoggerService, TestMarkerService, TestProductService, TestStorageService, TestTextResourcePropertiesService, TestWorkspaceTrustManagementService, TestWorkspaceTrustRequestService } from '../common/workbenchTestServices.js';
+import { IActivityService } from '../../services/activity/common/activity.js';
+import { TestActivityService, TestChatEntitlementService, TestContextService, TestExtensionService, TestFileService, TestHistoryService, TestLifecycleService, TestLoggerService, TestMarkerService, TestProductService, TestStorageService, TestTextResourcePropertiesService, TestWorkspaceTrustManagementService, TestWorkspaceTrustRequestService } from '../common/workbenchTestServices.js';
 import { DefaultAccountService } from '../../services/accounts/browser/defaultAccount.js';
+import { IAgentsModeService } from '../../services/agentsMode/common/agentsMode.js';
 import { IAgentHostConnectionsService } from '../../../platform/agentHost/common/agentHostConnectionsService.js';
 
 // Backcompat export
@@ -312,6 +314,7 @@ export function workbenchInstantiationService(
 	instantiationService.stub(ITextResourceConfigurationService, textResourceConfigurationService);
 	instantiationService.stub(IUntitledTextEditorService, disposables.add(instantiationService.createInstance(UntitledTextEditorService)));
 	instantiationService.stub(IStorageService, disposables.add(new TestStorageService()));
+	instantiationService.stub(IAgentsModeService, { _serviceBrand: undefined, isSupported: false, windowFolders: [], isActive: false, onWillChange: Event.None, onDidChange: Event.None, setActive: async () => { } });
 	instantiationService.stub(IRemoteAgentService, new TestRemoteAgentService());
 	instantiationService.stub(ILanguageDetectionService, new TestLanguageDetectionService());
 	const pathService = overrides?.pathService ? overrides.pathService(instantiationService) : new TestPathService();
@@ -336,6 +339,7 @@ export function workbenchInstantiationService(
 	instantiationService.stub(ILanguageFeaturesService, new LanguageFeaturesService());
 	instantiationService.stub(ILanguageFeatureDebounceService, instantiationService.createInstance(LanguageFeatureDebounceService));
 	instantiationService.stub(IHistoryService, new TestHistoryService());
+	instantiationService.stub(IActivityService, new TestActivityService());
 	instantiationService.stub(ITextResourcePropertiesService, new TestTextResourcePropertiesService(configService));
 	instantiationService.stub(IUndoRedoService, instantiationService.createInstance(UndoRedoService));
 	const themeService = new TestThemeService();
@@ -719,6 +723,8 @@ export class TestLayoutService implements IWorkbenchLayoutService {
 	isAuxiliaryBarMaximized(): boolean { return false; }
 	hideAuxiliaryBarMaximize(): IDisposable { return Disposable.None; }
 	isAuxiliaryBarMaximizeHidden(): boolean { return false; }
+	getPartsLayoutState(): IPartsLayoutState | undefined { return undefined; }
+	applyPartsLayoutState(_state: IPartsLayoutState): void { }
 	getMenubarVisibility(): MenuBarVisibility { throw new Error('not implemented'); }
 	toggleMenuBar(): void { }
 	getSideBarPosition() { return 0; }
@@ -732,6 +738,7 @@ export class TestLayoutService implements IWorkbenchLayoutService {
 	removeClass(_clazz: string): void { }
 	getMaximumEditorDimensions(): IDimension { throw new Error('not implemented'); }
 	toggleZenMode(): void { }
+	isZenModeActive(): boolean { return false; }
 	isMainEditorLayoutCentered(): boolean { return false; }
 	centerMainEditorLayout(_active: boolean): void { }
 	resizePart(_part: Parts, _sizeChangeWidth: number, _sizeChangeHeight: number): void { }
@@ -752,6 +759,7 @@ export class TestPaneCompositeService extends Disposable implements IPaneComposi
 
 	readonly onDidPaneCompositeOpen: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
 	readonly onDidPaneCompositeClose: Event<{ composite: IPaneComposite; viewContainerLocation: ViewContainerLocation }>;
+	readonly onDidChangePinnedViewContainers = Event.None;
 
 	private parts = new Map<ViewContainerLocation, IPaneCompositePart>();
 
@@ -805,6 +813,14 @@ export class TestPaneCompositeService extends Disposable implements IPaneComposi
 		throw new Error('Method not implemented.');
 	}
 
+	getPinnedViewContainers(viewContainerLocation: ViewContainerLocation): IPinnedViewContainerState[] {
+		throw new Error('Method not implemented.');
+	}
+
+	setWindowPinnedViewContainers(viewContainerLocation: ViewContainerLocation, pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		throw new Error('Method not implemented.');
+	}
+
 	getPartByLocation(viewContainerLocation: ViewContainerLocation): IPaneCompositePart {
 		return assertReturnsDefined(this.parts.get(viewContainerLocation));
 	}
@@ -828,6 +844,7 @@ export class TestSideBarPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = this.onDidViewletOpenEmitter.event;
 	onDidPaneCompositeClose = this.onDidViewletCloseEmitter.event;
+	onDidChangePinnedViewContainers = Event.None;
 
 	openPaneComposite(id: string, focus?: boolean): Promise<IPaneComposite | undefined> { return Promise.resolve(undefined); }
 	getPaneComposites(): PaneCompositeDescriptor[] { return []; }
@@ -842,6 +859,8 @@ export class TestSideBarPart implements IPaneCompositePart {
 	getPinnedPaneCompositeIds() { return []; }
 	getVisiblePaneCompositeIds() { return []; }
 	getPaneCompositeIds() { return []; }
+	getPinnedViewContainers() { return []; }
+	setWindowPinnedViewContainers(): void { }
 	layout(width: number, height: number, top: number, left: number): void { }
 }
 
@@ -856,6 +875,7 @@ export class TestPanelPart implements IPaneCompositePart {
 	onDidChange = Event.None;
 	onDidPaneCompositeOpen = new Emitter<IPaneComposite>().event;
 	onDidPaneCompositeClose = new Emitter<IPaneComposite>().event;
+	onDidChangePinnedViewContainers = Event.None;
 	readonly partId = Parts.AUXILIARYBAR_PART;
 	readonly registryId = PaneCompositeExtensions.Auxiliary;
 
@@ -865,6 +885,8 @@ export class TestPanelPart implements IPaneCompositePart {
 	getPinnedPaneCompositeIds() { return []; }
 	getVisiblePaneCompositeIds() { return []; }
 	getPaneCompositeIds() { return []; }
+	getPinnedViewContainers() { return []; }
+	setWindowPinnedViewContainers(): void { }
 	getActivePaneComposite(): IPaneComposite { return activeViewlet; }
 	setPanelEnablement(id: string, enabled: boolean): void { }
 	dispose() { }
@@ -960,7 +982,7 @@ export class TestEditorGroupsService implements IEditorGroupsService {
 	toggleMaximizeGroup(): void { }
 	hasMaximizedGroup(): boolean { throw new Error('not implemented'); }
 	toggleExpandGroup(): void { }
-	applyLayout(_layout: EditorGroupLayout): void { }
+	applyLayout(_layout: EditorGroupLayout): boolean { return true; }
 	getLayout(): EditorGroupLayout { throw new Error('not implemented'); }
 	setGroupOrientation(_orientation: GroupOrientation): void { }
 	addGroup(_location: number | IEditorGroup, _direction: GroupDirection): IEditorGroup { throw new Error('not implemented'); }
@@ -1018,6 +1040,7 @@ export class TestEditorGroupView implements IEditorGroupView {
 
 	readonly onWillDispose: Event<void> = Event.None;
 	readonly onDidModelChange: Event<IGroupModelChangeEvent> = Event.None;
+	readonly onDidRelayout: Event<void> = Event.None;
 	readonly onWillCloseEditor: Event<IEditorCloseEvent> = Event.None;
 	readonly onDidCloseEditor: Event<IEditorCloseEvent> = Event.None;
 	readonly onDidOpenEditorFail: Event<EditorInput> = Event.None;
@@ -2243,6 +2266,7 @@ export class TestChatWidgetService implements IChatWidgetService {
 	onDidChangeFocusedSession = Event.None;
 
 	async reveal(widget: IChatWidget, preserveFocus?: boolean): Promise<boolean> { return false; }
+	revealRequest(): void { }
 	async revealWidget(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }
 	registerWidgetRevealer(revealer: IChatWidgetRevealer): IDisposable { return Disposable.None; }
 	async revealChatView(preserveFocus?: boolean): Promise<IChatWidget | undefined> { return undefined; }

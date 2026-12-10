@@ -41,8 +41,8 @@ import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../../../workbench/co
 import { ReconnectableAgentHostAutomationStore } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/reconnectableAgentHostAutomationStore.js';
 import { AutomationUnavailableError, type AutomationCatalogueState } from '../../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import type { IAutomationDescriptor, IAutomationRun } from '../../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { ProviderAutomationService } from '../../../../automations/browser/providerAutomationService.js';
-import { AutomationRunner } from '../../../../automations/browser/automationRunner.js';
+import { ProviderAutomationService } from '../../../../../../workbench/contrib/sessions/browser/automations/providerAutomationService.js';
+import { AutomationRunner } from '../../../../../../workbench/contrib/sessions/browser/automations/automationRunner.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 
@@ -1203,6 +1203,7 @@ suite('AgentHostAutomationStore', () => {
 			assert.throws(() => store.runAutomation('automation'), AutomationUnavailableError);
 			assert.deepStrictEqual({
 				state: store.catalogueState.get(),
+				enabled: store.enabled.get(),
 				reason: store.unavailableReason.get(),
 				reasonCode: store.unavailableReasonCode.get(),
 				canCreate: store.canCreateAutomation.get(),
@@ -1215,6 +1216,8 @@ suite('AgentHostAutomationStore', () => {
 				providerLegacy: storage.get('chat.automations.provider.host.ledger', StorageScope.APPLICATION),
 			}, {
 				state: state === 'initializing' ? 'loading' : 'unavailable',
+				// Only hosts without Automations leave the aggregate; the others still explain their unavailability.
+				enabled: state !== 'unsupported',
 				reason: reasons[state],
 				reasonCode: state,
 				canCreate: false, canRun: false, automations: [], runs: [], actions: [], requests: [], legacy, providerLegacy: legacy,

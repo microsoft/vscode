@@ -6,6 +6,7 @@
 import * as dom from '../../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../../base/browser/keyboardEvent.js';
 import { IMouseEvent } from '../../../../../../base/browser/mouseEvent.js';
+import { ActionBar } from '../../../../../../base/browser/ui/actionbar/actionbar.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { createInstantHoverDelegate } from '../../../../../../base/browser/ui/hover/hoverDelegateFactory.js';
@@ -13,7 +14,7 @@ import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabe
 import { InputBox } from '../../../../../../base/browser/ui/inputbox/inputBox.js';
 import { DropdownMenuActionViewItem } from '../../../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { ITableRenderer } from '../../../../../../base/browser/ui/table/table.js';
-import { Action, Separator, SubmenuAction, toAction } from '../../../../../../base/common/actions.js';
+import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../../../../base/common/actions.js';
 import { equals } from '../../../../../../base/common/arrays.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -26,7 +27,7 @@ import { OperatingSystem } from '../../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
-import { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { RemoteAgentHostConnectionStatus, RemoteAgentHostsSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { GITHUB_ENVIRONMENTS_DOCS_URL, GitHubEnvironmentsEnabledSettingId } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { WSL_INSTALL_DOCS_URL } from '../../../../../../platform/agentHost/common/wslRemoteAgentHost.js';
@@ -53,6 +54,7 @@ import { ISessionsProvidersService } from '../../../browser/sessionsProvidersSer
 import { INewSessionComposerService } from '../../../browser/newSessionComposerService.js';
 import { isAgentHostProvider } from '../../../common/agentHostSessionsProvider.js';
 import { getVisibleRemoteKinds, ICustomizationRemote, IRemotesModel, RemoteKind, remoteKindLabels } from './remotesModel.js';
+import { RemoteAgentHostCommandIds } from './remoteAgentHostCommandIds.js';
 import { getConnectionProblem, getGitHubEnvironmentLabel, getServerUpdateLabel, getRemoteActivityTime, getRemoteAddressLabel, getRemoteAvailabilityLabel, getRemoteMetadataDetails, getRemoteMetadataLabel, getRemoteRowMenuActions, getRemoteStatusGroup, getRemoteTypeLabel, IRemoteEmptyEntry, IRemoteTableRow, remoteStatusGroups as statusGroups, RemotesTableRenderer, RemoteRowAction, RemoteTableEntry } from './remotesTable.js';
 import { RemoteEnvironmentDetails, RemoteEnvironmentDetailsMode } from './remoteEnvironmentDetails.js';
 import './media/remotesWidget.css';
@@ -78,6 +80,10 @@ const remoteSetup: Record<RemoteKind, { readonly label: string; readonly descrip
 		label: localize('remotes.empty.environments', "No GitHub Environments available."),
 		description: localize('remotes.empty.environments.description', "Sign in to GitHub and share a GitHub Environment on another computer."),
 		documentation: { label: localize('remotes.docs.environments', "GitHub environments setup guide"), href: GITHUB_ENVIRONMENTS_DOCS_URL },
+	},
+	webSocket: {
+		label: localize('remotes.empty.webSocket', "No WebSocket hosts added."),
+		description: localize('remotes.empty.webSocket.description', "Add an agent host server by its address with Add WebSocket Host."),
 	},
 	extension: {
 		label: localize('remotes.empty.extensions', "No remotes registered by extensions."),
@@ -260,13 +266,20 @@ export class RemotesWidget extends Disposable {
 			}, contextMenuService, { ...options, classNames: action.class, hoverDelegate: actionHoverDelegate }),
 		}));
 		this._register(this.searchInput.onDidChange(query => this.setSearchQuery(query)));
-		const refreshButton = this.refreshButton = this._register(new Button(dom.append(searchControls, dom.$('.remotes-header-actions')), {
+		const headerActions = dom.append(searchControls, dom.$('.remotes-header-actions'));
+		const refreshButton = this.refreshButton = this._register(new Button(headerActions, {
 			...defaultButtonStyles, secondary: true, hoverDelegate: actionHoverDelegate, title: this.refreshAction.tooltip,
 		}));
 		refreshButton.label = this.refreshAction.label;
 		refreshButton.setAriaLabel(this.refreshAction.tooltip);
 		this._register(refreshButton.onDidClick(() => this.refreshAction.run()));
 		this._register(this.refreshAction.onDidChange(() => refreshButton.enabled = this.refreshAction.enabled));
+		const moreActions = this._register(new Action('remotes.moreActions', localize('remotes.moreActions', "More Actions..."), ThemeIcon.asClassName(Codicon.toolBarMore)));
+		const moreActionsBar = this._register(new ActionBar(headerActions, {
+			actionViewItemProvider: (action, options) => new DropdownMenuActionViewItem(action, { getActions: () => this.getAddActions() },
+				contextMenuService, { ...options, classNames: action.class, hoverDelegate: actionHoverDelegate }),
+		}));
+		moreActionsBar.push(moreActions, { icon: true, label: false });
 		this.tableContainer = dom.append(overviewBody, dom.$('.remotes-table-container'));
 		this.tableInner = dom.append(this.tableContainer, dom.$('.remotes-table-inner'));
 		this.message = dom.append(overviewBody, dom.$('.remotes-message'));
@@ -369,10 +382,11 @@ export class RemotesWidget extends Disposable {
 		// eslint-disable-next-line eslint-js/no-restricted-syntax -- Table does not expose a header renderer.
 		const headers = this.table.getHTMLElement().querySelectorAll<HTMLElement>('.monaco-table-th');
 		columnDefinitions.forEach((column, index) => {
+			const header = headers[index];
 			if (column.id === 'actions' || column.id === 'sandboxProfile') {
+				header.classList.add('remotes-static-header');
 				return;
 			}
-			const header = headers[index];
 			const field = column.id === 'status' ? 'availability' : column.id;
 			dom.clearNode(header);
 			const button = this._register(new Button(header, { hoverDelegate: actionHoverDelegate, supportIcons: true }));
@@ -458,7 +472,7 @@ export class RemotesWidget extends Disposable {
 			this.model.tunnelAuthenticationRequired.read(reader);
 			const canCreateDevContainer = this.model.canCreateDevContainer.read(reader);
 			const hasDevContainers = canCreateDevContainer || remotes.some(remote => remote.kind === 'devContainer');
-			const kinds = getVisibleRemoteKinds(operatingSystem, this.model.environmentsEnabled.read(reader), remotes.some(remote => remote.kind === 'extension'), hasDevContainers);
+			const kinds = getVisibleRemoteKinds(operatingSystem, this.model.environmentsEnabled.read(reader), remotes.some(remote => remote.kind === 'extension'), hasDevContainers, remotes.some(remote => remote.kind === 'webSocket'));
 			const kindsChanged = !equals(this.kinds, kinds);
 			this.kinds = kinds;
 			const remotesById = new Map(remotes.map(remote => [remote.id, remote]));
@@ -520,7 +534,7 @@ export class RemotesWidget extends Disposable {
 				void this.manageRemote(entry.remote, 'rename');
 			} else if (action === 'copyAddress') {
 				void this.copyAddress(entry.remote.id);
-			} else if (action === 'locationPreference' && (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh')) {
+			} else if (action === 'locationPreference' && ((entry.remote.kind === 'tunnel' && !entry.remote.editorBound) || entry.remote.kind === 'ssh')) {
 				this.openDetails(entry.remote, 'runBehavior');
 			} else if (action === 'troubleshoot') {
 				this.openDetails(entry.remote, 'troubleshoot');
@@ -534,7 +548,7 @@ export class RemotesWidget extends Disposable {
 				void this.manageRemote(entry.remote, 'restartDistribution');
 			} else if (action === 'createDevContainer' && entry.remote.canCreateDevContainer) {
 				void this.createDevContainer(entry.remote.id);
-			} else if (action === 'delete' && (entry.remote.kind === 'environment' && entry.remote.canRemove || (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh' || entry.remote.kind === 'devContainer') && entry.remote.canDelete)) {
+			} else if (action === 'delete' && ((entry.remote.kind === 'environment' || entry.remote.kind === 'webSocket') && entry.remote.canRemove || (entry.remote.kind === 'tunnel' || entry.remote.kind === 'ssh' || entry.remote.kind === 'devContainer') && entry.remote.canDelete)) {
 				void this.deleteRemote(entry.remote.id, entry.remote.kind);
 			}
 		}
@@ -577,7 +591,7 @@ export class RemotesWidget extends Disposable {
 			},
 			deleteRemote: async () => {
 				const current = this.model.remotes.get().find(remote => remote.id === id);
-				if (current && (current.kind === 'environment' || current.kind === 'tunnel' || current.kind === 'ssh' || current.kind === 'devContainer')) {
+				if (current && (current.kind === 'environment' || current.kind === 'webSocket' || current.kind === 'tunnel' || current.kind === 'ssh' || current.kind === 'devContainer')) {
 					await this.removeRemote(id, current.kind);
 				}
 			},
@@ -692,8 +706,8 @@ export class RemotesWidget extends Disposable {
 		if (kind === 'ssh') {
 			const resource = await this.sshService.ensureUserSSHConfig();
 			await this.editorService.openEditor({ resource, options: { pinned: true } }, MODAL_GROUP);
-		} else if (kind === 'tunnel') {
-			await this.preferencesService.openSettings({ query: 'chat.remoteAgentHosts' });
+		} else if (kind === 'tunnel' || kind === 'webSocket') {
+			await this.preferencesService.openSettings({ query: RemoteAgentHostsSettingId });
 		} else if (kind === 'environment') {
 			await this.preferencesService.openSettings({ query: GitHubEnvironmentsEnabledSettingId });
 		}
@@ -1129,6 +1143,36 @@ export class RemotesWidget extends Disposable {
 	}
 
 	/**
+	 * Actions for environments that discovery can't find by itself. Unavailable actions are left out.
+	 */
+	private getAddActions(): IAction[] {
+		const add: IAction[] = [toAction({
+			id: 'remotes.header.addSSHHost',
+			label: localize('remotes.header.addSSHHost', "Add SSH Host..."),
+			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addSSHHost)),
+		})];
+		if (this.model.canCreateDevContainer.get()) {
+			add.push(toAction({
+				id: 'remotes.header.createDevContainer',
+				label: localize('remotes.header.createDevContainer', "Create Dev Container..."),
+				run: () => this.createDevContainer(),
+			}));
+		}
+		// Last, since adding a host by its address is for agent host servers users run themselves.
+		add.push(toAction({
+			id: 'remotes.header.addWebSocketHost',
+			label: localize('remotes.header.addWebSocketHost', "Add WebSocket Host..."),
+			run: () => this.notifyOnFailure(this.commandService.executeCommand<void>(RemoteAgentHostCommandIds.addRemoteAgentHost)),
+		}));
+		const signIn = this.model.tunnelAuthenticationRequired.get() && !this.signingInToTunnels ? [toAction({
+			id: 'remotes.header.signInToTunnels',
+			label: localize('remotes.header.signInToTunnels', "Sign In to Dev Tunnels..."),
+			run: () => this.notifyOnFailure(this.signInToTunnels()),
+		})] : [];
+		return Separator.join(add, signIn);
+	}
+
+	/**
 	 * Creates a Dev Container on a host, or from the section, asking where to create it when there is more than one choice.
 	 * Its new row shows its progress, so the create actions stay available for creating more in parallel.
 	 */
@@ -1142,16 +1186,18 @@ export class RemotesWidget extends Disposable {
 		}
 	}
 
-	private removeRemote(id: string, kind: 'environment' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
+	private removeRemote(id: string, kind: 'environment' | 'webSocket' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
 		switch (kind) {
 			case 'tunnel': return this.model.deleteTunnel(id);
 			case 'ssh': return this.model.deleteSSHHost(id);
 			case 'devContainer': return this.model.deleteDevContainer(id);
-			case 'environment': return this.model.remove(id);
+			case 'environment':
+			case 'webSocket':
+				return this.model.remove(id);
 		}
 	}
 
-	private async deleteRemote(id: string, kind: 'environment' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
+	private async deleteRemote(id: string, kind: 'environment' | 'webSocket' | 'tunnel' | 'ssh' | 'devContainer'): Promise<void> {
 		if (this.pendingActions.has(id) || this.pendingConnections.has(id)) {
 			return;
 		}
@@ -1240,6 +1286,14 @@ export class RemotesWidget extends Disposable {
 				throw new Error(localize('remotes.newSessionUnavailable', "Connect to this environment before starting a session."));
 			}
 			await this.commandService.executeCommand('workbench.action.closeModalEditor');
+			if (remote.devContainerFolder) {
+				// Sessions in a folder's Dev Container start in the folder, as the Environment picker's Dev Container for Folder does.
+				const { session, trustDeclined } = await this.sessionsService.openNewSession({ folderUri: remote.devContainerFolder.workspaceUri, requireDevContainer: true, cancelRestore: true });
+				if (!session && !trustDeclined) {
+					throw new Error(localize('remotes.composerUnavailable', "Couldn't open the new session composer."));
+				}
+				return;
+			}
 			await this.sessionsService.openNewSession();
 			const composer = this.composerService.activeComposer.get();
 			if (!composer?.selectEnvironment) {
@@ -1306,6 +1360,7 @@ export class RemotesWidget extends Disposable {
 			case 'wsl': return localize('remotes.wslRefreshWarning', "Couldn't refresh WSL distributions. Check that WSL is available. See the Window log for more details.");
 			case 'tunnel': return localize('remotes.tunnelRefreshWarning', "Couldn't refresh tunnels. Check your sign-in and network connection. See the Window log for more details.");
 			case 'environment': return localize('remotes.environmentRefreshWarning', "Couldn't refresh environments. Check your GitHub sign-in and network connection. See the Window log for more details.");
+			case 'webSocket': return undefined;
 			case 'extension': return undefined;
 			case 'devContainer': return undefined;
 		}

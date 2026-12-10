@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { isCancellationError } from '../../../../../base/common/errors.js';
-import { toErrorMessage } from '../../../../../base/common/errorMessage.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { derived, IObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
@@ -17,13 +16,12 @@ import { localize } from '../../../../../nls.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
-import { INotificationService, Severity } from '../../../../../platform/notification/common/notification.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
-import { IAction, toAction } from '../../../../../base/common/actions.js';
-import { IChatDraft } from '../../../chat/common/attachments/chatDraft.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { getInheritedNewSessionTarget } from '../chat/newSessionAction.js';
+import { getUnstartedSessionError, IUnstartedSessionPromptRecovery, offerUnstartedSessionPrompt } from '../chat/unstartedSessionPrompt.js';
 import { INewSessionBackgroundSend, INewSessionDraftHost, INewSessionTarget } from '../parts/chatView.js';
 import { ISessionGroupsService } from '../sessionGroupsService.js';
 import { ISessionsProvidersService } from '../sessionsProvidersService.js';
@@ -76,21 +74,12 @@ export function getChatWindowComposerTarget(sessionsManagementService: ISessions
 }
 
 /** How a background send that did not start gives its prompt back to its composer ({@link ChatWindowComposerBackgroundSends.track}). */
-export interface IBackgroundSendRecovery {
-	/** The prompt as the user wrote it, with its attachments and inline references. */
-	readonly input: IChatDraft;
+export interface IBackgroundSendRecovery extends IUnstartedSessionPromptRecovery {
 	/**
 	 * Whether the composer takes the prompt back without asking: it is still there, the send is its latest, and what it
 	 * aims for did not change since the send. {@link restore} then gives it back only while its input is empty and idle.
 	 */
 	canRestoreSilently(): boolean;
-	/** Whether the composer is still there. */
-	isAlive(): boolean;
-	/**
-	 * Gives the prompt back to the composer, only while its input is empty and idle and shows it: never over what the user
-	 * wrote since, nor while it sends, `busy` then; `gone` once the composer is gone.
-	 */
-	restore(): 'restored' | 'busy' | 'gone';
 }
 
 /**
@@ -103,6 +92,8 @@ export interface IBackgroundSendRecovery {
 export class ChatWindowComposerBackgroundSends extends Disposable {
 
 	private readonly _sends = this._register(new DisposableStore());
+	/** The sessions of the sends it follows, as they were sent. */
+	private readonly _sentSessions = new Set<string>();
 
 	constructor(
 		@ISessionsManagementService private readonly _sessionsManagementService: ISessionsManagementService,
@@ -118,6 +109,9 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 	track(owner: INewSessionDraftSlot, send: INewSessionBackgroundSend, recovery: IBackgroundSendRecovery): IDisposable {
 		const entry = this._sends.add(new DisposableStore());
 		entry.add(toDisposable(() => this._sends.deleteAndLeak(entry)));
+		const sentSessionId = send.session.sessionId;
+		this._sentSessions.add(sentSessionId);
+		entry.add(toDisposable(() => this._sentSessions.delete(sentSessionId)));
 		// Where it was sent, as it is when it ends, for its notification
 		let session = send.session;
 		entry.add(this._sessionsManagementService.onDidReplaceNewDraftSession(({ from, to }) => {
@@ -141,47 +135,33 @@ export class ChatWindowComposerBackgroundSends extends Disposable {
 		return entry;
 	}
 
+	/** Whether it follows a send of `session`, as the send was sent. */
+	isTracking(session: ISession): boolean {
+		return this._sentSessions.has(session.sessionId);
+	}
+
 	/** Gives the prompt of a send that did not start back to its composer; reports `error` when it failed. */
 	private _giveBack(session: ISession, recovery: IBackgroundSendRecovery, error: unknown): void {
 		if (recovery.canRestoreSilently() && recovery.restore() === 'restored') {
 			if (error !== undefined) {
-				this._notificationService.error(localize('chatWindowComposer.backgroundSendFailed', "Couldn't start the session: {0}", toErrorMessage(error)));
+				this._notificationService.error(getUnstartedSessionError(error));
 				this._accessibilityService.status(localize('chatWindowComposer.promptRestored', "The prompt of the session that couldn't start is back in the composer."));
 			} else {
 				this._accessibilityService.status(localize('chatWindowComposer.unstartedPromptRestored', "The prompt of the session that wasn't started is back in the composer."));
 			}
 			return;
 		}
-		const actions: IAction[] = [];
-		if (recovery.isAlive()) {
-			actions.push(toAction({
-				id: 'chatWindowComposer.restorePrompt', label: localize('chatWindowComposer.restorePrompt', "Restore Prompt"), run: async () => {
-					// Never over what the user wrote since, nor while it sends, nor once it is gone: the prompt goes to the clipboard instead.
-					if (recovery.restore() !== 'restored') {
-						await this._clipboardService.writeText(recovery.input.inputText);
-						this._notificationService.info(localize('chatWindowComposer.promptCopiedInstead', "The composer can't take the prompt back now, so it was copied to the clipboard instead."));
-					}
-				},
-			}));
-		}
-		actions.push(toAction({ id: 'chatWindowComposer.copyPrompt', label: localize('chatWindowComposer.copyPrompt', "Copy Prompt"), run: () => this._clipboardService.writeText(recovery.input.inputText) }));
-		const workspace = session.isQuickChat?.get() ? localize('chatWindowComposer.noWorkspace', "No Workspace") : session.workspace.get()?.label ?? localize('chatWindowComposer.noWorkspace', "No Workspace");
-		const agent = this._sessionsProvidersService.getProvider(session.providerId, session.sessionId)?.sessionTypes.find(type => type.id === session.sessionType)?.label ?? session.sessionType;
-		this._notificationService.notify({
-			severity: error !== undefined ? Severity.Error : Severity.Info,
-			message: error !== undefined
-				? localize('chatWindowComposer.backgroundSendFailedIn', "Couldn't start the session in {0} with {1}: {2}", workspace, agent, toErrorMessage(error))
-				: localize('chatWindowComposer.backgroundSendNotStartedIn', "The session in {0} with {1} wasn't started.", workspace, agent),
-			actions: { primary: actions },
-		});
+		offerUnstartedSessionPrompt({ notificationService: this._notificationService, clipboardService: this._clipboardService, sessionsProvidersService: this._sessionsProvidersService }, session, recovery, error);
 	}
 }
 
-/** Whether `a` and `b` aim a new session at the same folder, provider, session type, model, mode, placement and whether it is a preference. */
+/** Whether `a` and `b` aim a new session at the same folder, workspace file, provider, session type, model, mode, placement and whether it is a preference. */
 function isSameNewSessionTarget(a: INewSessionTarget, b: INewSessionTarget, extUri: IExtUri): boolean {
 	return (a.folderUri && b.folderUri ? extUri.isEqual(a.folderUri, b.folderUri) : a.folderUri === b.folderUri)
+		&& extUri.isEqual(a.workspaceConfig?.uri, b.workspaceConfig?.uri)
 		&& a.providerId === b.providerId && a.sessionTypeId === b.sessionTypeId && a.modelId === b.modelId && a.modeId === b.modeId
-		&& a.requireDevContainer === b.requireDevContainer && a.placement === b.placement && !!a.placementIsPreference === !!b.placementIsPreference;
+		&& a.requireDevContainer === b.requireDevContainer && a.placement === b.placement && !!a.placementIsPreference === !!b.placementIsPreference
+		&& !!a.noWorkspace === !!b.noWorkspace;
 }
 
 /** What a composer of a chat window starts with. */
@@ -198,6 +178,12 @@ export interface IChatWindowComposerInit {
 	readonly allowedFolders?: IObservable<readonly URI[]>;
 	/** How it shows one of its {@link allowedFolders}, such as a linked checkout of the window's folder. */
 	readonly getFolderPresentation?: (folderUri: URI) => IAllowedFolderPresentation | undefined;
+	/** The `.code-workspace` file whose default folder is the first of its {@link allowedFolders}, which it creates sessions in as their workspace. */
+	readonly allowedWorkspace?: IObservable<URI | undefined>;
+	/** Whether it offers New Worktree itself with its {@link allowedFolders}; otherwise its agent's isolation picker does. */
+	readonly offersNewWorktree?: IObservable<boolean>;
+	/** Whether it offers a chat without a workspace beside its {@link allowedFolders}. */
+	readonly offersQuickChat?: IObservable<boolean>;
 	/**
 	 * The folder its host aimed it at, which it follows to another folder (see `ChatWindowComposerModel.retargetFolder`), or
 	 * `null` when the user picked its folder. The folder of its {@link target} when undefined, as for a new composer.
@@ -258,6 +244,9 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 	readonly groupId: string | undefined;
 
 	readonly allowedFolders: IObservable<readonly URI[]> | undefined;
+	readonly allowedWorkspace: IObservable<URI | undefined> | undefined;
+	readonly offersNewWorktree: IObservable<boolean> | undefined;
+	readonly offersQuickChat: IObservable<boolean> | undefined;
 	private readonly _getFolderPresentation: ((folderUri: URI) => IAllowedFolderPresentation | undefined) | undefined;
 
 	constructor(
@@ -272,6 +261,9 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 		super();
 		this.groupId = init.groupId;
 		this._getFolderPresentation = init.getFolderPresentation;
+		this.allowedWorkspace = init.allowedWorkspace;
+		this.offersNewWorktree = init.offersNewWorktree;
+		this.offersQuickChat = init.offersQuickChat;
 		const windowFolders = init.allowedFolders;
 		// Also the folder it aims at, such as one its host retargets it to outside the window's folders
 		this.allowedFolders = windowFolders && derived(this, reader => {
@@ -290,6 +282,11 @@ export class ChatWindowComposerModel extends Disposable implements INewSessionDr
 				// Its send went out, so a reload restores neither it nor what was sent, also while its next draft is created.
 				const attempt = this.input.get().attempt;
 				if (attempt) {
+					if (!this._backgroundSends.isTracking(session)) {
+						// A foreground send that the slot let go of while it was prepared, such as as the composer closes, goes on in
+						// the background: as an ordinary background send, it gives its prompt back when it does not start.
+						this.trackBackgroundSend({ session, query: attempt.input.inputText, attachedContext: attempt.input.attachments, requestedInBackground: false, isLatest: () => true });
+					}
 					this.input.endSendAttempt(attempt.id);
 				}
 				return;
@@ -576,7 +573,7 @@ export class ChatWindowComposers extends Disposable {
 	 * longer follows. It stays stored until the chat it restores as opens in a window ({@link didOpen}), so that a window
 	 * that fails to open loses nothing.
 	 */
-	async restore(resource: URI, openStartedSession: (session: ISession) => Promise<void>, folders?: Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation'>): Promise<RestoredChatWindowComposer | undefined> {
+	async restore(resource: URI, openStartedSession: (session: ISession) => Promise<void>, folders?: Pick<IChatWindowComposerInit, 'allowedFolders' | 'getFolderPresentation' | 'allowedWorkspace' | 'offersNewWorktree' | 'offersQuickChat'>): Promise<RestoredChatWindowComposer | undefined> {
 		const key = resource.toString();
 		const stored = this._stored.get(key);
 		if (!stored || this._live.has(key) || this._restoring.has(key)) {

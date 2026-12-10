@@ -128,8 +128,15 @@ function Global:Prompt() {
 	# OSC 633 ; A ST
 	$Result += "$([char]0x1b)]633;A`a"
 	# Current working directory
-	# OSC 633 ; <Property>=<Value> ST
-	$Result += if ($pwd.Provider.Name -eq 'FileSystem') { "$([char]0x1b)]633;P;Cwd=$(__VSCode-Escape-Value $pwd.ProviderPath)`a" }
+	# OSC 633 ; P ; Cwd=<Value> [; <Nonce>] ST
+	if ($pwd.Provider.Name -eq 'FileSystem') {
+		$Result += "$([char]0x1b)]633;P;Cwd=$(__VSCode-Escape-Value $pwd.ProviderPath)"
+		# Only send the nonce if the OS is not Windows 10, see the command line below
+		if ($Global:__VSCodeState.IsWindows10 -eq $false) {
+			$Result += ";$($Global:__VSCodeState.Nonce)"
+		}
+		$Result += "`a"
+	}
 
 	# Send current environment variables as JSON
 	# OSC 633 ; EnvJson ; <Environment> ; <Nonce>

@@ -12,6 +12,8 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { createAgentHostResourceUriMapper } from '../../../../../platform/agentHost/common/agentHostUri.js';
+import { withCustomizationDiscoveryMeta } from '../../../../../platform/agentHost/common/meta/customizationDiscoveryMeta.js';
+import { CustomizationEnablementKind } from '../../../../../platform/agentHost/common/state/protocol/state.js';
 import { CustomizationLoadStatus, CustomizationType, type ChildCustomization, type Customization, type DirectoryCustomization, type PluginCustomization } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ICustomizationMarketplaceService } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
@@ -25,6 +27,7 @@ import { IWorkspace, IWorkspaceContextService, IWorkspaceFolder } from '../../..
 import { AgentCustomizationItemProvider } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
 import { NullAgentHostCustomizationService } from '../../../../contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AICustomizationItemsModel, IAICustomizationItemsModel } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, PluginUpdatesService } from '../../../../contrib/chat/browser/aiCustomization/pluginUpdatesService.js';
 import { AICustomizationListWidget } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationListWidget.js';
 import { AICustomizationManagementSection } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagement.js';
 import { IAICustomizationWorkspaceService } from '../../../../contrib/chat/common/aiCustomizationWorkspaceService.js';
@@ -36,6 +39,8 @@ import { IAgentPlugin, IAgentPluginService } from '../../../../contrib/chat/comm
 import { IMarketplacePlugin } from '../../../../contrib/chat/common/plugins/pluginMarketplaceService.js';
 import { PromptFileSource, PromptsType, Target } from '../../../../contrib/chat/common/promptSyntax/promptTypes.js';
 import { IAgentSkill, ICustomAgent, IInstructionFile, IPromptPath, IPromptPathBase, IPromptsService, PromptsStorage } from '../../../../contrib/chat/common/promptSyntax/service/promptsService.js';
+import { IChatExtensionCustomizationsService } from '../../../../contrib/chat/common/promptSyntax/service/chatExtensionCustomizationsService.js';
+import { NullAgenticSkillsService } from '../../../../contrib/chat/common/promptSyntax/service/agenticSkillsService.js';
 import { IPathService } from '../../../../services/path/common/pathService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 
@@ -364,6 +369,10 @@ function createAgentHostItemProvider(ctx: ComponentFixtureContext, promptsServic
 		new NullLogService(),
 		new FixtureAgentHostCustomizationService(customizations),
 		promptsService,
+		new class extends mock<IChatExtensionCustomizationsService>() {
+			override async getExtensionPromptFiles() { return []; }
+		},
+		new NullAgenticSkillsService(),
 		new class extends mock<ILabelService>() { },
 	));
 }
@@ -391,7 +400,7 @@ function createHarnessService(descriptor: IHarnessDescriptor, sessionResource: U
 		override readonly availableHarnesses = observableValue<readonly IHarnessDescriptor[]>('availableHarnesses', [descriptor]);
 		override findHarnessById(id: string) { return id === descriptor.id ? descriptor : undefined; }
 		override getActiveDescriptor() { return descriptor; }
-		override setActiveSession(resource: URI) { activeSessionResource.set(resource, undefined); }
+		override getDescriptorForSession() { return descriptor; }
 		override getSessionResourceForHarness() { return activeSessionResource.get(); }
 		override registerExternalHarness() { return { dispose() { } }; }
 	}();
@@ -515,6 +524,7 @@ async function renderOrganization(ctx: ComponentFixtureContext, options: IRender
 				override userHome(): URI | Promise<URI> { return userHome; }
 			}());
 			reg.define(IAICustomizationItemsModel, AICustomizationItemsModel);
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 
@@ -583,6 +593,31 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/organizat
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: ctx => renderOrganization(ctx, { harness: 'agentHost', section: AICustomizationManagementSection.Hooks, height: 520 }),
+	}),
+	AgentHostHooksWithDisabledPlugin: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: ctx => renderOrganization(ctx, {
+			harness: 'agentHost',
+			section: AICustomizationManagementSection.Hooks,
+			height: 400,
+			agentHostCustomizations: [true, false].map(enabled => ({
+				type: CustomizationType.Plugin,
+				id: enabled ? 'code-quality' : 'security-checks',
+				uri: `file:///plugins/${enabled ? 'code-quality' : 'security-checks'}`,
+				name: enabled ? 'Code Quality' : 'Security Checks',
+				enablement: [{ kind: CustomizationEnablementKind.Global, enabled }],
+				load: { kind: CustomizationLoadStatus.Loaded },
+				children: ['preToolUse', 'sessionStart'].map(hookType => ({
+					type: CustomizationType.Hook,
+					id: `${enabled}-${hookType}`,
+					uri: `file:///plugins/${enabled ? 'code-quality' : 'security-checks'}/hooks/${hookType}.json`,
+					name: hookType,
+					enabled: true,
+					_meta: withCustomizationDiscoveryMeta(undefined, { source: 'plugin', hookType }),
+				})),
+			})),
+		}),
 	}),
 	AgentHostHooksWithLoadErrorsNarrow: defineComponentFixture({
 		labels: { kind: 'screenshot' },

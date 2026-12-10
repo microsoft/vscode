@@ -4,11 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import type { CopilotClient } from '@microsoft/copilot-sdk';
+import { CopilotClient } from '@microsoft/copilot-sdk';
 import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename } from '../../../../base/common/resources.js';
@@ -43,6 +44,23 @@ suite('SessionCustomizationDiscovery', () => {
 	let configurationService: AgentConfigurationService;
 	let workspace: URI;
 	let userHome: URI;
+
+	test('SDK exposes instruction cache invalidation through internal RPC', async () => {
+		const requests: string[] = [];
+		const client = Object.create(CopilotClient.prototype) as CopilotClient;
+		Object.defineProperty(client, 'connection', {
+			value: {
+				sendRequest: async (method: string) => {
+					requests.push(method);
+				},
+			},
+		});
+		const internalRpc = (client as unknown as { readonly internalRpc: { readonly instructions: { clearCache(): Promise<void> } } }).internalRpc;
+
+		await internalRpc.instructions.clearCache();
+
+		assert.deepStrictEqual(requests, ['instructions.clearCache']);
+	});
 
 	setup(() => {
 		fileService = createInMemoryFileService(disposables, Schemas.inMemory);
@@ -459,6 +477,37 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
+	test('watches COPILOT_HOME MCP configuration for rediscovery', async () => {
+		const copilotHome = inMemoryPathToUri('/custom-copilot');
+		instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(userHome, copilotHome));
+		await fileService.createFolder(copilotHome);
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		await discovery.discover(hookDiscoveryClient(async () => ({ hooks: [], warnings: [], errors: [] })), CancellationToken.None);
+		await timeout(50);
+
+		let changed = false;
+		disposables.add(discovery.onDidChange(() => changed = true));
+		const triggersRefresh = async (action: () => Promise<unknown>) => {
+			changed = false;
+			await action();
+			await timeout(50);
+			return changed;
+		};
+
+		const configPath = '/custom-copilot/mcp-config.json';
+		const unrelated = await triggersRefresh(() => seed('/custom-copilot/state.json', '{}'));
+		const created = await triggersRefresh(() => seed(configPath, '{"mcpServers": {}}'));
+		const updated = await triggersRefresh(() => seed(configPath, '{"mcpServers": {"test": {}}}'));
+		const deleted = await triggersRefresh(() => fileService.del(inMemoryPathToUri(configPath)));
+
+		assert.deepStrictEqual({ unrelated, created, updated, deleted }, {
+			unrelated: false,
+			created: true,
+			updated: true,
+			deleted: true,
+		});
+	});
+
 	for (const nativeRepositoryHook of [false, true]) {
 		test(`workspace hook fallback preserves SDK identities and disabled state (native repository hook: ${nativeRepositoryHook})`, async () => {
 			await seed('/workspace/.github/hooks/test.json', 'must be parsed by the SDK, not the host');
@@ -572,7 +621,7 @@ suite('SessionCustomizationDiscovery', () => {
 		});
 	});
 
-	test('with chat.useHooks off, lists repository hooks and custom agent files that declare hooks as turned off, and keeps user and policy hooks', async () => {
+	test('with chat.useHooks off, lists repository, user and plugin hooks and custom agent files that declare hooks as turned off, and keeps policy hooks', async () => {
 		const guard = await seed('/workspace/.github/agents/guard.agent.md', '---\nname: guard\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody');
 		const helper = await seed('/home/.copilot/agents/helper.agent.md', '---\nname: helper\nhooks:\n  sessionStart:\n    - type: command\n      bash: echo hi\n---\nBody');
 		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
@@ -586,8 +635,10 @@ suite('SessionCustomizationDiscovery', () => {
 				{ id: 'repository', hookType: 'sessionStart', origin: 'repository', projectPath: workspace.fsPath, definitionFileUri: URI.file('/workspace/.github/hooks/a.json').toString(), enabled: true },
 				{ id: 'user', hookType: 'sessionStart', origin: 'user', enabled: true },
 				{ id: 'policy', hookType: 'sessionStart', origin: 'policy', enabled: true },
+				{ id: 'plugin', hookType: 'preToolUse', origin: 'plugin', pluginId: 'opaque-plugin', enabled: true },
 			], warnings: [], errors: [],
 		}));
+		client.rpc.plugins.list = async () => ({ plugins: [{ id: 'opaque-plugin', rootPath: '/plugins/example', name: 'example', enabled: true, marketplace: '' }] });
 		client.rpc.agents.discover = async () => ({ agents: [guard, helper].map(uri => ({ id: uri.path, name: basename(uri), description: '', path: uri.fsPath, source: 'project' })) }) as unknown as Awaited<ReturnType<CopilotClient['rpc']['agents']['discover']>>;
 		const result = await discovery.discover(client, CancellationToken.None);
 		// Sessions also leave out the hooks of custom agents the host doesn't list, so the reason is published without hooks too.
@@ -595,6 +646,8 @@ suite('SessionCustomizationDiscovery', () => {
 		assert.deepStrictEqual({
 			changes,
 			withoutHooks: withoutHooks.find(item => item.uri === 'agent-discovery://copilot/hooks/turnedOff')?.children,
+			// A plugin hook that won't run is published once, in the turned-off directory; its plugin is still listed.
+			pluginHooks: result.filter(item => item.type === CustomizationType.Plugin).map(item => item.children?.map(child => ({ id: child.id, enabled: child.type === CustomizationType.Hook ? child.enabled : undefined }))),
 			directories: result.filter(item => item.contents === CustomizationType.Hook && item.children?.length).map(item => ({
 				enabled: item.type === CustomizationType.Directory ? item.enabled : undefined,
 				load: item.type === CustomizationType.Directory ? item.load : undefined,
@@ -603,12 +656,19 @@ suite('SessionCustomizationDiscovery', () => {
 		}, {
 			changes: 1,
 			withoutHooks: [],
+			pluginHooks: [[]],
 			directories: [
-				{ enabled: true, load: { kind: CustomizationLoadStatus.Loaded }, children: [{ name: 'sessionStart', enabled: true, source: 'user' }, { name: 'sessionStart', enabled: true, source: 'policy' }] },
+				{ enabled: true, load: { kind: CustomizationLoadStatus.Loaded }, children: [{ name: 'sessionStart', enabled: true, source: 'policy' }] },
 				{
 					enabled: false,
 					load: { kind: CustomizationLoadStatus.Degraded, message: 'Won\'t run because hooks are turned off in the chat.useHooks setting.' },
-					children: [{ name: 'sessionStart', enabled: false, source: 'repository' }, { name: 'guard.agent.md', enabled: false, source: 'repository' }, { name: 'helper.agent.md', enabled: false, source: 'user' }],
+					children: [
+						{ name: 'sessionStart', enabled: false, source: 'repository' },
+						{ name: 'sessionStart', enabled: false, source: 'user' },
+						{ name: 'preToolUse', enabled: false, source: 'plugin' },
+						{ name: 'guard.agent.md', enabled: false, source: 'repository' },
+						{ name: 'helper.agent.md', enabled: false, source: 'user' },
+					],
 				},
 			],
 		});
@@ -1416,6 +1476,51 @@ suite('SessionCustomizationDiscovery', () => {
 		]);
 	});
 
+	test('clears the runtime instruction cache before rediscovering after a watched file changes, but not after a settings change', async () => {
+		await seed('/workspace/AGENTS.md', 'workspace instructions');
+
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [workspace], userHome, inMemoryPathToUri));
+		const calls: string[] = [];
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({ paths: [{ path: '/workspace/AGENTS.md', kind: 'file' }] }),
+					discover: async () => { calls.push('discover'); return { sources: [] }; },
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+			internalRpc: {
+				instructions: { clearCache: async () => { calls.push('clearCache'); } },
+			},
+		} as unknown as CopilotClient;
+
+		const discoverAfter = async (label: string, action: () => Promise<unknown>) => {
+			const changed = Event.toPromise(discovery.onDidChange);
+			await action();
+			await changed;
+			calls.length = 0;
+			await discovery.discover(client, CancellationToken.None);
+			return `${label}: ${calls.join(', ')}`;
+		};
+
+		await discovery.discover(client, CancellationToken.None);
+		await timeout(50);
+		const initialCalls = calls.join(', ');
+		const results = [
+			await discoverAfter('instruction file edited', () => seed('/workspace/AGENTS.md', 'changed')),
+			await discoverAfter('trust changed', async () => setWorkspaceTrust({ enabled: true, trustedUris: [workspace.toString()] })),
+		];
+
+		assert.deepStrictEqual([`initial: ${initialCalls}`, ...results], [
+			'initial: discover',
+			'instruction file edited: clearCache, discover',
+			'trust changed: discover',
+		]);
+	});
+
 	test('discover propagates cancellation without logging an error', async () => {
 		const errors: string[] = [];
 		const logService = new class extends NullLogService {
@@ -1541,6 +1646,106 @@ suite('SessionCustomizationDiscovery', () => {
 				{ uri: workspace.toString(), children: [firstFile.toString()] },
 				{ uri: secondWorkspace.toString(), children: [secondFile.toString()] },
 			].sort((a, b) => a.uri.localeCompare(b.uri)),
+		});
+	});
+
+	test('discover resolves relative instructions using the SDK repository targets', async () => {
+		const firstWorkspace = URI.from({ scheme: Schemas.inMemory, path: '/home/project' });
+		const secondWorkspace = URI.from({ scheme: Schemas.inMemory, path: '/repo/extensions' });
+		const parentRule = await seed('/home/.github/instructions/parent.instructions.md', 'parent');
+		const localRule = await seed('/home/project/.github/instructions/local.instructions.md', 'local');
+		const parentAgents = await seed('/home/AGENTS.md', 'parent agents');
+		const nestedAgents = await seed('/repo/extensions/AGENTS.md', 'nested');
+		const secondRule = await seed('/repo/.github/instructions/second.instructions.md', 'second');
+		await seed('/home/project/.github/instructions/parent.instructions.md', 'unrelated local file');
+		await seed('/home/.github/instructions/local.instructions.md', 'unrelated parent file');
+		await seed('/home/project/.github/instructions/missing.instructions.md', 'unrelated local file');
+		await seed('/repo/extensions/extensions/AGENTS.md', 'unrelated nested file');
+
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [firstWorkspace, secondWorkspace], userHome, inMemoryPathToUri));
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({
+						paths: [
+							{ path: '/home/.github/copilot-instructions.md', kind: 'file', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ path: '/repo/.github/copilot-instructions.md', kind: 'file', location: 'repository', projectPath: secondWorkspace.fsPath },
+						]
+					}),
+					discover: async () => ({
+						sources: [
+							{ id: 'parent', label: 'parent', sourcePath: '.github/instructions/parent.instructions.md', type: 'vscode', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'local', label: 'local', sourcePath: '.github/instructions/local.instructions.md', type: 'vscode', location: 'working-directory', projectPath: firstWorkspace.fsPath },
+							{ id: 'missing', label: 'missing', sourcePath: '.github/instructions/missing.instructions.md', type: 'vscode', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'parentAgents', label: 'agents', sourcePath: 'AGENTS.md', type: 'repo', location: 'repository', projectPath: firstWorkspace.fsPath },
+							{ id: 'agents', label: 'agents', sourcePath: 'extensions/AGENTS.md', type: 'model', location: 'working-directory', projectPath: secondWorkspace.fsPath },
+							{ id: 'second', label: 'second', sourcePath: '.github/instructions/second.instructions.md', type: 'vscode', location: 'repository', projectPath: secondWorkspace.fsPath },
+						]
+					}),
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+		} as unknown as CopilotClient;
+
+		const customizations = await discovery.discover(client, CancellationToken.None);
+		assert.deepStrictEqual(
+			customizations.filter(customization => customization.contents === 'rule').flatMap(customization => (customization.children ?? []).map(child => child.uri)).sort(),
+			[parentRule, localRule, inMemoryPathToUri('/home/.github/instructions/missing.instructions.md'), parentAgents, nestedAgents, secondRule].map(uri => uri.toString()).sort(),
+		);
+	});
+
+	test('discover refreshes repository targets on rediscovery and watched changes', async () => {
+		const nestedWorkspace = inMemoryPathToUri('/repo/extensions');
+		await seed('/repo/.github/instructions/rule.instructions.md', 'parent');
+		await seed('/repo/extensions/.github/instructions/rule.instructions.md', 'local');
+		let repositoryRoot = '/repo';
+		let agentPathRequests = 0;
+		const discovery = disposables.add(instantiationService.createInstance(SessionCustomizationDiscovery, [nestedWorkspace], userHome, inMemoryPathToUri));
+		const client = {
+			rpc: {
+				hooks: { discover: async () => ({ hooks: [], warnings: [], errors: [] }) },
+				mcp: { discover: async () => ({ servers: [] }) },
+				agents: { getDiscoveryPaths: async () => { agentPathRequests++; return { paths: [] }; }, discover: async () => ({ agents: [] }) },
+				instructions: {
+					getDiscoveryPaths: async () => ({
+						paths: [
+							{ path: `${repositoryRoot}/.github/copilot-instructions.md`, kind: 'file', location: 'repository', projectPath: nestedWorkspace.fsPath },
+							{ path: '/repo/extensions/.github/instructions', kind: 'directory' },
+						]
+					}),
+					discover: async () => ({
+						sources: [
+							{ id: 'rule', label: 'rule', sourcePath: '.github/instructions/rule.instructions.md', type: 'vscode', location: 'repository', projectPath: nestedWorkspace.fsPath },
+						]
+					}),
+				},
+				skills: { getDiscoveryPaths: async () => ({ paths: [] }), discover: async () => ({ skills: [] }) },
+			},
+		} as unknown as CopilotClient;
+		const ruleUri = async () => (await discovery.discover(client, CancellationToken.None))
+			.filter(customization => customization.contents === 'rule')
+			.flatMap(customization => (customization.children ?? []).map(child => URI.parse(child.uri).path));
+
+		const before = await ruleUri();
+		repositoryRoot = '/repo/extensions';
+		const rediscovered = await ruleUri();
+		const cachedRequests = agentPathRequests;
+		await timeout(50);
+		const changed = new DeferredPromise<boolean>();
+		disposables.add(discovery.onDidChange(() => changed.complete(true)));
+		repositoryRoot = '/repo';
+		await seed('/repo/extensions/.github/instructions/rule.instructions.md', 'changed');
+		const changeReported = await raceTimeout(changed.p, 1000);
+		assert.deepStrictEqual({ before, rediscovered, cachedRequests, changeReported, afterChange: await ruleUri(), agentPathRequests }, {
+			before: ['/repo/.github/instructions/rule.instructions.md'],
+			rediscovered: ['/repo/extensions/.github/instructions/rule.instructions.md'],
+			cachedRequests: 1,
+			changeReported: true,
+			afterChange: ['/repo/.github/instructions/rule.instructions.md'],
+			agentPathRequests: 2,
 		});
 	});
 

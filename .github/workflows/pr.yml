@@ -17,8 +17,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
   VSCODE_QUALITY: 'oss'
@@ -104,6 +103,7 @@ jobs:
           # first parent) with the merge result. ripple reads every file of both commits, so this
           # cannot be a sparse (blobless) checkout.
           fetch-depth: 2
+          persist-credentials: false
 
       # PLAN_BASE is the commit that the test plan compares with the changes. For a pull request, the
       # base branch, which is the first parent of its merge commit. For a merge group, the commit of
@@ -121,8 +121,17 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" != merge_group ]; then
             echo "PLAN_BASE=HEAD^1" >> "$GITHUB_ENV"
-          elif base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) \
-            && { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; }; then
+            exit 0
+          fi
+          # The compare API sometimes answers with an empty body, so it gets three tries.
+          for delay in 10 20 0; do
+            if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
+              break
+            fi
+            base=
+            sleep "$delay"
+          done
+          if [ -n "$base" ] && { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$base"; }; then
             echo "PLAN_BASE=$base" >> "$GITHUB_ENV"
             echo "merge-group-base=$base" >> "$GITHUB_OUTPUT"
           else
@@ -310,6 +319,7 @@ jobs:
         name: Download the workspace image scripts
         id: image-scripts
         continue-on-error: true
+        timeout-minutes: 3
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -324,7 +334,7 @@ jobs:
           for file in "${files[@]}"; do
             args+=(-o "$dir/${file#.github/workflows/workspace_image/}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$file?ref=$GITHUB_SHA")
           done
-          curl -fsSL --retry 3 --parallel --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
+          curl -fsSL --fail-early --retry 3 --connect-timeout 10 --max-time 30 --create-dirs -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github.raw' "${args[@]}"
           for file in "${files[@]}"; do
             [ -s "$dir/${file#.github/workflows/workspace_image/}" ]
           done
@@ -340,8 +350,8 @@ jobs:
       # An ext4 volume on Linux and a Dev Drive in a VHDX on Windows, mounted at the parent of the
       # workspace. Only the larger runners of pr-workspace-images.yml have the path of its workspace.
       # image.ts gives up before the timeout of the step, and then unmounts the image, so that the job
-      # sets up as without an image. Pull requests to release branches look for images of their own
-      # branch, which pr-workspace-images.yml doesn't build.
+      # sets up as without an image. Pull requests to release branches use the images of their own
+      # branch, which pr-workspace-images-release.yml builds.
       - &image-restore
         name: Restore the workspace image
         id: image
@@ -359,6 +369,7 @@ jobs:
       - name: Checkout microsoft/vscode
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -486,8 +497,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    env:
-      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - *image-scripts
       - *image-node
@@ -512,6 +521,7 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           pnpm install --frozen-lockfile
 
@@ -665,8 +675,15 @@ jobs:
           base=HEAD^1
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             # The commit of the base branch that the group forks from, like Detect Changes finds it. Never the merge group
-            # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one.
-            base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) || base=
+            # ahead in the queue, which would leave out the dependencies of the pull requests ahead of this one. The compare
+            # API sometimes answers with an empty body, so it gets three tries.
+            for delay in 10 20 0; do
+              if base=$(gh api "repos/$GITHUB_REPOSITORY/compare/${MERGE_GROUP_BASE_REF#refs/heads/}...$MERGE_GROUP_HEAD_SHA" --jq .merge_base_commit.sha) && [ -n "$base" ]; then
+                break
+              fi
+              base=
+              sleep "$delay"
+            done
             if [ -z "$base" ]; then
               echo "::error::Could not find the commit of $MERGE_GROUP_BASE_REF that the merge group forks from."
               exit 1
@@ -685,6 +702,8 @@ jobs:
     name: Linux
     needs: changes
     if: ${{ !cancelled() }}
+    permissions:
+      contents: read
     uses: ./.github/workflows/pr-linux-cli-test.yml
     with:
       rustup_toolchain: '1.97.0'
@@ -718,8 +737,9 @@ jobs:
       # The provider integration tests and the Agent Host E2E tests read the profile.
       agent_host_test_profile: ${{ needs.changes.outputs.agent-host-test-profile || 'full' }}
       agent_host_test_profile_reason: ${{ needs.changes.outputs.agent-host-test-profile-reason || 'Change detection unavailable' }}
-      # Pull requests to release branches find no images of their branch, and install everything. The
-      # merge queue, which has no base_ref, uses the images of main.
+      # Pull requests to release branches use the images of their branch, which
+      # pr-workspace-images-release.yml builds. The merge queue, which has no base_ref, uses the images
+      # of main.
       workspace_image_branch: ${{ github.base_ref || 'main' }}
       runner: *linux-runner
 
@@ -735,6 +755,8 @@ jobs:
   #   name: macOS
   #   needs: changes
   #   if: ${{ !cancelled() }}
+  #   permissions:
+  #     contents: read
   #   uses: ./.github/workflows/pr-darwin-test.yml
   #   with:
   #     electron_unit_affected: ${{ needs.changes.result != 'success' || needs.changes.outputs.selected-unit-tests == 'true' }}
@@ -777,8 +799,9 @@ jobs:
       # The provider integration tests and the Agent Host E2E tests read the profile.
       agent_host_test_profile: ${{ needs.changes.outputs.agent-host-test-profile || 'full' }}
       agent_host_test_profile_reason: ${{ needs.changes.outputs.agent-host-test-profile-reason || 'Change detection unavailable' }}
-      # Pull requests to release branches find no images of their branch, and install everything. The
-      # merge queue, which has no base_ref, uses the images of main.
+      # Pull requests to release branches use the images of their branch, which
+      # pr-workspace-images-release.yml builds. The merge queue, which has no base_ref, uses the images
+      # of main.
       workspace_image_branch: ${{ github.base_ref || 'main' }}
       runner: &windows-runner ${{ (github.event_name == 'merge_group' || startsWith(github.base_ref, 'release/')) && 'vscode-large-runners-windows-8-core-merge-queue' || 'vscode-large-runners-windows-8-core' }}
 
@@ -802,6 +825,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -852,6 +876,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -884,6 +910,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -1001,6 +1028,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           lfs: true
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -1082,6 +1110,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 
@@ -1131,6 +1160,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # With a workspace image, keeps its untracked files, such as node_modules, and reuses its .git
           clean: ${{ steps.image.outputs.used != 'true' }}
 

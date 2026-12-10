@@ -4,18 +4,50 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
 import * as dom from '../../../../../base/browser/dom.js';
+import { Menu } from '../../../../../base/browser/ui/menu/menu.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../base/common/observable.js';
+import { installFakeRunWhenIdle } from '../../../../../base/common/async.js';
+import { Event as VSCodeEvent, ValueWithChangeEvent } from '../../../../../base/common/event.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { constObservable, waitForState } from '../../../../../base/common/observable.js';
+import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ICodeEditor } from '../../../../../editor/browser/editorBrowser.js';
 import { CodeEditorWidget } from '../../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
+import { IDiffProviderFactoryService } from '../../../../../editor/browser/widget/diffEditor/diffProviderFactoryService.js';
+import { RefCounted } from '../../../../../editor/browser/widget/diffEditor/utils.js';
 import { CompressedVirtualizedScrollView } from '../../../../../editor/browser/widget/multiDiffEditor/compressedVirtualizedScrollView.js';
+import { DiffItemSource, IDocumentDiffItem } from '../../../../../editor/browser/widget/multiDiffEditor/model.js';
+import { MultiDiffEditorWidget } from '../../../../../editor/browser/widget/multiDiffEditor/multiDiffEditorWidget.js';
+import { IWorkbenchUIElementFactory } from '../../../../../editor/browser/widget/multiDiffEditor/workbenchUIElementFactory.js';
+import { IRange, Range } from '../../../../../editor/common/core/range.js';
+import { Comment, CommentThread, CommentThreadCollapsibleState } from '../../../../../editor/common/languages.js';
+import { ITextModel } from '../../../../../editor/common/model.js';
+import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
+import { TestDiffProviderFactoryService } from '../../../../../editor/test/browser/diff/testDiffProviderFactoryService.js';
 import { createCodeEditorServices } from '../../../../../editor/test/browser/testCodeEditor.js';
-import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
-import { computeFloatingWidgetPlacement, FloatingWidgetSizeModel, getCenteredTop, getConnectorPoints, getDefaultFloatingWidgetWidth, getPlacementBesideLines, getRevealScrollTop, getRowsOutlinePath, getViewZoneOffset, getWidthBesideCode, IFloatingWidgetPlacementRequest, IRect, isInTheWayOf, shouldDockFloatingWidgets } from '../../browser/commentThreadFloatingWidgetLayout.js';
+import { createTextModel, instantiateTextModel } from '../../../../../editor/test/common/testTextModel.js';
+import { IAccessibilitySignalService } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
+import { IActionViewItemService, NullActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
+import { IMenuService } from '../../../../../platform/actions/common/actions.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { emptyProgressRunner, IEditorProgressService } from '../../../../../platform/progress/common/progress.js';
+import { InMemoryStorageService, IStorageService } from '../../../../../platform/storage/common/storage.js';
+import { defaultMenuStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
+import { TestMenuService } from '../../../../test/browser/workbenchTestServices.js';
+import { CommentMenus } from '../../browser/commentMenus.js';
+import { ICommentService } from '../../browser/commentService.js';
+import { CommentThreadConnector } from '../../browser/commentThreadConnector.js';
+import { ICommentThreadFloatingWidgetHost, ReviewFloatingWidget } from '../../browser/commentThreadFloatingWidget.js';
+import { computeFloatingWidgetPlacement, FloatingWidgetSizeModel, getCenteredTop, getConnectorPath, getConnectorPoints, getDefaultFloatingWidgetWidth, getPlacementBesideLines, getRevealScrollTop, getRowsOutlinePath, getViewZoneOffset, getWidthBesideCode, IFloatingWidgetPlacementRequest, IRect, isInTheWayOf, shouldDockFloatingWidgets } from '../../browser/commentThreadFloatingWidgetLayout.js';
 import { FloatingWidgetDockZone, FloatingWidgetRoom } from '../../browser/commentThreadFloatingWidgetRoom.js';
+import { SimpleCommentEditor } from '../../browser/simpleCommentEditor.js';
+import '../../browser/media/review.css';
+import '../../../../browser/media/style.css';
 
 suite('Comment thread floating widget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -23,11 +55,358 @@ suite('Comment thread floating widget', () => {
 	/**
 	 * Creates an editor with a view, which view zones need, in the given container.
 	 */
-	function createEditor(disposables: DisposableStore, container: HTMLElement, text: string, height: number): ICodeEditor {
+	function createEditor(disposables: Pick<DisposableStore, 'add'>, container: HTMLElement, text: string, height: number): ICodeEditor {
 		const editor = disposables.add(createCodeEditorServices(disposables).createInstance(CodeEditorWidget, container, { dimension: { width: 400, height }, lineHeight: 20 }, { contributions: [] }));
 		editor.setModel(disposables.add(createTextModel(text)));
 		return editor;
 	}
+
+	/**
+	 * Options for {@link createFloatingWidget}.
+	 */
+	interface IFloatingWidgetOptions {
+		readonly editorSize?: dom.IDimension;
+		/**
+		 * Shows the editor in a multi diff view of the given height, which shows part of the editor and makes room for
+		 * the widget below the editor's content.
+		 */
+		readonly viewHeight?: number;
+		/**
+		 * Shows the thread in the modified editor of a real multi diff editor of the given size, for a file with the given
+		 * original text, and the text of the options as its modified text.
+		 */
+		readonly multiDiffEditor?: { readonly size: dom.IDimension; readonly originalText: string };
+		readonly text?: string;
+		/** The code that the thread is about, which a thread for the whole file has none of. */
+		readonly range?: IRange;
+		/** Lets the thread be replied to. The test writes the reply in the returned model. */
+		readonly canReply?: boolean;
+	}
+
+	/**
+	 * Displays a real floating widget for a thread with the given comments.
+	 */
+	async function createFloatingWidget(comments: Comment[] = [], commentService: Partial<ICommentService> = {}, contextMenuService: Partial<IContextMenuService> = {}, options: IFloatingWidgetOptions = {}) {
+		const container = dom.append(mainWindow.document.body, dom.$('div'));
+		container.classList.add('monaco-workbench');
+		container.style.setProperty('--vscode-focusBorder', 'rgb(0, 120, 212)');
+		container.style.setProperty('--vscode-editorWidget-border', 'rgb(85, 85, 85)');
+		container.style.setProperty('--vscode-strokeThickness', '1px');
+		store.add(toDisposable(() => container.remove()));
+		const instantiationService = createCodeEditorServices(store);
+		instantiationService.stub(IMenuService, new TestMenuService());
+		instantiationService.stub(IContextMenuService, contextMenuService);
+		const menus = store.add(instantiationService.createInstance(CommentMenus));
+		instantiationService.stub(ICommentService, {
+			getCommentMenus: () => menus,
+			getCommentController: () => undefined,
+			setCurrentCommentThread: () => { },
+			setActiveEditingCommentThread: () => { },
+			setActiveCommentAndThread: async () => { },
+			hasReactionHandler: () => false,
+			...commentService,
+		});
+		const replyModel = store.add(createTextModel(''));
+		// The reply's comment editor is a plain editor, which is moved into the reply once the reply is created.
+		const replyEditor = options.canReply ? store.add(instantiationService.createInstance(CodeEditorWidget, dom.$('div'), {}, { contributions: [] })) : undefined;
+		if (replyEditor) {
+			instantiationService.stubInstance(SimpleCommentEditor, replyEditor);
+			instantiationService.stub(ITextModelService, {
+				createModelReference: async () => ({
+					object: new class extends mock<IResolvedTextEditorModel>() {
+						override readonly textEditorModel = replyModel;
+					},
+					dispose: () => { }
+				})
+			});
+		}
+		const view = options.viewHeight !== undefined ? dom.append(container, dom.$('.multiDiffEditor')) : undefined;
+		if (view) {
+			view.style.height = `${options.viewHeight}px`;
+			view.style.overflow = 'hidden';
+		}
+		let editor: ICodeEditor;
+		if (options.multiDiffEditor) {
+			editor = await createMultiDiffEditor(instantiationService, container, options.multiDiffEditor.originalText, options.text ?? 'example', options.multiDiffEditor.size);
+		} else {
+			editor = store.add(instantiationService.createInstance(CodeEditorWidget, view ?? container, { dimension: options.editorSize ?? { width: 1200, height: 600 }, lineHeight: 20 }, { contributions: [] }));
+			editor.setModel(store.add(createTextModel(options.text ?? 'example')));
+		}
+		const thread = new class extends mock<CommentThread<IRange>>() {
+			override readonly onDidChangeComments = VSCodeEvent.None;
+			override readonly onDidChangeCanReply = VSCodeEvent.None;
+			override readonly onDidChangeLabel = VSCodeEvent.None;
+			override readonly onDidChangeCollapsibleState = VSCodeEvent.None;
+			override readonly onDidChangeState = VSCodeEvent.None;
+			override readonly onDidChangeInput = VSCodeEvent.None;
+			override readonly initialCollapsibleState = CommentThreadCollapsibleState.Expanded;
+			override collapsibleState = CommentThreadCollapsibleState.Expanded;
+			override readonly comments = comments;
+			override readonly canReply = !!options.canReply;
+			override readonly range = options.range;
+			override readonly resource = editor.getModel()!.uri.toString();
+			override isDocumentCommentThread(): this is CommentThread<IRange> { return true; }
+		}();
+		// The room asks for the widget's area when it makes room for it, at an animation frame after the widget is shown.
+		const room = view || options.multiDiffEditor ? store.add(new FloatingWidgetRoom(editor, () => [widget.getDocumentRect()])) : undefined;
+		const host: ICommentThreadFloatingWidgetHost = {
+			getLayout: () => undefined,
+			setLayout: () => { },
+			getLastChosenSize: () => ({}),
+			setLastChosenSize: () => { },
+			addWidget: () => toDisposable(() => { }),
+			getOtherWidgets: () => [],
+			getRoom: () => room,
+		};
+		const widget = store.add(instantiationService.createInstance(ReviewFloatingWidget, editor, 'test', thread, undefined, undefined, host));
+		await widget.display(options.range, false);
+		if (replyEditor) {
+			// The reply of a thread with comments starts out collapsed, which hides its comment editor.
+			container.querySelector('.comment-form')!.prepend(replyEditor.getContainerDomNode());
+		}
+		return { container, widget, editor, replyModel };
+	}
+
+	/**
+	 * Shows a file in the inline view of a real multi diff editor of the given size, and returns the editor of its
+	 * modified text.
+	 */
+	async function createMultiDiffEditor(instantiationService: TestInstantiationService, container: HTMLElement, originalText: string, modifiedText: string, size: dom.IDimension): Promise<ICodeEditor> {
+		// Unlike test editors, the editors of a multi diff editor have every registered editor contribution, and create
+		// most of them when the window is idle. A run of all test files registers contributions that need services that
+		// this test does not provide.
+		store.add(installFakeRunWhenIdle(() => Disposable.None));
+		instantiationService.stub(IAccessibilitySignalService, new class extends mock<IAccessibilitySignalService>() { }());
+		instantiationService.stub(IActionViewItemService, new NullActionViewItemService());
+		instantiationService.stub(IEditorProgressService, new class extends mock<IEditorProgressService>() {
+			override show() { return emptyProgressRunner; }
+		}());
+		instantiationService.stub(IDiffProviderFactoryService, new TestDiffProviderFactoryService());
+		instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
+		const original = instantiateTextModel(instantiationService, originalText, undefined, undefined, URI.parse('inmemory://original/file.js'));
+		const modified = instantiateTextModel(instantiationService, modifiedText, undefined, undefined, URI.parse('inmemory://modified/file.js'));
+		const document = store.add(RefCounted.createOfNonDisposable<IDocumentDiffItem>({
+			original: new DiffItemSource(original.uri, original),
+			modified: new DiffItemSource(modified.uri, modified),
+		}, { dispose() { } }));
+		// Like an editor pane, the element that the multi diff editor is shown in has the size it's laid out at.
+		const host = dom.append(container, dom.$('div'));
+		host.style.width = `${size.width}px`;
+		host.style.height = `${size.height}px`;
+		const multiDiffEditor = instantiationService.createInstance(MultiDiffEditorWidget, host, {} satisfies IWorkbenchUIElementFactory, { variant: 'noCardsNonCompact' });
+		multiDiffEditor.setRenderSideBySide(false);
+		multiDiffEditor.layout(new dom.Dimension(size.width, size.height));
+		const viewModel = multiDiffEditor.createViewModel({ documents: new ValueWithChangeEvent<readonly RefCounted<IDocumentDiffItem>[]>([document]) });
+		// The diff editors release the models once the multi diff editor no longer shows them.
+		store.add(toDisposable(() => {
+			multiDiffEditor.setViewModel(undefined);
+			multiDiffEditor.dispose();
+			viewModel.dispose();
+			original.dispose();
+			modified.dispose();
+		}));
+		const [item] = await waitForState(viewModel.items, items => items.length === 1);
+		await waitForState(item.diffEditorViewModel.isDiffUpToDate, isUpToDate => isUpToDate);
+		multiDiffEditor.setViewModel(viewModel);
+		await waitForState(multiDiffEditor.getLayoutDebugState(), state => state.items[0]?.hasTemplate === true);
+		return multiDiffEditor.tryGetCodeEditor(modified.uri)!.editor;
+	}
+
+	/**
+	 * Waits, a frame at a time, for the widget and its reply to stop moving and resizing, which they do as the browser
+	 * renders and the resize observers report the changes. The widget resizes to a change that a resize observer
+	 * reports at the next frame, so it has settled once it hasn't changed for two frames.
+	 * @returns Whether they settled within a few frames.
+	 */
+	async function waitForWidgetToSettle(card: HTMLElement): Promise<boolean> {
+		const measure = () => JSON.stringify([card.getBoundingClientRect(), card.querySelector('.comment-form .monaco-editor')?.getBoundingClientRect()]);
+		let previous = measure();
+		let unchangedFrames = 0;
+		for (let frame = 0; frame < 10; frame++) {
+			// The resize observers report the changes after the animation frame callbacks, so the widget is measured after the frame.
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => mainWindow.setTimeout(resolve, 0)));
+			const current = measure();
+			unchangedFrames = current === previous ? unchangedFrames + 1 : 0;
+			if (unchangedFrames === 2) {
+				return true;
+			}
+			previous = current;
+		}
+		return false;
+	}
+
+	suite('drag focus', () => {
+		test('focuses the dragged card without stealing focus from its controls', async () => {
+			const { container, widget } = await createFloatingWidget();
+			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			card.style.setProperty('--comment-thread-state-color', 'rgb(85, 85, 85)');
+			const header = card.querySelector<HTMLElement>('.head')!;
+			const body = card.querySelector<HTMLElement>('.comments-container')!;
+			const action = card.querySelector<HTMLElement>('.review-actions .action-item')!;
+			const control = dom.append(body, dom.$('button'));
+			// This focus-only control must not change the card's measured content height.
+			control.style.position = 'absolute';
+			const outside = dom.append(mainWindow.document.body, dom.$('button'));
+			store.add(toDisposable(() => outside.remove()));
+
+			const pointerDown = (target: HTMLElement, button: number) => target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button, buttons: button === 0 ? 1 : 2, pointerId: 1 }));
+			const pointerUp = () => header.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0, pointerId: 1 }));
+			const canAssertFocusExit = mainWindow.document.hasFocus();
+			outside.focus();
+			pointerDown(header, 2);
+			const secondaryPreservesFocus = mainWindow.document.activeElement === outside;
+			pointerDown(action, 0);
+			const actionPreservesFocus = mainWindow.document.activeElement === outside;
+			pointerDown(header, 0);
+			const focusBoundary = () => ({
+				frame: mainWindow.getComputedStyle(card).borderColor,
+				bodyOutline: mainWindow.getComputedStyle(body).outlineStyle,
+			});
+			const duringDrag = { focused: mainWindow.document.activeElement === body, active: !!container.querySelector('.comment-thread-floating-connector.active'), dragging: card.classList.contains('dragging'), boundary: focusBoundary() };
+			const initialTop = widget.getDocumentRect()!.top;
+			header.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, buttons: 1, pointerId: 1, clientY: 40 }));
+			const moved = widget.getDocumentRect()!.top > initialTop;
+			pointerUp();
+			const afterDrag = { focused: mainWindow.document.activeElement === body, dragging: card.classList.contains('dragging'), boundary: focusBoundary() };
+			control.focus();
+			pointerDown(header, 0);
+			const preservesControlFocus = mainWindow.document.activeElement === control;
+			pointerUp();
+			outside.focus();
+			await new Promise<void>(resolve => mainWindow.setTimeout(resolve, 0));
+			const inactiveAfterBlur = canAssertFocusExit ? !container.querySelector('.comment-thread-floating-connector.active') : undefined;
+
+			assert.deepStrictEqual({ secondaryPreservesFocus, actionPreservesFocus, duringDrag, moved, afterDrag, preservesControlFocus, inactiveAfterBlur, blurredBoundary: focusBoundary() }, {
+				secondaryPreservesFocus: true,
+				actionPreservesFocus: true,
+				duringDrag: { focused: true, active: true, dragging: true, boundary: { frame: 'rgb(0, 120, 212)', bodyOutline: 'none' } },
+				moved: true,
+				afterDrag: { focused: true, dragging: false, boundary: { frame: 'rgb(0, 120, 212)', bodyOutline: 'none' } },
+				preservesControlFocus: true,
+				inactiveAfterBlur: canAssertFocusExit ? true : undefined,
+				blurredBoundary: { frame: 'rgb(85, 85, 85)', bodyOutline: 'none' },
+			});
+		});
+	});
+
+	suite('reaction picker', () => {
+		test('precedes the message actions in tab order when there are no reactions', async () => {
+			const comment: Comment = { uniqueIdInThread: 1, body: 'Looks good', userName: 'Reviewer' };
+			const { container } = await createFloatingWidget([comment], { hasReactionHandler: () => true });
+			const message = container.querySelector<HTMLElement>('.review-comment')!;
+			const picker = message.querySelector<HTMLElement>('.toolbar-toggle-pickReactions')!;
+			const actions = message.querySelector<HTMLElement>('.comment-actions')!;
+
+			assert.deepStrictEqual({
+				titleOrder: [...message.querySelector('.comment-title')!.children].map(child => child.className),
+				pickerBeforeActions: !!(picker.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING),
+				pickerLeftOfActions: picker.getBoundingClientRect().right <= actions.getBoundingClientRect().left,
+			}, {
+				titleOrder: ['', 'comment-reactions picker-only', 'comment-actions'],
+				pickerBeforeActions: true,
+				pickerLeftOfActions: true,
+			});
+		});
+
+		test('sizes its menu to the emoji', async () => {
+			const comment: Comment = { uniqueIdInThread: 1, body: 'Looks good', userName: 'Reviewer', commentReactions: [{ label: '👍', count: 0, hasReacted: false }, { label: '🎉', count: 0, hasReacted: false }] };
+			const menuDelegates: (IContextMenuDelegate | IContextMenuMenuDelegate)[] = [];
+			const { container } = await createFloatingWidget([comment], { hasReactionHandler: () => true }, { showContextMenu: delegate => menuDelegates.push(delegate) });
+			container.querySelector<HTMLElement>('.toolbar-toggle-pickReactions')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+			const delegate = menuDelegates[0];
+			assert.ok(delegate.getActions);
+			const menuContainer = dom.append(container, dom.$('.context-view'));
+			menuContainer.classList.add(...delegate.getMenuClassName!().split(' '));
+			menuContainer.style.position = 'absolute';
+			const menu = store.add(new Menu(menuContainer, delegate.getActions(), {}, defaultMenuStyles));
+
+			assert.deepStrictEqual({
+				labels: [...menu.getContainer().querySelectorAll('.action-label')].map(label => label.textContent),
+				fitsEmoji: menu.getContainer().getBoundingClientRect().width < 60,
+			}, {
+				labels: ['👍', '🎉'],
+				fitsEmoji: true,
+			});
+		});
+	});
+
+	suite('growing reply', () => {
+		const comment: Comment = { uniqueIdInThread: 1, body: 'Looks good', userName: 'Reviewer' };
+		const text = Array.from({ length: 40 }, (_, index) => `const line${index + 1} = ${index + 1};`).join('\n');
+
+		/**
+		 * Expands the reply of the widget, writes a reply of the given number of lines in it, and measures how far the
+		 * widget is from the edges of the part of the editor that is in view, and the reply's comment editor, once they
+		 * settled. Like the user, it expands and writes the reply in frames after the widget is shown, once the browser
+		 * reported the size of the widget's content, so that the widget's growth is reported as a change of that size.
+		 */
+		async function writeReply(container: HTMLElement, editor: ICodeEditor, replyModel: ITextModel, lineCount: number) {
+			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			await waitForWidgetToSettle(card);
+			card.querySelector<HTMLElement>('.review-thread-reply-button')!.click();
+			await waitForWidgetToSettle(card);
+			replyModel.setValue(Array(lineCount).fill('Reply').join('\n'));
+			const settled = await waitForWidgetToSettle(card);
+			// The multi diff view that an editor is shown in shows part of the editor.
+			const viewRect = (container.querySelector('.multiDiffEditor') ?? editor.getDomNode()!).getBoundingClientRect();
+			const cardRect = card.getBoundingClientRect();
+			const replyRect = card.querySelector('.comment-form .monaco-editor')!.getBoundingClientRect();
+			return {
+				settled,
+				docked: card.classList.contains('docked'),
+				marginAbove: Math.round(cardRect.top - viewRect.top),
+				marginBelow: Math.round(viewRect.bottom - cardRect.bottom),
+				bottomInView: cardRect.bottom <= viewRect.bottom,
+				replyInCard: replyRect.top >= cardRect.top && replyRect.bottom <= cardRect.bottom,
+				replyHeight: replyRect.height,
+			};
+		}
+
+		test('moves a floating widget up, and limits its reply, to keep the reply in a short editor', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 300 }, text, range: new Range(10, 1, 10, 1), canReply: true });
+			const { settled, docked, marginAbove, marginBelow, replyInCard } = await writeReply(container, editor, replyModel, 30);
+
+			assert.deepStrictEqual({ settled, docked, marginAbove, marginBelow, replyInCard }, { settled: true, docked: false, marginAbove: 8, marginBelow: 8, replyInCard: true });
+		});
+
+		test('settles once its reply is limited, in a multi diff view that is a fraction of a pixel tall', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 900 }, viewHeight: 300.6, text, range: new Range(10, 1, 10, 1), canReply: true });
+			const { settled, replyInCard, replyHeight } = await writeReply(container, editor, replyModel, 30);
+
+			assert.deepStrictEqual({ settled, replyInCard, wholePixels: Number.isInteger(replyHeight) }, { settled: true, replyInCard: true, wholePixels: true });
+		});
+
+		test('scrolls the editor down to show a docked widget as its reply grows past the bottom of the editor', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 400, height: 300 }, text, range: new Range(3, 1, 3, 1), canReply: true });
+			const scrollTop = editor.getScrollTop();
+			const { settled, docked, marginBelow, replyInCard } = await writeReply(container, editor, replyModel, 6);
+
+			assert.deepStrictEqual({ settled, docked, scrolled: editor.getScrollTop() > scrollTop, marginBelow, replyInCard }, { settled: true, docked: true, scrolled: true, marginBelow: 8, replyInCard: true });
+		});
+
+		test('scrolls a multi diff editor down to show a docked widget as its reply grows past the end of the last file', async () => {
+			const { container, editor, replyModel } = await createFloatingWidget([comment], {}, {}, { multiDiffEditor: { size: { width: 400, height: 300 }, originalText: 'one\ntwo\nthree' }, text: 'one\n2\nthree', range: new Range(3, 1, 3, 1), canReply: true });
+			// The multi diff editor's scroll range can end a fraction of a pixel short of the editor's content, so the widget
+			// is checked to be in view rather than at its margin from the bottom of the view.
+			const { settled, docked, bottomInView, replyInCard } = await writeReply(container, editor, replyModel, 8);
+
+			assert.deepStrictEqual({ settled, docked, bottomInView, replyInCard }, { settled: true, docked: true, bottomInView: true, replyInCard: true });
+		});
+	});
+
+	suite('content size', () => {
+		test('shrinks to its comments once a long comment is collapsed', async () => {
+			const comment: Comment = { uniqueIdInThread: 1, body: Array.from({ length: 20 }, (_, index) => `Paragraph ${index + 1}`).join('\n\n'), userName: 'Reviewer' };
+			const { container } = await createFloatingWidget([comment], {}, {}, { editorSize: { width: 1200, height: 900 }, text: 'example', range: new Range(1, 1, 1, 1) });
+			const card = container.querySelector<HTMLElement>('.comment-thread-floating-widget')!;
+			await waitForWidgetToSettle(card);
+			const expandedHeight = card.getBoundingClientRect().height;
+			card.querySelector<HTMLElement>('.comment-body-toggle')!.click();
+			const settled = await waitForWidgetToSettle(card);
+
+			assert.deepStrictEqual({ settled, shrunk: card.getBoundingClientRect().height < expandedHeight }, { settled: true, shrunk: true });
+		});
+	});
 
 	suite('getConnectorPoints', () => {
 		const code: IRect[] = [{ top: 100, left: 50, width: 200, height: 20 }];
@@ -70,6 +449,98 @@ suite('Comment thread floating widget', () => {
 				inside: undefined,
 				onEdge: undefined,
 				noCode: undefined,
+			});
+		});
+	});
+
+	suite('getConnectorPath', () => {
+		const code: IRect[] = [{ top: 100, left: 50, width: 200, height: 20 }];
+
+		test('routes the connector with right angles that enter the widget in the anchor direction', () => {
+			assert.deepStrictEqual({
+				besideBelow: getConnectorPath(code, { x: 400, y: 300, direction: 'horizontal' }, 0),
+				besideLevel: getConnectorPath(code, { x: 400, y: 110, direction: 'horizontal' }, 4),
+				belowRight: getConnectorPath(code, { x: 300, y: 200, direction: 'vertical' }, 0),
+				belowInRange: getConnectorPath(code, { x: 120, y: 160, direction: 'vertical' }, 4),
+				inside: getConnectorPath(code, { x: 100, y: 110, direction: 'horizontal' }, 4),
+			}, {
+				besideBelow: 'M 250 120 L 384 120 L 384 300 L 400 300',
+				besideLevel: 'M 250 110 L 400 110',
+				belowRight: 'M 250 120 L 250 160 L 300 160 L 300 200',
+				belowInRange: 'M 120 120 L 120 160',
+				inside: undefined,
+			});
+		});
+
+		test('rounds both bends without moving the endpoints', () => {
+			assert.deepStrictEqual({
+				right: getConnectorPath(code, { x: 400, y: 300, direction: 'horizontal' }, 4),
+				left: getConnectorPath(code, { x: 10, y: 40, direction: 'horizontal' }, 4),
+				below: getConnectorPath(code, { x: 300, y: 200, direction: 'vertical' }, 4),
+			}, {
+				right: 'M 250 120 L 380 120 Q 384 120 384 124 L 384 296 Q 384 300 388 300 L 400 300',
+				left: 'M 50 100 L 30 100 Q 26 100 26 96 L 26 44 Q 26 40 22 40 L 10 40',
+				below: 'M 250 120 L 250 156 Q 250 160 254 160 L 296 160 Q 300 160 300 164 L 300 200',
+			});
+		});
+
+		test('limits the radius to fit short segments', () => {
+			assert.strictEqual(
+				getConnectorPath(code, { x: 254, y: 124, direction: 'horizontal' }, 4),
+				'M 250 120 L 251 120 Q 252 120 252 121 L 252 123 Q 252 124 253 124 L 254 124'
+			);
+		});
+	});
+
+	suite('CommentThreadConnector', () => {
+		test('uses the focus color for the active connector and code outline, regardless of thread state', () => {
+			const container = dom.append(mainWindow.document.body, dom.$('div'));
+			store.add(toDisposable(() => container.remove()));
+			container.style.setProperty('--vscode-focusBorder', 'rgb(0, 120, 212)');
+			const editor = createEditor(store, container, 'const value = 1;', 400);
+			const connector = store.add(new CommentThreadConnector(editor, 'test.connector'));
+			connector.attach();
+			store.add(toDisposable(() => connector.detach()));
+			connector.render([{ top: 100, left: 50, width: 200, height: 20 }], { x: 350, y: 300, direction: 'horizontal' }, { left: 0, right: 400 });
+			const paths = Array.from(container.querySelectorAll('.comment-thread-floating-connector path'));
+			const colors = () => paths.map(path => mainWindow.getComputedStyle(path).stroke);
+			const states = ['rgb(85, 85, 85)', 'rgb(100, 180, 100)'].map(color => {
+				connector.setColor(color);
+				connector.setActive(false);
+				const inactive = colors();
+				connector.setActive(true);
+				const active = colors();
+				connector.setActive(false);
+				return { inactive, active, blurred: colors() };
+			});
+			assert.deepStrictEqual(states, ['rgb(85, 85, 85)', 'rgb(100, 180, 100)'].map(color => ({
+				inactive: [color, color],
+				active: ['rgb(0, 120, 212)', 'rgb(0, 120, 212)'],
+				blurred: [color, color],
+			})));
+		});
+
+		test('renders rounded dashed connectors without endpoint markers', () => {
+			const container = dom.append(mainWindow.document.body, dom.$('div'));
+			store.add(toDisposable(() => container.remove()));
+			container.style.setProperty('--vscode-cornerRadius-small', '4px');
+			const editor = createEditor(store, container, 'const value = 1;', 400);
+			const connector = store.add(new CommentThreadConnector(editor, 'test.connector'));
+			connector.attach();
+			store.add(toDisposable(() => connector.detach()));
+			connector.render([{ top: 100, left: 50, width: 200, height: 20 }], { x: 350, y: 300, direction: 'horizontal' }, { left: 0, right: 400 });
+			const overlay = container.querySelector('.comment-thread-floating-connector')!;
+			const line = overlay.querySelector('.connector-line')!;
+			assert.deepStrictEqual({
+				hiddenFromAccessibility: overlay.getAttribute('aria-hidden'),
+				endpointMarkers: overlay.querySelectorAll('circle').length,
+				curves: line.getAttribute('d')?.match(/Q/g)?.length,
+				dashes: mainWindow.getComputedStyle(line).strokeDasharray,
+			}, {
+				hiddenFromAccessibility: 'true',
+				endpointMarkers: 0,
+				curves: 2,
+				dashes: '4px, 3px',
 			});
 		});
 	});
@@ -242,6 +713,18 @@ suite('Comment thread floating widget', () => {
 				newComment: 500,
 				newCommentInWideEditor: 640,
 				newCommentInNarrowEditor: 320,
+			});
+		});
+
+		test('starts out as wide as the user last chose, as far as the editor has room for it', () => {
+			assert.deepStrictEqual({
+				existingComment: getDefaultFloatingWidgetWidth(1000, 1000, false, 700),
+				newComment: getDefaultFloatingWidgetWidth(1000, 1000, true, 280),
+				widerThanEditor: getDefaultFloatingWidgetWidth(1000, 600, true, 700),
+			}, {
+				existingComment: 700,
+				newComment: 280,
+				widerThanEditor: 600,
 			});
 		});
 	});
@@ -558,6 +1041,21 @@ suite('Comment thread floating widget', () => {
 			});
 		});
 
+		test('is placed no taller than the height the user chose, as far as the editor has room for it', () => {
+			const model = createModel();
+			assert.deepStrictEqual({
+				auto: model.getMaxHeight(undefined),
+				chosenTallerThanAuto: model.getMaxHeight(500),
+				chosenTallerThanEditor: model.getMaxHeight(900),
+				chosenShorterThanMinimum: model.getMaxHeight(30),
+			}, {
+				auto: 360,
+				chosenTallerThanAuto: 500,
+				chosenTallerThanEditor: 584,
+				chosenShorterThanMinimum: 64,
+			});
+		});
+
 		test('keeps some of the comments when the widget is too short for the rest of its content', () => {
 			const model = createModel();
 			assert.deepStrictEqual({
@@ -614,6 +1112,32 @@ suite('Comment thread floating widget', () => {
 			// The editor became shorter than the widget after the widget was shown. Its top is 100px below the editor's top.
 			model.updateUpwardShift(0, code, 440, 900, 400);
 			assert.strictEqual(model.upwardShift, 92);
+		});
+
+		test('lets the reply grow until the widget is as tall as the editor, or one that became shorter while the reply is grown', () => {
+			const model = createModel();
+			model.updateGrowth(collapsedReply);
+			model.updateGrowth(expandedReply);
+			const captured = { room: model.getRoomBelowComments(expandedReply), height: model.getHeight(expandedReply, undefined) };
+			// Like the part of the multi diff editor that is in view, the editor can be a fraction of a pixel tall.
+			model.fitEditorHeight(400.6);
+			const shorter = { room: model.getRoomBelowComments(expandedReply), height: model.getHeight(expandedReply, undefined) };
+			// The widget doesn't grow past the size it captured when the editor became taller instead.
+			model.fitEditorHeight(900);
+			const taller = model.getRoomBelowComments(expandedReply);
+			model.fitEditorHeight(400);
+			model.updateGrowth(collapsedReply);
+			const collapsed = model.getRoomBelowComments(expandedReply);
+			model.updateGrowth(expandedReply);
+			model.fitEditorHeight(400);
+			model.resetGrowth();
+			assert.deepStrictEqual({ captured, shorter, taller, collapsed, reset: model.getRoomBelowComments(expandedReply) }, {
+				captured: { room: 364, height: 440 },
+				shorter: { room: 164, height: 384 },
+				taller: 364,
+				collapsed: 364,
+				reset: 364,
+			});
 		});
 
 		test('stays within the area that the editor can scroll through', () => {

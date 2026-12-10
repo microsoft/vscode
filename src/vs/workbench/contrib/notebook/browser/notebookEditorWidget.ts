@@ -1435,6 +1435,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			this._localStore.add(this._webview.webview.onDidFocus(() => {
 				this._outputFocus.set(true);
 				this.updateEditorFocus();
+				this._list.notifyWebviewFocused();
 				this._webviewFocused = true;
 			}));
 

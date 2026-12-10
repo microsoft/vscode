@@ -8,13 +8,15 @@ import { Event } from '../../../base/common/event.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { IProgressIndicator } from '../../../platform/progress/common/progress.js';
 import { PaneComposite, PaneCompositeDescriptor, PaneCompositeRegistry } from '../panecomposite.js';
+import { ViewTitleBadgeWidget } from './views/viewTitleBadge.js';
 import { IPaneComposite } from '../../common/panecomposite.js';
 import { IViewDescriptorService, ViewContainerLocation } from '../../common/views.js';
 import { DisposableStore, IDisposable, MutableDisposable } from '../../../base/common/lifecycle.js';
 import { IView } from '../../../base/browser/ui/grid/grid.js';
 import { IWorkbenchLayoutService, Parts, SINGLE_WINDOW_PARTS, getFloatingOuterGutterEdges, getFloatingPaneCompositeHorizontalMargins, getFloatingPaneCompositeVerticalMargins, getFloatingPaneCompositeVerticalOuterEdges } from '../../services/layout/browser/layoutService.js';
 import { CompositePart, ICompositePartOptions, ICompositeTitleLabel } from './compositePart.js';
-import { IPaneCompositeBarOptions, PaneCompositeBar } from './paneCompositeBar.js';
+import { getPinnedViewContainers, IPaneCompositeBarOptions, onDidChangePinnedViewContainers, PaneCompositeBar, setWindowPinnedViewContainers } from './paneCompositeBar.js';
+import { IPinnedViewContainerState } from '../../services/panecomposite/browser/panecomposite.js';
 import { Dimension, EventHelper, trackFocus, $, addDisposableListener, EventType, prepend, getWindow, scheduleAtNextAnimationFrame, computeScreenAwareSize } from '../../../base/browser/dom.js';
 import { Registry } from '../../../platform/registry/common/platform.js';
 import { INotificationService } from '../../../platform/notification/common/notification.js';
@@ -54,6 +56,11 @@ export interface IPaneCompositePart extends IView {
 
 	readonly onDidPaneCompositeOpen: Event<IPaneComposite>;
 	readonly onDidPaneCompositeClose: Event<IPaneComposite>;
+
+	/**
+	 * Fires when the pinned view containers of the bar change (see {@link getPinnedViewContainers}), in this or in another window.
+	 */
+	readonly onDidChangePinnedViewContainers: Event<void>;
 
 	/**
 	 * Opens a viewlet with the given identifier and pass keyboard focus to it if specified.
@@ -104,6 +111,16 @@ export interface IPaneCompositePart extends IView {
 	 * Returns id of all view containers following the visual order.
 	 */
 	getPaneCompositeIds(): string[];
+
+	/**
+	 * Returns the view containers of the bar in their order, with whether they are pinned (see `IPaneCompositePartService.getPinnedViewContainers`).
+	 */
+	getPinnedViewContainers(): IPinnedViewContainerState[];
+
+	/**
+	 * Gives this window its own pinned view containers for the bar, or shares those of the profile again (see `IPaneCompositePartService.setWindowPinnedViewContainers`).
+	 */
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void;
 }
 
 export abstract class AbstractPaneCompositePart extends CompositePart<PaneComposite> implements IPaneCompositePart {
@@ -118,6 +135,13 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 	get onDidPaneCompositeOpen(): Event<IPaneComposite> { return Event.map(this.onDidCompositeOpen.event, compositeEvent => <IPaneComposite>compositeEvent.composite); }
 	readonly onDidPaneCompositeClose = this.onDidCompositeClose.event as Event<IPaneComposite>;
+
+	private _onDidChangePinnedViewContainers: Event<void> | undefined;
+	get onDidChangePinnedViewContainers(): Event<void> {
+		// Created once used, as the options of the bar are not there yet while the part is constructed
+		this._onDidChangePinnedViewContainers ??= onDidChangePinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey, this._store);
+		return this._onDidChangePinnedViewContainers;
+	}
 
 	private titleContainer: HTMLElement | undefined;
 	private headerFooterCompositeBarContainer: HTMLElement | undefined;
@@ -393,7 +417,37 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 		};
 		this._register(CompositeDragAndDropObserver.INSTANCE.registerDraggable(this.titleLabelElement!, draggedItemProvider, {}));
 
-		return titleLabel;
+		// While its only view shows its title here, so does the badge of that view
+		const titleLabelElement = this.titleLabelElement!;
+		const titleLabelContainer = titleLabelElement.parentElement!;
+		const badgeWidget = this._register(this.instantiationService.createInstance(ViewTitleBadgeWidget, undefined));
+		titleLabelContainer.appendChild(badgeWidget.element);
+		const updateBadgeLabel = () => {
+			const badge = badgeWidget.badge;
+			titleLabelContainer.classList.toggle('has-title-badge', !!badge);
+			if (badge) {
+				titleLabelElement.setAttribute('aria-label', localize('titleWithBadge', "{0}, {1}", titleLabelElement.textContent ?? '', badge.ariaLabel));
+			} else {
+				titleLabelElement.removeAttribute('aria-label');
+			}
+		};
+		const updateBadge = () => {
+			const composite = this.getActivePaneComposite();
+			const viewPaneContainer = composite instanceof PaneComposite ? composite.getViewPaneContainer() : undefined;
+			badgeWidget.setViewId(viewPaneContainer?.isViewMergedWithContainer() ? viewPaneContainer.panes[0]?.id : undefined);
+			updateBadgeLabel();
+		};
+		this._register(badgeWidget.onDidChange(updateBadgeLabel));
+		this._register(this.onDidPaneCompositeOpen(updateBadge));
+		this._register(this.onDidPaneCompositeClose(updateBadge));
+
+		return {
+			updateTitle: (id, title, keybinding) => {
+				titleLabel.updateTitle(id, title, keybinding);
+				updateBadge();
+			},
+			updateStyles: () => titleLabel.updateStyles()
+		};
 	}
 
 	protected updateCompositeBar(updateCompositeBarOption: boolean = false): void {
@@ -587,6 +641,14 @@ export abstract class AbstractPaneCompositePart extends CompositePart<PaneCompos
 
 	getPaneCompositeIds(): string[] {
 		return this.paneCompositeBar.value?.getPaneCompositeIds() ?? [];
+	}
+
+	getPinnedViewContainers(): IPinnedViewContainerState[] {
+		return getPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey);
+	}
+
+	setWindowPinnedViewContainers(pinnedViewContainers: readonly IPinnedViewContainerState[] | undefined): void {
+		setWindowPinnedViewContainers(this.storageService, this.getCompositeBarOptions().pinnedViewContainersKey, pinnedViewContainers);
 	}
 
 	getActivePaneComposite(): IPaneComposite | undefined {

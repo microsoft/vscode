@@ -71,6 +71,7 @@ constructor(
 - `SystemMetaData` - **Most common.** Non-personal system info, user preferences, feature usage, identifiers (extension IDs, language types, counts, durations, success flags)
 - `CallstackOrException` - Error messages, stack traces, exception details. **Only for actual error information.**
 - `PublicNonPersonalData` - Data already publicly available (rare)
+- `EndUserPseudonymizedInformation` - Pseudonymous identifiers, such as a device or machine ID. Declare the identifier's endpoint as `endPoint` (for example `endPoint: 'SqmMachineId'`), the spelling the `__GDPR__COMMON__` declarations use. The telemetry extractor ignores `endpoint` in TypeScript classifications, and the type check rejects it.
 
 **Purposes (combine with different classifications):**
 - `FeatureInsight` - **Default.** Understanding how features are used, user behavior patterns, feature adoption

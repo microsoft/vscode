@@ -5,7 +5,11 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../base/common/event.js';
+import { Schemas } from '../../../base/common/network.js';
 import { URI } from '../../../base/common/uri.js';
+import { mock } from '../../../base/test/common/mock.js';
+import { ITextModel } from '../../../editor/common/model.js';
+import { IModelService } from '../../../editor/common/services/model.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { CommandsRegistry } from '../../../platform/commands/common/commands.js';
 import { isIMenuItem, MenuId, MenuRegistry } from '../../../platform/actions/common/actions.js';
@@ -13,13 +17,17 @@ import { ServicesAccessor } from '../../../platform/instantiation/common/instant
 import { ContextKeyService } from '../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 import { TestConfigurationService } from '../../../platform/configuration/test/common/testConfigurationService.js';
-import { IWorkspaceContextService, toWorkspaceFolder, WorkbenchState, type IWorkspaceFoldersChangeEvent } from '../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, toWorkspaceFolder, WorkbenchMode, WorkbenchState, type IWorkspaceFoldersChangeEvent } from '../../../platform/workspace/common/workspace.js';
 import { testIWorkspace } from '../../../platform/workspace/test/common/testWorkspace.js';
 import '../../browser/actions/layoutActions.js';
 import '../../browser/parts/auxiliarybar/auxiliaryBarActions.js';
 import { DEFAULT_EDITOR_PART_OPTIONS } from '../../browser/parts/editor/editor.js';
 import { WorkbenchContextKeysHandler } from '../../browser/contextkeys.js';
-import { VirtualWorkspaceContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
+import { canSwitchUntitledEditor, VirtualWorkspaceContext, WorkbenchModeContext, WorkbenchScopeContext, WorkspaceHasVirtualContentContext } from '../../common/contextkeys.js';
+import { DEFAULT_EDITOR_ASSOCIATION, EditorInputCapabilities } from '../../common/editor.js';
+import { EditorInput } from '../../common/editor/editorInput.js';
+import { SideBySideEditorInput } from '../../common/editor/sideBySideEditorInput.js';
+import { IEditorService } from '../../services/editor/common/editorService.js';
 import { IPartVisibilityChangeEvent, IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 import { TestLayoutService, workbenchInstantiationService } from './workbenchTestServices.js';
@@ -55,12 +63,20 @@ suite('Workbench Context Keys', () => {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
 		const onDidChangeWorkspaceFolders = disposables.add(new Emitter<IWorkspaceFoldersChangeEvent>());
+		const onDidChangeWorkbenchScope = disposables.add(new Emitter<URI | undefined>());
+		let scope: URI | undefined = URI.file('/workspace');
+		const onDidChangeWorkbenchMode = disposables.add(new Emitter<WorkbenchMode>());
+		let mode = WorkbenchMode.Editor;
 		const workspace = { folders: [localFolder, virtualFolder] };
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		instantiationService.stub(IWorkspaceContextService, {
 			getWorkspace: () => testIWorkspace({ id: 'test', folders: workspace.folders }),
 			getWorkbenchState: () => WorkbenchState.WORKSPACE,
 			onDidChangeWorkbenchState: Event.None,
+			getWorkbenchScope: () => scope,
+			onDidChangeWorkbenchScope: onDidChangeWorkbenchScope.event,
+			getWorkbenchMode: () => mode,
+			onDidChangeWorkbenchMode: onDidChangeWorkbenchMode.event,
 			onDidChangeWorkspaceFolders: onDidChangeWorkspaceFolders.event,
 		});
 		instantiationService.stub(IWorkbenchLayoutService, layoutService);
@@ -70,7 +86,15 @@ suite('Workbench Context Keys', () => {
 			workspace.folders = folders;
 			onDidChangeWorkspaceFolders.fire(event);
 		};
-		return { contextKeyService, setFolders };
+		const setScope = (value: URI | undefined) => {
+			scope = value;
+			onDidChangeWorkbenchScope.fire(value);
+		};
+		const setMode = (value: WorkbenchMode) => {
+			mode = value;
+			onDidChangeWorkbenchMode.fire(value);
+		};
+		return { contextKeyService, setFolders, setScope, setMode };
 	}
 
 	const maximizeActionShown = (contextKeyService: ContextKeyService) => MenuRegistry.getMenuItems(MenuId.AuxiliaryBarTitle)
@@ -89,7 +113,19 @@ suite('Workbench Context Keys', () => {
 		layoutService.whenRestored = new Promise<void>(resolve => restored = resolve);
 		layoutService.chatVisible = false;
 		layoutService.editorHidden = true;
-		const { contextKeyService, setFolders } = create(layoutService);
+		const { contextKeyService, setFolders, setScope, setMode } = create(layoutService);
+		const scopes = [WorkbenchScopeContext.getValue(contextKeyService)];
+		setScope(undefined);
+		scopes.push(WorkbenchScopeContext.getValue(contextKeyService));
+		setScope(URI.file('/workspace'));
+		scopes.push(WorkbenchScopeContext.getValue(contextKeyService));
+		assert.deepStrictEqual(scopes, ['workspace', 'all', 'workspace']);
+		const modes = [WorkbenchModeContext.getValue(contextKeyService)];
+		setMode(WorkbenchMode.Agents);
+		modes.push(WorkbenchModeContext.getValue(contextKeyService));
+		setMode(WorkbenchMode.Editor);
+		modes.push(WorkbenchModeContext.getValue(contextKeyService));
+		assert.deepStrictEqual(modes, ['editor', 'agents', 'editor']);
 		const workspaceKeys = () => ({
 			scheme: VirtualWorkspaceContext.getValue(contextKeyService),
 			hasVirtualContent: WorkspaceHasVirtualContentContext.getValue(contextKeyService),
@@ -188,5 +224,54 @@ suite('Workbench Context Keys', () => {
 			secondarySideBarMaximized: shown({ chatPartVisible: true, auxiliaryBarMaximized: true }),
 			steps,
 		}, { chatShows: offered, chatHidden: [], agentsWindow: [], auxiliaryWindow: [], otherGroups: [], secondarySideBarMaximized: [], steps: ['setEditorHiddenByChat(true)'] });
+	});
+
+	test('canSwitchUntitledEditor distinguishes text-backed editors from binary custom editors', () => {
+		const untitled = URI.from({ scheme: Schemas.untitled, path: 'Untitled-1' });
+		const file = URI.file('/workspace/example.txt');
+		class TestEditorInput extends EditorInput {
+			constructor(
+				override readonly resource: URI,
+				private readonly id: string,
+				private readonly caps: EditorInputCapabilities = EditorInputCapabilities.None,
+			) {
+				super();
+			}
+
+			override get typeId(): string { return 'test.editor'; }
+			override get editorId(): string { return this.id; }
+			override get capabilities(): EditorInputCapabilities { return this.caps; }
+		}
+		const noModels = new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return null; }
+		};
+		const withModel = new class extends mock<IModelService>() {
+			override getModel(): ITextModel | null { return new class extends mock<ITextModel>() { }; }
+		};
+		const defaultUntitled = disposables.add(new TestEditorInput(untitled, DEFAULT_EDITOR_ASSOCIATION.id, EditorInputCapabilities.Untitled));
+		const textCustomUntitled = disposables.add(new TestEditorInput(untitled, 'vscode.markdown.editor', EditorInputCapabilities.Untitled | EditorInputCapabilities.UsesTextModel));
+		const binaryCustomUntitled = disposables.add(new TestEditorInput(untitled, 'luna.editor', EditorInputCapabilities.Untitled));
+		const binaryCustomFile = disposables.add(new TestEditorInput(file, 'luna.editor'));
+		const editorService = new class extends mock<IEditorService>() { };
+		const splitDefaultUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, defaultUntitled, defaultUntitled, editorService));
+		const splitBinaryUntitled = disposables.add(new SideBySideEditorInput(undefined, undefined, binaryCustomUntitled, binaryCustomUntitled, editorService));
+
+		assert.deepStrictEqual({
+			defaultUntitled: canSwitchUntitledEditor(defaultUntitled, noModels),
+			splitDefaultUntitled: canSwitchUntitledEditor(splitDefaultUntitled, withModel),
+			splitBinaryUntitled: canSwitchUntitledEditor(splitBinaryUntitled, withModel),
+			textCustomWithModel: canSwitchUntitledEditor(textCustomUntitled, withModel),
+			textCustomWithoutModel: canSwitchUntitledEditor(textCustomUntitled, noModels),
+			binaryCustomWithStaleModel: canSwitchUntitledEditor(binaryCustomUntitled, withModel),
+			binaryCustomFile: canSwitchUntitledEditor(binaryCustomFile, noModels),
+		}, {
+			defaultUntitled: true,
+			splitDefaultUntitled: true,
+			splitBinaryUntitled: false,
+			textCustomWithModel: true,
+			textCustomWithoutModel: false,
+			binaryCustomWithStaleModel: false,
+			binaryCustomFile: true,
+		});
 	});
 });

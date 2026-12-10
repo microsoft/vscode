@@ -15,7 +15,7 @@
 
 import assert from 'assert';
 import * as cp from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'fs';
 import { rm } from 'fs/promises';
 import { createServer, type Socket } from 'net';
 import { tmpdir } from 'os';
@@ -31,11 +31,10 @@ import { Schemas } from '../../../../base/common/network.js';
 import { DiskFileSystemProvider } from '../../../files/node/diskFileSystemProvider.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
-import { CheckoutBlockedByLocalChangesError, EMPTY_TREE_OBJECT, GitRefType } from '../../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, GitRefType, type IAddWorktreeResult } from '../../common/agentHostGitService.js';
 import type { ISessionGitState } from '../../common/state/sessionState.js';
 import { AgentHostGitService } from '../../node/agentHostGitService.js';
 import { parseGitBlobUri } from '../../node/gitDiffContent.js';
-import { gitServiceArguments } from './agentHostGitServiceTestUtils.js';
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { GitRepositoryRootsContribution } from '../../node/chatContributions/gitRepositoryRoots/gitRepositoryRootsContribution.js';
 import type { IAgentHostChatContributionContext, ITurnEnd } from '../../common/agentHostChatContributionsService.js';
@@ -61,7 +60,7 @@ function createGitService(disposables: Pick<DisposableStore, 'add'>, logService:
 	const fileService = disposables.add(new FileService(logService));
 	disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new DiskFileSystemProvider(logService))));
 	const env: Partial<INativeEnvironmentService> = { tmpDir: URI.file(tmpdir()) };
-	return disposables.add(new ctor(...gitServiceArguments(disposables, fileService, env as INativeEnvironmentService, logService)));
+	return new ctor(fileService, env as INativeEnvironmentService, logService);
 }
 
 /** Times git commands out after 300ms by default, so that tests can observe the default timeout quickly. */
@@ -71,8 +70,8 @@ class ShortTimeoutGitService extends AgentHostGitService {
 
 /** Runs git as if the user's environment selected French, which translates the lock file message, unlike German. */
 class FrenchLocaleGitService extends AgentHostGitService {
-	protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }, onTimedOut?: () => void): Promise<string | undefined> {
-		return super._spawnGit(workingDirectory, args, { ...options, env: { LANGUAGE: 'fr', LC_ALL: 'fr_FR.UTF-8', ...options?.env } }, onTimedOut);
+	protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }): Promise<string | undefined> {
+		return super._spawnGit(workingDirectory, args, { ...options, env: { LANGUAGE: 'fr', LC_ALL: 'fr_FR.UTF-8', ...options?.env } });
 	}
 }
 
@@ -1215,6 +1214,23 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 		assert.ok(result[0].after && !result[0].before, 'untracked file in empty repo should be an addition');
 	});
 
+	(hasGit ? test : test.skip)('handles an empty SHA-256 repo (no HEAD) by treating files as added', async () => {
+		const fs = await import('fs/promises');
+		const dir = mkdtempSync(join(tmpdir(), 'agent-host-diff-sha256-'));
+		tmpRoot = dir;
+		try {
+			cp.execFileSync('git', ['init', '-q', '--object-format=sha256'], { cwd: dir, stdio: 'pipe' });
+		} catch {
+			return; // git predates SHA-256 repositories (added in 2.29)
+		}
+		await fs.writeFile(join(dir, 'first.txt'), 'hello\n');
+
+		const result = await svc!.computeSessionFileDiffs(URI.file(dir), { sessionUri: 'copilot:/s' });
+		assert.deepStrictEqual(result?.map(diff => ({ before: diff.before?.uri, after: diff.after && URI.parse(diff.after.uri).path.split('/').pop() })), [
+			{ before: undefined, after: 'first.txt' }
+		]);
+	});
+
 	(hasGit ? test : test.skip)('lists the files changed inside a submodule, with baselines read from the submodule', async () => {
 		const fs = await import('fs/promises');
 		// Not resolved, so that on macOS, like for Windows 8.3 short names, the folder isn't spelled like the root that Git reports.
@@ -1303,7 +1319,7 @@ suite('AgentHostGitService - computeSessionFileDiffs (real git)', () => {
 			unbornTree,
 			cleanTree: await svc!.captureWorkingTreeAsTree(URI.file(dir)),
 		}, {
-			unbornTree: EMPTY_TREE_OBJECT,
+			unbornTree: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
 			cleanTree: run('rev-parse', 'HEAD^{tree}').toString().trim(),
 		});
 	});
@@ -1689,6 +1705,24 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		assert.strictEqual(await svc!.hasUncommittedChanges(URI.file(dir)), false);
 	});
 
+	(hasGit ? test : test.skip)('hasUncommittedChanges with strict also reports untracked files Git hides and a working tree it cannot read', async () => {
+		const dir = initRepo();
+		cp.execFileSync('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: dir, env, stdio: 'pipe' });
+		writeFileSync(join(dir, 'hidden.txt'), 'hidden');
+		const notRepository = mkdtempSync(join(tmpdir(), 'agent-host-git-status-none-'));
+		try {
+			assert.deepStrictEqual({
+				hiddenUntracked: [await svc!.hasUncommittedChanges(URI.file(dir)), await svc!.hasUncommittedChanges(URI.file(dir), { strict: true })],
+				notRepository: [await svc!.hasUncommittedChanges(URI.file(notRepository)), await svc!.hasUncommittedChanges(URI.file(notRepository), { strict: true })],
+			}, {
+				hiddenUntracked: [false, true],
+				notRepository: [false, true],
+			});
+		} finally {
+			rmSync(notRepository, { recursive: true, force: true });
+		}
+	});
+
 	(hasGit && !isWindows ? test : test.skip)('status probes do not acquire optional index locks', async () => {
 		const dir = initRepo();
 		const fs = await import('fs/promises');
@@ -1955,13 +1989,19 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 		cp.execFileSync('git', ['branch', 'feature'], { cwd: dir, env, stdio: 'pipe' });
 		const wtPath = join(dir, '..', `wt-${Date.now()}`);
 		try {
-			await svc!.addWorktree(URI.file(dir), {
+			const result = await svc!.addWorktree(URI.file(dir), {
 				path: URI.file(wtPath),
 				commitish: 'feature',
 				track: false,
 			});
 
-			assert.strictEqual(cp.execFileSync('git', ['branch', '--show-current'], { cwd: wtPath, env, encoding: 'utf8' }).trim(), 'feature');
+			assert.deepStrictEqual({
+				result,
+				branch: cp.execFileSync('git', ['branch', '--show-current'], { cwd: wtPath, env, encoding: 'utf8' }).trim(),
+			}, {
+				result: { gitLfsPointerFiles: false },
+				branch: 'feature',
+			});
 		} finally {
 			try { await svc!.removeWorktree(URI.file(dir), URI.file(wtPath), { force: true }); } catch { /* best-effort cleanup */ }
 			await rmDirWithRetry(wtPath);
@@ -2001,6 +2041,81 @@ suite('AgentHostGitService - worktree helpers (real git)', () => {
 			);
 		} finally {
 			await rmDirWithRetry(wtPath);
+		}
+	});
+
+	/** A repository whose `*.bin` files need Git LFS, which can't be run, as on a machine where `git-lfs` is missing. */
+	function initRepoWithMissingGitLfs(): { readonly dir: string; readonly pointer: string } {
+		const dir = initRepo();
+		const run = (...args: string[]) => cp.execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+		const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${'0'.repeat(64)}\nsize 1\n`;
+		writeFileSync(join(dir, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+		writeFileSync(join(dir, 'large.bin'), pointer);
+		run('-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=', '-c', 'filter.lfs.required=false', 'add', '.');
+		run('commit', '-q', '-m', 'add Git LFS pointer');
+		run('config', 'filter.lfs.process', '/agent-host-missing-git-lfs/git-lfs filter-process');
+		run('config', 'filter.lfs.required', 'true');
+		writeFileSync(join(dir, '.git', 'hooks', 'post-checkout'), '#!/bin/sh\nprintf >&2 "\\n%s\\n\\n" "This repository is configured for Git LFS but \'git-lfs\' was not found on your path."\nexit 2\n', { mode: 0o755 });
+		return { dir, pointer };
+	}
+
+	(hasGit ? test : test.skip)('worktree creation and recreation keep Git LFS pointer files when git-lfs is missing', async () => {
+		const { dir, pointer } = initRepoWithMissingGitLfs();
+		const wtPath = join(dir, '..', `wt-lfs-${Date.now()}`);
+		const readWorktree = (result: IAddWorktreeResult) => ({
+			result,
+			pointer: readFileSync(join(wtPath, 'large.bin'), 'utf8'),
+			status: cp.execFileSync('git', ['status', '--porcelain'], { cwd: wtPath, env, encoding: 'utf8' }),
+		});
+
+		try {
+			const created = readWorktree(await svc!.addWorktree(URI.file(dir), { path: URI.file(wtPath), commitish: 'main', newBranchName: 'agents/lfs', track: false }));
+			await rmDirWithRetry(wtPath);
+			const recreated = readWorktree(await svc!.addExistingWorktree(URI.file(dir), URI.file(wtPath), 'agents/lfs'));
+
+			assert.deepStrictEqual({ created, recreated }, {
+				created: { result: { gitLfsPointerFiles: true }, pointer, status: '' },
+				recreated: { result: { gitLfsPointerFiles: true }, pointer, status: '' },
+			});
+		} finally {
+			await rmDirWithRetry(wtPath);
+		}
+	});
+
+	(hasGit ? test : test.skip)('worktree creation with Git LFS pointer files waits for another git process to release index.lock, and reports a lock that stays', async () => {
+		const { dir } = initRepoWithMissingGitLfs();
+		const lockIndexOnRefresh = (releaseAfterMs: number | undefined) => createGitService(disposables, undefined, class extends AgentHostGitService {
+			private _locked = false;
+			protected override _spawnGit(workingDirectory: URI, args: readonly string[], options?: { readonly env?: Record<string, string> }): Promise<string | undefined> {
+				if (!this._locked && args.includes('update-index')) {
+					this._locked = true;
+					const gitDir = readFileSync(join(workingDirectory.fsPath, '.git'), 'utf8').replace(/^gitdir: /, '').trim();
+					const lock = join(gitDir, 'index.lock');
+					writeFileSync(lock, '');
+					if (releaseAfterMs !== undefined) {
+						setTimeout(() => rmSync(lock, { force: true }), releaseAfterMs);
+					}
+				}
+				return super._spawnGit(workingDirectory, args, options);
+			}
+		});
+		const released = join(dir, '..', `wt-lfs-released-${Date.now()}`);
+		const held = join(dir, '..', `wt-lfs-held-${Date.now()}`);
+
+		try {
+			const result = await lockIndexOnRefresh(300).addWorktree(URI.file(dir), { path: URI.file(released), commitish: 'main', newBranchName: 'agents/released', track: false });
+			const heldError = await lockIndexOnRefresh(undefined).addWorktree(URI.file(dir), { path: URI.file(held), commitish: 'main', newBranchName: 'agents/held', track: false }).then(() => '', (error: Error) => error.message);
+
+			assert.deepStrictEqual({
+				released: { result, status: cp.execFileSync('git', ['status', '--porcelain'], { cwd: released, env, encoding: 'utf8' }) },
+				heldReportsLock: /^Another Git process is using the repository\. If no Git process is running, delete the lock file '[^']+[\\/]index\.lock'\.$/.test(heldError),
+			}, {
+				released: { result: { gitLfsPointerFiles: true }, status: '' },
+				heldReportsLock: true,
+			});
+		} finally {
+			await rmDirWithRetry(released);
+			await rmDirWithRetry(held);
 		}
 	});
 
@@ -3082,6 +3197,17 @@ suite('AgentHostGitService - resolveBranchBaselineCommit (real git)', () => {
 		initRepo();
 		const result = await svc!.resolveBranchBaselineCommit(URI.file(tmpRoot!));
 		assert.strictEqual(result, '4b825dc642cb6eb9a060e54bf8d69288fbee4904');
+	});
+
+	(hasGit ? test : test.skip)('falls back to the SHA-256 empty tree for a SHA-256 repo with no commits', async () => {
+		tmpRoot = mkdtempSync(join(tmpdir(), 'agent-host-git-baseline-sha256-'));
+		try {
+			cp.execFileSync('git', ['init', '-q', '--object-format=sha256'], { cwd: tmpRoot, stdio: 'pipe' });
+		} catch {
+			return; // git predates SHA-256 repositories (added in 2.29)
+		}
+		const result = await svc!.resolveBranchBaselineCommit(URI.file(tmpRoot));
+		assert.strictEqual(result, '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321');
 	});
 
 	(hasGit ? test : test.skip)('returns undefined for a non-git directory', async () => {

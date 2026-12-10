@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { MAX_SCANNED_DOCUMENT_LENGTH, scanMarkdownFeatures } from '../preview/markdownDocumentFeatures';
 import { MarkdownEditorSessionTelemetry } from '../preview/markdownEditorTelemetry';
 import type { TelemetryReporter } from '../telemetryReporter';

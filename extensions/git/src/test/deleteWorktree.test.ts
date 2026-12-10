@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as assert from 'assert';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -101,6 +100,27 @@ suite('git.repositories.deleteWorktree', () => {
 			errors: [],
 			worktreeExists: false,
 			worktreeOpen: false
+		});
+	});
+
+	test('keeps the main repository open when deleting a worktree inside it that is not open', async () => {
+		const nestedWorktreePath = path.join(root, '.worktrees', 'nested');
+		await git.exec(root, ['worktree', 'add', '-b', 'nested', nestedWorktreePath]);
+		const repository = await openRepository(root);
+		await repository.status();
+
+		await commands.executeCommand('git.repositories.deleteWorktree', repository.rootUri, { id: nestedWorktreePath });
+
+		assert.deepStrictEqual({
+			errors,
+			worktreeExists: fs.existsSync(nestedWorktreePath),
+			repositoryOpen: api.getRepository(Uri.file(root))?.rootUri.fsPath,
+			head: repository.state.HEAD?.name
+		}, {
+			errors: [],
+			worktreeExists: false,
+			repositoryOpen: Uri.file(root).fsPath,
+			head: 'main'
 		});
 	});
 

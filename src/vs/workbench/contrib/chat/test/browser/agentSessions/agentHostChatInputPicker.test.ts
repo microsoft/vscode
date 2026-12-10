@@ -54,7 +54,8 @@ import { IChatAcceptInputOptions, IChatWidget } from '../../../browser/chat.js';
 import { IChatRequestModel } from '../../../common/model/chatModel.js';
 import { IChatViewModel } from '../../../common/model/chatViewModel.js';
 import { TestStorageService, TestWorkspaceTrustManagementService } from '../../../../../test/common/workbenchTestServices.js';
-import { IsSessionsWindowContext, RemoteNameContext, WorkbenchStateContext } from '../../../../../common/contextkeys.js';
+import { IsSessionsWindowContext, RemoteNameContext } from '../../../../../common/contextkeys.js';
+import { WindowHasLocalFolderContext } from '../../../browser/agentSessions/agentHost/agentHostWindowFolder.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import * as dom from '../../../../../../base/browser/dom.js';
 import { toDisposable } from '../../../../../../base/common/lifecycle.js';
@@ -73,6 +74,7 @@ import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../
 import { IChatSessionOptionsChangeEvent, IChatSessionsService, SessionType } from '../../../common/chatSessionsService.js';
 import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostFolderPickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
 import { ChatAgentHostFolderChipVisible } from '../../../browser/agentSessions/agentHost/agentHostNewWorktreeToggle.js';
+import { AgentsModeActive } from '../../../browser/agentSessions/agentsModeActions.js';
 import { isAutoApproveValuePolicyRestricted, normalizeSessionConfigValue } from '../../../common/agentHostConfigPolicy.js';
 import { ChatConfiguration, ChatPermissionLevel } from '../../../common/constants.js';
 import { ChatContextKeys } from '../../../common/actions/chatContextKeys.js';
@@ -397,23 +399,29 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 		}, { cloud: [OpenAgentHostModePickerAction.ID, OpenAgentHostAutoApprovePickerAction.ID], sessions: [], disabled: [], local: [] });
 	});
 
-	test('the folder chip of worktree support shows for a local agent host chat in a local single-folder window, not for a remote agent host chat', () => {
+	test('the folder chip of worktree support shows for a local agent host chat in a local single-folder window, also in Agents mode with the setting off, not for a remote agent host chat', () => {
 		const worktreeItem = MenuRegistry.getMenuItems(MenuId.ChatInputSecondary).filter(isIMenuItem)
 			.find(item => item.command.id === OpenAgentHostFolderPickerAction.ID && item.when?.keys().includes(`config.${ChatConfiguration.EditorWindowEnableWorktree}`));
-		const visible = (type: string) => {
+		const visible = (type: string, setting = true, agentsMode = false) => {
 			const context = new Context(0, null);
 			context.setValue(ChatContextKeys.enabled.key, true);
 			context.setValue(ChatContextKeys.chatIsAgentHostSession.key, true);
 			context.setValue(ChatContextKeys.chatSessionType.key, type);
-			context.setValue(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, true);
-			context.setValue(WorkbenchStateContext.key, 'folder');
+			context.setValue(`config.${ChatConfiguration.EditorWindowEnableWorktree}`, setting);
+			context.setValue(WindowHasLocalFolderContext.key, true);
+			context.setValue(AgentsModeActive.key, agentsMode);
 			context.setValue(RemoteNameContext.key, '');
 			context.setValue(IsSessionsWindowContext.key, false);
 			// As the chat input sets it while the chip offers more than the folder
 			context.setValue(ChatAgentHostFolderChipVisible.key, true);
 			return !!worktreeItem?.when?.evaluate(context);
 		};
-		assert.deepStrictEqual({ local: visible('agent-host-copilot'), remote: visible('remote-localhost__8081-copilot') }, { local: true, remote: false });
+		assert.deepStrictEqual({
+			local: visible('agent-host-copilot'),
+			off: visible('agent-host-copilot', false),
+			agentsMode: visible('agent-host-copilot', false, true),
+			remote: visible('remote-localhost__8081-copilot'),
+		}, { local: true, off: false, agentsMode: true, remote: false });
 	});
 
 	test('cloud drafts reuse the combined picker without an agent host connection', async () => {
@@ -800,6 +808,12 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 				isGenericConfigPickerProperty(property, schema, isStartedSession)
 			)
 		)), Array.from({ length: 4 }, () => [false, false, false, false, false, true]));
+	});
+
+	test('never exposes the worktree folders choice as a generic config chip', () => {
+		const schema: SessionConfigPropertySchema = { type: 'string', title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: true };
+
+		assert.deepStrictEqual([false, true].map(isStartedSession => isGenericConfigPickerProperty(SessionConfigKey.WorktreeFolders, schema, isStartedSession)), [false, false]);
 	});
 
 	test('never exposes the pull request URL as a generic config chip', () => {
@@ -1469,7 +1483,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			permissionColor: true,
 			icons: 1,
 			separatePicker: 'none',
-			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandboxing for terminal', ActionListItemKind.Separator, 'Learn more about permissions'],
+			rows: ['Agent mode', 'Interactive', 'Plan', 'Autopilot', ActionListItemKind.Separator, 'Permissions', 'Manual permissions', 'Assisted permissions', 'Allow all', ActionListItemKind.Separator, 'Sandbox', ActionListItemKind.Separator, 'Learn more about permissions'],
 			permissionLevels: ['Manual permissions', 'Assisted permissions', 'Allow all', 'Learn more about permissions'],
 			aria: 'Pick Mode and Permissions, Interactive, Assisted permissions',
 		});
@@ -1632,7 +1646,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 			collapsed: ['agentHostModePicker.permissions'],
 			expanded: ['agentHostModePicker.mode'],
 			showFilter: undefined,
-			sandbox: { label: 'Sandboxing for terminal', icon: 'shield', checked: false },
+			sandbox: { label: 'Sandbox', icon: 'shield', checked: false },
 			dispatches: [{ type: ActionType.SessionConfigChanged, config: { autoApprove: 'autoApprove' } }],
 			settingsRequests: [{ jsonEditor: false, query: AGENT_HOST_PERMISSIONS_SETTINGS_QUERY }],
 		});
@@ -1978,7 +1992,7 @@ suite('AgentHostChatInputPicker - combined mode and permissions', () => {
 				gearPadding: targetWindow.getComputedStyle(row.querySelector('.action-list-item-toolbar .action-label')!).paddingLeft,
 			});
 		}
-		assert.deepStrictEqual(states, ['rgb(119, 119, 119)', 'rgb(170, 136, 0)', 'rgb(0, 102, 204)'].map(color => ({
+		assert.deepStrictEqual(states, ['color(srgb 0.466667 0.466667 0.466667 / 0.85)', 'color(srgb 0.666667 0.533333 0 / 0.85)', 'color(srgb 0 0.4 0.8 / 0.85)'].map(color => ({
 			color, matchesTrigger: true, gearVisible: true, visibleAtRest: true, visibleOnFocus: true, compact: true, gearSummaryGap: 4, gearPadding: '2px',
 		})));
 	});
@@ -2155,7 +2169,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 						disabled,
 						title: managed
 							? disabled ? 'Sandboxing is required by your organization' : 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.'
-							: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
+							: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.',
 						writes: disabled ? [] : (managed || configured === AgentSandboxEnabledValue.On ? ['off', 'on'] : ['on']).map(value => ({
 							channel: 'copilotcli:/test-session', action: { type: ActionType.SessionConfigChanged, config: { [SessionConfigKey.SandboxEnabled]: value } },
 						})),
@@ -2202,7 +2216,7 @@ suite('AgentHostChatInputPicker - sandbox toggle', () => {
 		assert.deepStrictEqual(visibleStates, [
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
-			{ disabled: false, title: 'Run this session\'s terminal commands inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.' },
+			{ disabled: false, title: 'Run this session\'s commands and tools inside a sandbox that restricts file system and network access. The applied setting is saved for this session and checked against your organization\'s current requirements when restored.' },
 			{ disabled: false, title: 'Your organization allows you to turn sandboxing off for this session. Changes are subject to runtime approval.' },
 			{ disabled: true, title: 'Sandboxing is required by your organization' },
 		]);
@@ -2411,7 +2425,7 @@ suite('AgentHostChatInputPicker - resolveConfigChipValue', () => {
 				sandboxed: getConfigPickerTriggerHover(SessionConfigKey.AutoApprove, approvalsSchema, 'autoApprove', false, true),
 			}, {
 				unsandboxed: 'Copilot runs all tools without asking for approval.',
-				sandboxed: 'Copilot runs all tools without asking for approval. Terminal commands are sandboxed.',
+				sandboxed: 'Copilot runs all tools without asking for approval. Sandbox is on.',
 			});
 		});
 

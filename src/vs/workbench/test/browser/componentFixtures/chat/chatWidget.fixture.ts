@@ -29,7 +29,7 @@ import { ChatInputPart, IChatInputPartOptions, IChatInputStyles } from '../../..
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatWidget, IChatWidgetService } from '../../../../contrib/chat/browser/chat.js';
-import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
+import { ChatMcpServersStarting, ChatRequestQueueKind, ElicitationState, IChatAutoModeResolutionPart, IChatExternalEdit, IChatGeneratedImageData, IChatQuestion, IChatQuestionAnswers, IChatSearchToolInvocationData, IChatService, IChatSimpleToolInvocationData, IChatSystemNotificationPart, IChatToolInputInvocationData, IChatToolInvocation, IChatToolInvocationSerialized, ToolConfirmKind } from '../../../../contrib/chat/common/chatService/chatService.js';
 import { IChatSideChatService } from '../../../../contrib/chat/common/chatSideChatService.js';
 import { ChatElicitationRequestPart } from '../../../../contrib/chat/common/model/chatProgressTypes/chatElicitationRequestPart.js';
 import { ChatQuestionCarouselData } from '../../../../contrib/chat/common/model/chatProgressTypes/chatQuestionCarouselData.js';
@@ -91,6 +91,7 @@ export interface IFixtureMessage {
 		| { kind: 'progress'; text: string }
 		| { kind: 'thinking'; text: string; id?: string; generatedTitle?: string }
 		| IChatExternalEdit
+		| IChatAutoModeResolutionPart
 		| { kind: 'systemNotification'; notification: IChatSystemNotificationPart }
 		| { kind: 'tool'; toolId: string; displayName: string; invocationMessage: string; pastTenseMessage?: string; progressMessage?: string; streaming?: boolean; complete?: boolean; source?: ToolDataSource; approval?: 'pre' | 'post' | 'denied'; toolSpecificData?: IChatSimpleToolInvocationData | IChatSearchToolInvocationData | IChatGeneratedImageData | IChatToolInputInvocationData; resultDetails?: IToolResultInputOutputDetails; resultError?: string | true }
 		| { kind: 'questionCarousel'; questions: IChatQuestion[]; message?: string; allowSkip?: boolean; data?: IChatQuestionAnswers; isUsed?: boolean; autoReply?: boolean; answerPresentation?: 'conversation' }
@@ -186,6 +187,8 @@ export interface IChatWidgetFixtureOptions {
 	readonly chatFont?: { readonly size?: number; readonly family?: string };
 	/** Mirrors the `chat.editor.wordWrap` setting for code blocks. Defaults to `off`. */
 	readonly codeBlockWordWrap?: 'on' | 'off';
+	/** Shows the logo of a model's provider where the chat names the model, see `chat.modelLogos.enabled`. */
+	readonly modelLogos?: boolean;
 }
 
 export interface IChatWidgetFixtureHandle {
@@ -392,6 +395,9 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 	if (options.persistentProgressVerbosity !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.PersistentProgressVerbosity, options.persistentProgressVerbosity);
 	}
+	if (options.modelLogos !== undefined) {
+		configService.setUserConfiguration(ChatConfiguration.ModelLogos, options.modelLogos);
+	}
 	if (options.thinkingStyle !== undefined) {
 		configService.setUserConfiguration(ChatConfiguration.ThinkingStyle, options.thinkingStyle);
 	}
@@ -490,7 +496,7 @@ export async function renderChatWidget(context: ComponentFixtureContext, options
 				model.acceptResponseProgress(request, { kind: 'progressMessage', content: new MarkdownString(part.text) });
 			} else if (part.kind === 'thinking') {
 				model.acceptResponseProgress(request, { kind: 'thinking', id: part.id ?? generateUuid(), value: part.text, generatedTitle: part.generatedTitle });
-			} else if (part.kind === 'externalEdit') {
+			} else if (part.kind === 'externalEdit' || part.kind === 'autoModeResolution') {
 				model.acceptResponseProgress(request, part);
 			} else if (part.kind === 'systemNotification') {
 				model.acceptResponseProgress(request, part.notification);
@@ -1485,15 +1491,19 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 		throw new Error('Persistent progress indicator was not rendered in the active response');
 	}
 	const visibleParts = [...value.children].filter(part => part.getBoundingClientRect().height > 0);
-	// Check in-flow spacing independently of the footer's applied subpixel alignment.
-	const footerTranslation = footer ? targetWindow.getComputedStyle(footer).translate : 'none';
-	const footerRounding = Number.parseFloat(footerTranslation.split(' ')[1] ?? '0');
-	if (!Number.isFinite(footerRounding) || footerRounding < 0 || footerRounding >= 1) {
-		throw new Error(`Unexpected progress footer alignment: ${footerTranslation}`);
+	// Check in-flow spacing independently of the footer's applied subpixel alignment: a layout offset by
+	// the rounding of the response height, less the distance the list moved its rows onto device pixels.
+	const footerTop = footer ? targetWindow.getComputedStyle(footer).top : 'auto';
+	const footerAlignment = footerTop === 'auto' ? 0 : Number.parseFloat(footerTop);
+	// The rows only move at a fractional device pixel ratio, and by at most half a device pixel. The
+	// tolerance covers the offset being scaled up slightly so that layout does not truncate it.
+	const rowsAlignmentLimit = Number.isInteger(targetWindow.devicePixelRatio) ? 0 : 0.5 / targetWindow.devicePixelRatio;
+	if (!Number.isFinite(footerAlignment) || footerAlignment < -rowsAlignmentLimit - 0.01 || footerAlignment >= 1 + rowsAlignmentLimit + 0.01) {
+		throw new Error(`Unexpected progress footer alignment: ${footerTop}`);
 	}
 	const getItemGap = (previous: Element, next: Element) => {
-		const previousOffset = footer?.contains(previous) ? footerRounding : 0;
-		const nextOffset = footer?.contains(next) ? footerRounding : 0;
+		const previousOffset = footer?.contains(previous) ? footerAlignment : 0;
+		const nextOffset = footer?.contains(next) ? footerAlignment : 0;
 		return next.getBoundingClientRect().top - previous.getBoundingClientRect().bottom + previousOffset - nextOffset;
 	};
 	const partGaps = visibleParts.slice(1).map((part, index) => getItemGap(visibleParts[index], part));
@@ -1562,7 +1572,7 @@ async function renderPersistentProgressScenario(context: ComponentFixtureContext
 	if (targetWindow.getComputedStyle(logo).visibility !== (noIcon ? 'hidden' : 'visible')) {
 		throw new Error('The progress icon visibility does not match the selected style');
 	}
-	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking[aria-hidden="true"]');
+	const reasoningIcons = response.querySelectorAll<HTMLElement>('.chat-persistent-reasoning > .chat-used-context-label .monaco-button > .codicon-thinking-compact[aria-hidden="true"]');
 	if (reasoningIcons.length !== response.querySelectorAll('.chat-persistent-reasoning').length) {
 		throw new Error('Collapsible reasoning must retain its thinking icon');
 	}

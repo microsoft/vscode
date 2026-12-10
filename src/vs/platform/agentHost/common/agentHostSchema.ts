@@ -13,7 +13,8 @@ import { MissionControlUseLocalCredentialsConfigKey } from './missionControlEnvi
 import type { IShellInitScript } from './shellInitScript.js';
 import type { SessionConfigPropertySchema, SessionConfigSchema } from './state/protocol/commands.js';
 import { JsonRpcErrorCodes, ProtocolError } from './state/sessionProtocol.js';
-import { ModelRouterEnabledConfigKey } from './modelRouterConfig.js';
+import { MODEL_ROUTER_DEFAULT_DECISION_MODEL, ModelRouterDecisionModelConfigKey, ModelRouterEnabledConfigKey } from './modelRouterConfig.js';
+import { NeedsYouDecisionsConfigKey, InboxPrioritiesDecisionsConfigKey } from './agentDecisions.js';
 
 // ---- Schema builder --------------------------------------------------------
 
@@ -574,9 +575,9 @@ export const AgentHostWorkspaceTrustConfigKey = 'workspaceTrust';
 
 /**
  * Root config key forwarded from the renderer's `chat.useHooks` setting. When
- * `false`, Copilot sessions launch without the hooks VS Code controls:
- * repository hooks, custom agent hooks, and the plugin hooks VS Code runs
- * itself. VS Code's own SDK callbacks are unaffected.
+ * `false`, Copilot sessions launch without repository, user, plugin and custom
+ * agent hooks. Managed policy hooks, hooks of plugins that managed policy
+ * requires, and VS Code's own SDK callbacks are unaffected.
  */
 export const AgentHostHooksEnabledConfigKey = 'hooksEnabled';
 
@@ -609,7 +610,7 @@ export const AgentHostMcpSamplingAllowedServersConfigKey = 'mcpSamplingAllowedSe
 /** Host-persisted per-server decisions for loading and using MCP-served skills. */
 export const AgentHostMcpSkillsServerApprovalsConfigKey = 'mcpSkillsServerApprovals';
 
-/** Host-persisted per-extension-identity decisions for privileged capabilities. */
+/** Host-persisted per-extension-identity decisions for starting extensions and reading sensitive environment variables. */
 export const AgentHostExtensionPermissionApprovalsConfigKey = 'extensionPermissionApprovals';
 
 /** Root config key forwarded from the renderer for Copilot connector discovery. */
@@ -717,6 +718,9 @@ export const AgentHostChatResourcesConfigKey = 'chatResources';
 export const AgentHostArtifactIntegrationsConfigKey = 'artifactIntegrations';
 export const AgentHostGitHubArtifactIgnoredChecksConfigKey = 'githubArtifactMarkReadyIgnoredChecks';
 
+/** Root config key forwarded from the renderer for the `present_work` tool. */
+export const AgentHostWorkPresentationConfigKey = 'workPresentation';
+
 /** Root config key controlling Canvas extensions in Copilot sessions. */
 export const AgentHostCanvasesEnabledConfigKey = 'canvasesEnabled';
 
@@ -725,8 +729,8 @@ export const AgentHostAhpJsonlLoggingEnabledConfigKey = 'ahpJsonlLoggingEnabled'
 /** Root config key controlling automatic pull request association for the checked-out branch. */
 export const AgentHostAutoAttachPullRequestsConfigKey = 'autoAttachPullRequests';
 
-/** Root config key controlling whether the host shares identical read-only git commands and caps how many run at once. */
-export const AgentHostGitCoalesceReadsConfigKey = 'gitCoalesceReads';
+/** Root config key controlling whether the host captures git checkpoints when a session starts and at the start and end of each turn. */
+export const AgentHostGitTurnCheckpointsConfigKey = 'gitTurnCheckpoints';
 
 /**
  * Root config key forwarded from the renderer's
@@ -742,6 +746,42 @@ export const AgentHostOverlapProviderPreparationConfigKey = 'overlapProviderPrep
  * Copilot draft starts its SDK session and MCP servers before the first send.
  */
 export const AgentHostPrewarmSessionsConfigKey = 'prewarmSessions';
+
+/**
+ * Root config key forwarded from the renderer's
+ * `chat.agentHost.resumeSessionsAfterRestart` setting. Controls after which
+ * graceful shutdowns the host remembers the chats that were working and resumes
+ * their interrupted turns once it has started again.
+ */
+export const AgentHostResumeSessionsAfterRestartConfigKey = 'resumeSessionsAfterRestart';
+
+export const enum AgentHostResumeSessionsMode {
+	/** After VS Code restarts itself, to install an update or relaunch, but not after it quits. */
+	AfterRestart = 'afterRestart',
+	/** After any graceful shutdown, including quitting VS Code. */
+	AfterShutdown = 'afterShutdown',
+	Off = 'off',
+}
+
+export const agentHostResumeSessionsConfiguration = {
+	type: 'string' as const,
+	enum: [AgentHostResumeSessionsMode.AfterRestart, AgentHostResumeSessionsMode.AfterShutdown, AgentHostResumeSessionsMode.Off],
+	enumDescriptions: [
+		localize('agentHost.config.resumeSessions.afterRestart', "Continue working sessions after VS Code restarts itself, for example to install an update, but not after it quits."),
+		localize('agentHost.config.resumeSessions.afterShutdown', "Continue working sessions whenever VS Code starts again after it shut down, including after it quits."),
+		localize('agentHost.config.resumeSessions.off', "Never continue working sessions automatically."),
+	],
+	default: AgentHostResumeSessionsMode.AfterRestart,
+};
+
+/**
+ * Whether working sessions continue after a graceful shutdown in `mode`, which is the setting's raw value.
+ *
+ * @param restart Whether the shutdown is followed by a start right away, e.g. to install an update.
+ */
+export function resumesSessionsAfterShutdown(mode: unknown, restart: boolean): boolean {
+	return mode === AgentHostResumeSessionsMode.AfterShutdown || (mode === AgentHostResumeSessionsMode.AfterRestart && restart);
+}
 export const AgentHostKeepAwakeConfigKey = 'keepAwakeWhileWorking';
 
 export const enum AgentHostKeepAwakeMode {
@@ -773,6 +813,9 @@ export const AgentHostAutoDeleteArchivedMergedSessionsAfterDaysConfigKey = 'auto
 
 /** Root config key disabling implicit terminal auto-approval defaults without changing explicit permissions. */
 export const AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey = 'terminalIgnoreDefaultAutoApproveRules';
+
+/** Root config key naming the WebFetch allow rules in the root permissions that mirror built-in URL defaults rather than a rule the user saved. */
+export const AgentHostDefaultUrlAllowRulesConfigKey = 'defaultUrlAllowRules';
 
 /** A VS Code terminal rule consumed by legacy managed-settings policy translation. */
 export interface IAgentHostTerminalAutoApproveRule {
@@ -1001,7 +1044,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostHooksEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.hooksEnabled.title', "Hooks"),
-		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository hooks, custom agent hooks, or plugin hooks that VS Code runs itself."),
+		description: localize('agentHost.config.hooksEnabled.description', "Whether VS Code's `chat.useHooks` setting allows hooks. When `false`, Copilot sessions run no repository, user, plugin or custom agent hooks. Managed policy hooks, and hooks of plugins that managed policy requires, still run."),
 		default: true,
 	}),
 	[AgentHostAutoReplyEnabledConfigKey]: schemaProperty<boolean>({
@@ -1038,7 +1081,7 @@ export const platformRootSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.mcpToolRoutingEnabled.title', "MCP Tool Routing"),
 		description: localize('agentHost.config.mcpToolRoutingEnabled.description', "Whether Copilot agent sessions use cached MCP tool metadata for routing."),
-		default: false,
+		default: true,
 	}),
 	[AgentHostMcpGalleryServiceUrlConfigKey]: schemaProperty<string>({
 		type: 'string',
@@ -1063,7 +1106,7 @@ export const platformRootSchema = createSchema({
 	[AgentHostExtensionPermissionApprovalsConfigKey]: schemaProperty<Record<string, 'allow' | 'deny'>>({
 		type: 'object',
 		title: localize('agentHost.config.extensionPermissionApprovals.title', "Extension Permission Approvals"),
-		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions load with privileged capabilities, such as registering hooks, or read sensitive environment variables, in all sessions on this agent host. Identities include the extension name and the requested capabilities or variable names. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
+		description: localize('agentHost.config.extensionPermissionApprovals.description', "Per-extension-identity decisions for letting Copilot extensions start, or read sensitive environment variables, in all sessions on this agent host. Identities are the extension name, followed by the requested variable names for environment variables. Decisions about a project's extensions to read sensitive environment variables are never stored. Remove an entry to ask again."),
 		additionalProperties: { type: 'string', title: localize('agentHost.config.extensionPermissionApprovals.entry', "Extension Permission Decision"), enum: ['allow', 'deny'] },
 		default: {},
 	}),
@@ -1144,6 +1187,12 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.artifactTools.description', "Whether agents can record artifacts — pull requests, issues, commits, websites, files and other resources — with the artifact tools."),
 		default: false,
 	}),
+	[AgentHostWorkPresentationConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.workPresentation.title', "Work Presentations"),
+		description: localize('agentHost.config.workPresentation.description', "Whether agents can present finished work to the user with the `present_work` tool."),
+		default: false,
+	}),
 	[AgentHostChatResourcesConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.chatResources.title', "Chat Resources"),
@@ -1175,16 +1224,34 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.autoAttachPullRequests.description', "Whether the Agent Host automatically discovers and associates a pull request for the currently checked-out branch. When disabled, only pull requests recorded as artifacts or explicitly associated by session actions are considered."),
 		default: true,
 	}),
-	[AgentHostGitCoalesceReadsConfigKey]: schemaProperty<boolean>({
+	[AgentHostGitTurnCheckpointsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
-		title: localize('agentHost.config.gitCoalesceReads.title', "Share Git Reads"),
-		description: localize('agentHost.config.gitCoalesceReads.description', "Whether the Agent Host shares one process between identical read-only git commands that run at the same time, and limits how many read-only git commands run at once."),
+		title: localize('agentHost.config.gitTurnCheckpoints.title', "Git Turn Checkpoints"),
+		description: localize('agentHost.config.gitTurnCheckpoints.description', "Whether the Agent Host captures git checkpoints when a session starts and at the start and end of each turn."),
 		default: false,
 	}),
 	[ModelRouterEnabledConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.modelRouterEnabled.title', "Model Routers"),
-		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers from ~/.agents/model-routers are offered as Copilot models."),
+		description: localize('agentHost.config.modelRouterEnabled.description', "Whether model routers are offered as Copilot models: the routers in ~/.agents/model-routers and ~/.copilot/model-routers, and the routers that clients register."),
+		default: false,
+	}),
+	[ModelRouterDecisionModelConfigKey]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.modelRouterDecisionModel.title', "Model Router Decision Model"),
+		description: localize('agentHost.config.modelRouterDecisionModel.description', "The id of the decision model that picks a model router's route for each turn. Empty uses the default decision model."),
+		default: MODEL_ROUTER_DEFAULT_DECISION_MODEL,
+	}),
+	[NeedsYouDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.needsYouDecisions.title', "Needs You Decisions"),
+		description: localize('agentHost.config.needsYouDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account whether a finished session needs the user."),
+		default: false,
+	}),
+	[InboxPrioritiesDecisionsConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.inboxPrioritiesDecisions.title', "Inbox Priorities Decisions"),
+		description: localize('agentHost.config.inboxPrioritiesDecisions.description', "Whether directly connected clients may ask Copilot decision models with the host's account which of the user's priorities a session matches."),
 		default: false,
 	}),
 	[AgentHostOverlapProviderPreparationConfigKey]: schemaProperty<boolean>({
@@ -1198,6 +1265,11 @@ export const platformRootSchema = createSchema({
 		title: localize('agentHost.config.prewarmSessions.title', "Prewarm Sessions"),
 		description: localize('agentHost.config.prewarmSessions.description', "Whether new Copilot chats start their runtime and MCP servers before the first message."),
 		default: true,
+	}),
+	[AgentHostResumeSessionsAfterRestartConfigKey]: schemaProperty<AgentHostResumeSessionsMode>({
+		...agentHostResumeSessionsConfiguration,
+		title: localize('agentHost.config.resumeSessionsAfterRestart.title', "Resume Sessions After Restart"),
+		description: localize('agentHost.config.resumeSessionsAfterRestart.description', "Controls after which shutdowns chats that were working continue automatically once the Agent Host has started again."),
 	}),
 	[AgentHostKeepAwakeConfigKey]: schemaProperty<AgentHostKeepAwakeMode>({
 		...agentHostKeepAwakeConfiguration,
@@ -1242,6 +1314,13 @@ export const platformRootSchema = createSchema({
 		description: localize('agentHost.config.terminalIgnoreDefaultAutoApproveRules.description', "Ignore implicit terminal auto-approve rules and use only explicit permission rules."),
 		default: false,
 	}),
+	[AgentHostDefaultUrlAllowRulesConfigKey]: schemaProperty<string[]>({
+		type: 'array',
+		title: localize('agentHost.config.defaultUrlAllowRules.title', "Default URL Allow Rules"),
+		description: localize('agentHost.config.defaultUrlAllowRules.description', "Allow rules that mirror built-in URL approval defaults. They never satisfy a confirmation that a permissions reviewer requires."),
+		items: { type: 'string', title: localize('agentHost.sessionConfig.permissions.rule', "Permission rule") },
+		default: [],
+	}),
 	[AgentHostMcpServersConfigKey]: schemaProperty<AgentHostMcpServers>({
 		type: 'object',
 		title: localize('agentHost.config.mcpServers.title', "MCP Servers"),
@@ -1259,7 +1338,9 @@ export const platformRootSchema = createSchema({
  * persisted value is a snapshot of one client's settings, so reviving it would
  * re-grant approvals that a user, workspace, or policy tightened while the host
  * was stopped. Falling back to the schema default until the client republishes
- * is the fail-safe direction.
+ * is the fail-safe direction. The one exception is a persisted `true`
+ * {@link AgentHostAutoApprovePolicyRestrictedConfigKey}, which is restored
+ * because keeping a restriction is the fail-safe direction for that key.
  */
 export const clientOwnedApprovalRootConfigKeys: ReadonlySet<string> = new Set([
 	AgentHostGlobalAutoApproveEnabledConfigKey,

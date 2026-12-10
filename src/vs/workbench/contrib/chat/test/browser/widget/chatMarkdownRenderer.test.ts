@@ -14,12 +14,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { OpenerService } from '../../../../../../editor/browser/services/openerService.js';
 import { AGENT_HOST_LABEL_FORMATTER, agentHostAuthority, agentHostLabelFormatter, registerLocalAgentHostWindowScheme, toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
+import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../../platform/hover/test/browser/nullHoverService.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { ServiceCollection } from '../../../../../../platform/instantiation/common/serviceCollection.js';
-import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
+import { IOpenerService, OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING } from '../../../../../../platform/opener/common/opener.js';
 import { PathStyle } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { MarkedKatexSupport } from '../../../../markdown/browser/markedKatexSupport.js';
 import { allowedChatMarkdownHtmlTags, ChatContentMarkdownRenderer, getChatMarkdownRenderOptions } from '../../../browser/widget/chatContentMarkdownRenderer.js';
@@ -126,16 +128,33 @@ suite('ChatMarkdownRenderer', () => {
 	});
 
 	test('a link clicked in the chat output is a user gesture, which lets a chat window open it in itself', async () => {
-		const opened: { target: string; fromUserGesture: boolean | undefined }[] = [];
-		instantiationService.stub(IOpenerService, { open: async (target: URI | string, options?: { fromUserGesture?: boolean }) => { opened.push({ target: target.toString(), fromUserGesture: options?.fromUserGesture }); return true; } });
+		const opened: { target: string; fromUserGesture: boolean | undefined; openToSide: boolean | undefined; openInModal: boolean | undefined }[] = [];
+		const configurationService = new TestConfigurationService();
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IOpenerService, {
+			open: async (target: URI | string, options?: { fromUserGesture?: boolean; openToSide?: boolean; openInModal?: boolean }) => {
+				opened.push({ target: target.toString(), fromUserGesture: options?.fromUserGesture, openToSide: options?.openToSide, openInModal: options?.openInModal });
+				return true;
+			}
+		});
 		instantiationService.stub(IMarkdownRendererService, instantiationService.createInstance(MarkdownRendererService));
 		const renderer = instantiationService.createInstance(ChatContentMarkdownRenderer);
 		const result = store.add(renderer.render(new MarkdownString('[chat](file:///workspace/session-1)')));
+		const anchor = result.element.querySelector<HTMLAnchorElement>('a[data-href]')!;
 
-		result.element.querySelector<HTMLAnchorElement>('a[data-href]')!.click();
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+		anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, altKey: true }));
+		anchor.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+		await configurationService.setUserConfiguration(OPEN_LINKS_IN_MODAL_ON_MIDDLE_CLICK_SETTING, true);
+		anchor.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
 		await timeout(0);
 
-		assert.deepStrictEqual(opened, [{ target: 'file:///workspace/session-1', fromUserGesture: true }]);
+		assert.deepStrictEqual(opened, [
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: undefined, openInModal: undefined },
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: true, openInModal: undefined },
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: undefined, openInModal: undefined },
+			{ target: 'file:///workspace/session-1', fromUserGesture: true, openToSide: undefined, openInModal: true },
+		]);
 	});
 
 	test('workspace edits render canonical file links without trusting imported content', () => {

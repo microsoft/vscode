@@ -49,6 +49,7 @@ import { IModelPickerOrganizationSupport } from '../../../../../browser/widget/i
 import { ILanguageModelChatMetadata, ILanguageModelChatMetadataAndIdentifier, ILanguageModelProviderDescriptor, ILanguageModelsService, IModelConfigurationAccess, IModelControlEntry, IModelsControlManifest } from '../../../../../common/languageModels.js';
 import { withoutFusionEffortLevel, type IModelConfigPropertySchema } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { ChatConfiguration } from '../../../../../common/constants.js';
+import { COPILOT_MODEL_DEFAULT_MODE_KEY, COPILOT_TOP_LEVEL_MODEL_KEY, IManagedSettingsService, ManagedSettingsData } from '../../../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { IModelPickerComparison, IModelPickerComparisonState, ModelComparisonAvailableContext, ModelComparisonPickerFocusedContext } from '../../../../../browser/widget/input/modelPicker/modelPickerComparison.js';
 import { createLocalModelPickerPresentation, IModelPickerLocalModels } from '../../../../../browser/widget/input/modelPicker/modelPickerLocalModelItems.js';
 import { SessionType } from '../../../../../common/chatSessionsService.js';
@@ -57,9 +58,10 @@ import { markOnboardingTarget } from '../../../../../../onboarding/browser/spotl
 import { SpotlightPresentation } from '../../../../../../onboarding/browser/spotlight/spotlightPresentation.js';
 import { ISpotlightPayload, SPOTLIGHT_PRESENTATION_KIND } from '../../../../../../onboarding/browser/spotlight/spotlightTypes.js';
 import { IOnboardingScenario, OnboardingOutcome } from '../../../../../../onboarding/common/onboardingScenario.js';
-import { TestHostService, TestLayoutService } from '../../../../../../../test/browser/workbenchTestServices.js';
+import { TestHostService, TestLayoutService, TestQuickInputService } from '../../../../../../../test/browser/workbenchTestServices.js';
 import '../../../../../browser/widget/input/modelPicker/media/modelPicker.css';
 import { NullTelemetryService } from '../../../../../../../../platform/telemetry/common/telemetryUtils.js';
+import { TestDialogService } from '../../../../../../../../platform/dialogs/test/common/testDialogService.js';
 
 function model(id: string, configurable = true): ILanguageModelChatMetadataAndIdentifier {
 	return {
@@ -171,6 +173,7 @@ suite('TabbedModelPicker', () => {
 		realContextView?: boolean;
 		policyDefault?: string;
 		userDefault?: string;
+		managedSettings?: ManagedSettingsData;
 		selectedModelId?: string;
 		pinnedModelIds?: string[];
 		controlModels?: IStringDictionary<IModelControlEntry>;
@@ -188,6 +191,8 @@ suite('TabbedModelPicker', () => {
 		comparisonModels?: ILanguageModelChatMetadataAndIdentifier[];
 		localModels?: IModelPickerLocalModels;
 		onCreateModelRouter?: () => void;
+		onEditModelRouter?: (file: URI) => void;
+		canEditModelRouter?: (file: URI) => boolean;
 	} = {}) {
 		const container = dom.append(document.body, dom.$('.monaco-workbench.monaco-reduce-motion'));
 		container.style.cssText = '--vscode-spacing-size60: 6px; --vscode-spacing-size160: 16px; --vscode-spacing-size200: 20px; --vscode-spacing-size280: 28px;';
@@ -264,6 +269,13 @@ suite('TabbedModelPicker', () => {
 			getContainer: () => container, mainContainer: container, onDidChangeActiveContainer: Event.None,
 		}));
 		instantiationService.set(IStorageService, disposables.add(new InMemoryStorageService()));
+		let managedSettings = options.managedSettings ?? {};
+		const managedSettingsChanged = disposables.add(new Emitter<void>());
+		instantiationService.set(IManagedSettingsService, upcastPartial<IManagedSettingsService>({
+			onDidChangeManagedSettings: managedSettingsChanged.event,
+			getManagedSettings: () => managedSettings,
+			getManagedSettingValue: key => managedSettings[key],
+		}));
 		let entitlement = options.entitlement ?? ChatEntitlement.Pro;
 		const entitlementChanged = disposables.add(new Emitter<void>());
 		instantiationService.set(IChatEntitlementService, upcastPartial<IChatEntitlementService>({
@@ -314,6 +326,8 @@ suite('TabbedModelPicker', () => {
 			onTogglePin: (id, pinned) => { if (pinned) { pins.push(id); } },
 			onManageModels: () => { },
 			onCreateModelRouter: options.onCreateModelRouter,
+			onEditModelRouter: options.onEditModelRouter,
+			canEditModelRouter: options.canEditModelRouter,
 			onDidToggleOtherModels: () => { },
 			onDidSearch: () => { },
 			onConfigurationChanged: (...change) => configurationChanges.push(change),
@@ -328,6 +342,10 @@ suite('TabbedModelPicker', () => {
 			setEntitlement: (value: ChatEntitlement) => {
 				entitlement = value;
 				entitlementChanged.fire();
+			},
+			setManagedSettings: (value: ManagedSettingsData) => {
+				managedSettings = value;
+				managedSettingsChanged.fire();
 			},
 			get hintDismissed() { return hintDismissed; },
 			get contextViewLayer() { return activeDelegate?.layer; },
@@ -710,7 +728,7 @@ suite('TabbedModelPicker', () => {
 			const layout = new class extends TestLayoutService {
 				override getContainer() { return document.body; }
 			}();
-			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService));
+			const presentation = disposables.add(new SpotlightPresentation(layout, new TestHostService(), contextKeyService, new TestConfigurationService(), NullTelemetryService, new TestDialogService(), new TestQuickInputService()));
 			const scenario: IOnboardingScenario<ISpotlightPayload> = {
 				id: 'test.compareModels',
 				trigger: { kind: 'auto' },
@@ -1609,6 +1627,33 @@ suite('TabbedModelPicker', () => {
 		});
 	});
 
+	test('a model router\'s Details open the router where routers are changed, when the chat offers that, and its file when it is not changed there', () => {
+		const resource = URI.file('/routers/daily.model-router.yaml');
+		// A router that is not changed there, as one a remote agent host reads from its own folders.
+		const elsewhere = URI.file('/elsewhere/review.model-router.yaml');
+		const routerOf = (name: string, id: string, file: URI): ILanguageModelChatMetadataAndIdentifier => ({
+			identifier: `copilot/model-router:${id}`,
+			metadata: { ...model(name, false).metadata, id: `model-router:${id}`, detailsResource: file, modelRouterRoutes: [{ model: 'First' }] },
+		});
+		const router = routerOf('Daily Driver', 'daily', resource);
+		const edited: string[] = [];
+		const open = (name: string) => {
+			const { popup, picker, openedEditors } = createPicker({
+				models: [...models, router, routerOf('Review', 'review', elsewhere)], selectedModelId: router.identifier,
+				onEditModelRouter: file => edited.push(file.toString()), canEditModelRouter: file => file.path === resource.path,
+			});
+			openDetails(popup, name);
+			const link = element(popup, '.chat-model-card-definition-file a');
+			link.click();
+			return { link: link.textContent, opened: openedEditors, visible: picker.isVisible };
+		};
+		assert.deepStrictEqual({ changedThere: open('Daily Driver'), elsewhere: open('Review'), edited }, {
+			changedThere: { link: 'Edit Router', opened: [], visible: false },
+			elsewhere: { link: 'review.model-router.yaml', opened: [{ resource: elsewhere }], visible: false },
+			edited: [resource.toString()],
+		});
+	});
+
 	test('required models without a source still explain the restriction', () => {
 		const { popup } = createPicker({ agentModelPreferences: { models: ['First'], required: true } });
 		const notice = element(popup, '.chat-model-picker-agent-notice');
@@ -1768,6 +1813,26 @@ suite('TabbedModelPicker', () => {
 			overridden: ['First'], changedPolicy: ['Second'],
 			explanation: 'Your organization sets Second as the default for new chats. You can choose another model for this chat.',
 			unmanagedDetails: null, focusedControl: 'Effort Level', unmanaged: [], selections: [],
+		});
+	});
+
+	test('explains the organization default by mode and refreshes open Details when managed settings change', () => {
+		const organization = { [COPILOT_TOP_LEVEL_MODEL_KEY]: 'Second' };
+		const { popup, setManagedSettings, selections } = createPicker({ managedSettings: { ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'soft' } });
+		const badged = defaultBadgeModels(popup);
+		openDetails(popup, 'Second');
+		const explanation = () => popup.querySelector('.chat-model-card-org-default')?.textContent ?? null;
+		const soft = explanation();
+		setManagedSettings({ ...organization, [COPILOT_MODEL_DEFAULT_MODE_KEY]: 'last-used' });
+		const lastUsed = explanation();
+		setManagedSettings({});
+		const unmanaged = explanation();
+		goBack(popup);
+		assert.deepStrictEqual({ badged, soft, lastUsed, unmanaged, unmanagedBadges: defaultBadgeModels(popup), selections }, {
+			badged: ['Second'],
+			soft: 'Your organization sets Second as the default for new chats. If you set your own default model, new chats start on it instead.',
+			lastUsed: 'Your organization sets Second as the default for new chats. New chats start on your own default model or the model you last chose, if you have one.',
+			unmanaged: null, unmanagedBadges: [], selections: [],
 		});
 	});
 
@@ -2026,6 +2091,32 @@ suite('TabbedModelPicker', () => {
 			fullPrice: { height: '48px', featured: true, detail: 'Picks or combines the best models for your task', badge: 'Recommended', badgeStyle: 'fusion' },
 			fullPriceAriaLabel: 'Copilot Fusion, Recommended, Picks or combines the best models for your task, Effort Level: Standard',
 			auto: { height: '24px', featured: false, detail: '', badge: '10% discount', badgeStyle: 'preview' },
+		});
+	});
+
+	test('Copilot Fusion as the organization default says so on the line beneath its name, keeping its first line for its discount and effort level', () => {
+		const { popup } = createPicker({ models: [...models, createFusionModel()], policyDefault: 'auto', selectedModelId: models[0].identifier });
+		const row = Array.from(popup.querySelectorAll<HTMLElement>('.chat-model-picker-model')).find(candidate => candidate.querySelector('.title')?.textContent === copilotFusionName)!;
+		const title = element(row, '.title').getBoundingClientRect();
+		const orgDefault = element(row, '.chat-model-picker-org-default-badge').getBoundingClientRect();
+		const detail = element(row, '.detail').getBoundingClientRect();
+		const readout = element(row, '.action-list-item-toolbar .action-label');
+		assert.deepStrictEqual({
+			badges: Array.from(row.querySelectorAll('.action-item-badge'), badge => badge.textContent),
+			detail: row.querySelector('.detail')?.textContent,
+			orgDefaultBeneathName: orgDefault.top >= title.bottom,
+			orgDefaultBeforeDetail: orgDefault.right <= detail.left && orgDefault.top < detail.bottom && detail.top < orgDefault.bottom,
+			readout: readout.textContent,
+			readoutFits: readout.scrollWidth <= readout.clientWidth,
+			hover: row.title,
+		}, {
+			badges: ['10% discount', 'Org default'],
+			detail: 'Picks or combines the best models for your task',
+			orgDefaultBeneathName: true,
+			orgDefaultBeforeDetail: true,
+			readout: 'Standard',
+			readoutFits: true,
+			hover: 'Copilot Fusion selects a single model or orchestrates multiple models to complete your task.\nYour organization sets Copilot Fusion as the default for new chats. You can choose another model for this chat.',
 		});
 	});
 

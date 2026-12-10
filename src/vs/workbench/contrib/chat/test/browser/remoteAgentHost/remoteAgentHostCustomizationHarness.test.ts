@@ -5,9 +5,10 @@
 
 import assert from 'assert';
 import { createAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
+import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
+import { withRuntimePluginEnablement } from '../../../../../../platform/agentHost/common/meta/pluginEnablementMeta.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { ResourceSet } from '../../../../../../base/common/map.js';
 import { observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -29,26 +30,26 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { AICustomizationSources, IAICustomizationWorkspaceService } from '../../../common/aiCustomizationWorkspaceService.js';
 import { SYNCED_CUSTOMIZATION_SCHEME } from '../../../../../services/agentHost/common/agentHostFileSystemService.js';
 import { RemoteAgentPluginController } from '../../../browser/remoteAgentHost/remoteAgentHostCustomizationHarness.js';
-import { CustomizationHarnessServiceBase, IHarnessDescriptor } from '../../../common/customizationHarnessService.js';
+import { CustomizationHarnessServiceBase, IHarnessDescriptor, type ICustomizationMarketplaceManagementProvider, type ICustomizationPluginInstallProvider } from '../../../common/customizationHarnessService.js';
+import { type ICustomizationMarketplaceInstallProvider, type IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { MockPromptsService as BaseMockPromptsService } from '../../common/promptSyntax/service/mockPromptsService.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IAgentHostCustomizationService } from '../../../browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AgentCustomizationItemProvider } from '../../../browser/agentSessions/agentHost/agentCustomizationItemProvider.js';
+import { IChatExtensionCustomizationsService } from '../../../common/promptSyntax/service/chatExtensionCustomizationsService.js';
+import { NullAgenticSkillsService } from '../../../common/promptSyntax/service/agenticSkillsService.js';
 
 const labelService = new class extends mock<ILabelService>() {
 	override getUriLabel(resource: URI): string { return resource.toString(); }
 }();
 
 class MockPromptsService extends BaseMockPromptsService {
-	override getDisabledPromptFiles(): ResourceSet {
-		return new ResourceSet();
-	}
-
-	override async listPromptFilesForStorage(): Promise<[]> {
-		return [];
-	}
 }
+
+const extensionCustomizations = new class extends mock<IChatExtensionCustomizationsService>() {
+	override async getExtensionPromptFiles() { return []; }
+}();
 
 /** Throws the file-not-found result used for absent optional plugin directories. */
 function throwFileNotFound(): never {
@@ -71,6 +72,7 @@ function withMetadata(stat: IFileStat): IFileStatWithMetadata {
 }
 
 class MockAgentConnection extends mock<IAgentConnection>() {
+	override readonly resourceUris = createAgentHostResourceUriMapper('test-authority');
 
 	private readonly _onDidAction = new Emitter<ActionEnvelope>();
 	override readonly onDidAction = this._onDidAction.event;
@@ -200,6 +202,7 @@ function createTestCustomAgentsService(connection: MockAgentConnection, rootCust
 			return [];
 		},
 		getClientPluginUri: () => undefined,
+		getHostCustomizationUri: () => undefined,
 		getMcpServers(_sessionResource: URI) {
 			return [];
 		},
@@ -222,6 +225,73 @@ function createTestCustomAgentsService(connection: MockAgentConnection, rootCust
 
 suite('RemoteAgentHostCustomizationHarness', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	for (const { name, resourceUris, toClient } of agentHostConnectionKinds) {
+		test(`runtime plugin removal uses native inventory and never edits root configuration (${name})`, async () => {
+			const connection = disposables.add(new class extends MockAgentConnection {
+				override readonly resourceUris = resourceUris;
+			}());
+			const controller = disposables.add(new RemoteAgentPluginController(
+				'Test Host', 'test-authority', connection,
+				new class extends mock<IFileDialogService>() { }(),
+				createNotificationService(),
+				new class extends mock<IAICustomizationWorkspaceService>() { }(),
+			));
+			const configured: Customization = { type: CustomizationType.Plugin, id: 'opaque-plugin', uri: 'file:///plugins/shared', name: 'Shared Plugin' };
+			const runtime: Customization = {
+				...configured,
+				_meta: withRuntimePluginEnablement(undefined, { provider: 'copilotcli', plugin: 'opaque-id', globalEnabled: true, repositorySupported: true }),
+			};
+			const record: IRecordedCustomizationMarketplaceResource = {
+				installationId: 'native-installation',
+				resource: { sourceId: 'native-marketplace', identifier: 'plugin', displayName: 'Shared Plugin', description: '', mediaType: 'application/vnd.github.copilot-plugin', tags: [], capabilities: [], representativeQueries: [] },
+				state: { kind: 'installed', target: { kind: 'plugin', name: 'Shared Plugin', uri: toClient(URI.parse(configured.uri)) } },
+			};
+			let inventory = [record];
+			const calls: unknown[] = [];
+			const pluginManagement = new class extends mock<ICustomizationMarketplaceInstallProvider & ICustomizationMarketplaceManagementProvider & ICustomizationPluginInstallProvider>() {
+				override async getInstallations(session: URI) {
+					calls.push(['list', session]);
+					return inventory;
+				}
+				override async uninstall(session: URI, installation: IRecordedCustomizationMarketplaceResource) {
+					calls.push(['uninstall', session, installation.installationId]);
+				}
+			}();
+			const itemProvider = disposables.add(new AgentCustomizationItemProvider(
+				connection,
+				(customization, clientId, sessionResource) => controller.getItemActions(customization, clientId, sessionResource, pluginManagement),
+				undefined,
+				new class extends mock<IFileService>() {
+					override async canHandleResource() { return false; }
+				}(),
+				new NullLogService(),
+				createTestCustomAgentsService(connection, [runtime]),
+				new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
+			));
+			const items = await itemProvider.provideChatSessionCustomizations(testSessionResource, CancellationToken.None);
+			const action = items[0].actions!.find(action => action.id === 'remoteAgentHost.uninstallPlugin')!;
+			await action.run();
+			inventory = [];
+			await assert.rejects(async () => action.run(), /installation identity is unavailable/);
+			const managed = { ...runtime, _meta: withRuntimePluginEnablement(undefined, { provider: 'copilotcli', plugin: 'opaque-id', globalEnabled: true, repositorySupported: true, managedDesiredEnabled: true }) };
+			assert.deepStrictEqual({
+				calls,
+				dispatched: connection.dispatchedActions,
+				unsupported: controller.getItemActions(runtime, undefined, testSessionResource, undefined),
+				synced: controller.getItemActions(runtime, 'another-client', testSessionResource, pluginManagement),
+				configured: controller.getItemActions(configured, undefined, testSessionResource, pluginManagement)?.map(action => action.id),
+				managed: controller.getItemActions(managed, undefined, testSessionResource, pluginManagement)?.map(action => ({ id: action.id, enabled: action.enabled })),
+			}, {
+				calls: [['list', testSessionResource], ['uninstall', testSessionResource, 'native-installation'], ['list', testSessionResource]],
+				dispatched: [],
+				unsupported: undefined,
+				synced: undefined,
+				configured: ['remoteAgentHost.removeConfiguredPlugin'],
+				managed: [{ id: 'remoteAgentHost.uninstallPlugin', enabled: false }],
+			});
+		});
+	}
 
 	test('removeConfiguredPlugin keeps sibling scopes for the same URI', async () => {
 		const connection = disposables.add(new MockAgentConnection());
@@ -280,7 +350,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [pluginA, pluginB]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		const items = await provider.provideChatSessionCustomizations(testSessionResource, CancellationToken.None);
@@ -298,7 +368,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 		provider.setDraftCustomAgents(observableValue<readonly AgentCustomization[]>('draftAgents', [{
 			type: CustomizationType.Agent,
@@ -339,7 +409,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [hostScoped]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		connection.fireAction({
@@ -381,7 +451,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [hostPlugin]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		connection.fireAction({
@@ -463,7 +533,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [bundleRef]));
@@ -500,7 +570,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		connection.fireAction({
@@ -546,7 +616,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [pluginRef]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		connection.fireAction({
@@ -584,7 +654,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [pluginRef]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		let changeCount = 0;
@@ -666,7 +736,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		connection.fireAction({
@@ -720,7 +790,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			new class extends mock<IFileService>() { }(),
 			new NullLogService(),
 			createTestCustomAgentsService(connection, [container]),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		const items = await provider.provideChatSessionCustomizations(testSessionResource, CancellationToken.None);
@@ -774,7 +844,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [plugin]));
 
@@ -835,7 +905,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [bundle]));
@@ -879,7 +949,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [bundle]));
 
@@ -932,7 +1002,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [bundle]));
@@ -976,7 +1046,7 @@ suite('RemoteAgentHostCustomizationHarness', () => {
 			fileService,
 			new NullLogService(),
 			createTestCustomAgentsService(connection, []),
-			new MockPromptsService(), labelService,
+			new MockPromptsService(), extensionCustomizations, new NullAgenticSkillsService(), labelService,
 		));
 		provider.setDraftCustomizations(observableValue('draftCustomizations', [plugin]));
 

@@ -142,6 +142,21 @@ suite('Fuzzy Scorer', () => {
 		// assert.strictEqual(positions[1], 6);
 	});
 
+	test('score matches equivalent separators, lowercase expansions and non-contiguous characters', () => {
+		const cases = [
+			['a\\b', 'a/b'],
+			['a/b', 'a\\b'],
+			['i', 'İ'],
+			['abc', 'ac'],
+		];
+		assert.deepStrictEqual(cases.map(([target, query]) => scoreFuzzy(target, query, query.toLowerCase(), true)), [
+			[36, [0, 1, 2]],
+			[36, [0, 1, 2]],
+			[9, [0]],
+			[12, [0, 2]],
+		]);
+	});
+
 	test('score (non fuzzy)', function () {
 		const target = 'HelLo-World';
 
@@ -1247,6 +1262,7 @@ suite('Fuzzy Scorer', () => {
 		// one cache shared by all queries, like a quick open session
 		const cache: FuzzyScorerCache = Object.create(null);
 		const sortedByComparator = queries.map(query => resources.slice().sort(createItemsByFuzzyScoreComparator(query, true, ResourceAccessor, cache)).map(resource => resource.path));
+		const sortedWithoutSharedCache = queries.map(query => resources.slice().sort(createItemsByFuzzyScoreComparator(query, true, ResourceAccessor)).map(resource => resource.path));
 		const sortedByCompare = queries.map(query => resources.slice().sort((r1, r2) => compareItemsByFuzzyScore(r1, r2, query, true, ResourceAccessor, Object.create(null))).map(resource => resource.path));
 
 		let accessorReads = 0;
@@ -1264,15 +1280,15 @@ suite('Fuzzy Scorer', () => {
 				return ResourceAccessor.getItemPath(resource);
 			}
 		};
-		const compare = createItemsByFuzzyScoreComparator(queries[0], true, countingAccessor, Object.create(null));
+		const compare = createItemsByFuzzyScoreComparator(queries[0], true, countingAccessor);
 		const [labelMatch, descriptionMatch] = [resources[0], resources[2]];
 		const firstResult = compare(labelMatch, descriptionMatch);
 		accessorReads = 0;
 		const repeatedResults = [compare(labelMatch, descriptionMatch), compare(descriptionMatch, labelMatch)];
 
 		assert.deepStrictEqual(
-			{ sorted: sortedByComparator, firstResult, repeatedResults, accessorReads },
-			{ sorted: sortedByCompare, firstResult: -1, repeatedResults: [-1, 1], accessorReads: 0 }
+			{ sortedByComparator, sortedWithoutSharedCache, firstResult, repeatedResults, accessorReads },
+			{ sortedByComparator: sortedByCompare, sortedWithoutSharedCache: sortedByCompare, firstResult: -1, repeatedResults: [-1, 1], accessorReads: 0 }
 		);
 	});
 

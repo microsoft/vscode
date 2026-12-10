@@ -7,6 +7,8 @@ import { clamp } from '../../../../base/common/numbers.js';
 
 /** Room kept between an automatically placed widget and the edges of the editor or other widgets. */
 export const EDGE_MARGIN = 8;
+/** How far from a widget beside the code the connector turns toward it. */
+const CONNECTOR_BEND_INSET = 2 * EDGE_MARGIN;
 /** Room kept between the commented code and a widget that is placed next to it. */
 const CODE_GAP = 24;
 export const MIN_WIDTH = 240;
@@ -68,7 +70,10 @@ export interface ICommentThreadFloatingWidgetLayout {
 	/** Distance from the left edge of the editor to the left edge of the widget. */
 	readonly left: number;
 	readonly width: number;
-	/** The height chosen by the user while the widget floats, or `undefined` when it sizes itself to its content. */
+	/**
+	 * The height chosen by the user while the widget floats, or for another widget before this one was placed, or
+	 * `undefined` when it sizes itself to its content.
+	 */
 	readonly height: number | undefined;
 	/**
 	 * The height chosen by the user while the widget is docked below its code, or `undefined` when it sizes itself to its
@@ -80,6 +85,53 @@ export interface ICommentThreadFloatingWidgetLayout {
 	 * it to keep the widgets in the order of their code.
 	 */
 	readonly isChosenByUser: boolean;
+}
+
+/**
+ * The size that the user last resized a floating comment thread widget to, in each dimension that the user resized a
+ * widget in. Widgets that are placed or docked after that start out at this size, rather than at one that suits the
+ * editor.
+ */
+export interface IFloatingWidgetChosenSize {
+	/** The width that the user last gave a floating widget. */
+	readonly width?: number;
+	/** The height that the user last gave a floating widget. */
+	readonly height?: number;
+	/** The height that the user last gave a widget that is docked below its code. */
+	readonly dockedHeight?: number;
+}
+
+/**
+ * Where the connector from the code meets a widget, and whether it enters the widget through a side edge
+ * (`horizontal`) or through its top or bottom edge (`vertical`).
+ */
+export interface IConnectorAnchor extends IPoint {
+	readonly direction: 'horizontal' | 'vertical';
+}
+
+/**
+ * Computes the rounded, right-angled SVG path connecting the commented code to the anchor point of a widget. The code is given as
+ * the areas of its lines. The path starts at the point of the code's outline that is closest to the anchor, turns
+ * close to a widget beside the code or halfway to a widget above or below it, and ends entering the widget in the
+ * anchor's direction. It is `undefined` when the anchor lies within the outline.
+ */
+export function getConnectorPath(codeLines: readonly IRect[], anchor: IConnectorAnchor, cornerRadius: number): string | undefined {
+	const points = getConnectorPoints(codeLines, anchor);
+	if (!points) {
+		return undefined;
+	}
+	const { from } = points;
+	const to: IPoint = { x: anchor.x, y: anchor.y };
+	if (from.x === to.x || from.y === to.y) {
+		return getRoundedPath([from, to], cornerRadius, false);
+	}
+	if (anchor.direction === 'horizontal') {
+		// Turn close to the widget, so that the long run of the connector is in the space beside the widget rather than over the code.
+		const middleX = Math.round(to.x - Math.sign(to.x - from.x) * Math.min(CONNECTOR_BEND_INSET, Math.abs(to.x - from.x) / 2));
+		return getRoundedPath([from, { x: middleX, y: from.y }, { x: middleX, y: to.y }, to], cornerRadius, false);
+	}
+	const middleY = Math.round(from.y + (to.y - from.y) / 2);
+	return getRoundedPath([from, { x: from.x, y: middleY }, { x: to.x, y: middleY }, to], cornerRadius, false);
 }
 
 /**
@@ -151,12 +203,17 @@ export function getRowsOutlinePath(rows: readonly IRect[], cornerRadius: number)
 		}
 	}
 
+	return getRoundedPath(corners, cornerRadius, true);
+}
+
+function getRoundedPath(corners: readonly IPoint[], cornerRadius: number, closed: boolean): string {
 	const commands: string[] = [];
 	for (let i = 0; i < corners.length; i++) {
 		const previous = corners[(i + corners.length - 1) % corners.length];
 		const current = corners[i];
 		const next = corners[(i + 1) % corners.length];
-		const radius = Math.min(cornerRadius, Math.hypot(current.x - previous.x, current.y - previous.y) / 2, Math.hypot(next.x - current.x, next.y - current.y) / 2);
+		const isEndpoint = !closed && (i === 0 || i === corners.length - 1);
+		const radius = isEndpoint ? 0 : Math.min(cornerRadius, Math.hypot(current.x - previous.x, current.y - previous.y) / 2, Math.hypot(next.x - current.x, next.y - current.y) / 2);
 		const command = i === 0 ? 'M' : 'L';
 		if (radius <= 0) {
 			commands.push(`${command} ${current.x} ${current.y}`);
@@ -173,7 +230,9 @@ export function getRowsOutlinePath(rows: readonly IRect[], cornerRadius: number)
 		const end = towards(next);
 		commands.push(`${command} ${start.x} ${start.y} Q ${current.x} ${current.y} ${end.x} ${end.y}`);
 	}
-	commands.push('Z');
+	if (closed) {
+		commands.push('Z');
+	}
 	return commands.join(' ');
 }
 
@@ -186,10 +245,15 @@ export function getCenteredTop(codeTop: number, codeBottom: number, height: numb
 }
 
 /**
- * The width a widget starts out with in an editor whose code area has the given width. A new comment starts out wider,
- * when the editor has room for it, so that it invites writing a long comment.
+ * The width a widget starts out with in an editor whose code area has the given width: the width that the user last
+ * gave a widget, as far as the editor has room for it, or else one that suits the editor. A new comment then starts out
+ * wider, when the editor has room for it, so that it invites writing a long comment.
+ * @param chosenWidth The width that the user last gave a widget, or `undefined` when the user hasn't resized one.
  */
-export function getDefaultFloatingWidgetWidth(editorContentWidth: number, availableWidth: number, isNewComment: boolean): number {
+export function getDefaultFloatingWidgetWidth(editorContentWidth: number, availableWidth: number, isNewComment: boolean, chosenWidth?: number): number {
+	if (chosenWidth !== undefined) {
+		return Math.min(chosenWidth, availableWidth);
+	}
 	const ratio = isNewComment ? NEW_COMMENT_WIDTH_RATIO : DEFAULT_WIDTH_RATIO;
 	const maxWidth = isNewComment ? NEW_COMMENT_MAX_WIDTH : DEFAULT_MAX_WIDTH;
 	return Math.min(clamp(Math.round(editorContentWidth * ratio), DEFAULT_MIN_WIDTH, maxWidth), availableWidth);
@@ -315,6 +379,15 @@ export function getRevealScrollTop(code: { top: number; bottom: number }, widget
 	}
 	// A widget that is taller than the viewport is shown from its top.
 	return Math.max(0, clamp(code.top - EDGE_MARGIN, widget.bottom + EDGE_MARGIN - viewportHeight, widget.top - EDGE_MARGIN));
+}
+
+/**
+ * How far up within the viewport a widget must go to show its bottom, without its top going out of view, such as when
+ * its reply grows past the bottom of the viewport.
+ * @param top The distance from the top of the viewport to the top of the widget.
+ */
+export function getRiseToShowBottom(top: number, height: number, viewportHeight: number): number {
+	return clamp(top + height - (viewportHeight - EDGE_MARGIN), 0, Math.max(0, top - EDGE_MARGIN));
 }
 
 /**
@@ -473,11 +546,18 @@ export interface IFloatingWidgetContentHeights {
  * The editor size is captured when the widget is shown, reset or resized by the user, so that resizing the editor
  * doesn't resize a widget that is shown. When the reply or additional actions below the comments grow, such as when
  * a reply is expanded, the widget grows down by as much, so that the reply stays in place. When that would take the
- * widget past the bottom of the editor, the widget moves up instead.
+ * widget past the bottom of the editor, the widget moves up instead. The widget grows no taller than the editor, also
+ * one that became shorter after its size was captured, and the reply grows no taller than the widget at its tallest
+ * has room for, so that the reply stays in view while it's being written.
  */
 export class FloatingWidgetSizeModel {
 
 	private _editorSize: ISize = { width: 0, height: 0 };
+	/**
+	 * The height of an editor that became shorter after its size was captured, which the widget is kept within while its
+	 * reply and additional actions are grown.
+	 */
+	private _shorterEditorHeight: number | undefined;
 	/** The fixed height of the content when the widget's size and placement were chosen. */
 	private _fixedHeightBase: number | undefined;
 	private _growth = 0;
@@ -500,6 +580,7 @@ export class FloatingWidgetSizeModel {
 
 	captureEditorSize(editorSize: ISize): void {
 		this._editorSize = editorSize;
+		this._shorterEditorHeight = undefined;
 	}
 
 	/**
@@ -508,6 +589,16 @@ export class FloatingWidgetSizeModel {
 	 */
 	growEditorSize(editorSize: ISize): void {
 		this._editorSize = { width: Math.max(this._editorSize.width, editorSize.width), height: Math.max(this._editorSize.height, editorSize.height) };
+		this._shorterEditorHeight = undefined;
+	}
+
+	/**
+	 * Keeps the widget within the editor's current height when the editor became shorter after its size was captured,
+	 * such as while the widget's reply grows, so that the reply at the widget's bottom can stay in view. The widget
+	 * otherwise keeps sizing itself to the captured size.
+	 */
+	fitEditorHeight(editorHeight: number): void {
+		this._shorterEditorHeight = editorHeight > 0 && editorHeight < this._editorSize.height ? editorHeight : undefined;
 	}
 
 	/**
@@ -518,6 +609,7 @@ export class FloatingWidgetSizeModel {
 		this._fixedHeightBase = undefined;
 		this._growth = 0;
 		this._upwardShift = 0;
+		this._shorterEditorHeight = undefined;
 	}
 
 	/**
@@ -528,6 +620,13 @@ export class FloatingWidgetSizeModel {
 	}
 
 	/**
+	 * Whether the reply and additional actions are taller than when they were last measured.
+	 */
+	isGrowing(content: IFloatingWidgetContentHeights): boolean {
+		return this._fixedHeightBase !== undefined && content.fixed - this._fixedHeightBase > this._growth;
+	}
+
+	/**
 	 * Measures how much the reply and additional actions have grown, and returns whether that changed.
 	 */
 	updateGrowth(content: IFloatingWidgetContentHeights): boolean {
@@ -535,6 +634,10 @@ export class FloatingWidgetSizeModel {
 		const growth = content.fixed - this._fixedHeightBase;
 		const changed = growth !== this._growth;
 		this._growth = growth;
+		if (growth <= 0) {
+			// The widget only needs to fit a shorter editor to show its grown reply.
+			this._shorterEditorHeight = undefined;
+		}
 		return changed;
 	}
 
@@ -562,8 +665,16 @@ export class FloatingWidgetSizeModel {
 	 * comments, and no taller than its content or the editor.
 	 */
 	getHeightRange(content: IFloatingWidgetContentHeights): ISizeRange {
-		const max = Math.min(content.fixed + content.comments, Math.max(MIN_HEIGHT, this._editorSize.height - 2 * EDGE_MARGIN));
+		const max = Math.min(content.fixed + content.comments, this._getTallestHeight());
 		return { min: Math.min(content.fixed + Math.min(content.comments, MIN_COMMENTS_HEIGHT), max), max };
+	}
+
+	/**
+	 * How much taller the reply and additional actions can grow before the widget, at its tallest, no longer shows them
+	 * in full along with some of the comments. Negative when they are already taller than that.
+	 */
+	getRoomBelowComments(content: IFloatingWidgetContentHeights): number {
+		return this._getTallestHeight() - content.fixed - Math.min(content.comments, MIN_COMMENTS_HEIGHT);
 	}
 
 	/**
@@ -572,6 +683,15 @@ export class FloatingWidgetSizeModel {
 	 */
 	get maxAutoHeight(): number {
 		return Math.max(MIN_HEIGHT, Math.floor(this._editorSize.height * AUTO_HEIGHT_RATIO));
+	}
+
+	/**
+	 * The tallest that the widget is at the given height chosen by the user, as far as the editor has room for it, or
+	 * that it sizes itself to when the user didn't choose one, unless its title, reply and additional actions alone are
+	 * taller, and before they grow.
+	 */
+	getMaxHeight(chosenHeight: number | undefined): number {
+		return chosenHeight !== undefined ? Math.max(MIN_HEIGHT, Math.min(chosenHeight, this._editorSize.height - 2 * EDGE_MARGIN)) : this.maxAutoHeight;
 	}
 
 	/**
@@ -621,9 +741,16 @@ export class FloatingWidgetSizeModel {
 			// The widget is out of view, so its reply isn't being shown.
 			return;
 		}
-		const overflow = top + height - (viewportHeight - EDGE_MARGIN);
-		const roomAbove = Math.max(0, top - EDGE_MARGIN);
-		this._upwardShift = Math.max(this._upwardShift, clamp(overflow, 0, roomAbove));
+		this._upwardShift = Math.max(this._upwardShift, getRiseToShowBottom(top, height, viewportHeight));
+	}
+
+	/**
+	 * The tallest that the widget can be: as tall as the editor, without its margins. It's in whole pixels, though the
+	 * part of the multi diff editor that is in view can be a fraction of a pixel tall. The reply's comment editor lays
+	 * itself out in whole pixels, so the room that a fraction left for it would keep changing its height.
+	 */
+	private _getTallestHeight(): number {
+		return Math.max(MIN_HEIGHT, Math.floor(this._shorterEditorHeight ?? this._editorSize.height) - 2 * EDGE_MARGIN);
 	}
 
 	private _getUnshiftedTop(offsetTop: number | undefined, code: { top: number; bottom: number }, height: number): number {

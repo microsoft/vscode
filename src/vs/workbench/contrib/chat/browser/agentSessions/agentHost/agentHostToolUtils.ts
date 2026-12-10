@@ -19,6 +19,12 @@ const notebookToolReferenceNames = new Set([
 const browserToolReferenceNames = new Set<string>(browserChatToolReferenceNames);
 
 /**
+ * Tags a client tool that only Copilot agent-host sessions receive, because it serves a capability other
+ * harnesses do not have, such as Copilot connectors.
+ */
+export const COPILOT_AGENT_HOST_ONLY_TOOL_TAG = 'agentHost.copilotOnly';
+
+/**
  * Converts an internal {@link IToolData} to a protocol {@link ToolDefinition}.
  */
 export function toolDataToDefinition(tool: IToolData, referenceName?: string): ToolDefinition {

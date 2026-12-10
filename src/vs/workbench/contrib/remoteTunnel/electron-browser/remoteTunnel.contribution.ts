@@ -31,10 +31,9 @@ import { Registry } from '../../../../platform/registry/common/platform.js';
 import { CONFIGURATION_KEY_HOST_NAME, CONFIGURATION_KEY_PREFIX, CONFIGURATION_KEY_PREVENT_SLEEP, ConnectionInfo, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, IRemoteTunnelSession, LOGGER_NAME, LOG_ID, MAX_TUNNEL_NAME_LENGTH, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, isUntitledWorkspace } from '../../../../platform/workspace/common/workspace.js';
-import { IWorkbenchContribution, IWorkbenchContributionsRegistry, Extensions as WorkbenchExtensions } from '../../../common/contributions.js';
+import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../common/contributions.js';
 import { AuthenticationSession, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { LifecyclePhase } from '../../../services/lifecycle/common/lifecycle.js';
 import { IOutputService } from '../../../services/output/common/output.js';
 import { IPreferencesService } from '../../../services/preferences/common/preferences.js';
 
@@ -126,6 +125,8 @@ export async function promptToRenameRemoteTunnel(
 
 
 export class RemoteTunnelWorkbenchContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.remoteTunnel.workbench';
 
 	private readonly connectionStateContext: IContextKey<CONTEXT_KEY_STATES>;
 	private readonly hasLinkContext: IContextKey<boolean>;
@@ -245,7 +246,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 							key: 'recommend.remoteExtension',
 							comment: ['{0} will be a tunnel name, {1} will the link address to the web UI, {6} an extension name. [label](command:commandId) is a markdown link. Only translate the label, do not modify the format']
 						},
-						"Tunnel '{0}' is avaiable for remote access. The {1} extension can be used to connect to it.",
+						"Tunnel '{0}' is available for remote access. The {1} extension can be used to connect to it.",
 						usedOnHost, remoteExtension.friendlyName
 					),
 				actions: {
@@ -416,7 +417,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		return undefined;
 	}
 
-	/** Resolves to `'canceled'` when the account picker is dismissed without choosing an account. */
+	/** Resolves to `'canceled'` when the account picker is dismissed without choosing an account, or the user declines to sign in. */
 	private async getAuthenticationSession(authenticationProviderId?: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		if (authenticationProviderId) {
 			return this.getAuthenticationSessionForProvider(authenticationProviderId);
@@ -455,7 +456,8 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		});
 	}
 
-	private async getAuthenticationSessionForProvider(providerId: 'github'): Promise<ExistingSessionItem | undefined> {
+	/** Resolves to `'canceled'` when the user declines to sign in. */
+	private async getAuthenticationSessionForProvider(providerId: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		const provider = (await this.getAuthenticationProviders()).find(provider => provider.id === providerId);
 		if (!provider) {
 			return undefined;
@@ -466,10 +468,35 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 			return session;
 		}
 
+		if (!await this.confirmGitHubSignIn(provider)) {
+			return 'canceled';
+		}
+
 		return this.createExistingSessionItem(
 			await this.authenticationService.createSession(provider.id, provider.scopes),
 			provider.id
 		);
+	}
+
+	/**
+	 * Explains why sharing needs a GitHub sign-in before the browser opens for it, and resolves to
+	 * whether the user wants to continue.
+	 */
+	private async confirmGitHubSignIn(provider: IAuthenticationProvider): Promise<boolean> {
+		// Sessions with the tunnel scopes that `getAllSessions` skipped were rejected by the tunnel service.
+		const hasRejectedSession = (await this.authenticationService.getSessions(provider.id, provider.scopes)).length > 0;
+		const isSignedIn = !hasRejectedSession && (await this.authenticationService.getAccounts(provider.id)).length > 0;
+		const { confirmed } = await this.dialogService.confirm({
+			type: 'info',
+			message: localize('signIn.github.message', "Sign in with GitHub to share this computer?"),
+			detail: hasRejectedSession
+				? localize('signIn.github.rejected', "Dev tunnels use your GitHub account so that only you can connect to this computer. Your current sign-in no longer works for dev tunnels, so your browser will open for you to sign in again.")
+				: isSignedIn
+					? localize('signIn.github.permissions', "Dev tunnels use your GitHub account so that only you can connect to this computer. You're signed in, but dev tunnels also need permission to read your email address and organizations. Your browser will open for you to allow this.")
+					: localize('signIn.github.signIn', "Dev tunnels use your GitHub account so that only you can connect to this computer. Your browser will open for you to sign in."),
+			primaryButton: localize({ key: 'signIn.github.button', comment: ['&& denotes a mnemonic'] }, "&&Sign In"),
+		});
+		return confirmed;
 	}
 
 	private createExistingSessionItem(session: AuthenticationSession, providerId: string): ExistingSessionItem {
@@ -925,8 +952,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 }
 
 
-const workbenchRegistry = Registry.as<IWorkbenchContributionsRegistry>(WorkbenchExtensions.Workbench);
-workbenchRegistry.registerWorkbenchContribution(RemoteTunnelWorkbenchContribution, LifecyclePhase.Restored);
+registerWorkbenchContribution2(RemoteTunnelWorkbenchContribution.ID, RemoteTunnelWorkbenchContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	type: 'object',

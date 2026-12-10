@@ -9,7 +9,7 @@ import { importAMDNodeModule } from '../../../../../../amdX.js';
 import { timeout } from '../../../../../../base/common/async.js';
 import { Color, RGBA } from '../../../../../../base/common/color.js';
 import { Emitter } from '../../../../../../base/common/event.js';
-import { toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { ImmortalReference, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isMacintosh } from '../../../../../../base/common/platform.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -20,17 +20,23 @@ import { TestInstantiationService } from '../../../../../../platform/instantiati
 import { ITerminalCommand, TerminalCapability } from '../../../../../../platform/terminal/common/capabilities/capabilities.js';
 import { CommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/commandDetectionCapability.js';
 import { PartialCommandDetectionCapability } from '../../../../../../platform/terminal/common/capabilities/partialCommandDetectionCapability.js';
+import { TerminalLocation } from '../../../../../../platform/terminal/common/terminal.js';
 import { TerminalCapabilityStore } from '../../../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
-import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../../common/theme.js';
+import { MODERN_SIDE_BAR_BACKGROUND, PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../../../common/theme.js';
+import { IViewDescriptorService, ViewContainerLocation } from '../../../../../common/views.js';
+import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
+import { LayoutSettings } from '../../../../../services/layout/browser/layoutService.js';
 import { ILifecycleService } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { TerminalInstanceColorProvider } from '../../../browser/terminalInstance.js';
 import { XtermTerminal } from '../../../browser/xterm/xtermTerminal.js';
 import { ITerminalConfiguration } from '../../../common/terminal.js';
 import { registerColors, TERMINAL_BACKGROUND_COLOR, TERMINAL_CURSOR_BACKGROUND_COLOR, TERMINAL_CURSOR_FOREGROUND_COLOR, TERMINAL_FOREGROUND_COLOR, TERMINAL_INACTIVE_SELECTION_BACKGROUND_COLOR, TERMINAL_SELECTION_BACKGROUND_COLOR, TERMINAL_SELECTION_FOREGROUND_COLOR } from '../../../common/terminalColorRegistry.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../../test/common/workbenchTestServices.js';
-import { TestWebglAddon, TestXtermAddonImporter } from './xtermTestUtils.js';
+import { TestViewDescriptorService, TestWebglAddon, TestXtermAddonImporter } from './xtermTestUtils.js';
+import { registerEdgeScrollbar } from '../../../../modernUI/browser/edgeScrollbar.js';
 import { stub } from 'sinon';
 import { registerTestIframe } from '../../../../../../base/test/browser/testWindow.js';
 
@@ -245,6 +251,118 @@ suite('XtermTerminal', () => {
 			strictEqual(decorations.has(clearedCommandMarkerId), false);
 		});
 	}
+
+	function createEdgeScrollbarFixture(): { root: HTMLElement; terminalContainer: HTMLElement } {
+		const root = document.createElement('div');
+		root.className = 'monaco-workbench modern-ui floating-panels';
+		root.style.cssText = 'position: fixed; left: 10px; top: 10px; width: 400px; height: 200px;';
+		document.body.appendChild(root);
+		store.add(toDisposable(() => root.remove()));
+		store.add(registerEdgeScrollbar(root));
+
+		const cell = document.createElement('div');
+		cell.style.cssText = 'position: relative; width: 100%; height: 100%;';
+		root.appendChild(cell);
+		const part = document.createElement('div');
+		part.className = 'part panel floating-part-outer-right';
+		part.style.cssText = 'position: relative; width: calc(100% - 4px); height: 100%; border: 1px solid black;';
+		cell.appendChild(part);
+		const terminalContainer = document.createElement('div');
+		terminalContainer.style.cssText = 'width: 100%; height: 100%;';
+		part.appendChild(terminalContainer);
+		return { root, terminalContainer };
+	}
+
+	test('supports dragging and track clicks from the outer gutter', async () => {
+		const { root, terminalContainer } = createEdgeScrollbarFixture();
+		xterm.attachToElement(terminalContainer, { enableGpu: false });
+		xterm.raw.resize(80, 5);
+		await write(Array.from({ length: 60 }, (_, i) => `Line ${i}`).join('\r\n'));
+		xterm.raw.scrollToTop();
+
+		const track = xterm.raw.element!.querySelector<HTMLElement>('.xterm-scrollbar.xterm-vertical');
+		ok(track);
+		const bounds = root.getBoundingClientRect();
+		const x = bounds.right - 0.5;
+		const y = bounds.top + 10;
+		const edgeTarget = document.elementFromPoint(x, y);
+		ok(edgeTarget);
+		edgeTarget.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: x, clientY: y }));
+		await timeout(10);
+		const revealed = track.classList.contains('xterm-visible');
+
+		const slider = track.querySelector<HTMLElement>('.xterm-slider');
+		ok(slider);
+		const thumbY = slider.getBoundingClientRect().bottom - 1;
+		const beforeGrab = xterm.raw.buffer.active.viewportY;
+		const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: thumbY });
+		edgeTarget.dispatchEvent(down);
+		const afterGrab = xterm.raw.buffer.active.viewportY;
+		slider.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: thumbY + 5 }));
+		slider.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 0, clientX: x, clientY: thumbY + 5 }));
+		const afterDrag = xterm.raw.buffer.active.viewportY;
+
+		const trackY = track.getBoundingClientRect().bottom - 1;
+		const trackDown = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: trackY });
+		edgeTarget.dispatchEvent(trackDown);
+		const paged = xterm.raw.buffer.active.viewportY > afterDrag;
+		track.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 0, clientX: x, clientY: trackY }));
+
+		deepStrictEqual({ revealed, trackClickHandled: trackDown.defaultPrevented, paged, dragHandled: down.defaultPrevented, jumped: afterGrab !== beforeGrab, scrolled: afterDrag > afterGrab }, { revealed: true, trackClickHandled: true, paged: true, dragHandled: true, jumped: false, scrolled: true });
+	});
+
+	test('keeps the terminal scrollbar visible when moving from the edge into terminal content', async () => {
+		const { root, terminalContainer } = createEdgeScrollbarFixture();
+		xterm.attachToElement(terminalContainer, { enableGpu: false });
+		xterm.raw.resize(80, 5);
+		await write(Array.from({ length: 60 }, (_, i) => `Line ${i}`).join('\r\n'));
+
+		const track = xterm.raw.element!.querySelector<HTMLElement>('.xterm-scrollbar.xterm-vertical');
+		ok(track);
+		const scrollable = track.parentElement;
+		ok(scrollable);
+		const bounds = root.getBoundingClientRect();
+		const x = bounds.right - 0.5;
+		const y = bounds.top + 10;
+		const edgeTarget = document.elementFromPoint(x, y);
+		ok(edgeTarget);
+		edgeTarget.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: x, clientY: y }));
+		await timeout(10);
+		const overEdge = track.classList.contains('xterm-visible');
+		root.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', clientX: bounds.right + 1, clientY: y }));
+		const afterEdgeLeave = track.classList.contains('xterm-invisible');
+		edgeTarget.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: x, clientY: y }));
+		await timeout(10);
+
+		const contentBounds = scrollable.getBoundingClientRect();
+		const contentX = contentBounds.right - 20;
+		const contentY = contentBounds.top + 10;
+		const contentTarget = document.elementFromPoint(contentX, contentY);
+		ok(contentTarget);
+		contentTarget.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+		contentTarget.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: contentX, clientY: contentY }));
+		const overContent = track.classList.contains('xterm-visible');
+		scrollable.dispatchEvent(new MouseEvent('mouseleave'));
+		const afterLeave = track.classList.contains('xterm-invisible');
+
+		deepStrictEqual({ overEdge, afterEdgeLeave, overContent, afterLeave }, { overEdge: true, afterEdgeLeave: true, overContent: true, afterLeave: true });
+	});
+
+	test('does not intercept an empty terminal scrollbar', () => {
+		const { root, terminalContainer } = createEdgeScrollbarFixture();
+		xterm.attachToElement(terminalContainer, { enableGpu: false });
+		xterm.raw.resize(80, 5);
+
+		const bounds = root.getBoundingClientRect();
+		const x = bounds.right - 0.5;
+		const y = bounds.top + 10;
+		const edgeTarget = document.elementFromPoint(x, y);
+		ok(edgeTarget);
+		const down = new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: x, clientY: y });
+		edgeTarget.dispatchEvent(down);
+
+		deepStrictEqual(down.defaultPrevented, false);
+	});
 
 	suite('fontRendering', () => {
 		async function setTerminalConfiguration(configuration: Partial<ITerminalConfiguration>): Promise<void> {
@@ -680,6 +798,73 @@ suite('XtermTerminal', () => {
 	});
 
 	suite('theme', () => {
+		test('sidebar background follows Modern UI and preserves terminal and other location colors', async () => {
+			const viewDescriptorService = new TestViewDescriptorService();
+			instantiationService.stub(IViewDescriptorService, viewDescriptorService);
+			const target = new ImmortalReference<TerminalLocation | undefined>(TerminalLocation.Panel);
+			const provider = instantiationService.createInstance(TerminalInstanceColorProvider, target);
+			const theme = new TestColorTheme({
+				[PANEL_BACKGROUND]: '#112233',
+				[SIDE_BAR_BACKGROUND]: '#101010',
+				[MODERN_SIDE_BAR_BACKGROUND]: '#ff000080',
+				'editor.background': '#abcdef',
+			});
+			themeService.setTheme(theme);
+			xterm = store.add(instantiationService.createInstance(XtermTerminal, undefined, XTermBaseCtor, {
+				cols: 80,
+				rows: 30,
+				xtermAddonImporter: new TestXtermAddonImporter(),
+				xtermColorProvider: provider,
+				capabilities: store.add(new TerminalCapabilityStore()),
+				disableShellIntegrationReporting: true,
+			}, undefined));
+			const read = () => xterm.raw.options.theme?.background;
+			const panel = read();
+			viewDescriptorService.moveTerminalToLocation(ViewContainerLocation.Sidebar);
+			xterm.updateTheme();
+			const legacy = read();
+			await configurationService.setUserConfiguration(LayoutSettings.MODERN_UI, true);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(section: string): boolean {
+					return section === LayoutSettings.MODERN_UI;
+				}
+			});
+			const modern = read();
+			themeService.setTheme(new TestColorTheme({ [SIDE_BAR_BACKGROUND]: '#101010' }));
+			const unset = read();
+			themeService.setTheme(theme);
+			instantiationService.stub(IWorkbenchEnvironmentService, { isSessionsWindow: true });
+			const sessionsProvider = instantiationService.createInstance(TerminalInstanceColorProvider, target);
+			const sessions = sessionsProvider.getBackgroundColor(theme)?.toString();
+			viewDescriptorService.moveTerminalToLocation(ViewContainerLocation.AuxiliaryBar);
+			xterm.updateTheme();
+			const auxiliary = read();
+			target.object = TerminalLocation.Editor;
+			xterm.updateTheme();
+			const editor = read();
+			target.object = TerminalLocation.Panel;
+			themeService.setTheme(new TestColorTheme({ [TERMINAL_BACKGROUND_COLOR]: '#123456', [MODERN_SIDE_BAR_BACKGROUND]: '#ffffff' }));
+			const explicitTerminal = read();
+			themeService.setTheme(theme);
+			await configurationService.setUserConfiguration(LayoutSettings.MODERN_UI, false);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override affectsConfiguration(section: string): boolean {
+					return section === LayoutSettings.MODERN_UI;
+				}
+			});
+			deepStrictEqual({ panel, legacy, modern, unset, sessions, auxiliary, editor, explicitTerminal, restored: read() }, {
+				panel: '#112233',
+				legacy: '#101010',
+				modern: '#870707',
+				unset: '#101010',
+				sessions: '#101010',
+				auxiliary: '#870707',
+				editor: '#abcdef',
+				explicitTerminal: '#123456',
+				restored: '#101010',
+			});
+		});
+
 		test('should apply correct background color based on getBackgroundColor', () => {
 			themeService.setTheme(new TestColorTheme({
 				[PANEL_BACKGROUND]: '#ff0000',

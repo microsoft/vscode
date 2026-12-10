@@ -1225,7 +1225,8 @@ export class Response extends AbstractResponse implements IDisposable {
 		} else if (progress.kind === 'autoModeResolution') {
 			// Auto can route more than once per turn: a resolved part replaces the
 			// row that is still routing, and any later route starts a new row.
-			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && !p.resolved);
+			// A model router routes a turn once, so what it reports later updates its row.
+			const idx = this._responseParts.findIndex(p => p.kind === 'autoModeResolution' && (!p.resolved || (!!p.router && !!progress.router)));
 			if (idx === -1) {
 				this._responseParts.push(progress);
 			} else {
@@ -1400,6 +1401,10 @@ export interface IChatResponseModelParameters {
 	completionTimestamp?: number | null;
 	timeSpentWaiting?: number;
 	elapsedMs?: number;
+	/**
+	 * The response is rehydrated from serialized data, such as a restored or imported session.
+	 */
+	isStale?: boolean;
 	/**
 	 * undefined means it will be set later.
 	*/
@@ -1669,8 +1674,7 @@ export class ChatResponseModel extends Disposable implements IChatResponseModel 
 		this._shouldBeRemovedOnSend = params.shouldBeRemovedOnSend;
 		this._shouldBeBlocked.set(params.shouldBeBlocked ?? false, undefined);
 
-		// If we are creating a response with some existing content, consider it stale
-		this._isStale = Array.isArray(params.responseContent) && (params.responseContent.length !== 0 || isMarkdownString(params.responseContent) && params.responseContent.value.length !== 0);
+		this._isStale = params.isStale ?? false;
 
 		this._response = this._register(new Response(params.responseContent));
 		this._codeBlockInfos = params.codeBlockInfos ? [...params.codeBlockInfos] : undefined;
@@ -3491,6 +3495,8 @@ export class ChatModel extends Disposable implements IChatModel {
 
 			request.response = new ChatResponseModel({
 				responseContent: raw.response ?? [new MarkdownString(raw.response)],
+				// Deserialized content may come from an imported file, so it is always stale whatever its shape.
+				isStale: true,
 				session: this,
 				agent,
 				slashCommand: raw.slashCommand,
@@ -3852,11 +3858,6 @@ export class ChatModel extends Disposable implements IChatModel {
 			return;
 		}
 		request.response.setFollowups(followups);
-	}
-
-	setResponseModel(request: ChatRequestModel, response: ChatResponseModel): void {
-		request.response = response;
-		this._onDidChange.fire({ kind: 'addResponse', response });
 	}
 
 	toExport(): IExportableChatData {

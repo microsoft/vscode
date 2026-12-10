@@ -72,6 +72,7 @@ export const enum CopilotToolName {
 	Rg = 'rg',
 	Glob = 'glob',
 	SearchCodeSubagent = 'search_code_subagent',
+	LexicalCodeSearch = 'lexical_code_search',
 	SemanticCodeSearch = 'semantic_code_search',
 	ReplyToComment = 'reply_to_comment',
 	CodeReview = 'code_review',
@@ -480,6 +481,7 @@ const SEARCH_TOOL_NAMES: ReadonlySet<string> = new Set([
 	CopilotToolName.Grep,
 	CopilotToolName.Rg,
 	CopilotToolName.Glob,
+	CopilotToolName.LexicalCodeSearch,
 ]);
 
 /**
@@ -926,7 +928,8 @@ export function getInvocationMessage(toolName: string, displayName: string, para
 			}
 			return localize('toolInvoke.webSearch', "Searching the web");
 		}
-		case CopilotToolName.SearchCodeSubagent: {
+		case CopilotToolName.SearchCodeSubagent:
+		case CopilotToolName.LexicalCodeSearch: {
 			const args = parameters as ICopilotLongRunningSearchToolArgs | undefined;
 			if (args?.query) {
 				return md(localize('toolInvoke.searchCodeQuery', "Search code for {0}", appendEscapedMarkdownInlineCode(truncate(args.query, 80))));
@@ -1375,7 +1378,7 @@ function toAgentPermissionKind(kind: PermissionRequest['kind']): AgentPermission
 		case 'memory': return AgentPermissionKind.Memory;
 		case 'workflow': return AgentPermissionKind.Workflow;
 		case 'extension-management': return AgentPermissionKind.ExtensionManagement;
-		case 'extension-permission-access': return AgentPermissionKind.ExtensionPermissionAccess;
+		case 'extension-launch': return AgentPermissionKind.ExtensionLaunch;
 		case 'extension-env-access': return AgentPermissionKind.ExtensionEnvAccess;
 		default: return assertNever(kind);
 	}

@@ -5,7 +5,7 @@
 	<meta charset="UTF-8">
 
 	<meta http-equiv="Content-Security-Policy"
-		content="default-src 'none'; script-src 'sha256-mJlW7V1HtPghR7DIVKkjtQB+P4WPEn1mv458ONAbG60=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
+		content="default-src 'none'; script-src 'sha256-zF/4Petz5KOqNoKwzhNOcYCVksE1kUEQm7q3y14NaE0=' 'self'; frame-src 'self'; style-src 'unsafe-inline';">
 
 	<!-- Disable pinch zooming -->
 	<meta name="viewport"
@@ -211,9 +211,11 @@
 			}
 			::highlight(find-highlight) {
 				background-color: var(--vscode-editor-findMatchHighlightBackground);
+				color: var(--vscode-editor-findMatchHighlightForeground);
 			}
 			::highlight(current-find-highlight) {
 				background-color: var(--vscode-editor-findMatchBackground);
+				color: var(--vscode-editor-findMatchForeground);
 			}
 		}`;
 
@@ -1353,6 +1355,11 @@
 					return;
 				}
 				const contentDocument = assertIsDefined(target.contentDocument);
+				// A frame nested in the content handles edit commands itself while it has focus,
+				// and running them here would act on the content around it instead.
+				if (contentDocument.hasFocus() && /^(IFRAME|FRAME|OBJECT|EMBED)$/.test(contentDocument.activeElement?.tagName ?? '')) {
+					return;
+				}
 				// Commands invoked from host menus run while focus is outside the webview, and browsers
 				// such as Chrome reject native clipboard commands in an unfocused document.
 				if (!contentDocument.hasFocus()) {

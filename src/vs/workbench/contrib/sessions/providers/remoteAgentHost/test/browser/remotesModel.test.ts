@@ -10,6 +10,8 @@ import { Emitter, Event } from '../../../../../../../base/common/event.js';
 import { isCancellationError } from '../../../../../../../base/common/errors.js';
 import { constObservable, derived, ISettableObservable, observableValue } from '../../../../../../../base/common/observable.js';
 import { isWindows, OperatingSystem } from '../../../../../../../base/common/platform.js';
+import { basename } from '../../../../../../../base/common/resources.js';
+import { URI } from '../../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../../../../base/test/common/virtualScheduling/index.js';
@@ -17,8 +19,9 @@ import { cloudSandboxAddress } from '../../../../../../../platform/agentHost/com
 import { withAgentHostResources } from '../../../../../../../platform/agentHost/common/meta/agentHostResources.js';
 import { RootState } from '../../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ExtensionRemoteAgentHostsService, IExtensionRemoteAgentHostsService } from '../../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { addSSHRemoteAgentHostEntry, IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
+import { GitHubEnvironmentsEnabledSettingId, IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
+import { addSSHRemoteAgentHostEntry, IRemoteAgentHostConnectionInfo, IRemoteAgentHostService, readDisconnectedRemoteAgentHostAddresses, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService, ISSHTrustedHostKey } from '../../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
 import { IRemoteConnectionDiagnosticEvent } from '../../../../../../../platform/agentHost/common/connectionDiagnostics.js';
@@ -46,7 +49,7 @@ import { TestProgressService } from '../../../../../../test/browser/workbenchTes
 import { IInputOptions, IQuickInputService, IQuickPickItem, QuickPickInput } from '../../../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../../../platform/storage/common/storage.js';
 import { IAgentHostSessionsProvider, LocalAgentHostRegistration } from '../../../../common/agentHostSessionsProvider.js';
-import { DevContainerAgentHostEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostService, IDevContainerEnvironment, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
+import { DevContainerAgentHostEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEnvironmentsEnabledSettingId, IDevContainerAgentHostService, IDevContainerEnvironment, IDevContainerFolderContainer, LocalDevContainerEnvironmentHost } from '../../../../common/devContainerAgentHostService.js';
 import { ITelemetryService } from '../../../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
@@ -155,9 +158,18 @@ suite('RemotesModel', () => {
 			}
 		}({ confirmed: true }, locationPromptResult));
 		instantiationService.stub(IClipboardService, { writeText: async text => { copiedAddresses.push(text); } });
+		const editorBoundHosts = new Set<string>();
+		const editorBoundChanged = store.add(new Emitter<string>());
+		const setEditorBound = (key: string, bound: boolean) => {
+			if (bound) { editorBoundHosts.add(key); } else { editorBoundHosts.delete(key); }
+			editorBoundChanged.fire(key);
+		};
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, {
 			getPreference: key => locationPreferences.get(key),
 			setPreference: (key, preference) => { locationPreferences.set(key, preference); },
+			onDidChangeEditorBound: editorBoundChanged.event,
+			isEditorBound: key => editorBoundHosts.has(key),
+			setEditorBound,
 		});
 		instantiationService.stub(IProductService, { nameShort: 'Code - OSS', nameLong: 'Code - OSS', version: '1.140.0', commit: 'client-commit', quality: 'insider', date: '2026-11-20T00:00:00.000Z', serverDataFolderName: '.vscode-server-insiders' });
 		instantiationService.stub(IProgressService, new TestProgressService());
@@ -258,6 +270,7 @@ suite('RemotesModel', () => {
 			// Records how many removals had happened, to verify that sharing stops first.
 			events: [] as string[],
 		};
+		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		instantiationService.stub(IRemoteGitHubEnvironmentSharingService, {
 			shareable: sharing.shareable,
 			shares: sharing.shares,
@@ -398,11 +411,16 @@ suite('RemotesModel', () => {
 		const devContainers = {
 			environments: observableValue<readonly IDevContainerEnvironment[]>(store, []),
 			hosts: observableValue<ReadonlySet<string>>(store, new Set()),
+			folders: observableValue<readonly IDevContainerFolderContainer[]>(store, []),
+			folderRefreshes: 0,
 			deletions: [] as string[],
 		};
 		instantiationService.stub(IDevContainerAgentHostService, {
 			environments: devContainers.environments,
 			environmentHosts: devContainers.hosts,
+			folderContainers: devContainers.folders,
+			refreshFolderContainers: async () => { devContainers.folderRefreshes++; },
+			getWorkspaceLabel: workspaceUri => `${basename(workspaceUri)} [Dev Container]`,
 			createEnvironment: async sourceAddress => {
 				const environment = { address: `devcontainer:${sourceAddress}`, sourceAddress, providerId: `agenthost-devcontainer:${sourceAddress}` };
 				devContainers.environments.set([...devContainers.environments.get(), environment], undefined);
@@ -425,7 +443,7 @@ suite('RemotesModel', () => {
 		};
 		return {
 			model, storage, configuration, removals, sshDisconnects, removedConnections, logEntries, providers, providersChanged, connectionChanges, reconnects, signIns,
-			copiedAddresses, locationPromptResult, locationPreferences, notifications, upgrades, upgrade,
+			copiedAddresses, locationPromptResult, locationPreferences, setEditorBound, notifications, upgrades, upgrade,
 			wslState, wslConnectionsChanged, terminatedDistros, diagnosticEvents, trustedHostKeys, forgottenHosts, resolvedSSHHosts, sshConfigs,
 			setConnections: (value: readonly IRemoteAgentHostConnectionInfo[]) => { connections = value; connectionsChanged.fire(); },
 			createProvider, setCachedDistros: (cached: IWSLCachedDistro[]) => { distros = cached; },
@@ -439,7 +457,7 @@ suite('RemotesModel', () => {
 			setTunnelDiscovery: (discovery: () => Promise<ITunnelInfo[]>) => { tunnelDiscovery = discovery; },
 			setTunnelAuthentication: (authentication: () => Promise<'github' | 'microsoft' | undefined>) => { tunnelAuthentication = authentication; },
 			environmentHosts, ownEnvironmentId, environmentAvailable, environmentState, environmentConnections, environmentNames, environmentDeletions, confirmations, sharing, extensionHosts, devContainers, devContainerPicks, telemetry,
-			setConfiguration: async (key: string, value: boolean) => {
+			setConfiguration: async (key: string, value: unknown) => {
 				await configuration.setUserConfiguration(key, value);
 				configuration.onDidChangeConfigurationEmitter.fire({
 					source: ConfigurationTarget.USER, affectedKeys: new Set([key]),
@@ -635,6 +653,17 @@ suite('RemotesModel', () => {
 		});
 	});
 
+	test('marks a tunnel editor-bound as soon as the location service learns it, and clears it again', async () => {
+		const { model, setEditorBound } = setup();
+		await model.refresh(CancellationToken.None);
+		const editorBound = () => model.remotes.get().filter(remote => remote.editorBound).map(remote => remote.id);
+		const initial = editorBound();
+		setEditorBound('tunnel:laptop', true);
+		const bound = editorBound();
+		setEditorBound('tunnel:laptop', false);
+		assert.deepStrictEqual({ initial, bound, cleared: editorBound() }, { initial: [], bound: ['tunnel:laptop'], cleared: [] });
+	});
+
 	test('explicit inline run behavior bypasses the prompt and uses the existing stable preference and reconnect path', async () => {
 		const { model, providers, locationPreferences, connectionChanges } = setup();
 		await model.refresh(CancellationToken.None);
@@ -699,6 +728,42 @@ suite('RemotesModel', () => {
 		});
 	});
 
+	test('lists WebSocket hosts from settings unless an extension registers the address, connects disconnected ones and removes them after confirmation', async () => {
+		const { model, storage, setConfiguration, extensionHosts, createProvider, providers, providersChanged, connectionChanges, confirmations, removals } = setup();
+		await setConfiguration(RemoteAgentHostsSettingId, [
+			{ name: 'Kith', address: 'ws://desktop:8089', connectionToken: 'secret' },
+			{ name: 'Jobs', address: '127.0.0.1:8445' },
+		]);
+		const registration = extensionHosts.registerHost({ extensionId: 'publisher.jobs', extensionDisplayName: 'Job Runner', name: 'Runner Jobs', address: 'ws://127.0.0.1:8445' });
+		const listed = () => model.remotes.get().filter(remote => remote.kind === 'webSocket' || remote.kind === 'extension')
+			.map(({ id, kind, name, detail, copyableAddress, canRemove }) => ({ id, kind, name, detail, copyableAddress, canRemove }));
+		const withoutProvider = listed();
+		const provider = createProvider('desktop:8089');
+		Object.defineProperty(provider, 'label', { value: 'Kith' });
+		providers.set('desktop:8089', provider);
+		providersChanged.fire({ added: [], removed: [] });
+		setRemoteAgentHostDisconnected(storage, 'desktop:8089', true);
+		await model.setConnected('desktop:8089', true);
+		const markedAfterConnect = [...readDisconnectedRemoteAgentHostAddresses(storage)];
+		await model.remove('desktop:8089');
+		registration.dispose();
+
+		assert.deepStrictEqual({
+			withoutProvider, withProvider: listed().find(remote => remote.id === 'desktop:8089'), markedAfterConnect, connectionChanges,
+			confirmation: confirmations.map(({ message, primaryButton }) => ({ message, primaryButton })), removals,
+		}, {
+			withoutProvider: [
+				{ id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: false },
+				{ id: '127.0.0.1:8445', kind: 'extension', name: 'Runner Jobs', detail: '127.0.0.1:8445', copyableAddress: undefined, canRemove: false },
+			],
+			withProvider: { id: 'desktop:8089', kind: 'webSocket', name: 'Kith', detail: 'desktop:8089', copyableAddress: 'desktop:8089', canRemove: true },
+			markedAfterConnect: [],
+			connectionChanges: [{ id: 'desktop:8089', connected: true }],
+			confirmation: [{ message: 'Remove host \'Kith\'?', primaryButton: '&&Remove' }],
+			removals: ['desktop:8089'],
+		});
+	});
+
 	test('offers Create Dev Container on Docker hosts only when enabled, triggering the experiment in every arm', async () => {
 		const results = [];
 		for (const enabled of [false, true]) {
@@ -739,6 +804,32 @@ suite('RemotesModel', () => {
 			confirmations: ['Are you sure you want to delete Dev Container \'Dev Container\'?'],
 			deletions: ['devcontainer:wsl:Ubuntu'],
 			deleted: [],
+		});
+	});
+
+	test('lists folder Dev Containers with their running state, named like their sessions, and lists them again on refresh', async () => {
+		const { model, devContainers, setConfiguration } = setup();
+		await setConfiguration(DevContainerAgentHostEnabledSettingId, true);
+		const folder = (path: string, running: boolean | undefined, sourceAddress = LocalDevContainerEnvironmentHost): IDevContainerFolderContainer => ({
+			address: `devcontainer:${path}`, providerId: `agenthost-devcontainer-${path}`, workspaceUri: URI.file(`/${path}`), sourceAddress, running,
+		});
+		devContainers.folders.set([folder('running', true), folder('stopped', false), folder('unknown', undefined, 'ssh:build')], undefined);
+		await model.refresh(CancellationToken.None);
+		const refreshesWhileDisabled = devContainers.folderRefreshes;
+		await setConfiguration(DevContainerDiscoveryEnabledSettingId, true);
+		await model.refresh(CancellationToken.None);
+		assert.deepStrictEqual({
+			refreshesWhileDisabled,
+			refreshes: devContainers.folderRefreshes,
+			rows: model.remotes.get().filter(remote => remote.kind === 'devContainer').map(({ id, name, availability, startsOnConnect, canDelete, canRemove, devContainerFolder }) => ({ id, name, availability, startsOnConnect, canDelete, canRemove, folder: devContainerFolder?.workspaceUri.path })),
+		}, {
+			refreshesWhileDisabled: 0,
+			refreshes: 1,
+			rows: [
+				{ id: 'devcontainer:running', name: 'running [Dev Container]', availability: 'online', startsOnConnect: undefined, canDelete: undefined, canRemove: false, folder: '/running' },
+				{ id: 'devcontainer:stopped', name: 'stopped [Dev Container]', availability: 'offline', startsOnConnect: true, canDelete: undefined, canRemove: false, folder: '/stopped' },
+				{ id: 'devcontainer:unknown', name: 'unknown [Dev Container]', availability: 'unknown', startsOnConnect: undefined, canDelete: undefined, canRemove: false, folder: '/unknown' },
+			],
 		});
 	});
 
@@ -1359,9 +1450,10 @@ suite('RemotesModel', () => {
 		failConnection(new Error('Connection refused'));
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		providers.delete('tunnel:laptop');
+		locationPromptResult.result = 'dedicated';
 		await model.changePreferredAgentLocation('tunnel:laptop');
 		assert.deepStrictEqual({ preferences: [...locationPreferences], messages: notifications.map(notification => notification.message) }, {
-			preferences: [['tunnel:laptop', 'editor']],
+			preferences: [['tunnel:laptop', 'dedicated']],
 			messages: ['Preference saved for Laptop, but reconnection failed: Connection refused', 'Preference saved for Laptop, but no active connection was found. This takes effect the next time it connects.'],
 		});
 	});
@@ -1653,8 +1745,8 @@ suite('RemotesModel', () => {
 		const partial = { ssh: refreshing.has('ssh'), tunnel: refreshing.has('tunnel') };
 		await tunnel.error(new Error('Tunnel discovery failed'));
 		const failures = await refresh;
-		// Extension remotes are registered and Dev Containers are created in this client rather than discovered.
-		const discoveredKinds = remoteKinds.filter(kind => kind !== 'extension' && kind !== 'devContainer').sort();
+		// WebSocket and extension remotes are registered and Dev Containers are created in this client rather than discovered.
+		const discoveredKinds = remoteKinds.filter(kind => kind !== 'webSocket' && kind !== 'extension' && kind !== 'devContainer').sort();
 		assert.deepStrictEqual({
 			partial, failures, remaining: [...refreshing],
 			started: updates.filter(update => update.refreshing).map(update => update.kind).sort(),
