@@ -3229,6 +3229,36 @@ suite('Automation dialog creation', () => {
 		});
 	});
 
+	test('a failed customization load describes whether an edit keeps the saved selection', async () => {
+		const existing: IAutomationDescriptor = {
+			id: 'existing', name: 'Review', prompt: 'Review changes',
+			target: { kind: 'workspace', folderUri: FOLDER, providerId: 'host', sessionTypeId: 'copilotcli', isolation: { kind: 'folder' } },
+			schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 }, enabled: true, createdAt: '', updatedAt: '',
+		};
+		const requests: DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>[] = [];
+		const dialog = openDialog({ existing }, () => {
+			const request = new DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>();
+			requests.push(request);
+			return request.p;
+		});
+		await dialog.configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+		void requests[0].error(new Error('Load failed'));
+		await timeout(0);
+		const message = () => dialog.container.querySelector('.automation-dialog-notification-center:not([aria-hidden="true"])')?.textContent;
+		const unchanged = message();
+		dialog.setWorkspace(URI.file('/other'));
+		void requests.at(-1)!.error(new Error('Load failed'));
+		await timeout(0);
+		const changed = message();
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ unchanged, changed, customizations: result?.value.customizationIds }, {
+			unchanged: 'Customizations couldn\'t be loaded. Saving keeps the customizations this automation already uses.Retry',
+			changed: 'Customizations couldn\'t be loaded. Saving includes every enabled customization.Retry',
+			customizations: undefined,
+		});
+	});
+
 	for (const { label, prompt, name } of [
 		{ label: 'short prompt', prompt: '  Review changes  ', name: 'Review changes' },
 		{ label: 'multiline whitespace', prompt: '\n Review\t the  changes\n today ', name: 'Review the changes today' },
