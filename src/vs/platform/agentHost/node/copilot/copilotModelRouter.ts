@@ -384,7 +384,7 @@ export class CopilotModelRouter {
 		if ((outcome !== 'switch' && outcome !== 'returns') || !target) {
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: reasonToStay(outcome, pick) });
 		}
-		const fitted = fitConversation(context, target, conversationTokensOf(previousTurns));
+		const fitted = fitConversation(context, current, target, conversationTokensOf(previousTurns));
 		if (!fitted) {
 			this._logService.info(`[ModelRouter] ${request.chat}: follow-up stays on ${current.model.id}; the chat is too long for ${target.model.id}`);
 			return decision(context, current, { kept: true }, [], effort, { request: pickRequest, pick, reason: 'chatTooLong' });
@@ -465,19 +465,24 @@ function conversationTokensOf(turns: readonly Turn[]): number | undefined {
 }
 
 /**
- * The route to move a follow-up to, on a context window its conversation fits: the route's own window, else
- * the model's long one. Undefined when neither fits. A conversation or a window whose size isn't known is
- * taken to fit, so the route is moved to as it is.
+ * The route to move a follow-up to from `current`, on a context window its conversation fits: the route's
+ * own window, else the model's long one. Undefined when neither fits. A conversation or a window whose size
+ * isn't known is taken to fit, so the route is moved to as it is.
  */
-function fitConversation(context: IRouteContext, route: IResolvedModelRoute, conversationTokens: number | undefined): IResolvedModelRoute | undefined {
-	const fits = (size: ModelRouterContextSize | undefined) => {
-		const window = contextSizeTokens(route.model, size) ?? route.model.maxPromptTokens ?? route.model.maxContextWindow;
-		return conversationTokens === undefined || window === undefined || conversationTokens <= window * MAX_SWITCH_CONTEXT_SHARE;
-	};
-	if (fits(contextSizeOf(context, route))) {
+function fitConversation(context: IRouteContext, current: IResolvedModelRoute, route: IResolvedModelRoute, conversationTokens: number | undefined): IResolvedModelRoute | undefined {
+	const windowOf = (of: IResolvedModelRoute, size: ModelRouterContextSize | undefined) => contextSizeTokens(of.model, size) ?? of.model.maxPromptTokens ?? of.model.maxContextWindow;
+	const window = windowOf(route, contextSizeOf(context, route));
+	// A route on the model the chat would stay on, with as much room, changes the route's guidance and effort
+	// and moves no conversation: staying would not fit the chat any better.
+	const staying = windowOf(current, contextSizeOf(context, current));
+	if (route.model.id === current.model.id && (window === undefined || staying === undefined || window >= staying)) {
 		return route;
 	}
-	return largestContextSize(route.model) !== undefined && fits('long') ? { ...route, contextSize: 'long' } : undefined;
+	const fits = (tokens: number | undefined) => conversationTokens === undefined || tokens === undefined || conversationTokens <= tokens * MAX_SWITCH_CONTEXT_SHARE;
+	if (fits(window)) {
+		return route;
+	}
+	return largestContextSize(route.model) !== undefined && fits(windowOf(route, 'long')) ? { ...route, contextSize: 'long' } : undefined;
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {

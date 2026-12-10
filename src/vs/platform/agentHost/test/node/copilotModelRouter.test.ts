@@ -390,6 +390,14 @@ suite('CopilotModelRouter', () => {
 		]);
 	});
 
+	test('a follow-up moves between routes on one model however long the chat is, as that moves no conversation', async () => {
+		const content = 'version: 1\ndescription: Test.\neffort: off\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: Fixing.\n';
+		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
+		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.9, probabilities: { 'bug-fix': 0.9, feature: 0.1 } });
+		const moved = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models: [{ ...model('opus'), maxPromptTokens: 100_000 }, model('haiku')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' }, 150_000)], picker });
+		assert.deepStrictEqual(moved.routed, { router: 'daily', chosenModel: 'opus', routeName: 'bug-fix', switchedFrom: 'opus', preference: 'Fixing.' });
+	});
+
 	test('switching to this router, from another router or a hand-picked model, routes afresh', async () => {
 		const picker = new FakePicker({ model: 'opus', confidence: 0.9, probabilities: { opus: 0.9, haiku: 0.1 } });
 		const handPicked = { ...routedTurn({ router: 'x', chosenModel: 'x' }), usage: { inputTokens: 10, outputTokens: 1 }, message: { text: 'earlier', origin: { kind: MessageKind.User }, model: { id: 'haiku' } } } as Turn;
