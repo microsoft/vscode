@@ -103,6 +103,45 @@ suite('AcpClient', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('rejects all outstanding writes on an asynchronous stdin error and tolerates disposal', async () => {
+		const params = { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} };
+		const first = assert.rejects(client.request('initialize', params), JsonRpcError);
+		const second = assert.rejects(client.request('initialize', params), JsonRpcError);
+		await Promise.resolve();
+		agent.outbound.emit('error', Object.assign(new Error('pipe closed'), { code: 'EPIPE' }));
+		await Promise.all([first, second]);
+		await assert.rejects(client.request('initialize', params), JsonRpcError);
+		client.dispose();
+		agent.outbound.emit('error', new Error('late stream error'));
+		agent.exit(1);
+	});
+
+	test('rejects pending and future requests when stdin closes before the child exits', async () => {
+		const params = { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: {} };
+		const exits: (number | null)[] = [];
+		const listener = client.onExit(e => exits.push(e.code));
+		const pending = assert.rejects(client.request('initialize', params), JsonRpcError);
+		agent.outbound.destroy();
+		await pending;
+		await assert.rejects(client.request('initialize', params), JsonRpcError);
+		assert.deepStrictEqual(exits, []);
+		agent.exit(1);
+		assert.deepStrictEqual(exits, [1]);
+		listener.dispose();
+
+		const peer = makeFakeAgent();
+		const healthy = new AcpClient(peer.transport);
+		try {
+			const response = healthy.request('initialize', params);
+			const { id } = await readNextMessage(peer.outbound);
+			peer.push({ jsonrpc: '2.0', id, result: { protocolVersion: 1, agentCapabilities: {} } });
+			assert.strictEqual((await response).protocolVersion, 1);
+		} finally {
+			healthy.dispose();
+			peer.dispose();
+		}
+	});
+
 	test('sends JSON-RPC 2.0 requests and resolves the typed result', async () => {
 		const response = client.request('initialize', { protocolVersion: ACP_PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: true } } });
 		const sent = await readNextMessage(agent.outbound);

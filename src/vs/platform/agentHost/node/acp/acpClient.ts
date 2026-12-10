@@ -74,6 +74,7 @@ export class AcpClient extends Disposable implements IAcpClient {
 	private readonly _notificationHandlers = new Map<string, (params: unknown) => void>();
 	private readonly _requestHandlers = new Map<string, (params: unknown) => Promise<AcpRequestHandlerResult<unknown>>>();
 
+	private _writeFailed = false;
 	private _exited = false;
 	private _disposed = false;
 	private _buf = '';
@@ -85,6 +86,13 @@ export class AcpClient extends Disposable implements IAcpClient {
 	) {
 		super();
 		this._register(this._transport.onExit(e => this._handleExit(e)));
+		// stdin may report EPIPE after write() returns or while disposal ends the stream.
+		const onWriteError = () => this._handleWriteFailure();
+		this._transport.stdin.on('error', onWriteError);
+		this._transport.stdin.once('close', () => {
+			this._handleWriteFailure();
+			this._transport.stdin.off('error', onWriteError);
+		});
 		this._transport.stdout.setEncoding?.('utf8');
 		const onData = (chunk: string | Buffer) => this._onData(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
 		this._transport.stdout.on('data', onData);
@@ -180,16 +188,25 @@ export class AcpClient extends Disposable implements IAcpClient {
 	}
 
 	private _write(message: IWireMessage): boolean {
-		if (this._exited || this._disposed) {
+		if (this._writeFailed || this._exited || this._disposed) {
 			return false;
 		}
 		try {
 			this._transport.stdin.write(JSON.stringify(message) + '\n');
 			return true;
 		} catch (err) {
+			this._handleWriteFailure();
 			this._log('error', `write failed: ${err instanceof Error ? err.message : String(err)}`);
 			return false;
 		}
+	}
+
+	private _handleWriteFailure(): void {
+		this._writeFailed = true;
+		for (const pending of this._pending.values()) {
+			pending.reject(new JsonRpcError(JsonRpcErrorCode.InternalError, 'ACP agent stdin closed'));
+		}
+		this._pending.clear();
 	}
 
 	private _handleExit(e: { code: number | null; signal: NodeJS.Signals | null }): void {
