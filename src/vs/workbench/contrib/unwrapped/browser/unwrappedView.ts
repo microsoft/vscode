@@ -65,7 +65,6 @@ type UnwrappedState =
 /** Room around the card for the page buttons beside it and the controls below it. */
 const navWidth = 40;
 const stageGap = 20;
-const belowHeight = 64;
 const stagePadding = 20;
 /** A press shorter than this is a tap that turns the page; longer, it holds the page and pauses. */
 const holdDelay = 220;
@@ -110,6 +109,9 @@ export class UnwrappedView extends AbstractCustomView {
 	private segments!: HTMLElement;
 	private readout!: HTMLElement;
 	private below!: HTMLElement;
+	private about!: HTMLDetailsElement;
+	/** The room the controls under the card take with About closed, measured once they render. */
+	private belowHeight = 72;
 	private middle!: HTMLElement;
 	private blobby!: HTMLButtonElement;
 	private previousButton!: HTMLButtonElement;
@@ -901,7 +903,7 @@ export class UnwrappedView extends AbstractCustomView {
 
 	/** Explains where the recap's data comes from and how each number is calculated. */
 	private renderAbout(container: HTMLElement): void {
-		const about = DOM.append(container, DOM.$('details.unwrapped-about'));
+		const about = this.about = DOM.append(container, DOM.$<HTMLDetailsElement>('details.unwrapped-about'));
 		DOM.append(about, DOM.$('summary')).textContent = localize('unwrapped.about.title', "How your recap is calculated");
 		DOM.append(about, DOM.$('h3')).textContent = localize('unwrapped.about.privacy.heading', "Your data");
 		const privacy = DOM.append(about, DOM.$('ul'));
@@ -967,9 +969,13 @@ export class UnwrappedView extends AbstractCustomView {
 			height -= parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) || 0;
 		}
 		this.root.style.height = `${Math.max(0, height)}px`;
+		if (!this.about.open && this.below.offsetHeight) {
+			// Opening About may scroll the page, but never shrinks the card.
+			this.belowHeight = this.below.offsetHeight + (parseFloat(DOM.getWindow(this.below).getComputedStyle(this.below).marginTop) || 0);
+		}
 		const available = {
 			width: width - 2 * (navWidth + stageGap) - 2 * stagePadding,
-			height: height - belowHeight - 2 * stagePadding,
+			height: height - this.belowHeight - 2 * stagePadding,
 		};
 		const scale = Math.max(0.5, Math.min(1.6, available.width / unwrappedCardWidth, available.height / unwrappedCardHeight));
 		this.scale = scale;

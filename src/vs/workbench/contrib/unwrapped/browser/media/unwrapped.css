@@ -736,7 +736,7 @@
 
 .unwrapped-view .unwrapped-ghost {
 	opacity: 0;
-	background-image: linear-gradient(90deg, var(--unwrapped-accent) 40%, var(--vscode-editorGhostText-foreground) 60%);
+	background-image: linear-gradient(90deg, var(--unwrapped-accent) 40%, var(--vscode-editorGhostText-foreground, var(--vscode-descriptionForeground)) 60%);
 	background-position: 100% 0;
 	background-size: 250% 100%;
 	background-clip: text;
@@ -756,39 +756,64 @@
 	background-position: 0 0;
 }
 
-/* The Tab keycap, drawn like VS Code's keybinding labels. It is a real button: clicking it accepts too. */
-.unwrapped-view .unwrapped-keycap {
+/* The hint the editor shows beside an inline suggestion: Accept, with the Tab keycap. It is a real button. */
+.unwrapped-view .unwrapped-ghost-hint {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
 	opacity: 0;
-	padding: 3px 7px;
-	border: var(--vscode-strokeThickness) solid var(--vscode-keybindingLabel-border);
-	border-bottom-color: var(--vscode-keybindingLabel-bottomBorder);
+	padding: 2px 4px;
+	border: none;
 	border-radius: var(--vscode-cornerRadius-small);
-	background: var(--vscode-keybindingLabel-background);
-	color: var(--vscode-keybindingLabel-foreground);
-	box-shadow: inset 0 -1px 0 var(--vscode-widget-shadow);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
 	font-family: inherit;
-	font-size: 13px;
+	font-size: 12px;
 	font-weight: 400;
 	letter-spacing: 0;
 	line-height: 1;
 	cursor: pointer;
 }
 
-.monaco-enable-motion .unwrapped-view .unwrapped-keycap {
+.unwrapped-view .unwrapped-ghost-hint:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+	color: var(--vscode-foreground);
+}
+
+.unwrapped-view .unwrapped-keycap {
+	padding: 3px 6px;
+	border: var(--vscode-strokeThickness) solid var(--vscode-keybindingLabel-border);
+	border-bottom-color: var(--vscode-keybindingLabel-bottomBorder);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-keybindingLabel-background);
+	color: var(--vscode-keybindingLabel-foreground);
+	box-shadow: inset 0 -1px 0 var(--vscode-widget-shadow);
+	font-size: 12px;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-ghost-hint {
 	transition: opacity 160ms ease, transform 160ms ease;
 }
 
-.unwrapped-view .unwrapped-ghost-line.shown .unwrapped-keycap {
+.monaco-enable-motion .unwrapped-view .unwrapped-ghost-line:not(.accepted) .unwrapped-ghost-hint {
+	transform: translateY(4px);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-ghost-line.shown:not(.accepted) .unwrapped-ghost-hint {
+	transform: none;
+}
+
+.unwrapped-view .unwrapped-ghost-line.shown .unwrapped-ghost-hint {
 	opacity: 1;
 }
 
-.unwrapped-view .unwrapped-ghost-line.accepted .unwrapped-keycap {
+.unwrapped-view .unwrapped-ghost-line.accepted .unwrapped-ghost-hint {
 	opacity: 0;
 	transform: translateY(3px);
 	pointer-events: none;
 }
 
-.unwrapped-view .unwrapped-keycap:focus-visible {
+.unwrapped-view .unwrapped-ghost-hint:focus-visible {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: 2px;
 }
@@ -1127,8 +1152,23 @@
 .unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed span, .unwrapped-title-text, .unwrapped-caption) {
 	padding: 0 3px;
 	border-radius: var(--vscode-cornerRadius-xSmall);
+	background-repeat: no-repeat;
 	box-decoration-break: clone;
 	-webkit-box-decoration-break: clone;
+}
+
+/* The removed line: its strike draws across it over the removed background. */
+.unwrapped-view .unwrapped-diff .unwrapped-diff-removed span {
+	background-image: linear-gradient(currentColor, currentColor), linear-gradient(var(--vscode-diffEditor-removedTextBackground, transparent), var(--vscode-diffEditor-removedTextBackground, transparent));
+	background-position: 0 56%, 0 0;
+	background-size: 0% 2px, 0% 100%;
+}
+
+/* The inserted lines: the highlight grows in behind the words, as an agent's edit streams in. */
+.unwrapped-view .unwrapped-diff :is(.unwrapped-title-text, .unwrapped-caption) {
+	background-image: linear-gradient(var(--vscode-diffEditor-insertedTextBackground, transparent), var(--vscode-diffEditor-insertedTextBackground, transparent));
+	background-position: 0 0;
+	background-size: 0% 100%;
 }
 
 .unwrapped-view .unwrapped-diff .unwrapped-caption {
@@ -1137,19 +1177,18 @@
 }
 
 .unwrapped-view .unwrapped-diff.proposed .unwrapped-diff-removed span {
-	background: var(--vscode-diffEditor-removedTextBackground);
-	text-decoration: line-through;
-	text-decoration-thickness: 2px;
+	background-size: 100% 2px, 100% 100%;
 }
 
 .unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-title-text, .unwrapped-caption) {
-	background-color: var(--vscode-diffEditor-insertedTextBackground);
+	background-size: 100% 100%;
 }
 
 .unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-diff-removed, .unwrapped-title)::before {
 	opacity: 1;
 }
 
+/* Keep settles it: the removed line folds away and the highlight slides off to the right. */
 .unwrapped-view .unwrapped-diff.kept .unwrapped-diff-removed {
 	max-height: 0;
 	margin: 0;
@@ -1158,15 +1197,28 @@
 }
 
 .unwrapped-view .unwrapped-diff.kept :is(.unwrapped-title-text, .unwrapped-caption) {
-	background-color: transparent;
+	background-position: 100% 0;
+	background-size: 0% 100%;
 }
 
 .unwrapped-view .unwrapped-diff.kept :is(.unwrapped-diff-removed, .unwrapped-title)::before {
 	opacity: 0;
 }
 
-.monaco-enable-motion .unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed, .unwrapped-diff-removed span, .unwrapped-title-text, .unwrapped-caption, .unwrapped-diff-removed::before, .unwrapped-title::before) {
-	transition: background-color 420ms ease, opacity 300ms ease, max-height 360ms cubic-bezier(0.2, 0.7, 0.1, 1), margin 360ms ease;
+.monaco-enable-motion .unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed, .unwrapped-diff-removed::before, .unwrapped-title::before) {
+	transition: opacity 300ms ease, max-height 360ms cubic-bezier(0.2, 0.7, 0.1, 1), margin 360ms ease;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff :is(.unwrapped-diff-removed span, .unwrapped-title-text, .unwrapped-caption) {
+	transition: background-size 620ms cubic-bezier(0.65, 0, 0.35, 1), background-position 620ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff.proposed .unwrapped-title-text {
+	transition-delay: 380ms;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff.proposed .unwrapped-caption {
+	transition-delay: 640ms;
 }
 
 .unwrapped-view .unwrapped-diff-actions {
@@ -1178,8 +1230,39 @@
 }
 
 .unwrapped-view .unwrapped-diff-actions .monaco-button {
+	position: relative;
 	width: auto;
+	overflow: hidden;
 	padding-inline: 14px;
+}
+
+/* How long until the edit keeps itself, as a thin bar along the bottom of Keep. */
+.unwrapped-view .unwrapped-keep-timer {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	height: 2px;
+	background: currentColor;
+	opacity: 0.55;
+	transform: scaleX(0);
+	transform-origin: 0 50%;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-diff-actions.timing .unwrapped-keep-timer {
+	animation-name: unwrapped-keep-timer;
+	animation-timing-function: linear;
+	animation-fill-mode: forwards;
+}
+
+.unwrapped-view .unwrapped-diff-actions.waiting .unwrapped-keep-timer {
+	animation-play-state: paused;
+}
+
+@keyframes unwrapped-keep-timer {
+	to {
+		transform: scaleX(1);
+	}
 }
 
 .unwrapped-view .unwrapped-diff-actions.kept {
@@ -1191,18 +1274,100 @@
 	transition: opacity 240ms ease, visibility 0s linear 240ms;
 }
 
-/* Many cursors: when they finish typing, they rest and fade. */
-.unwrapped-view .unwrapped-text.cursors.rested .unwrapped-caret {
+/* Many cursors: one per line in its own color, with a flag that shows what it is typing. */
+.unwrapped-view .unwrapped-stats div[data-ink='blue'] {
+	--unwrapped-ink: var(--vscode-charts-blue);
+}
+
+.unwrapped-view .unwrapped-stats div[data-ink='purple'] {
+	--unwrapped-ink: var(--vscode-charts-purple);
+}
+
+.unwrapped-view .unwrapped-stats div[data-ink='green'] {
+	--unwrapped-ink: var(--vscode-charts-green);
+}
+
+.unwrapped-view .unwrapped-stats div[data-ink='orange'] {
+	--unwrapped-ink: var(--vscode-charts-orange);
+}
+
+.unwrapped-view .unwrapped-stats div[data-ink='yellow'] {
+	--unwrapped-ink: var(--vscode-charts-yellow);
+}
+
+.unwrapped-view .unwrapped-cursor {
+	position: relative;
+	display: inline-block;
+	width: 2px;
+	height: 1em;
+	margin-left: 1px;
+	vertical-align: -0.14em;
+	border-radius: 1px;
+	background: var(--unwrapped-ink);
 	opacity: 0;
 }
 
-.monaco-enable-motion .unwrapped-view .unwrapped-text.cursors .unwrapped-caret {
-	transition: opacity 400ms ease;
+.unwrapped-view .unwrapped-cursor.shown {
+	opacity: 1;
 }
 
-.unwrapped-view .unwrapped-stats dt .unwrapped-caret,
-.unwrapped-view .unwrapped-stats dd .unwrapped-caret {
-	margin-left: 1px;
+.unwrapped-view .unwrapped-cursor-flag {
+	position: absolute;
+	bottom: 100%;
+	left: 0;
+	display: grid;
+	padding: 1px 3px;
+	border-radius: 3px 3px 3px 0;
+	background: var(--unwrapped-ink);
+	color: var(--vscode-editor-background);
+	transform-origin: 0 100%;
+	perspective: 120px;
+}
+
+.unwrapped-view .unwrapped-cursor-faces {
+	display: grid;
+	transform-style: preserve-3d;
+}
+
+.unwrapped-view .unwrapped-cursor-face {
+	grid-area: 1 / 1;
+	font-size: 10px;
+	line-height: 11px;
+	backface-visibility: hidden;
+}
+
+.unwrapped-view .unwrapped-cursor-face.back {
+	transform: rotateX(180deg);
+}
+
+.unwrapped-view .unwrapped-cursor.done .unwrapped-cursor-faces {
+	transform: rotateX(180deg);
+}
+
+.unwrapped-view .unwrapped-cursor.rested {
+	opacity: 0;
+	transform: translateY(-4px);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-cursor {
+	transition: opacity 260ms ease, transform 420ms ease;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-cursor-flag {
+	transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-cursor:not(.shown) .unwrapped-cursor-flag {
+	transform: scale(0.55);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-cursor-faces {
+	transition: transform 420ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+
+/* A resting cursor blinks like the editor's; a typing one holds still. */
+.monaco-enable-motion .unwrapped-view .unwrapped-cursor.shown:not(.moving, .done) {
+	animation: unwrapped-blink 1060ms steps(1, end) infinite;
 }
 
 /* A few 0s and 1s fly from a cursor when it finishes, like a keystroke sparking. */
@@ -1256,13 +1421,30 @@
 	color: var(--vscode-charts-red);
 }
 
-/* A ranking as a quick pick list, your #1 on the focused row. */
+/* A ranking as a quick pick list. The selection bar walks up to your #1. */
 .unwrapped-view .unwrapped-pick-list {
+	position: relative;
 	display: grid;
 	gap: 2px;
 }
 
+.unwrapped-view .unwrapped-pick-bar {
+	position: absolute;
+	top: 0;
+	right: 0;
+	left: 0;
+	height: 30px;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: var(--vscode-quickInputList-focusBackground);
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-pick.entering .unwrapped-pick-bar {
+	transition: transform 150ms ease-out;
+	animation: unwrapped-fade-in 200ms both;
+}
+
 .unwrapped-view .unwrapped-pick-row {
+	position: relative;
 	display: flex;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
@@ -1273,12 +1455,15 @@
 }
 
 .unwrapped-view .unwrapped-pick-row.focused {
-	background: var(--vscode-quickInputList-focusBackground);
 	color: var(--vscode-quickInputList-focusForeground);
 }
 
 .unwrapped-view .unwrapped-pick-row .codicon {
 	color: var(--unwrapped-accent);
+}
+
+.unwrapped-view .unwrapped-pick-row.focused .codicon {
+	color: var(--vscode-quickInputList-focusIconForeground);
 }
 
 .unwrapped-view .unwrapped-pick-label {
@@ -1294,9 +1479,17 @@
 	font-variant-numeric: tabular-nums;
 }
 
-.unwrapped-view .unwrapped-pick-row.focused .unwrapped-pick-description {
+.unwrapped-view .unwrapped-pick-row[data-tone='added'] :is(.codicon, .unwrapped-pick-description) {
+	color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.unwrapped-view .unwrapped-pick-row[data-tone='removed'] :is(.codicon, .unwrapped-pick-description) {
+	color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.unwrapped-view .unwrapped-pick-row.focused :is(.unwrapped-pick-description, .codicon) {
 	color: inherit;
-	opacity: 0.8;
+	opacity: 0.85;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-pick.entering .unwrapped-pick-row {
@@ -1372,6 +1565,7 @@
 
 .unwrapped-view .unwrapped-middle {
 	display: flex;
+	min-width: 0;
 	align-items: center;
 	gap: var(--vscode-spacing-size80);
 	color: var(--vscode-descriptionForeground);
@@ -1380,6 +1574,9 @@
 
 .unwrapped-view .unwrapped-hint {
 	margin: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .unwrapped-view .unwrapped-learn-more {
@@ -1421,7 +1618,34 @@
 	white-space: nowrap;
 }
 
-/* High contrast: a solid surface, without washes or blur. */
+/* High contrast: a solid surface, without washes or blur. Fills become outlines, the way the editor draws them there. */
+.hc-black .unwrapped-view :is(.unwrapped-pick-bar, .unwrapped-palette-row.focused),
+.hc-light .unwrapped-view :is(.unwrapped-pick-bar, .unwrapped-palette-row.focused) {
+	background: none;
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: -1px;
+}
+
+.hc-black .unwrapped-view .unwrapped-ghost-line.shown:not(.accepted) .unwrapped-ghost,
+.hc-light .unwrapped-view .unwrapped-ghost-line.shown:not(.accepted) .unwrapped-ghost {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-editorGhostText-border);
+}
+
+.hc-black .unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-title-text, .unwrapped-caption),
+.hc-light .unwrapped-view .unwrapped-diff.proposed :is(.unwrapped-title-text, .unwrapped-caption) {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-diffEditor-insertedTextBorder);
+}
+
+.hc-black .unwrapped-view .unwrapped-diff.proposed .unwrapped-diff-removed span,
+.hc-light .unwrapped-view .unwrapped-diff.proposed .unwrapped-diff-removed span {
+	outline: var(--vscode-strokeThickness) dashed var(--vscode-diffEditor-removedTextBorder);
+}
+
+.hc-black .unwrapped-view .unwrapped-diff.kept :is(.unwrapped-title-text, .unwrapped-caption),
+.hc-light .unwrapped-view .unwrapped-diff.kept :is(.unwrapped-title-text, .unwrapped-caption) {
+	outline: none;
+}
+
 .hc-black .unwrapped-view .unwrapped-tint,
 .hc-light .unwrapped-view .unwrapped-tint {
 	display: none;

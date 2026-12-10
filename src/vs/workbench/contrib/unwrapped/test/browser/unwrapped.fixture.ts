@@ -130,27 +130,29 @@ async function renderShareImage(context: ComponentFixtureContext): Promise<void>
 
 const highContrast = { additionalThemes: ['darkHighContrast', 'lightHighContrast'] } as const;
 const page = (id: string, extra: Partial<IRenderOptions> = {}) => defineComponentFixture({ render: context => renderUnwrapped(context, { page: id, ...extra }) });
+/** A page whose motif draws with its own theme colors, so it is also checked in both high contrast themes. */
+const contrastPage = (id: string) => defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: id }) });
 
 export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, {
 	Story: defineComponentFixture({ ...highContrast, labels: { kind: 'animated' }, virtualTime: { enabled: false }, render: context => renderUnwrapped(context, { motion: true }) }),
 	Loading: defineComponentFixture({ render: context => renderUnwrapped(context, { loading: true }) }),
-	Gift: page('gift'),
+	Gift: contrastPage('gift'),
 	Intro: page('intro'),
-	Year: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'year' }) }),
+	Year: contrastPage('year'),
 	Tokens: page('tokens'),
-	Rhythm: page('rhythm'),
-	Longest: page('longest'),
-	Models: page('models'),
+	Rhythm: contrastPage('rhythm'),
+	Longest: contrastPage('longest'),
+	Models: contrastPage('models'),
 	Toolkit: page('toolkit'),
 	Projects: page('projects'),
 	Editor: page('editor'),
 	Languages: page('languages'),
-	Commits: page('commits'),
+	Commits: contrastPage('commits'),
 	Extensions: page('extensions'),
 	GitHub: page('github'),
 	Blobby: page('blobby'),
-	Verdict: page('verdict'),
-	Finale: defineComponentFixture({ ...highContrast, render: context => renderUnwrapped(context, { page: 'finale' }) }),
+	Verdict: contrastPage('verdict'),
+	Finale: contrastPage('finale'),
 	EditorOnlyYear: page('editor', { history: createUnwrappedFixtureHistory({ withoutChat: true }) }),
 	Empty: defineComponentFixture({ render: context => renderUnwrapped(context, { history: emptyHistory() }) }),
 	Small: page('year', { width: 420, height: 560 }),

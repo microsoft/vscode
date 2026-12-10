@@ -1128,6 +1128,7 @@
 		"--unwrapped-dx",
 		"--unwrapped-dy",
 		"--unwrapped-index",
+		"--unwrapped-ink",
 		"--unwrapped-shadow",
 		"--unwrapped-spin",
 		"--unwrapped-width",

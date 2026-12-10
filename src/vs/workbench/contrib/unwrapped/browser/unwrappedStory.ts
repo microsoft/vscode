@@ -5,7 +5,8 @@
 
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { localize } from '../../../../nls.js';
+import { localize, localize2 } from '../../../../nls.js';
+import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
 import { dayOfYear, IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
 import { IUnwrappedChapter, IUnwrappedStat, formatUnwrappedDuration, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedVerdict } from './unwrappedPresentation.js';
@@ -82,7 +83,7 @@ interface IChapterMotif {
 }
 
 /** Picks the VS Code feature that tells a chapter, from the data behind it. */
-function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, hasChat: boolean): IChapterMotif {
+function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot): IChapterMotif {
 	const editor = snapshot.editor;
 	const today = dayOfYear(snapshot.asOf, snapshot.year);
 	switch (chapter.id) {
@@ -119,7 +120,7 @@ function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, 
 			return {
 				kind: 'ghost', ownsValue: true,
 				motif: unwrappedGhostMotif({
-					daily: !hasChat ? editor?.daily : undefined, year: snapshot.year, today,
+					daily: editor?.daily, year: snapshot.year, today,
 					describe: count => count === 1 ? localize('unwrapped.motif.save', "1 save") : localize('unwrapped.motif.saves', "{0} saves", formatUnwrappedNumber(count)),
 				}),
 			};
@@ -128,55 +129,65 @@ function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot, 
 				kind: 'pick',
 				motif: unwrappedQuickPickMotif((chapter.split ?? []).map(item => ({ label: item.label, description: item.value }))),
 			};
-		case 'commits':
+		case 'commits': {
+			const [added, removed] = chapter.split ?? [];
 			return {
 				kind: 'pick',
-				motif: unwrappedQuickPickMotif((chapter.split ?? []).map(item => ({ label: item.label, description: item.value }))),
+				motif: unwrappedQuickPickMotif([
+					...(added ? [{ label: added.label, description: `+${added.value}`, icon: Codicon.diffAdded, tone: 'added' as const }] : []),
+					...(removed ? [{ label: removed.label, description: `-${removed.value}`, icon: Codicon.diffRemoved, tone: 'removed' as const }] : []),
+				]),
 			};
+		}
 		default:
 			return chapter.ranking?.length ? { kind: 'pick', motif: unwrappedQuickPickMotif(rankItems(chapter, iconFor(chapter.id))) } : {};
 	}
 }
 
+/** A total on the last page, with the icon its cursor carries while typing it. */
+export interface IUnwrappedFinaleStat extends IUnwrappedStat {
+	readonly icon: ThemeIcon;
+}
+
 /** The few numbers worth keeping from the year, for the last page. Aggregates and language names only, never projects or tools. */
-export function unwrappedFinaleStats(history: IUnwrappedHistory): IUnwrappedStat[] {
+export function unwrappedFinaleStats(history: IUnwrappedHistory): IUnwrappedFinaleStat[] {
 	const { snapshot, github } = history;
 	const editor = snapshot.editor;
 	const n = formatUnwrappedNumber;
-	const stats: IUnwrappedStat[] = [];
-	const add = (value: string, label: string) => stats.push({ value, label, text: localize('unwrapped.finale.stat', "{0}: {1}", label, value) });
+	const stats: IUnwrappedFinaleStat[] = [];
+	const add = (value: string, label: string, icon: ThemeIcon) => stats.push({ value, label, icon, text: localize('unwrapped.finale.stat', "{0}: {1}", label, value) });
 	if (snapshot.turns) {
-		add(n(snapshot.turns), localize('unwrapped.finale.turns', "Chat turns"));
-		add(localize('unwrapped.finale.daysValue', "{0} days", n(snapshot.activeDays)), localize('unwrapped.finale.days', "Days you showed up"));
+		add(n(snapshot.turns), localize('unwrapped.finale.turns', "Chat turns"), Codicon.commentDiscussion);
+		add(localize('unwrapped.finale.daysValue', "{0} days", n(snapshot.activeDays)), localize('unwrapped.finale.days', "Days you showed up"), Codicon.calendar);
 	} else if (editor?.saves) {
-		add(n(editor.saves), localize('unwrapped.finale.saves', "Saves"));
-		add(localize('unwrapped.finale.daysValue', "{0} days", n(editor.activeDays)), localize('unwrapped.finale.editorDays', "Days you saved something"));
+		add(n(editor.saves), localize('unwrapped.finale.saves', "Saves"), Codicon.save);
+		add(localize('unwrapped.finale.daysValue', "{0} days", n(editor.activeDays)), localize('unwrapped.finale.editorDays', "Days you saved something"), Codicon.calendar);
 	}
 	const streak = Math.max(snapshot.longestStreak, editor?.longestStreak ?? 0);
 	if (streak > 1) {
-		add(localize('unwrapped.finale.daysValue', "{0} days", n(streak)), localize('unwrapped.finale.streak', "Longest streak"));
+		add(localize('unwrapped.finale.daysValue', "{0} days", n(streak)), localize('unwrapped.finale.streak', "Longest streak"), Codicon.flame);
 	}
 	const language = editor?.languages[0]?.name ?? editor?.usage?.languages[0]?.name;
 	if (language) {
-		add(language, localize('unwrapped.finale.language', "Top language"));
+		add(language, localize('unwrapped.finale.language', "Top language"), Codicon.fileCode);
 	}
 	if (editor?.git?.commits) {
-		add(n(editor.git.commits), localize('unwrapped.finale.commits', "Commits"));
+		add(n(editor.git.commits), localize('unwrapped.finale.commits', "Commits"), Codicon.gitCommit);
 	}
 	if (github?.pullRequestsMerged) {
-		add(n(github.pullRequestsMerged), localize('unwrapped.finale.merged', "Pull requests merged"));
+		add(n(github.pullRequestsMerged), localize('unwrapped.finale.merged', "Pull requests merged"), Codicon.gitMerge);
 	}
 	return stats.slice(0, 5);
 }
 
 /**
- * Turns the recap into a story: a gift to open, the year it holds, one page per chapter, a personality reveal and a
- * closing card to share. Chapters keep their order and wording; each gets artwork made from its own data.
+ * Turns the recap into a story: the Command Palette to open it, the year it holds, one page per chapter, a personality
+ * reveal and a closing card to share. Chapters keep their order and wording; each is told by a VS Code feature that
+ * carries its own data.
  */
 export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readonly IUnwrappedChapter[]): IUnwrappedPage[] {
 	const { snapshot } = history;
 	const year = snapshot.year;
-	const hasChat = !!snapshot.turns;
 	const pages: IUnwrappedPage[] = [];
 	const giftTitle = localize('unwrapped.gift.title', "Your {0} is ready.", year);
 	const giftHint = localize('unwrapped.gift.hint', "Press Enter to unwrap");
@@ -204,7 +215,7 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		if (chapter.id === 'summary' || (chapter.id === 'editorRhythm' && hasRhythm)) {
 			continue;
 		}
-		const { motif, kind, ownsValue, note } = chapterMotif(chapter, snapshot, hasChat);
+		const { motif, kind, ownsValue, note } = chapterMotif(chapter, snapshot);
 		pages.push({
 			id: chapter.id, kind: 'chapter', accent: accents[chapter.id] ?? 'blue',
 			eyebrow: chapter.label,
@@ -247,16 +258,19 @@ export function unwrappedStoryPages(history: IUnwrappedHistory, chapters: readon
 		title: finaleTitle,
 		caption: finaleCaption,
 		stats,
-		motif: unwrappedCursorsMotif(),
+		motif: unwrappedCursorsMotif(stats.map(stat => stat.icon)),
 		motifKind: 'cursors',
 		text: lines(finaleEyebrow, finaleTitle, finaleCaption, ...stats.map(item => item.text)),
 	});
 	return pages;
 }
 
-/** The command that opens the recap, as the Command Palette lists it. */
+/** The title of the command that opens the recap. */
+export const unwrappedOpenCommandTitle = localize2('unwrapped.open', "Open VS Code Unwrapped");
+
+/** The command that opens the recap, as the Command Palette lists it: its category, then its title. */
 export function unwrappedPaletteCommand(): string {
-	return localize('unwrapped.palette.command', "Help: Open VS Code Unwrapped");
+	return localize('unwrapped.palette.command', "{0}: {1}", Categories.Help.value, unwrappedOpenCommandTitle.value);
 }
 
 /** What the palette types on the first page. */

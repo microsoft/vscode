@@ -10,7 +10,7 @@ import { createPixelSpinner } from '../../../../base/browser/ui/pixelSpinner/pix
 import { Codicon } from '../../../../base/common/codicons.js';
 import { matchesFuzzy } from '../../../../base/common/filters.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { DisposableStore } from '../../../../base/common/lifecycle.js';
+import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultStyles.js';
@@ -322,9 +322,12 @@ export function unwrappedGhostMotif(options: IUnwrappedGhostOptions): UnwrappedM
 			const line = el(value, 'span.unwrapped-ghost-line');
 			const caret = unwrappedCaret(line);
 			const ghost = el(line, 'span.unwrapped-ghost', text);
-			const keycap = el<HTMLButtonElement>(line, 'button.unwrapped-keycap', localize('unwrapped.ghost.tab', "Tab"));
-			keycap.type = 'button';
-			keycap.setAttribute('aria-label', localize('unwrapped.ghost.accept', "Accept Suggestion"));
+			// The hint the editor shows next to an inline suggestion. It is a real button: clicking it accepts too.
+			const hint = el<HTMLButtonElement>(line, 'button.unwrapped-ghost-hint');
+			hint.type = 'button';
+			hint.setAttribute('aria-label', localize('unwrapped.ghost.accept', "Accept Suggestion"));
+			el(hint, 'span', localize('unwrapped.ghost.acceptLabel', "Accept"));
+			el(hint, 'span.unwrapped-keycap', localize('unwrapped.ghost.tab', "Tab"));
 			accept = () => {
 				if (accepted) {
 					return;
@@ -332,9 +335,9 @@ export function unwrappedGhostMotif(options: IUnwrappedGhostOptions): UnwrappedM
 				accepted = true;
 				line.classList.add('accepted');
 				caret.style.transform = `translateX(${ghost.offsetWidth}px)`;
-				keycap.tabIndex = -1;
+				hint.tabIndex = -1;
 			};
-			context.store.add(DOM.addDisposableListener(keycap, DOM.EventType.CLICK, e => {
+			context.store.add(DOM.addDisposableListener(hint, DOM.EventType.CLICK, e => {
 				DOM.EventHelper.stop(e, true);
 				accept();
 			}));
@@ -562,6 +565,8 @@ export function unwrappedWorkingMotif(options: IUnwrappedWorkingOptions): Unwrap
 export interface IUnwrappedProposedEditOptions {
 	/** The line the edit replaces. */
 	readonly removed: string;
+	/** How long the edit waits before it keeps itself, in milliseconds. */
+	readonly autoKeep?: number;
 }
 
 /**
@@ -596,7 +601,46 @@ export function unwrappedProposedEditMotif(options: IUnwrappedProposedEditOption
 			return;
 		}
 		context.after(250, () => text.classList.add('proposed'));
-		context.after(4200, settle);
+		// Like the chat editing bar, Keep fills while it waits and keeps on its own, unless you are about to click it.
+		const timer = decorative(el(keep.element, 'span.unwrapped-keep-timer'));
+		let remaining = options.autoKeep ?? 4600;
+		timer.style.animationDuration = `${remaining}ms`;
+		const targetWindow = DOM.getWindow(actions);
+		let started = false;
+		let pointerInside = false;
+		let focusInside = false;
+		let startedAt = 0;
+		let handle: number | undefined;
+		const run = () => {
+			if (kept || !started || handle !== undefined || pointerInside || focusInside) {
+				return;
+			}
+			startedAt = Date.now();
+			handle = targetWindow.setTimeout(settle, remaining);
+			actions.classList.add('timing');
+			actions.classList.remove('waiting');
+		};
+		const hold = () => {
+			if (handle !== undefined) {
+				targetWindow.clearTimeout(handle);
+				handle = undefined;
+				remaining = Math.max(0, remaining - (Date.now() - startedAt));
+			}
+			actions.classList.toggle('waiting', started);
+		};
+		context.store.add(toDisposable(() => targetWindow.clearTimeout(handle)));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.POINTER_ENTER, () => { pointerInside = true; hold(); }));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.POINTER_LEAVE, () => { pointerInside = false; run(); }));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.FOCUS_IN, () => { focusInside = true; hold(); }));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.FOCUS_OUT, () => { focusInside = false; run(); }));
+		context.after(900, () => {
+			started = true;
+			if (pointerInside || focusInside) {
+				hold();
+			} else {
+				run();
+			}
+		});
 	};
 }
 
@@ -604,56 +648,83 @@ export function unwrappedProposedEditMotif(options: IUnwrappedProposedEditOption
 
 // #region Many cursors
 
+/** The chart colors the cursors take, one per line, the way each collaborator gets a color in a shared editor. */
+const cursorInks = ['blue', 'purple', 'green', 'orange', 'yellow'] as const;
+
 /**
- * The year's totals, typed by many cursors at once: one per line, the way multi-cursor editing works. When they finish,
- * each cursor sparks a few 0s and 1s.
+ * The year's totals, typed by many cursors at once: one per line, each in its own color with a small flag that shows
+ * what it is writing. The cursors start a beat apart and type at their own pace; each flag flips to a check when its line
+ * is done, a few 0s and 1s spark, and the cursors fade.
  */
-export function unwrappedCursorsMotif(): UnwrappedMotifFactory {
+export function unwrappedCursorsMotif(icons: readonly (ThemeIcon | undefined)[] = []): UnwrappedMotifFactory {
 	return context => {
-		const parts = context.stats.map(({ row, label, value }) => ({ row, label, value, labelText: label.textContent ?? '', valueText: value.textContent ?? '' }));
 		if (context.reduced) {
 			return;
 		}
-		const carets = parts.map(part => {
-			part.label.textContent = '';
-			part.value.textContent = '';
-			part.row.classList.add('typing');
-			return unwrappedCaret(part.label);
+		const writers = context.stats.map(({ row, label, value }, index) => {
+			row.dataset.ink = cursorInks[index % cursorInks.length];
+			const cursor = decorative(DOM.$('span.unwrapped-cursor'));
+			const flag = el(cursor, 'span.unwrapped-cursor-flag');
+			const faces = el(flag, 'span.unwrapped-cursor-faces');
+			el(faces, `span.unwrapped-cursor-face${ThemeIcon.asCSSSelector(icons[index] ?? Codicon.edit)}`);
+			el(faces, `span.unwrapped-cursor-face.back${ThemeIcon.asCSSSelector(Codicon.check)}`);
+			const labelText = label.textContent ?? '';
+			const valueText = value.textContent ?? '';
+			label.textContent = '';
+			value.textContent = '';
+			row.classList.add('typing');
+			label.appendChild(cursor);
+			// Each cursor arrives a beat after the one above it and keeps its own pace.
+			const start = 500 + index * 170;
+			const speed = 30 + (index * 11) % 17;
+			return { row, label, value, cursor, labelText, valueText, start, speed, shown: -1, done: false };
 		});
 		context.text.classList.add('cursors');
-		const start = 700;
-		const speed = 34;
-		const longest = Math.max(0, ...parts.map(part => part.labelText.length + part.valueText.length));
-		context.animate(elapsed => {
-			const count = Math.max(0, Math.floor((elapsed - start) / speed));
-			parts.forEach((part, i) => {
-				const caret = carets[i];
-				if (count <= part.labelText.length) {
-					part.label.textContent = part.labelText.slice(0, count);
-					part.label.appendChild(caret);
-				} else {
-					if (part.label.textContent !== part.labelText) {
-						part.label.textContent = part.labelText;
-					}
-					part.row.classList.add('leader');
-					part.value.textContent = part.valueText.slice(0, count - part.labelText.length);
-					part.value.appendChild(caret);
-				}
-			});
-			if (count < longest) {
-				return true;
-			}
-			parts.forEach(part => part.row.classList.remove('typing'));
+		context.after(120, () => writers.forEach((writer, index) => context.after(index * 110, () => writer.cursor.classList.add('shown'))));
+		const host = context.stage.parentElement ?? context.stage;
+		const spark = (cursor: HTMLElement) => {
 			// The page covers the card, so its corner is the origin for the sparks.
-			const host = context.stage.parentElement ?? context.stage;
 			const origin = host.getBoundingClientRect();
 			const scale = origin.width ? host.offsetWidth / origin.width : 1;
-			for (const caret of carets) {
-				const rect = caret.getBoundingClientRect();
-				unwrappedSparks(context, host, (rect.left - origin.left) * scale, (rect.top - origin.top + rect.height / 2) * scale, 9);
+			const rect = cursor.getBoundingClientRect();
+			unwrappedSparks(context, host, (rect.left - origin.left) * scale, (rect.top - origin.top + rect.height / 2) * scale, 8);
+		};
+		context.animate(elapsed => {
+			let typing = false;
+			for (const writer of writers) {
+				if (writer.done) {
+					continue;
+				}
+				const total = writer.labelText.length + writer.valueText.length;
+				const count = Math.max(0, Math.min(total, Math.floor((elapsed - writer.start) / writer.speed)));
+				if (count !== writer.shown) {
+					writer.shown = count;
+					if (count <= writer.labelText.length) {
+						writer.label.textContent = writer.labelText.slice(0, count);
+						writer.label.appendChild(writer.cursor);
+					} else {
+						if (writer.label.textContent !== writer.labelText) {
+							writer.label.textContent = writer.labelText;
+						}
+						writer.row.classList.add('leader');
+						writer.value.textContent = writer.valueText.slice(0, count - writer.labelText.length);
+						writer.value.appendChild(writer.cursor);
+					}
+					writer.cursor.classList.toggle('moving', count > 0 && count < total);
+				}
+				if (count < total) {
+					typing = true;
+					continue;
+				}
+				writer.done = true;
+				writer.row.classList.remove('typing');
+				context.after(150, () => {
+					writer.cursor.classList.add('done');
+					spark(writer.cursor);
+				});
+				context.after(1300, () => writer.cursor.classList.add('rested'));
 			}
-			context.after(1500, () => context.text.classList.add('rested'));
-			return false;
+			return typing;
 		});
 	};
 }
@@ -666,30 +737,51 @@ export interface IUnwrappedPickItem {
 	readonly label: string;
 	readonly description: string;
 	readonly icon?: ThemeIcon;
+	/** Colors the row like a change: lines added or removed. */
+	readonly tone?: 'added' | 'removed';
 }
 
-/** A ranking as a quick pick: your #1 sits on the focused row, and the rest file in under it. */
-export function unwrappedQuickPickMotif(items: readonly IUnwrappedPickItem[], options: { readonly placeholder?: string } = {}): UnwrappedMotifFactory {
+/** How far apart quick pick rows sit, which the selection bar moves by. Must match unwrapped.css. */
+const pickRowPitch = 32;
+
+/**
+ * A ranking as a quick pick: the rows file in, then the selection walks up the list, the way the arrow keys move it,
+ * and lands on your #1.
+ */
+export function unwrappedQuickPickMotif(items: readonly IUnwrappedPickItem[]): UnwrappedMotifFactory {
 	return context => {
 		const pick = decorative(el(context.stage, '.unwrapped-pick'));
-		if (options.placeholder) {
-			el(el(pick, '.unwrapped-pick-input'), 'span', options.placeholder);
-		}
 		const list = el(pick, '.unwrapped-pick-list');
-		items.slice(0, 5).forEach((item, index) => {
+		const bar = el(list, '.unwrapped-pick-bar');
+		const shown = items.slice(0, 5);
+		const rows = shown.map((item, index) => {
 			const row = el(list, '.unwrapped-pick-row');
 			row.style.setProperty('--unwrapped-index', String(index));
-			if (index === 0) {
-				row.classList.add('focused');
+			if (item.tone) {
+				row.dataset.tone = item.tone;
 			}
 			if (item.icon) {
 				el(row, `span${ThemeIcon.asCSSSelector(item.icon)}`);
 			}
 			el(row, 'span.unwrapped-pick-label', item.label);
 			el(row, 'span.unwrapped-pick-description', item.description);
+			return row;
 		});
-		if (!context.reduced) {
-			pick.classList.add('entering');
+		const select = (index: number) => {
+			bar.style.transform = `translateY(${index * pickRowPitch}px)`;
+			rows.forEach((row, i) => row.classList.toggle('focused', i === index));
+		};
+		if (context.reduced || rows.length < 2) {
+			select(0);
+			return;
+		}
+		pick.classList.add('entering');
+		bar.style.animationDelay = `${300 + (rows.length - 1) * 70}ms`;
+		select(rows.length - 1);
+		// After the rows arrive, the selection steps up one row at a time to the top.
+		const arrived = 300 + rows.length * 70 + 260;
+		for (let step = 1; step < rows.length; step++) {
+			context.after(arrived + step * 150, () => select(rows.length - 1 - step));
 		}
 	};
 }
