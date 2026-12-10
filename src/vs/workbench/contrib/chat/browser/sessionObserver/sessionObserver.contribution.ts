@@ -44,7 +44,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
-			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionHarnessAnswerQuestionsConfigKey },
 		},
 		[NextActionPredictionHarnessApplySteersSettingId]: {
@@ -53,7 +52,6 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental', 'advanced'],
-			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostNextActionPredictionHarnessApplySteersConfigKey },
 		},
 		'chat.nextActionPrediction.suggest.replies': {
