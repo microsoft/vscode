@@ -103,6 +103,59 @@ export interface IAgentModelRouterDecisionCardRoute {
 /** The most routes a decision's card lists, which is more than a router can have. */
 const MAX_MODEL_ROUTER_DECISION_CARD_ROUTES = 32;
 
+/** What a router's file says, which the instructions of a question can have in them. */
+export type AgentModelRouterDecisionInclude = 'guidance' | 'routes';
+
+/** A piece of a question's instructions: its own text, or what the router's file says there. */
+export type AgentModelRouterDecisionInstruction =
+	| { readonly kind: 'text'; readonly text: string }
+	| { readonly kind: AgentModelRouterDecisionInclude };
+
+/** An answer a question offers. */
+export interface IAgentModelRouterDecisionOption {
+	readonly value: string;
+	readonly description: string;
+}
+
+/** A question the decision model was asked. */
+export interface IAgentModelRouterDecisionQuestion {
+	/** The question's name in the request. */
+	readonly name: string;
+	/** What the question asks, in a few words, when the host knows the question. */
+	readonly title?: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in order. Put together, with each include as the request has it, they are the instructions as sent. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
+	/** The answers offered. None when they are the request's routes. */
+	readonly options: readonly IAgentModelRouterDecisionOption[];
+	readonly routesAreOptions?: boolean;
+}
+
+/** The request to the decision model behind a decision, in its parts and as it was sent. */
+export interface IAgentModelRouterDecisionRequest {
+	/** The decision model that was asked. */
+	readonly model: string;
+	/** How long the answer took, or how long the router waited for none. */
+	readonly durationMs: number;
+	readonly answered: boolean;
+	/** What the decision model read beside the questions: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
+	readonly questions: readonly IAgentModelRouterDecisionQuestion[];
+	/** The routes offered, in the order and the words they were sent. */
+	readonly routes: readonly { readonly id: string; readonly description: string }[];
+	/** The router's guidance and its routes, word for word as the instructions have them where a piece includes them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
+}
+
+/** The most text a request on a decision's card has, all of it together. A request to a decision model is smaller than this. */
+const MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH = 256 * 1024;
+const MAX_MODEL_ROUTER_DECISION_QUESTIONS = 8;
+const MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS = 16;
+const MAX_MODEL_ROUTER_DECISION_OPTIONS = 64;
+
 /**
  * A decision as a client can draw it itself, in place of the text of the decision's turn, which says the same.
  * A client that does not read it shows that text.
@@ -120,6 +173,8 @@ export interface IAgentModelRouterDecisionCard {
 	readonly matchDecided: boolean;
 	/** The route the chat was on, when the turn moved it. */
 	readonly previousRoute?: string;
+	/** The request to the decision model, for a client to show in its parts. */
+	readonly request?: IAgentModelRouterDecisionRequest;
 }
 
 /** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
@@ -254,7 +309,7 @@ function readModelRouterDecisionCard(value: unknown): Pick<IAgentModelRouterDeci
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return {};
 	}
-	const { title, effort, reason, routes, matchDecided, previousRoute } = value as Record<string, unknown>;
+	const { title, effort, reason, routes, matchDecided, previousRoute, request } = value as Record<string, unknown>;
 	if (typeof title !== 'string' || !title || typeof reason !== 'string' || !reason) {
 		return {};
 	}
@@ -275,6 +330,83 @@ function readModelRouterDecisionCard(value: unknown): Pick<IAgentModelRouterDeci
 			routes: listed,
 			matchDecided: matchDecided !== false,
 			...(typeof previousRoute === 'string' && previousRoute ? { previousRoute } : {}),
+			...readModelRouterDecisionRequest(request),
+		},
+	};
+}
+
+/** A request is read whole or not at all, as a part of one would not be the request that was sent. */
+function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterDecisionCard, 'request'> {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return {};
+	}
+	const { model, durationMs, answered, input, inputKind, questions, routes, guidance, routesText } = value as Record<string, unknown>;
+	// All the text of the request is counted together, as a client draws all of it.
+	let length = 0;
+	const isText = (text: unknown): text is string => {
+		if (typeof text !== 'string') {
+			return false;
+		}
+		length += text.length;
+		return length <= MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH;
+	};
+	const isOption = (option: unknown): option is IAgentModelRouterDecisionOption => !!option && typeof option === 'object' && isText((option as IAgentModelRouterDecisionOption).value) && isText((option as IAgentModelRouterDecisionOption).description);
+	if (!isText(model) || !model || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0 || !isText(input) || (inputKind !== 'text' && inputKind !== 'json')
+		|| !Array.isArray(questions) || questions.length > MAX_MODEL_ROUTER_DECISION_QUESTIONS || !Array.isArray(routes) || routes.length > MAX_MODEL_ROUTER_DECISION_CARD_ROUTES
+		|| (guidance !== undefined && !isText(guidance)) || (routesText !== undefined && !isText(routesText))) {
+		return {};
+	}
+	const readQuestions: IAgentModelRouterDecisionQuestion[] = [];
+	for (const question of questions as unknown[]) {
+		if (!question || typeof question !== 'object') {
+			return {};
+		}
+		const { name, title, kind, instructions, options, routesAreOptions } = question as Record<string, unknown>;
+		if (!isText(name) || !name || (title !== undefined && !isText(title)) || (kind !== 'choice' && kind !== 'score')
+			|| !Array.isArray(instructions) || instructions.length > MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS
+			|| !Array.isArray(options) || options.length > MAX_MODEL_ROUTER_DECISION_OPTIONS || !options.every(isOption)) {
+			return {};
+		}
+		const pieces: AgentModelRouterDecisionInstruction[] = [];
+		for (const piece of instructions as unknown[]) {
+			const { kind: pieceKind, text } = (piece && typeof piece === 'object' ? piece : {}) as { kind?: unknown; text?: unknown };
+			if (pieceKind === 'guidance' || pieceKind === 'routes') {
+				pieces.push({ kind: pieceKind });
+			} else if (pieceKind === 'text' && isText(text)) {
+				pieces.push({ kind: pieceKind, text });
+			} else {
+				return {};
+			}
+		}
+		readQuestions.push({
+			name,
+			...(title ? { title } : {}),
+			kind,
+			instructions: pieces,
+			options: options.map(option => ({ value: option.value, description: option.description })),
+			...(routesAreOptions === true ? { routesAreOptions } : {}),
+		});
+	}
+	const readRoutes: { id: string; description: string }[] = [];
+	for (const route of routes as unknown[]) {
+		const { id, description } = (route && typeof route === 'object' ? route : {}) as { id?: unknown; description?: unknown };
+		if (!isText(id) || !id || !isText(description)) {
+			return {};
+		}
+		readRoutes.push({ id, description });
+	}
+	// A question that has the router's guidance or its routes in it is no request without them.
+	const has = (include: AgentModelRouterDecisionInclude) => readQuestions.some(question => question.instructions.some(piece => piece.kind === include));
+	if ((has('guidance') && !guidance) || (has('routes') && !routesText) || (readQuestions.some(question => question.routesAreOptions) && !readRoutes.length)) {
+		return {};
+	}
+	return {
+		request: {
+			model, durationMs, answered: answered !== false, input, inputKind,
+			questions: readQuestions,
+			routes: readRoutes,
+			...(guidance ? { guidance } : {}),
+			...(routesText ? { routesText } : {}),
 		},
 	};
 }

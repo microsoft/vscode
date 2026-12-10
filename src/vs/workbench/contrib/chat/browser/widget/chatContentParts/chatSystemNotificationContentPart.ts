@@ -153,7 +153,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 		};
 		const renderedSummary = this._register(renderer.render(summary));
 		const renderedDetails = this._register(renderer.render(details));
-		return renderChatSystemNotificationDisclosure({ icon: notification.icon ?? Codicon.check, summary: renderedSummary.element, summaryText: renderAsPlaintext(summary), body: renderedDetails.element }, this._store);
+		return renderChatSystemNotificationDisclosure({ icon: notification.icon ?? Codicon.check, summary: renderedSummary.element, summaryText: renderAsPlaintext(summary), body: renderedDetails.element }, this._store).element;
 	}
 
 	hasSameContent(other: IChatRendererContent): boolean {
