@@ -480,6 +480,29 @@ export function getMacOSWindowControlsPosition(height: number, osVersion: string
 	return !offset && horizontalInset === undefined ? null : { x: horizontalInset ?? offset + 1, y: offset };
 }
 
+/**
+ * The height of the Agents window's title bar, which is taller than the editor's except at the compact layout density.
+ * Editor windows in a window stack (see `window.stackWindows`) take it too, so that switching windows moves nothing.
+ */
+export function getAgentsTitlebarHeight(compactDensity: boolean): number {
+	return compactDensity ? DEFAULT_CUSTOM_TITLEBAR_HEIGHT : 44;
+}
+
+/**
+ * Where the Agents window puts its window controls for a title bar of {@link height} CSS pixels: centered on its
+ * toolbar, which at the default density sits a little lower, and on macOS at the horizontal inset of a title bar of
+ * the default height.
+ */
+export function getAgentsWindowControls(height: number, options: { readonly zoomFactor: number; readonly preventZoom: boolean; readonly compactDensity: boolean; readonly osRelease: string }): { readonly height: number; readonly horizontalInset: number | undefined } {
+	const zoom = options.preventZoom ? 1 : options.zoomFactor;
+	const opticalPadding = isMacintosh && !options.compactDensity ? 2 : 0;
+
+	return {
+		height: Math.round(height * options.zoomFactor + opticalPadding * zoom),
+		horizontalInset: isMacintosh ? getMacOSWindowControlsPosition(Math.round(DEFAULT_CUSTOM_TITLEBAR_HEIGHT * zoom), options.osRelease)?.x : undefined
+	};
+}
+
 export function useWindowControlsOverlay(configurationService: IConfigurationService): boolean {
 	if (isWeb) {
 		return false; // only supported on desktop instances

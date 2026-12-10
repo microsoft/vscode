@@ -15,6 +15,7 @@ import { IV8Profile } from '../../profiling/common/profiling.js';
 import { AuthInfo, Credentials } from '../../request/common/request.js';
 import { IPartsSplash } from '../../theme/common/themeService.js';
 import { AgentsWindowOpenSource, IAgentsLauncherOptions, IAgentsWindowDraft, IAgentsWindowWorkspace, IColorScheme, IOpenedAuxiliaryWindow, IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IPoint, IRectangle, IWindowFolderLocation, IWindowOpenable } from '../../window/common/window.js';
+import { IWindowStack } from '../../window/common/windowStacks.js';
 
 export interface IToastOptions {
 	readonly id: string;
@@ -325,6 +326,9 @@ export interface ICommonNativeHostService {
 
 	readonly onDidTriggerWindowSystemContextMenu: Event<{ readonly windowId: number; readonly x: number; readonly y: number }>;
 
+	/** Fires when windows join, leave or switch in a window stack, see {@link getWindowStack}. */
+	readonly onDidChangeWindowStacks: Event<void>;
+
 	// Window
 	getWindows(options: { includeAuxiliaryWindows: true }): Promise<Array<IOpenedMainWindow | IOpenedAuxiliaryWindow>>;
 	getWindows(options: { includeAuxiliaryWindows: false }): Promise<Array<IOpenedMainWindow>>;
@@ -414,6 +418,20 @@ export interface ICommonNativeHostService {
 	 * Defaults to {@link FocusMode.Transfer}.
 	 */
 	focusWindow(options?: INativeHostOptions & { mode?: FocusMode }): Promise<void>;
+
+	// Window Stacks (see `window.stackWindows`)
+
+	/** The window stack of this window: the windows that share its window on screen, unless it is in none. */
+	getWindowStack(): Promise<IWindowStack | undefined>;
+
+	/** Shows the window in its window stack, in place of the window that shows, and focuses it. */
+	revealWindowInStack(windowId: number): Promise<void>;
+
+	/** Gives the window a window on screen of its own, beside its stack or at the {@link position} on screen. */
+	moveWindowToNewStack(windowId: number, position?: IPoint): Promise<void>;
+
+	/** Moves the window into the window stack of this window, before the window of its bar at {@link index}, and shows it. */
+	moveWindowToStack(windowId: number, index?: number): Promise<void>;
 
 	// Dialogs
 	showMessageBox(options: MessageBoxOptions & INativeHostOptions): Promise<MessageBoxReturnValue>;

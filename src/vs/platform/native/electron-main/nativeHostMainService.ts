@@ -38,6 +38,7 @@ import { IPartsSplash } from '../../theme/common/themeService.js';
 import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
 import { defaultWindowState, ICodeWindow, LoadReason } from '../../window/electron-main/window.js';
 import { AGENTS_LAUNCHER_IPC_CHANNEL, AgentsWindowOpenSource, IAgentsLauncherOptions, IColorScheme, IOpenedAuxiliaryWindow, IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IPoint, IRectangle, IWindowFolderLocation, IWindowOpenable } from '../../window/common/window.js';
+import { IWindowStack } from '../../window/common/windowStacks.js';
 import { IFolderLocationsMainService } from '../../windows/electron-main/folderLocationsMainService.js';
 import { defaultBrowserWindowOptions, isBackgroundThrottlingAllowed, isHiddenWindowMode, IWindowsMainService, OpenContext } from '../../windows/electron-main/windows.js';
 import { isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
@@ -109,6 +110,8 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		// Events
 		{
 			this.onDidOpenMainWindow = Event.map(this.windowsMainService.onDidOpenWindow, window => window.id);
+
+			this.onDidChangeWindowStacks = this.windowsMainService.onDidChangeWindowStacks;
 
 			this.onDidTriggerWindowSystemContextMenu = Event.any(
 				Event.map(this.windowsMainService.onDidTriggerSystemContextMenu, ({ window, x, y }) => ({ windowId: window.id, x, y })),
@@ -203,6 +206,8 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	readonly onDidOpenMainWindow: Event<number>;
 
 	readonly onDidTriggerWindowSystemContextMenu: Event<{ windowId: number; x: number; y: number }>;
+
+	readonly onDidChangeWindowStacks: Event<void>;
 
 	readonly onDidMaximizeWindow: Event<number>;
 	readonly onDidUnmaximizeWindow: Event<number>;
@@ -607,6 +612,24 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 	async focusWindow(windowId: number | undefined, options?: INativeHostOptions & { mode?: FocusMode }): Promise<void> {
 		const window = this.windowById(options?.targetWindowId, windowId);
 		window?.focus({ mode: options?.mode ?? FocusMode.Transfer });
+	}
+
+	async getWindowStack(windowId: number | undefined): Promise<IWindowStack | undefined> {
+		return typeof windowId === 'number' ? this.windowsMainService.getWindowStack(windowId) : undefined;
+	}
+
+	async revealWindowInStack(windowId: number | undefined, targetWindowId: number): Promise<void> {
+		this.windowsMainService.getWindowById(targetWindowId)?.focus({ mode: FocusMode.Transfer });
+	}
+
+	async moveWindowToNewStack(windowId: number | undefined, targetWindowId: number, position?: IPoint): Promise<void> {
+		this.windowsMainService.moveToNewWindowStack(targetWindowId, position);
+	}
+
+	async moveWindowToStack(windowId: number | undefined, targetWindowId: number, index?: number): Promise<void> {
+		if (typeof windowId === 'number') {
+			this.windowsMainService.moveToWindowStack(targetWindowId, windowId, index);
+		}
 	}
 
 	async setMinimumSize(windowId: number | undefined, width: number | undefined, height: number | undefined): Promise<void> {

@@ -8,7 +8,7 @@ import './media/titlebarpart.css';
 import { MultiWindowParts, Part } from '../../../workbench/browser/part.js';
 import { ITitleService } from '../../../workbench/services/title/browser/titleService.js';
 import { getZoomFactor, isWCOEnabled, getWCOTitlebarAreaRect, isFullscreen, onDidChangeFullscreen, setFullscreen } from '../../../base/browser/browser.js';
-import { hasCustomTitlebar, hasNativeTitlebar, DEFAULT_CUSTOM_TITLEBAR_HEIGHT, TitlebarStyle, getTitleBarStyle, getWindowControlsStyle, WindowControlsStyle } from '../../../platform/window/common/window.js';
+import { hasCustomTitlebar, hasNativeTitlebar, getAgentsTitlebarHeight, TitlebarStyle, getTitleBarStyle, getWindowControlsStyle, WindowControlsStyle } from '../../../platform/window/common/window.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
 import { StandardMouseEvent } from '../../../base/browser/mouseEvent.js';
 import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
@@ -41,7 +41,6 @@ import { createMainWindowInstantiationService } from '../../../workbench/service
 import { ApplicationMenu } from './applicationMenu.js';
 
 const commandCenterContextKeys = new Set([IsNewChatSessionContext.key]);
-const DEFAULT_SESSIONS_TITLEBAR_HEIGHT = 44;
 
 /** The width reserved for the macOS traffic lights while they show. */
 const TRAFFIC_LIGHTS_WIDTH = 70;
@@ -68,9 +67,7 @@ export class TitlebarPart extends Part implements ITitlebarPart {
 
 	get minimumHeight(): number {
 		const wcoEnabled = isWeb && isWCOEnabled();
-		let value = this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) === ModernUIDensity.Compact
-			? DEFAULT_CUSTOM_TITLEBAR_HEIGHT
-			: DEFAULT_SESSIONS_TITLEBAR_HEIGHT;
+		let value = getAgentsTitlebarHeight(this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) === ModernUIDensity.Compact);
 		if (wcoEnabled) {
 			value = Math.max(value, getWCOTitlebarAreaRect(getWindow(this.element))?.height ?? 0);
 		}

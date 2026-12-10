@@ -79,6 +79,7 @@ import { MobileNavigationStack } from './mobileNavigationStack.js';
 import { CLOSE_MOBILE_SIDEBAR_DRAWER_COMMAND_ID, registerMobileSheetNavigation } from '../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
 import { MobileTitlebarPart } from './parts/mobile/mobileTitlebarPart.js';
 import { observeSessionActivityBarSize, registerSessionActivityBarExternalHost, SessionActivityBarColumn } from '../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
+import { WindowStackBarColumn } from './parts/windowStackBarColumn.js';
 import { getMobileViewportDimension, IMobileVisualViewport } from './parts/mobile/mobileVisualViewport.js';
 import { autorun, derived, IObservable } from '../../base/common/observable.js';
 import { ISessionsService } from '../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -468,6 +469,8 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 	protected customViewGridPartView!: ISerializableView;
 	/** The column at the right of the side pane that the Session Activity Bar of the active chat shows in, in the desktop layout. */
 	private sessionActivityBarColumn: SessionActivityBarColumn | undefined;
+	/** The bar of the window stack of the window, see `window.stackWindows`. */
+	private windowStackBarColumn: WindowStackBarColumn | undefined;
 	/** The size of the Session Activity Bar in {@link sessionActivityBarColumn}, chosen from its context menu. */
 	private sessionActivityBarSize: IObservable<MenuActivityBarSize> | undefined;
 	private sessionActivityBarSizeKey: IContextKey<string> | undefined;
@@ -1731,6 +1734,11 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			this._register(registerSessionActivityBarExternalHost(this.mainContainer, column));
 		}
 
+		if (this.agentWorkbenchLayout === AgentWorkbenchLayout.Desktop && isNative) {
+			const column = this.windowStackBarColumn = this._register(this.instantiationService.createInstance(WindowStackBarColumn));
+			viewMap[WindowStackBarColumn.ID] = column;
+		}
+
 		const fromJSON = ({ type }: { type: string }) => viewMap[type];
 		const workbenchGrid = SerializableGrid.deserialize(
 			this.createGridDescriptor(),
@@ -1749,6 +1757,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}));
 		this._registerGridMaximizationListener();
 		this._registerSessionActivityBarColumn();
+		this._registerWindowStackBarColumn();
 
 		// If the editor is restored visible, it already has an established
 		// width, so a later reveal must not force an even split over it.
@@ -1829,6 +1838,26 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		this._register(this.workbenchGrid.onDidChangeViewMaximized(() => {
 			this._fireDidChangePartVisibility(Parts.PANEL_PART, this.isVisible(Parts.PANEL_PART));
 		}));
+	}
+
+	/**
+	 * Shows the window stack bar column while the window is in a window stack. Not while a view is maximized, which
+	 * changing the visibility of a view would end: applied once it is not.
+	 */
+	private _registerWindowStackBarColumn(): void {
+		const column = this.windowStackBarColumn;
+		if (!column) {
+			return;
+		}
+
+		const apply = () => {
+			if (!this.workbenchGrid.hasMaximizedView() && this.workbenchGrid.isViewVisible(column) !== column.visible) {
+				this.workbenchGrid.setViewVisible(column, column.visible);
+			}
+		};
+		this._register(column.onDidChangeVisibility(apply));
+		this._register(this.workbenchGrid.onDidChangeViewMaximized(apply));
+		apply();
 	}
 
 	/**
@@ -2046,6 +2075,14 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 			visible: false
 		}] : [];
 
+		// The first column of the content row, at the left of the sidebar; shown while the window is in a window stack.
+		const windowStackBarColumnNodes: ISerializedLeafNode[] = this.windowStackBarColumn ? [{
+			type: 'leaf',
+			data: { type: WindowStackBarColumn.ID },
+			size: this.windowStackBarColumn.minimumWidth,
+			visible: false
+		}] : [];
+
 		// Top right section: Chat Bar | Editor [| Auxiliary Bar] | Custom View Grid (horizontal).
 		// When docked, the auxiliary bar is inside the editor part and
 		// omitted from the grid; otherwise it is its own trailing grid column.
@@ -2075,6 +2112,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 						{
 							type: 'branch',
 							data: [
+								...windowStackBarColumnNodes,
 								sideBarNode,
 								...this._topRightSectionChildren(chatColumn, editorNode, auxiliaryBarNode, customViewGridNode),
 								...sessionActivityBarColumnNodes,
@@ -2099,7 +2137,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		// Content section: Sidebar | Right section (horizontal)
 		const contentSection: ISerializedNode = {
 			type: 'branch',
-			data: [sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
+			data: [...windowStackBarColumnNodes, sideBarNode, rightSection, ...sessionActivityBarColumnNodes],
 			size: contentHeight
 		};
 

@@ -35,6 +35,7 @@ Startup phone windows retain the existing mobile behavior.
 ```text
 Title bar
 Content
+├── Window Stack Bar column (desktop, while the window is in a window stack)
 ├── Sidebar
 ├── Main region
 │   ├── Sessions Part | Editor | Auxiliary Bar | Custom View Grid
@@ -54,6 +55,7 @@ The workbench omits the standard Activity Bar, Status Bar, and Banner. Part posi
 | Panel | Terminal and other panel views |
 | Custom View Grid | Contributed views that replace session content and keep the desktop bottom Panel |
 | Session Activity Bar column | The active chat's Session Activity Bar; a fixed-width grid view, not a part, shown only while that strip is in it |
+| Window Stack Bar column | The bar of the window's window stack (`window.stackWindows`), which switches between the Agents window and editor windows sharing one window; a fixed-width grid view, not a part, at the left edge below the title bar, where editor windows show the same bar over the top of their activity bar |
 
 ### Chat windows
 

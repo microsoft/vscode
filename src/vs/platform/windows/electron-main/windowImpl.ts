@@ -954,6 +954,16 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		return this.readyState === ReadyState.READY;
 	}
 
+	override focus(options?: { mode: FocusMode }): void {
+
+		// A window that another window of its window stack shows in place of shows first
+		if ((options?.mode ?? FocusMode.Transfer) !== FocusMode.Notify) {
+			this.windowsMainService.revealInWindowStack(this);
+		}
+
+		super.focus(options);
+	}
+
 	get whenClosedOrLoaded(): Promise<void> {
 		return new Promise<void>(resolve => {
 
@@ -1403,7 +1413,7 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		// Only do this when running out of sources and not when running tests
 		if (!this.environmentMainService.isBuilt && !this.environmentMainService.extensionTestsLocationURI) {
 			this._register(new RunOnceScheduler(() => {
-				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
+				if (this._win && !this._win.isVisible() && !this._win.isMinimized() && !this.windowsMainService.isHiddenInWindowStack(this)) {
 					this._win.show();
 					this.focus({ mode: FocusMode.Force });
 					this._win.webContents.openDevTools();

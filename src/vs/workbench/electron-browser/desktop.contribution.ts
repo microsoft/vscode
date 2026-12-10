@@ -28,6 +28,7 @@ import { NativeWindow } from './window.js';
 import { ModifierKeyEmitter } from '../../base/browser/dom.js';
 import { applicationConfigurationNodeBase, securityConfigurationNodeBase } from '../common/configuration.js';
 import { MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL } from '../../platform/window/electron-browser/window.js';
+import { WINDOW_STACKS_SETTING } from '../../platform/window/common/windowStacks.js';
 import product from '../../platform/product/common/product.js';
 
 // Actions
@@ -303,6 +304,13 @@ import product from '../../platform/product/common/product.js';
 				'scope': ConfigurationScope.APPLICATION,
 				'description': localize('window.nativeTabs', "Enables macOS native window tabs. Note that changes require a full restart to apply and that native tabs will disable a custom title bar style if configured."),
 				'included': isMacintosh,
+			},
+			[WINDOW_STACKS_SETTING]: {
+				'type': 'boolean',
+				'default': false,
+				'scope': ConfigurationScope.APPLICATION,
+				'tags': ['experimental'],
+				'description': localize('window.stackWindows', "Controls whether the Agents window and editor windows share one window, with a bar on the left to switch between them. Drag a window out of the bar to give it its own window, or onto the bar of another window to move it there."),
 			},
 			'window.nativeFullScreen': {
 				'type': 'boolean',

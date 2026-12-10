@@ -16,7 +16,7 @@ import { INativeHostService } from '../../../platform/native/common/native.js';
 import { IProductService } from '../../../platform/product/common/productService.js';
 import { IStorageService } from '../../../platform/storage/common/storage.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
-import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT, getMacOSWindowControlsPosition, hasNativeTitlebar, useWindowControlsOverlay } from '../../../platform/window/common/window.js';
+import { getAgentsWindowControls, hasNativeTitlebar, useWindowControlsOverlay } from '../../../platform/window/common/window.js';
 import { IsWindowAlwaysOnTopContext } from '../../../workbench/common/contextkeys.js';
 import { IHostService } from '../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, Parts } from '../../../workbench/services/layout/browser/layoutService.js';
@@ -198,13 +198,12 @@ export class NativeTitlebarPart extends TitlebarPart {
 		super.layout(width, height);
 
 		if (useWindowControlsOverlay(this.configurationService)) {
-			const zoomFactor = getZoomFactor(getWindow(this.element));
-			// Mirror the default-density toolbar's optical padding in the native button center.
-			const opticalPadding = isMacintosh && this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) !== ModernUIDensity.Compact ? 2 : 0;
-			const newHeight = Math.round(height * zoomFactor + opticalPadding * (this.preventZoom ? 1 : zoomFactor));
-			const horizontalInset = isMacintosh
-				? getMacOSWindowControlsPosition(Math.round(DEFAULT_CUSTOM_TITLEBAR_HEIGHT * (this.preventZoom ? 1 : zoomFactor)), this.environmentService.os.release)?.x
-				: undefined;
+			const { height: newHeight, horizontalInset } = getAgentsWindowControls(height, {
+				zoomFactor: getZoomFactor(getWindow(this.element)),
+				preventZoom: this.preventZoom,
+				compactDensity: this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) === ModernUIDensity.Compact,
+				osRelease: this.environmentService.os.release
+			});
 			if (newHeight !== this.cachedWindowControlHeight || horizontalInset !== this.cachedWindowControlHorizontalInset) {
 				this.cachedWindowControlHeight = newHeight;
 				this.cachedWindowControlHorizontalInset = horizontalInset;

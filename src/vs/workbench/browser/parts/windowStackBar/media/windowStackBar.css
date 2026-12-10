@@ -1,0 +1,149 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/*
+ * The bar has the same geometry in every window, so that it does not move when its window stack switches windows: see
+ * `WINDOW_STACK_BAR_WIDTH` and the item constants in `windowStackBar.ts`. Its items line up with the items of the
+ * activity bar below it in editor windows.
+ */
+.monaco-workbench .window-stack-bar {
+	position: relative;
+	flex-shrink: 0;
+	width: 48px;
+	overflow: hidden;
+}
+
+/* Over the window at its left edge, below the title bar, where the Agents window has its column for the bar */
+.monaco-workbench .window-stack-bar.overlay {
+	position: absolute;
+	left: 0;
+	z-index: 30;
+}
+
+.monaco-workbench .window-stack-bar.hidden,
+.monaco-workbench .window-stack-bar.suppressed {
+	display: none;
+}
+
+/* The space an activity bar keeps at its top for the bar over it */
+.monaco-workbench .activitybar > .content > .window-stack-bar-space {
+	flex-shrink: 0;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-bar-items {
+	padding: 4px 4px 0 8px;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 36px;
+	height: 36px;
+	margin-bottom: 8px;
+	cursor: pointer;
+}
+
+/* A click focuses the item, which then shows no outline: only keyboard focus does, on the tile */
+.monaco-workbench .window-stack-bar .window-stack-item:focus {
+	outline: none;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item:focus-visible .window-stack-tile {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* The window that shows: a bar on the left, as for the active view in the activity bar */
+.monaco-workbench .window-stack-bar .window-stack-item.checked::before {
+	content: '';
+	position: absolute;
+	left: -4px;
+	top: 25%;
+	bottom: 25%;
+	width: 2px;
+	border-radius: 0 var(--vscode-cornerRadius-small) var(--vscode-cornerRadius-small) 0;
+	background-color: var(--vscode-activityBar-activeBorder);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item .window-stack-tile {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 28px;
+	height: 28px;
+	border-radius: var(--vscode-cornerRadius-medium);
+	color: var(--vscode-activityBar-inactiveForeground);
+	font-size: 24px;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item.checked .window-stack-tile,
+.monaco-workbench .window-stack-bar .window-stack-item:hover .window-stack-tile {
+	color: var(--vscode-activityBar-foreground);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item .window-stack-tile.window-stack-tile-letters {
+	font-size: var(--vscode-fontSize-label2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	letter-spacing: 0.02em;
+	opacity: 0.8;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-item.checked .window-stack-tile.window-stack-tile-letters,
+.monaco-workbench .window-stack-bar .window-stack-item:hover .window-stack-tile.window-stack-tile-letters {
+	opacity: 1;
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-blue {
+	color: var(--vscode-charts-blue);
+	background-color: color-mix(in srgb, var(--vscode-charts-blue) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-green {
+	color: var(--vscode-charts-green);
+	background-color: color-mix(in srgb, var(--vscode-charts-green) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-purple {
+	color: var(--vscode-charts-purple);
+	background-color: color-mix(in srgb, var(--vscode-charts-purple) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-orange {
+	color: var(--vscode-charts-orange);
+	background-color: color-mix(in srgb, var(--vscode-charts-orange) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-yellow {
+	color: var(--vscode-charts-yellow);
+	background-color: color-mix(in srgb, var(--vscode-charts-yellow) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-tile.color-red {
+	color: var(--vscode-charts-red);
+	background-color: color-mix(in srgb, var(--vscode-charts-red) 20%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-bar-separator {
+	height: 1px;
+	margin: var(--vscode-spacing-sizeNone) var(--vscode-spacing-size80) var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	background-color: color-mix(in srgb, var(--vscode-activityBar-inactiveForeground) 40%, transparent);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-bar-drop-indicator {
+	position: absolute;
+	top: 0;
+	left: 8px;
+	right: 4px;
+	height: 2px;
+	display: none;
+	pointer-events: none;
+	background-color: var(--vscode-activityBar-dropBorder);
+}
+
+.monaco-workbench .window-stack-bar .window-stack-bar-drop-indicator.visible {
+	display: block;
+}

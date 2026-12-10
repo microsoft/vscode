@@ -36,6 +36,7 @@ import { UriIdentityService } from '../../../platform/uriIdentity/common/uriIden
 import { FileUserDataProvider } from '../../../platform/userData/common/fileUserDataProvider.js';
 import { UserDataProfilesService } from '../../../platform/userDataProfile/common/userDataProfile.js';
 import { IColorScheme, IOpenedMainWindow, IOpenEmptyWindowOptions, IOpenWindowOptions, IPoint, IRectangle, IWindowFolderLocation, IWindowOpenable } from '../../../platform/window/common/window.js';
+import { IWindowStack } from '../../../platform/window/common/windowStacks.js';
 import { IWorkspaceContextService } from '../../../platform/workspace/common/workspace.js';
 import { IEditorService } from '../../services/editor/common/editorService.js';
 import { IFilesConfigurationService } from '../../services/filesConfiguration/common/filesConfigurationService.js';
@@ -141,6 +142,11 @@ export class TestNativeHostService implements INativeHostService {
 	async saveWindowSplash(value: IPartsSplash): Promise<void> { }
 	async setBackgroundThrottling(throttling: boolean): Promise<void> { }
 	async focusWindow(options?: INativeHostOptions): Promise<void> { }
+	readonly onDidChangeWindowStacks = Event.None;
+	async getWindowStack(): Promise<IWindowStack | undefined> { return undefined; }
+	async revealWindowInStack(windowId: number): Promise<void> { }
+	async moveWindowToNewStack(windowId: number, position?: IPoint): Promise<void> { }
+	async moveWindowToStack(windowId: number, index?: number): Promise<void> { }
 	async showMessageBox(options: Electron.MessageBoxOptions): Promise<Electron.MessageBoxReturnValue> { throw new Error('Method not implemented.'); }
 	async showSaveDialog(options: Electron.SaveDialogOptions): Promise<Electron.SaveDialogReturnValue> { throw new Error('Method not implemented.'); }
 	async showOpenDialog(options: Electron.OpenDialogOptions): Promise<Electron.OpenDialogReturnValue> { throw new Error('Method not implemented.'); }

@@ -17,9 +17,10 @@ import { IActionViewItemService } from '../../../../platform/actions/browser/act
 import { BrowserTitlebarPart, BrowserTitleService, IAuxiliaryTitlebarPart } from '../../../browser/parts/titlebar/titlebarPart.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
+import { IWorkbenchLayoutService, LayoutSettings, ModernUIDensity, Parts } from '../../../services/layout/browser/layoutService.js';
 import { INativeHostService } from '../../../../platform/native/common/native.js';
-import { hasNativeTitlebar, useWindowControlsOverlay, DEFAULT_CUSTOM_TITLEBAR_HEIGHT, hasNativeMenu } from '../../../../platform/window/common/window.js';
+import { hasNativeTitlebar, useWindowControlsOverlay, DEFAULT_CUSTOM_TITLEBAR_HEIGHT, hasNativeMenu, getAgentsTitlebarHeight, getAgentsWindowControls } from '../../../../platform/window/common/window.js';
+import { WINDOW_STACKS_SETTING } from '../../../../platform/window/common/windowStacks.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
@@ -35,6 +36,12 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 	//#region IView
 
 	override get minimumHeight(): number {
+
+		// As tall as the Agents window's, which shares the window with it in a window stack
+		if (this.isStackable) {
+			return getAgentsTitlebarHeight(this.isCompactDensity) / (this.preventZoom ? getZoomFactor(getWindow(this.element)) : 1);
+		}
+
 		if (!isMacintosh) {
 			return super.minimumHeight;
 		}
@@ -42,6 +49,15 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 		return (this.isCommandCenterVisible ? DEFAULT_CUSTOM_TITLEBAR_HEIGHT : this.macTitlebarSize) / (this.preventZoom ? getZoomFactor(getWindow(this.element)) : 1);
 	}
 	override get maximumHeight(): number { return this.minimumHeight; }
+
+	/** Whether this is the title bar of a window that window stacks can stack, see `window.stackWindows`. */
+	private get isStackable(): boolean {
+		return this.isMainWindow && this.configurationService.getValue<boolean>(WINDOW_STACKS_SETTING) === true;
+	}
+
+	private get isCompactDensity(): boolean {
+		return this.configurationService.getValue<ModernUIDensity>(LayoutSettings.MODERN_UI_DENSITY) === ModernUIDensity.Compact;
+	}
 
 	private tahoeOrNewer: boolean;
 	private get macTitlebarSize() {
@@ -59,6 +75,7 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 
 	private cachedWindowControlStyles: { bgColor: string; fgColor: string } | undefined;
 	private cachedWindowControlHeight: number | undefined;
+	private cachedWindowControlHorizontalInset: number | undefined;
 
 	constructor(
 		id: string,
@@ -83,9 +100,14 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 		super(id, targetWindow, editorGroupsContainer, contextMenuService, configurationService, environmentService, instantiationService, themeService, storageService, layoutService, contextKeyService, hostService, editorService, menuService, keybindingService, actionViewItemService);
 
 		this.tahoeOrNewer = isTahoeOrNewer(environmentService.os.release);
+		this.osRelease = environmentService.os.release;
+		this.isMainWindow = targetWindow.vscodeWindowId === mainWindow.vscodeWindowId;
 
 		this.handleWindowsAlwaysOnTop(targetWindow.vscodeWindowId);
 	}
+
+	private readonly osRelease: string;
+	private readonly isMainWindow: boolean;
 
 	private async handleWindowsAlwaysOnTop(targetWindowId: number): Promise<void> {
 		const isWindowAlwaysOnTopContext = IsWindowAlwaysOnTopContext.bindTo(this.contextKeyService);
@@ -121,6 +143,10 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 			if (this.appIcon) {
 				this.onUpdateAppIconDragBehavior();
 			}
+		}
+
+		if (event.affectsConfiguration(WINDOW_STACKS_SETTING) || (this.isStackable && event.affectsConfiguration(LayoutSettings.MODERN_UI_DENSITY))) {
+			this._onDidChange.fire(undefined); // the height changes
 		}
 	}
 
@@ -274,12 +300,18 @@ export class NativeTitlebarPart extends BrowserTitlebarPart {
 		super.layout(width, height);
 
 		if (useWindowControlsOverlay(this.configurationService)) {
-			const newHeight = Math.round(height * getZoomFactor(getWindow(this.element)));
-			if (newHeight !== this.cachedWindowControlHeight) {
+
+			// Where the Agents window has them, which shares the window with this one in a window stack
+			const { height: newHeight, horizontalInset } = this.isStackable
+				? getAgentsWindowControls(height, { zoomFactor: getZoomFactor(getWindow(this.element)), preventZoom: this.preventZoom, compactDensity: this.isCompactDensity, osRelease: this.osRelease })
+				: { height: Math.round(height * getZoomFactor(getWindow(this.element))), horizontalInset: undefined };
+			if (newHeight !== this.cachedWindowControlHeight || horizontalInset !== this.cachedWindowControlHorizontalInset) {
 				this.cachedWindowControlHeight = newHeight;
+				this.cachedWindowControlHorizontalInset = horizontalInset;
 				this.nativeHostService.updateWindowControls({
 					targetWindowId: getWindowId(getWindow(this.element)),
-					height: newHeight
+					height: newHeight,
+					horizontalInset
 				});
 			}
 		}

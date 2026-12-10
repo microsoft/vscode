@@ -19,6 +19,7 @@ import { IProductService } from '../../product/common/productService.js';
 import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
 import { AgentsWindowOpenSource, ChatSessionToOpen, IAgentsWindowDraft, IAgentsWindowWorkspace, IOpenEmptyWindowOptions, IWindowOpenable, IWindowSettings, TitlebarStyle, WindowMinimumSize, hasNativeTitlebar, useNativeFullScreen, useWindowControlsOverlay, zoomLevelToZoomFactor } from '../../window/common/window.js';
 import { ICodeWindow, IWindowState, WindowMode, defaultWindowState } from '../../window/electron-main/window.js';
+import { IWindowStack } from '../../window/common/windowStacks.js';
 
 export const IWindowsMainService = createDecorator<IWindowsMainService>('windowsMainService');
 
@@ -63,6 +64,26 @@ export interface IWindowsMainService {
 	 * without veto.
 	 */
 	restoreExactlyOnNextStartup(restore: boolean): void;
+
+	//#region Window Stacks (see `window.stackWindows`)
+
+	/** Fires when windows join, leave or switch in a window stack, or a window of a stack shows something else. */
+	readonly onDidChangeWindowStacks: Event<void>;
+
+	getWindowStack(windowId: number): IWindowStack | undefined;
+
+	/** Whether the window is in a window stack that shows another of its windows. */
+	isHiddenInWindowStack(window: ICodeWindow): boolean;
+
+	/** Shows the window in its window stack in place of the window that shows. Returns whether it did. */
+	revealInWindowStack(window: ICodeWindow): boolean;
+
+	moveToNewWindowStack(windowId: number, position?: { readonly x: number; readonly y: number }): void;
+
+	/** Moves the window into the window stack of {@link targetWindowId}, before the window of its bar at {@link index}. */
+	moveToWindowStack(windowId: number, targetWindowId: number, index?: number): void;
+
+	//#endregion
 }
 
 export interface IWindowsCountChangedEvent {

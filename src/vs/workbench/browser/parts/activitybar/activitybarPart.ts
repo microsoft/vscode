@@ -21,6 +21,9 @@ import { assertReturnsDefined } from '../../../../base/common/types.js';
 import { CustomMenubarControl } from '../titlebar/menubarControl.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { getMenuBarVisibility, MenuSettings, TitleBarSetting } from '../../../../platform/window/common/window.js';
+import { WINDOW_STACKS_SETTING } from '../../../../platform/window/common/windowStacks.js';
+import { isNative } from '../../../../base/common/platform.js';
+import { WindowStackBar } from '../windowStackBar/windowStackBar.js';
 import { onDidChangeFullscreen } from '../../../../base/browser/browser.js';
 import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
@@ -179,6 +182,13 @@ export class ActivitybarPart extends Part {
 	private _isCompact: boolean;
 	private activeWindowId: number | undefined;
 
+	/** The bar of the window stack of this window, which shows over the top of the activity bar, see `window.stackWindows`. */
+	private windowStackBar: WindowStackBar | undefined;
+	private readonly windowStackBarDisposables = this._register(new MutableDisposable<DisposableStore>());
+	/** Keeps the space for the window stack bar at the top of the activity bar. */
+	private readonly windowStackBarSpace = $('.window-stack-bar-space');
+	private lastLayoutPosition = { top: 0, left: 0 };
+
 	constructor(
 		private readonly location: ViewContainerLocation,
 		private readonly paneCompositePart: IPaneCompositePart,
@@ -210,6 +220,10 @@ export class ActivitybarPart extends Part {
 				if (this.element) {
 					this.updateStyles();
 				}
+			}
+
+			if (e.affectsConfiguration(WINDOW_STACKS_SETTING)) {
+				this.updateWindowStackBar();
 			}
 		}));
 
@@ -254,10 +268,60 @@ export class ActivitybarPart extends Part {
 		clearNode(this.content);
 		this.compositeBar.value = this.createCompositeBar();
 		this.compositeBar.value.create(this.content);
+		this.updateWindowStackBar();
 
 		if (this.dimension) {
 			this.layout(this.dimension.width, this.dimension.height);
 		}
+	}
+
+	private updateWindowStackBar(): void {
+		const enabled = isNative && this.configurationService.getValue<boolean>(WINDOW_STACKS_SETTING) === true;
+		if (enabled && !this.windowStackBar) {
+			const disposables = this.windowStackBarDisposables.value = new DisposableStore();
+			const bar = this.windowStackBar = disposables.add(this.instantiationService.createInstance(WindowStackBar, { overlay: true, separator: true }));
+			this.layoutService.mainContainer.prepend(bar.element);
+			disposables.add(bar.onDidChangeHeight(() => this.layoutWithWindowStackBar()));
+		} else if (!enabled && this.windowStackBar) {
+			this.windowStackBar = undefined;
+			this.windowStackBarDisposables.clear();
+		}
+
+		// The space for it above the view containers, while they show
+		if (this.windowStackBar && this.content && this.compositeBar.value) {
+			this.content.prepend(this.windowStackBarSpace);
+		} else {
+			this.windowStackBarSpace.remove();
+		}
+
+		this.layoutWithWindowStackBar();
+	}
+
+	private layoutWithWindowStackBar(): void {
+		if (this.dimension) {
+			this.layout(this.dimension.width, this.dimension.height, this.lastLayoutPosition.top, this.lastLayoutPosition.left);
+		}
+	}
+
+	/**
+	 * Places the window stack bar over the window where the Agents window has it, at the left edge of the window below
+	 * the title bar, while the activity bar is there, and returns the space it takes from the top of the activity bar,
+	 * which starts at {@link partTop} and its content {@link contentInsetTop} further down.
+	 */
+	private layoutWindowStackBar(partTop: number, partLeft: number, contentInsetTop: number): number {
+		const bar = this.windowStackBar;
+		if (!bar) {
+			return 0;
+		}
+
+		const visible = !!this.compositeBar.value && partLeft === 0;
+		const barTop = this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow) ? this.layoutService.getSize(Parts.TITLEBAR_PART).height : 0;
+		bar.layoutOverlay(barTop, visible);
+
+		const space = visible ? Math.max(0, barTop + bar.height - (partTop + contentInsetTop)) : 0;
+		this.windowStackBarSpace.style.height = `${space}px`;
+
+		return space;
 	}
 
 	private createCompositeBar(): PaneCompositeBar {
@@ -353,6 +417,7 @@ export class ActivitybarPart extends Part {
 		if (!this.compositeBar.value) {
 			this.compositeBar.value = this.createCompositeBar();
 			this.compositeBar.value.create(this.content);
+			this.updateWindowStackBar();
 
 			if (this.dimension) {
 				this.layout(this.dimension.width, this.dimension.height);
@@ -374,24 +439,28 @@ export class ActivitybarPart extends Part {
 		if (this.content) {
 			clearNode(this.content);
 		}
+
+		this.updateWindowStackBar();
 	}
 
-	override layout(width: number, height: number): void {
+	override layout(width: number, height: number, top = 0, left = 0): void {
 		super.layout(width, height, 0, 0);
+		this.lastLayoutPosition = { top, left };
 
 		if (!this.content) {
 			return; // not created yet
 		}
 
-		const { top, bottom } = this.getFloatingGutters();
+		const { top: gutterTop, bottom: gutterBottom } = this.getFloatingGutters();
 		const contentWidth = Math.max(0, width - this.floatingHorizontalGutter);
-		const contentHeight = Math.max(0, height - top - bottom);
+		const contentHeight = Math.max(0, height - gutterTop - gutterBottom);
 
 		// Layout contents
 		const contentAreaSize = super.layoutContents(contentWidth, contentHeight).contentSize;
+		const windowStackBarSpace = this.layoutWindowStackBar(top, left, gutterTop);
 
 		// The first item has no preceding gap, so give one gap back to the composite bar.
-		this.compositeBar.value?.layout(contentWidth, contentAreaSize.height + this.actionGap);
+		this.compositeBar.value?.layout(contentWidth, contentAreaSize.height + this.actionGap - windowStackBarSpace);
 	}
 
 	/**

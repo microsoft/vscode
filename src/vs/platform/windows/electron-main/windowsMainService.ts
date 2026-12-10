@@ -13,11 +13,12 @@ import { CharCode } from '../../../base/common/charCode.js';
 import { Emitter, Event } from '../../../base/common/event.js';
 import { isWindowsDriveLetter, parseLineAndColumnAware, sanitizeFilePath, toSlashes } from '../../../base/common/extpath.js';
 import { getPathLabel } from '../../../base/common/labels.js';
-import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
+import { disposableTimeout } from '../../../base/common/async.js';
 import { Schemas } from '../../../base/common/network.js';
 import { basename, join, normalize, posix } from '../../../base/common/path.js';
 import { getMarks, mark } from '../../../base/common/performance.js';
-import { IProcessEnvironment, isMacintosh, isWindows, OS } from '../../../base/common/platform.js';
+import { IProcessEnvironment, isLinux, isMacintosh, isWindows, OS } from '../../../base/common/platform.js';
 import { cwd } from '../../../base/common/process.js';
 import { extUriBiasedIgnorePathCase, isEqual, isEqualAuthority, normalizePath, originalFSPath, removeTrailingPathSeparator } from '../../../base/common/resources.js';
 import { assertReturnsDefined } from '../../../base/common/types.js';
@@ -39,16 +40,16 @@ import { getRemoteAuthority } from '../../remote/common/remoteHosts.js';
 import { IStateService } from '../../state/node/state.js';
 import { AgentsWindowOpenSource, IAgentsWindowDraft, IAgentsWindowWorkspace, IAddRemoveFoldersRequest, INativeOpenFileRequest, INativeWindowConfiguration, IOpenEmptyWindowOptions, IPath, IPathsToWaitFor, isFileToOpen, isFolderToOpen, isWorkspaceToOpen, IWindowFolderLocation, IWindowOpenable, IWindowSettings } from '../../window/common/window.js';
 import { CodeWindow } from './windowImpl.js';
-import { IOpenConfiguration, IOpenEmptyConfiguration, IWindowsCountChangedEvent, IWindowsMainService, OpenContext, getLastFocused } from './windows.js';
+import { IOpenConfiguration, IOpenEmptyConfiguration, IWindowsCountChangedEvent, IWindowsMainService, OpenContext, getLastFocused, isHiddenWindowMode } from './windows.js';
 import { findWindowOnExtensionDevelopmentPath, findWindowOnFile, findWindowOnRequestedPath, findWindowOnWorkspaceOrFolder } from './windowsFinder.js';
 import { IFolderLocationsMainService, IValidatedFolderLocation } from './folderLocationsMainService.js';
 import { IWindowState, WindowsStateHandler } from './windowsStateHandler.js';
 import { IRecent } from '../../workspaces/common/workspaces.js';
-import { hasWorkspaceFileExtension, IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
+import { hasWorkspaceFileExtension, IAnyWorkspaceIdentifier, ISingleFolderWorkspaceIdentifier, isSingleFolderWorkspaceIdentifier, isUntitledWorkspace, isWorkspaceIdentifier, IWorkspaceIdentifier, toWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 import { createEmptyWorkspaceIdentifier, getSingleFolderWorkspaceIdentifier, getWorkspaceIdentifier } from '../../workspaces/node/workspaces.js';
 import { IWorkspacesHistoryMainService } from '../../workspaces/electron-main/workspacesHistoryMainService.js';
 import { IWorkspacesManagementMainService } from '../../workspaces/electron-main/workspacesManagementMainService.js';
-import { ICodeWindow, UnloadReason } from '../../window/electron-main/window.js';
+import { ICodeWindow, IWindowState as IWindowUIState, UnloadReason, WindowMode } from '../../window/electron-main/window.js';
 import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
 import { IEditorOptions, ITextEditorOptions } from '../../editor/common/editor.js';
 import { IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
@@ -61,6 +62,8 @@ import { ICSSDevelopmentService } from '../../cssDev/node/cssDevService.js';
 import { ResourceSet } from '../../../base/common/map.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from './agentsWindow.js';
+import { IWindowStackFrame, IWindowStacksHost, WindowStacks } from './windowStacks.js';
+import { IWindowStack, IWindowStackEntry, WINDOW_STACKS_SETTING } from '../../window/common/windowStacks.js';
 
 //#region Helper Interfaces
 
@@ -221,6 +224,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 	private readonly windowsStateHandler: WindowsStateHandler;
 
+	private readonly windowStacks: WindowStacks<ICodeWindow>;
+	readonly onDidChangeWindowStacks: Event<void>;
+
 	constructor(
 		private readonly machineId: string,
 		private readonly sqmId: string,
@@ -250,10 +256,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 		this.windowsStateHandler = this._register(new WindowsStateHandler(this, stateService, this.lifecycleMainService, this.logService, this.configurationService));
 
+		this.windowStacks = this._register(new WindowStacks(this.createWindowStacksHost()));
+		this.onDidChangeWindowStacks = Event.any(this.windowStacks.onDidChange, this._onDidChangeWindowStackEntries.event);
+
 		this.registerListeners();
 	}
 
 	private registerListeners(): void {
+
+		// Stack or unstack the windows as window stacks turn on or off
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(WINDOW_STACKS_SETTING)) {
+				this.onDidChangeWindowStacksSetting();
+			}
+		}));
 
 		// Signal a window is ready after having entered a workspace
 		this._register(this.workspacesManagementMainService.onDidEnterWorkspace(event => this._onDidSignalReadyWindow.fire(event.window)));
@@ -1672,7 +1688,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 		// New window
 		if (!window) {
-			const state = this.windowsStateHandler.getNewWindowState(configuration);
+			const stackTarget = this.isWindowStacksEnabled() && this.canStackWindow(configuration, options) ? this.getLastActiveWindow() : undefined;
+			const stackFrame = stackTarget ? this.windowStacks.getFrameForNewWindow(stackTarget) : undefined;
+			const state: IWindowUIState = stackFrame ? toWindowState(stackFrame) : this.windowsStateHandler.getNewWindowState(configuration);
 			const minimized = !!options.initialStartup && !!this.windowsStateHandler.exactRestore && !!state.minimized;
 
 			// Create the window
@@ -1716,6 +1734,23 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			const webContents = assertReturnsDefined(createdWindow.win?.webContents);
 			webContents.removeAllListeners('devtools-reload-page'); // remove built in listener so we can handle this on our own
 			disposables.add(Event.fromNodeEventEmitter(webContents, 'devtools-reload-page')(() => this.lifecycleMainService.reload(createdWindow)));
+
+			// Window Stacks: join the stack of the last active window, whose frame the window opened in
+			this.lastWindowOpenTime = Date.now();
+			if (this.isWindowStacksEnabled() && this.canStackWindow(configuration, options) && !minimized) {
+				this.windowStacks.add(createdWindow, stackTarget);
+			}
+			disposables.add(createdWindow.onDidSignalReady(() => {
+				if (this.windowStacks.isStacked(createdWindow)) {
+					this.notifyWindowStacksChanged(); // what the window shows, and so its label, may have changed
+				}
+			}));
+			if (createdWindow.win) {
+				disposables.add(Event.fromNodeEventEmitter(createdWindow.win, 'close')(() => this.windowStacks.willClose(createdWindow)));
+
+				// Focused by other means than the bar, such as the window switcher or Window menu, while transparent in its stack
+				disposables.add(Event.fromNodeEventEmitter(createdWindow.win, 'focus')(() => this.windowStacks.reveal(createdWindow)));
+			}
 
 			// Lifecycle
 			this.lifecycleMainService.registerWindow(createdWindow);
@@ -1833,6 +1868,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 		// Remove from our list so that Electron can clean it up
 		this.windows.delete(window.id);
 
+		// Show the next window of its stack, unless quitting closes all of them
+		this.windowStacks.remove(window, !this.lifecycleMainService.quitRequested);
+
 		// Emit
 		this._onDidChangeWindowsCount.fire({ oldCount: this.getWindowCount() + 1, newCount: this.getWindowCount() });
 
@@ -1844,6 +1882,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 
 		// Remove from our list so that Electron can clean it up
 		this.windows.delete(window.id);
+		this.windowStacks.remove(window, !this.lifecycleMainService.quitRequested);
 
 		// Emit
 		this._onDidDestroyWindow.fire(window);
@@ -1920,4 +1959,228 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
 			hideApplication: isMacintosh && app.isHidden()
 		} : undefined);
 	}
+
+	//#region Window Stacks
+
+	private readonly _onDidChangeWindowStackEntries = this._register(new Emitter<void>());
+
+	/** When a window last opened, see {@link WINDOW_OPEN_ANIMATION_DURATION}. */
+	private lastWindowOpenTime = 0;
+	private readonly pendingStackedWindowHides = this._register(new DisposableMap<number /* window ID */>());
+
+	private isWindowStacksEnabled(): boolean {
+		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
+
+		// macOS native tabs already let windows share one window
+		return this.configurationService.getValue<boolean>(WINDOW_STACKS_SETTING) === true && !(isMacintosh && windowConfig?.nativeTabs === true);
+	}
+
+	private canStackWindow(configuration: INativeWindowConfiguration, options: IOpenBrowserWindowOptions): boolean {
+
+		// Extension development windows open beside the window that develops the extension
+		return !configuration.extensionDevelopmentPath && !configuration.extensionTestsPath && !options.forceNewTabbedWindow && !isHiddenWindowMode(this.environmentMainService);
+	}
+
+	private isStackableWindow(window: ICodeWindow): boolean {
+		return !window.isExtensionDevelopmentHost && !window.isExtensionTestHost && !!window.win && !window.win.isMinimized() && window.win.isVisible();
+	}
+
+	private notifyWindowStacksChanged(): void {
+		this._onDidChangeWindowStackEntries.fire();
+	}
+
+	private onDidChangeWindowStacksSetting(): void {
+		if (this.isWindowStacksEnabled()) {
+			const windows = this.getWindows().filter(window => this.isStackableWindow(window));
+			const active = this.getLastActiveWindow();
+			if (active && windows.includes(active)) {
+				this.windowStacks.stackAll(windows, active);
+			}
+		} else {
+			this.windowStacks.unstackAll();
+		}
+	}
+
+	private createWindowStacksHost(): IWindowStacksHost<ICodeWindow> {
+		return {
+			getFrame: window => {
+				const win = window.win;
+				if (!win || win.isDestroyed()) {
+					return { bounds: window.getBounds(), maximized: false, fullScreen: false };
+				}
+
+				const maximized = win.isMaximized();
+				const fullScreen = window.isFullScreen;
+
+				return { bounds: maximized || fullScreen ? win.getNormalBounds() : win.getBounds(), maximized, fullScreen };
+			},
+			show: (window, frame, focus) => {
+				const win = window.win;
+				if (!win || win.isDestroyed()) {
+					return;
+				}
+
+				this.pendingStackedWindowHides.deleteAndDispose(window.id);
+
+				if (frame) {
+					if (window.isFullScreen && !frame.fullScreen) {
+						window.toggleFullScreen();
+					}
+					if (win.isMinimized()) {
+						win.restore();
+					}
+					if (win.isMaximized() && !frame.maximized) {
+						win.unmaximize();
+					}
+					win.setBounds(frame.bounds);
+					if (frame.maximized && !win.isMaximized()) {
+						win.maximize();
+					}
+				}
+
+				// Opaque while still behind the window it shows in place of, then in front of it, neither of which animates
+				this.setStackedWindowHidden(win, false);
+				if (focus) {
+					win.focus();
+				} else {
+					win.moveTop();
+				}
+
+				if (frame?.fullScreen && !window.isFullScreen) {
+					window.toggleFullScreen();
+				}
+			},
+			hide: window => {
+				const win = window.win;
+				if (!win || win.isDestroyed()) {
+					return;
+				}
+
+				// A window that just opened in its place animates in over it, which it must stay opaque behind
+				const delay = this.lastWindowOpenTime + WINDOW_OPEN_ANIMATION_DURATION - Date.now();
+				if (delay > 0) {
+					this.pendingStackedWindowHides.set(window.id, disposableTimeout(() => {
+						this.pendingStackedWindowHides.deleteAndLeak(window.id);
+						if (!win.isDestroyed() && this.windowStacks.isHidden(window)) {
+							this.setStackedWindowHidden(win, true);
+						}
+					}, delay));
+				} else {
+					this.setStackedWindowHidden(win, true);
+				}
+			},
+			describe: window => this.describeStackedWindow(window)
+		};
+	}
+
+	/**
+	 * Hides or shows a window of a window stack. Except on Linux, which has no window opacity, it stays open behind the
+	 * window that shows in its place, transparent, letting mouse events through and left out of the window switchers,
+	 * rather than hiding, because macOS and Windows animate windows that show or hide.
+	 */
+	private setStackedWindowHidden(win: BrowserWindow, hidden: boolean): void {
+		if (isLinux) {
+			if (hidden) {
+				win.hide();
+			} else if (!win.isVisible()) {
+				win.showInactive();
+			}
+
+			return;
+		}
+
+		win.setOpacity(hidden ? 0 : 1);
+		win.setIgnoreMouseEvents(hidden);
+		if (isMacintosh) {
+			win.setHiddenInMissionControl(hidden);
+		} else {
+			win.setSkipTaskbar(hidden);
+		}
+	}
+
+	private describeStackedWindow(window: ICodeWindow): Omit<IWindowStackEntry, 'windowId' | 'active'> {
+		if (window.config?.isSessionsWindow) {
+			return { kind: 'agents', label: localize('windowStack.agents', "Agents") };
+		}
+
+		const workspace = window.openedWorkspace;
+		const describe = (resource: URI) => {
+			const path = resource.scheme === Schemas.file ? getPathLabel(resource, { os: OS, tildify: this.environmentMainService }) : resource.path;
+
+			return window.remoteAuthority ? localize('windowStack.remotePath', "{0} on {1}", path, window.remoteAuthority) : path;
+		};
+
+		if (isSingleFolderWorkspaceIdentifier(workspace)) {
+			const location = window.config?.folderLocation;
+
+			return {
+				kind: 'editor',
+				label: basename(workspace.uri.path) || workspace.uri.authority,
+				description: describe(location ? URI.parse(location.uri) : workspace.uri)
+			};
+		}
+
+		if (isWorkspaceIdentifier(workspace)) {
+			if (isUntitledWorkspace(workspace.configPath, this.environmentMainService)) {
+				return { kind: 'editor', label: localize('windowStack.untitledWorkspace', "Untitled (Workspace)") };
+			}
+
+			const name = basename(workspace.configPath.path);
+
+			return {
+				kind: 'editor',
+				label: localize('windowStack.workspace', "{0} (Workspace)", name.substring(0, name.length - posix.extname(name).length)),
+				description: describe(workspace.configPath)
+			};
+		}
+
+		return { kind: 'editor', label: localize('windowStack.emptyWindow', "Empty Window") };
+	}
+
+	getWindowStack(windowId: number): IWindowStack | undefined {
+		const window = this.getWindowById(windowId);
+		if (!window) {
+			return undefined;
+		}
+
+		return this.windowStacks.getStack(window, this.getWindows().find(window => window.config?.isSessionsWindow));
+	}
+
+	isHiddenInWindowStack(window: ICodeWindow): boolean {
+		return this.windowStacks.isHidden(window);
+	}
+
+	revealInWindowStack(window: ICodeWindow): boolean {
+		return this.windowStacks.reveal(window);
+	}
+
+	moveToNewWindowStack(windowId: number, position?: { readonly x: number; readonly y: number }): void {
+		const window = this.getWindowById(windowId);
+		if (window) {
+			this.windowStacks.moveToNewStack(window, position);
+		}
+	}
+
+	moveToWindowStack(windowId: number, targetWindowId: number, index?: number): void {
+		const window = this.getWindowById(windowId);
+		const target = this.getWindowById(targetWindowId);
+		if (window && target) {
+			this.windowStacks.moveToStack(window, target, index);
+		}
+	}
+
+	//#endregion
 }
+
+function toWindowState(frame: IWindowStackFrame): IWindowUIState {
+	return {
+		...frame.bounds,
+		mode: frame.fullScreen ? WindowMode.Fullscreen : frame.maximized ? WindowMode.Maximized : WindowMode.Normal
+	};
+}
+
+/**
+ * How long a window that opens animates in, after which a window of a window stack that it opens in place of can turn
+ * transparent without the desktop showing through.
+ */
+const WINDOW_OPEN_ANIMATION_DURATION = 300;
