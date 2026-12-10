@@ -17,7 +17,7 @@ import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { autorun, IReaderWithStore, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
-import { basename } from '../../../../base/common/resources.js';
+import { basename, isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { cloudSandboxAddress } from '../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
@@ -163,6 +163,7 @@ export class AutomationsModalWidget extends Disposable {
 	private renderedPrompt: string | undefined;
 	private readonly resultsRender = this._register(new MutableDisposable());
 	private resultsSession: ISession | undefined;
+	private resultsResource: URI | undefined;
 	/** The automation whose details last rendered, so opening another one starts with its prompt collapsed. */
 	private detailsFor: string | undefined;
 	private pendingCreation: { readonly id: string; readonly until: number } | undefined;
@@ -1321,8 +1322,9 @@ export class AutomationsModalWidget extends Disposable {
 		const resource = this.latestFinishedRuns.get(automation.id)?.sessionResource;
 		const session = resource && this.sessionsManagementService.getSession(resource);
 		// The results stay, with their focus, until the latest finished run's session changes.
-		if (!this.resultsRender.value || this.resultsSession !== session) {
+		if (!this.resultsRender.value || this.resultsSession !== session || !isEqual(this.resultsResource, resource)) {
 			this.resultsSession = session;
+			this.resultsResource = resource;
 			this.resultsRender.value = autorun(reader => {
 				const focusKey = this.widget.getDetailsFocusKey();
 				this.renderResultItems(resource, session, reader);

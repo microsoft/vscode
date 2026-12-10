@@ -676,6 +676,27 @@ suite('Automations modal table', () => {
 		});
 	});
 
+	test('results follow the latest run resource as sessions resolve', async () => {
+		const { container, automations, historyServices, openedRuns } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		const first = URI.parse('test:/first');
+		const second = URI.parse('test:/second');
+		const session = { ...createTestSession('Run').session, artifacts: constObservable([{ id: 'pr', kind: SessionArtifactKind.PullRequest, label: 'Result', isArtifact: true, link: URI.parse('https://github.com/owner/repo/pull/1') }]) };
+		let resolved = false;
+		historyServices.sessions.getSession = () => resolved ? session : undefined;
+		const run = (resource: URI) => ({ id: 'run', automationId: 'alpha', sessionResource: resource, status: 'completed' as const, trigger: 'manual' as const, startedAt: '2026-02-01T10:00:00Z' });
+		automations.runs.set([run(first)], undefined);
+		container.querySelector<HTMLElement>('.management-modal-collection .monaco-list-row')!.click();
+		automations.runs.set([run(second)], undefined);
+		resolved = true;
+		historyServices.sessionsChanged.fire({ added: [session], removed: [], changed: [] });
+		container.querySelector<HTMLElement>('.automations-modal-result')!.click();
+		await timeout(0);
+		automations.runs.set([run(first)], undefined);
+		container.querySelector<HTMLElement>('.automations-modal-result')!.click();
+		await timeout(0);
+		assert.deepStrictEqual(openedRuns, [second.toString(), first.toString()]);
+	});
+
 	test('missing last-run history is unknown until settled without disabling mutations', () => {
 		const { container, automations, widget } = setup(false, [tableAutomation('alpha', 'Alpha')]);
 		automations.runs.set([], undefined);
