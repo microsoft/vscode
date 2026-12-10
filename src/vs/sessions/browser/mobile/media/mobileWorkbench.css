@@ -73,6 +73,19 @@
 
 /* ---- 2. Touch targets ---------------------------------------------------- */
 
+.mobile-workbench .mobile-top-bar:not(.show-editor-navigation) > .mobile-editor-navigation,
+.mobile-workbench .mobile-top-bar.show-editor-navigation > :not(.mobile-editor-navigation) {
+	display: none;
+}
+
+.mobile-workbench .mobile-editor-navigation .monaco-button {
+	color: var(--vscode-foreground);
+	background: transparent;
+	gap: var(--vscode-spacing-size40);
+	min-height: var(--mobile-target);
+	padding-inline: var(--vscode-spacing-size80);
+}
+
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .action-item > .action-label.separator {
 	min-height: 0;
 	min-width: 1px;

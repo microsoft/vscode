@@ -3,9 +3,12 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { mainWindow } from '../../../base/browser/window.js';
+import { Event } from '../../../base/common/event.js';
+import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { ServiceCollection } from '../../../platform/instantiation/common/serviceCollection.js';
 import { ILogService } from '../../../platform/log/common/log.js';
-import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
+import { Parts } from '../../../workbench/services/layout/browser/layoutService.js';
 import { SessionsLayoutPolicy } from '../layoutPolicy.js';
 import { IWorkbenchOptions, Workbench } from '../workbench.js';
 import { MobileWorkbench as BaseMobileWorkbench } from '../mobileWorkbench.js';
@@ -43,7 +46,35 @@ export class MobileWorkbench extends BaseMobileWorkbench {
 	}
 
 	protected override createMobileTitlebarPart(instantiationService: IInstantiationService): MobileTitlebarPart {
-		return instantiationService.createInstance(MobileTitlebarPart, this.mainContainer);
+		const titlebar = instantiationService.createInstance(MobileTitlebarPart, this.mainContainer);
+		const setEditorVisible = titlebar.addEditorBackAction(() => this.returnFromMobileEditor());
+		this.mobileTopBarDisposables.add(Event.runAndSubscribe(Event.filter(this.onDidChangePartVisibility, e => e.partId === Parts.EDITOR_PART), () => {
+			const visible = this.isVisible(Parts.EDITOR_PART, mainWindow);
+			setEditorVisible(visible);
+			if (visible !== this.mobileNavStack.has('editor')) {
+				if (visible) {
+					this.mobileNavStack.push('editor');
+				} else {
+					this.mobileNavStack.popSilently('editor');
+				}
+			}
+		}));
+		return titlebar;
+	}
+
+	protected override _effectiveVisible(part: Parts): boolean {
+		// Chat and the editor share one phone screen, not two side-by-side columns.
+		return super._effectiveVisible(part) && !(part === Parts.SESSIONS_PART && super._effectiveVisible(Parts.EDITOR_PART));
+	}
+
+	protected override _applyEditorVisibility(hidden: boolean): void {
+		if (hidden) {
+			this._applySessionsVisibility();
+		}
+		this.workbenchGrid.setViewVisible(this.editorPartView, this._editorNodeShouldBeVisible());
+		if (!hidden) {
+			this._applySessionsVisibility();
+		}
 	}
 
 	override getLayoutClasses(): string[] {

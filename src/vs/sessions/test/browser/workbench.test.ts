@@ -33,6 +33,7 @@ import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart
 import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
+import { MobileWorkbench } from '../../browser/mobile/mobileWorkbench.js';
 import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -2390,6 +2391,27 @@ suite('Sessions - Workbench', () => {
 		revealEditorOnOpen.call(harness, { groupId: 1, editor: { typeId: 'workbench.editors.files.fileEditorInput' } });
 
 		assert.deepStrictEqual(setEditorHiddenCalls, [{ hidden: false, explicit: true }]);
+	});
+
+	test('a phone editor takes the full chat column and Back returns that column to the draft', () => {
+		const sessions = store.add(new TestPartView(Parts.SESSIONS_PART));
+		const editor = store.add(new TestPartView(Parts.EDITOR_PART));
+		const grid = store.add(new Grid(sessions, { proportionalLayout: false }));
+		grid.addView(editor, 300, sessions, Direction.Right);
+		grid.setViewVisible(editor, false);
+		grid.layout(390, 796);
+		const host = createHost({ partVisibility: { sidebar: false, auxiliaryBar: false } });
+		Object.setPrototypeOf(host, MobileWorkbench.prototype);
+		Object.assign(host, { sessionsPartView: sessions, editorPartView: editor, workbenchGrid: grid });
+		const visibleColumn = () => [sessions, editor].filter(view => grid.isViewVisible(view)).map(view => [view.part, view.left, view.width]);
+		const before = visibleColumn();
+		host.setEditorHidden(false, true);
+		const editing = visibleColumn();
+		const back: () => void = Reflect.get(host, 'returnFromMobileEditor');
+		back.call(host);
+		assert.deepStrictEqual({ before, editing, after: visibleColumn(), focused: host.focusedSessions }, {
+			before: [[Parts.SESSIONS_PART, 0, 390]], editing: [[Parts.EDITOR_PART, 0, 390]], after: [[Parts.SESSIONS_PART, 0, 390]], focused: 1,
+		});
 	});
 
 	test('[Scenario 5] base revealEditorOnOpen does not reveal when the open targets a non-main-part group', () => {

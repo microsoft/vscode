@@ -1784,7 +1784,7 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 					this.setPanelHidden(!visible);
 				} else if (part === auxiliaryBarPart) {
 					this.setAuxiliaryBarHidden(!visible);
-				} else if (part === sessionsPart) {
+				} else if (part === sessionsPart && visible !== this._effectiveVisible(Parts.SESSIONS_PART)) {
 					this.setSessionsHidden(!visible);
 				}
 
@@ -1811,10 +1811,15 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 					this.customViewService.hideCustomView();
 					break;
 				case 'editor':
-					// Editor modal close is handled by the editor service
+					this.returnFromMobileEditor();
 					break;
 			}
 		}));
+	}
+
+	protected returnFromMobileEditor(): void {
+		this.setEditorHidden(true);
+		this.sessionsService.focusActiveSession();
 	}
 
 	/**
@@ -2917,10 +2922,13 @@ export abstract class Workbench extends Disposable implements IAgentWorkbenchLay
 		}
 
 		this.partVisibility.sessions = !hidden;
-		this.mainContainer.classList.toggle(LayoutClasses.SESSIONS_HIDDEN, !this._effectiveVisible(Parts.SESSIONS_PART));
+		this._applySessionsVisibility();
+	}
 
-		// Propagate to grid
-		this.workbenchGrid.setViewVisible(this.sessionsPartView, this._effectiveVisible(Parts.SESSIONS_PART));
+	protected _applySessionsVisibility(): void {
+		const visible = this._effectiveVisible(Parts.SESSIONS_PART);
+		this.mainContainer.classList.toggle(LayoutClasses.SESSIONS_HIDDEN, !visible);
+		this.workbenchGrid.setViewVisible(this.sessionsPartView, visible);
 	}
 
 	/**

@@ -28,6 +28,23 @@ suite('Mobile configuration defaults', () => {
 	const keys = [NEW_SESSION_WELCOME_PHRASES_SETTING];
 	const registry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
 
+	test('wraps instructions and Markdown on mobile without changing code editor defaults', async () => {
+		const log = new NullLogService();
+		const settings = (model: ConfigurationModel, language: string) => {
+			const effective = model.override(language);
+			return [effective.getValue('editor.wordWrap'), effective.getValue('editor.minimap.enabled')];
+		};
+		const desktop = await store.add(new DefaultConfiguration(log)).initialize();
+		const code = settings(desktop, 'typescript');
+		registry.registerDefaultConfigurations([mobileConfigurationDefaults]);
+		try {
+			const mobile = await store.add(new DefaultConfiguration(log)).initialize();
+			assert.deepStrictEqual(['instructions', 'markdown', 'typescript'].map(language => settings(mobile, language)), [['on', false], ['on', false], code]);
+		} finally {
+			registry.deregisterDefaultConfigurations([mobileConfigurationDefaults]);
+		}
+	});
+
 	test('entry-owned composer defaults reject experiment reassignment but still allow explicit user choices', async () => {
 		const logService = new NullLogService();
 		const before = keys.map(key => registry.getConfigurationProperties()[key].default);
