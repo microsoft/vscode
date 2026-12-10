@@ -242,7 +242,7 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 		const sendNow: ISendLaterChoice | undefined = offerSendNow ? { id: 'sendLater.sendNow', label: localize('sendLater.sendNow', "Send Now") } : undefined;
 		const customTime: ISendLaterChoice = { id: 'sendLater.customTime', label: localize('sendLater.customTime', "Choose Date and Time...") };
 		const title = offerSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later");
-		// The calendar opens after the choices close, by when a rerender may have replaced the control.
+		// A rerender may replace the control while the choices are open, or before the calendar opens after them.
 		const anchor = anchorElement && new PopupAnchor(anchorElement);
 		const choices = [...times, customTime];
 		const picked = anchor
@@ -290,7 +290,7 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 						resolve(undefined);
 					},
 				},
-				anchor.element,
+				anchor,
 				undefined,
 				[],
 				{ getAriaLabel: item => item.label ?? '', getWidgetAriaLabel: () => title },
@@ -301,21 +301,27 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 	}
 }
 
-/** Where a popup opens: at the control that asked for it, or where that control last was once a rerender has replaced it. */
-class PopupAnchor {
+/**
+ * Where a popup opens: at the control that asked for it, or where that control last was once a rerender has replaced it.
+ * A popup reads it anew each time it is laid out.
+ */
+class PopupAnchor implements IAnchor {
 	private lastPosition: IDomNodePagePosition;
 
 	constructor(readonly element: HTMLElement) {
 		this.lastPosition = getDomNodePagePosition(element);
 	}
 
-	resolve(): HTMLElement | IAnchor {
-		if (!this.element.isConnected) {
-			const { left, top, width, height } = this.lastPosition;
-			return { x: left, y: top, width, height };
+	get x(): number { return this.position.left; }
+	get y(): number { return this.position.top; }
+	get width(): number { return this.position.width; }
+	get height(): number { return this.position.height; }
+
+	private get position(): IDomNodePagePosition {
+		if (this.element.isConnected) {
+			this.lastPosition = getDomNodePagePosition(this.element);
 		}
-		this.lastPosition = getDomNodePagePosition(this.element);
-		return this.element;
+		return this.lastPosition;
 	}
 }
 
@@ -485,7 +491,7 @@ async function showDateTimePopup(contextViewService: IContextViewService, anchor
 		const form = disposables.add(new DateTimePickerForm(options));
 		return await new Promise<Date | undefined>(resolve => {
 			const view = contextViewService.showContextView({
-				getAnchor: () => anchor.resolve(),
+				getAnchor: () => anchor,
 				anchorPosition: AnchorPosition.ABOVE,
 				render: container => {
 					const store = new DisposableStore();
@@ -495,6 +501,13 @@ async function showDateTimePopup(contextViewService: IContextViewService, anchor
 					store.add(toDisposable(() => popup.remove()));
 					append(popup, $('.scheduled-chat-time-title', { id: titleId }, options.title));
 					popup.appendChild(form.element);
+					// The form cancels on Escape, but a click on the popup's own surface moves focus out of the form.
+					store.add(addDisposableListener(popup, EventType.KEY_DOWN, event => {
+						if (event.key === 'Escape') {
+							EventHelper.stop(event, true);
+							view.close();
+						}
+					}));
 					// The popup grows with the weeks of the month shown and the exact time field, and stays beside its anchor.
 					const resizeObserver = store.add(new DisposableResizeObserver('ScheduledChatTimePicker.popup', () => contextViewService.layout(), getWindow(container)));
 					store.add(resizeObserver.observe(popup));

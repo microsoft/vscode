@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { $ } from '../../../../../base/browser/dom.js';
+import { IAnchor } from '../../../../../base/browser/ui/contextview/contextview.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter } from '../../../../../base/common/event.js';
@@ -94,9 +95,15 @@ suite('Scheduled chat time picker', () => {
 	/** The pickers as a control opens them: the choices in an action list and the calendar in a context view, both beside the control. */
 	function createAnchored() {
 		const anchor = document.body.appendChild($('button'));
+		anchor.style.cssText = 'position: fixed; left: 40px; top: 300px; width: 120px; height: 24px; margin: 0; padding: 0; border: 0';
 		const view = document.body.appendChild($('.context-view'));
 		store.add(toDisposable(() => { anchor.remove(); view.remove(); }));
 		anchor.focus();
+		// Where a popup is told to open, as it reads it when it is laid out.
+		const position = (popupAnchor: unknown) => {
+			const { x, y, width, height } = popupAnchor as IAnchor;
+			return { x, y, width, height };
+		};
 		let list: { readonly items: readonly IActionListItem<unknown>[]; readonly delegate: IActionListDelegate<unknown>; readonly anchor: unknown; readonly options: IActionListOptions | undefined } | undefined;
 		let calendar: { readonly delegate: IContextViewDelegate; readonly rendered: IDisposable } | undefined;
 		const actionWidget = new class extends mock<IActionWidgetService>() {
@@ -127,7 +134,9 @@ suite('Scheduled chat time picker', () => {
 		return {
 			anchor, picker, contextView,
 			get list() { return list!; },
+			get listPosition() { return position(list!.anchor); },
 			get calendar() { return calendar!.delegate; },
+			get calendarPosition() { return position(calendar!.delegate.getAnchor()); },
 			get popup() { return query('[role="dialog"]'); },
 			choose: (label: string) => list!.delegate.onSelect(list!.items.find(item => item.label === label)!.item),
 			scheduleNextMonth: () => {
@@ -323,18 +332,19 @@ suite('Scheduled chat time picker', () => {
 	timedTest('beside its control, the choices open as a list above it that starts on the first future time', async () => {
 		const fixture = createAnchored();
 		const result = fixture.picker.pickTime(fixture.anchor, true);
-		const { items, anchor, options } = fixture.list;
+		const { items, options } = fixture.list;
+		const position = fixture.listPosition;
 		fixture.choose('In 1 Hour');
 		assert.deepStrictEqual({
-			anchored: anchor === fixture.anchor,
+			position,
 			items: items.map(item => item.kind === ActionListItemKind.Separator ? 'separator' : item.label),
-			position: options?.preferredAnchorPosition,
+			side: options?.preferredAnchorPosition,
 			startsOn: options?.initialFocusItemId,
 			date: await result,
 		}, {
-			anchored: true,
+			position: { x: 40, y: 300, width: 120, height: 24 },
 			items: ['Send Now', 'separator', 'In 5 Minutes', 'In 1 Hour', 'Tomorrow Morning', 'Choose Date and Time...'],
-			position: AnchorPosition.ABOVE,
+			side: AnchorPosition.ABOVE,
 			startsOn: 'sendLater.fiveMinutes',
 			date: new Date(fixedNow + 3_600_000),
 		});
@@ -347,30 +357,43 @@ suite('Scheduled chat time picker', () => {
 		await timeout(0);
 		const popup = fixture.popup;
 		const opened = {
-			anchored: fixture.calendar.getAnchor() === fixture.anchor,
-			position: fixture.calendar.anchorPosition,
+			position: fixture.calendarPosition,
+			side: fixture.calendar.anchorPosition,
 			title: popup.querySelector(`#${popup.getAttribute('aria-labelledby')}`)?.textContent,
 			focused: popup.contains(document.activeElement),
 		};
 		fixture.scheduleNextMonth();
 		assert.deepStrictEqual({ opened, date: await result, removed: !popup.isConnected, focusReturned: document.activeElement === fixture.anchor }, {
-			opened: { anchored: true, position: AnchorPosition.ABOVE, title: 'Send Later - Date and Time', focused: true },
+			opened: { position: { x: 40, y: 300, width: 120, height: 24 }, side: AnchorPosition.ABOVE, title: 'Send Later - Date and Time', focused: true },
 			date: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 15, 9, 30),
 			removed: true,
 			focusReturned: true,
 		});
 	});
 
-	timedTest('the calendar stays where its control was once a rerender has replaced the control', async () => {
+	timedTest('the choices and the calendar stay where their control was once a rerender has replaced the control', async () => {
 		const fixture = createAnchored();
-		fixture.anchor.style.cssText = 'position: fixed; left: 40px; top: 300px; width: 120px; height: 24px; margin: 0; padding: 0; border: 0';
 		const result = fixture.picker.pickTime(fixture.anchor);
 		fixture.anchor.remove();
+		const choices = fixture.listPosition;
 		fixture.choose('Choose Date and Time...');
 		await timeout(0);
-		const anchor = fixture.calendar.getAnchor();
+		const calendar = fixture.calendarPosition;
 		fixture.contextView.hideContextView();
-		assert.deepStrictEqual({ anchor, date: await result }, { anchor: { x: 40, y: 300, width: 120, height: 24 }, date: undefined });
+		const where = { x: 40, y: 300, width: 120, height: 24 };
+		assert.deepStrictEqual({ choices, calendar, date: await result }, { choices: where, calendar: where, date: undefined });
+	});
+
+	timedTest('Escape closes the anchored calendar from its own surface, where a click on it leaves focus', async () => {
+		const fixture = createAnchored();
+		const result = pickDateTimeAtAnchor(fixture.contextView, fixture.anchor, { title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone', summary: date => `Ends ${date.toLocaleString()}` });
+		const popup = fixture.popup;
+		popup.focus();
+		const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+		popup.dispatchEvent(event);
+		assert.deepStrictEqual({ date: await result, removed: !popup.isConnected, handled: event.defaultPrevented, focusReturned: document.activeElement === fixture.anchor }, {
+			date: undefined, removed: true, handled: true, focusReturned: true,
+		});
 	});
 
 	timedTest('moving focus out of the anchored calendar dismisses it and leaves focus where it went', async () => {
