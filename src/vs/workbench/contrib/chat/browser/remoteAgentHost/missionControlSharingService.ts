@@ -106,18 +106,17 @@ export class MissionControlSharingService extends Disposable implements IMission
 			this._update.schedule();
 		}));
 		this._register(this._configuration.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)) {
+			const disablesGitHubEnvironments = e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId);
+			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || disablesGitHubEnvironments) {
 				const previous = this._method;
 				this._method = this._configuration.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId);
-				if (this._enabled && !isGitHubEnvironmentBackend(previous) && this._usesMissionControl()) {
+				if (!disablesGitHubEnvironments && this._enabled && !isGitHubEnvironmentBackend(previous) && this._usesMissionControl()) {
 					// A GitHub environment shared next to the Dev Tunnel stays shared as GitHub Environments become the method.
 					// This doesn't depend on the stored flag, which another window can clear before this window reads the method.
 					this._setNextToDevTunnel(false);
-				} else if (isGitHubEnvironmentBackend(previous) || this._usesMissionControl()) {
+				} else if (disablesGitHubEnvironments || isGitHubEnvironmentBackend(previous) || this._usesMissionControl()) {
 					void this.setEnabled(false).catch(error => this._reportWithdrawalError(error));
 				}
-			} else if (e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
-				void this.setEnabled(false).catch(error => this._reportWithdrawalError(error));
 			} else if (e.affectsConfiguration(MissionControlUseLocalCredentialsSettingId)) {
 				void this._withdraw().catch(error => this._reportWithdrawalError(error));
 				this._update.schedule();

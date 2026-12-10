@@ -816,6 +816,23 @@ suite('Mission Control sharing service', () => {
 		]);
 	}));
 
+	test('disabling GitHub Environments while they become the method withdraws sharing next to the Dev Tunnel', () => runWithFakedTimers({}, async () => {
+		const { calls, configuration, sharing } = fixture({ backend: 'devTunnel' });
+		await sharing.setEnabled(true, { nextToDevTunnel: true });
+		await configuration.setUserConfiguration(AgentHostRemoteConnectionsSettingId, 'githubEnvironment');
+		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
+		configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+			override affectsConfiguration(section: string) { return section === AgentHostRemoteConnectionsSettingId || section === GitHubEnvironmentsEnabledSettingId; }
+		}());
+		await timeout(0);
+		assert.deepStrictEqual({ calls, state: sharing.state.get(), nextToDevTunnel: sharing.nextToDevTunnel.get() }, {
+			calls: [
+				{ options: expectedOptions, withdrawingAccountId: undefined },
+				{ options: undefined, withdrawingAccountId: 'account' },
+			], state: 'disabled', nextToDevTunnel: false,
+		});
+	}));
+
 	test('a failed registration next to the Dev Tunnel is not restored', () => runWithFakedTimers({}, async () => {
 		const { sharing, storage } = fixture({
 			backend: 'devTunnel',
