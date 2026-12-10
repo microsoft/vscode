@@ -410,6 +410,23 @@ suite('CopilotNextActionPrediction', () => {
 		assert.deepStrictEqual({ offered, resumedWith, sent: after.hub.snapshots().flatMap(c => c.suggestions), persisted: [...metadata.keys()] }, { offered: ['r'], resumedWith: ['r'], sent: [], persisted: [] });
 	});
 
+	test('a kept reply restored while Next Action Prediction is off waits until it is turned on, unless its chat resumes first', () => {
+		const store = disposables.add(new DisposableStore());
+		const hub = store.add(new CopilotNextActionPredictionHub());
+		const published: IAgentNextActionPredictionChange[] = [];
+		store.add(hub.onDidChange(c => published.push(c)));
+		const kept = (chat: URI): IAgentNextActionPredictionChange => ({ chat: chat.toString(), epoch: 2, revision: 3, suggestions: [{ id: 'r', kind: 'reply', text: 'text r' }], served: true, kept: true });
+		const other = URI.parse('ahp-chat:/resumed');
+		hub.setEnabled(false);
+		hub.restoreKept(kept(CHAT));
+		hub.restoreKept(kept(other));
+		const whileOff = [published.length, hub.snapshots().length];
+		// The other chat resumes before it is turned on: its runtime session offers its own.
+		store.add(hub.register(createBridge(new FakeSession(), { chat: other }).bridge));
+		hub.setEnabled(true);
+		assert.deepStrictEqual({ whileOff, published }, { whileOff: [0, 0], published: [kept(CHAT)] });
+	});
+
 	test('a resumed session offers the released reply, with its take and what the user did with it meanwhile, until the chat moves on or the runtime offers its own', () => {
 		const store = disposables.add(new DisposableStore());
 		const hub = store.add(new CopilotNextActionPredictionHub());

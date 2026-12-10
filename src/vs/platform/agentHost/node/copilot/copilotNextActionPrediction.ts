@@ -508,6 +508,9 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 	private readonly _presenceByClient = new Map<string, readonly IAgentHostNextActionPredictionPresence[]>();
 	private readonly _focusedAt = new Map<string, number>();
 	private readonly _released = new ResourceMap<IAgentNextActionPredictionChange>();
+	/** The kept replies restored while Next Action Prediction is off on this host, offered once it is on. */
+	private readonly _dormant = new ResourceMap<IAgentNextActionPredictionChange>();
+	private _enabled = true;
 	/** What the user took of a released chat's suggestions, and did with them until the chat resumes. */
 	private readonly _carried = new ResourceMap<{ readonly taken: CopilotNextActionPredictionBridge['taken']; readonly reports: IAgentHostNextActionPredictionReport[] }>();
 	private readonly _inputs = new ResourceMap<Map<string, AgentHostNextActionPredictionInput>>();
@@ -529,6 +532,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 		const carried = this._carried.get(chat);
 		this._released.delete(chat);
 		this._carried.delete(chat);
+		this._dormant.delete(chat);
 		if (released && bridge.served) {
 			bridge.adopt(released, carried?.taken);
 		}
@@ -575,9 +579,24 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	restoreKept(kept: IAgentNextActionPredictionChange): void {
 		const chat = URI.parse(kept.chat);
-		if (!this._bridges.has(chat) && !this._released.has(chat)) {
+		if (!this._enabled) {
+			this._dormant.set(chat, kept);
+		} else if (!this._bridges.has(chat) && !this._released.has(chat)) {
 			this._released.set(chat, kept);
 			this._onDidChange.fire(kept);
+		}
+	}
+
+	/** Follows whether Next Action Prediction is on for this host: off, it stops serving released chats. */
+	setEnabled(enabled: boolean): void {
+		this._enabled = enabled;
+		if (!enabled) {
+			this.stopServingReleased();
+			return;
+		}
+		for (const [chat, kept] of [...this._dormant]) {
+			this._dormant.delete(chat);
+			this.restoreKept(kept);
 		}
 	}
 
@@ -606,6 +625,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	forgetReleased(chat: URI): void {
 		if (!this._bridges.has(chat)) {
+			this._dormant.delete(chat);
 			this._released.delete(chat);
 			this._carried.delete(chat);
 			this._inputs.delete(chat);
@@ -614,6 +634,7 @@ export class CopilotNextActionPredictionHub extends Disposable implements IAgent
 
 	forgetChat(chat: URI): void {
 		this._bridges.delete(chat);
+		this._dormant.delete(chat);
 		this._released.delete(chat);
 		this._carried.delete(chat);
 		this._inputs.delete(chat);
