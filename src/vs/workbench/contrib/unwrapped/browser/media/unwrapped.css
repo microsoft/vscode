@@ -310,12 +310,13 @@
 	font-size: 13px;
 }
 
-/* The last page reads like an editor: the totals are lines, each typed by its own cursor. */
+/* The last page reads like an editor: the totals are lines, each typed by its own cursor. It sits in the middle of the card, as in the shared image. */
 .unwrapped-view .unwrapped-page.finale .unwrapped-text {
 	position: absolute;
-	top: 90px;
+	top: 50%;
 	right: 36px;
 	left: 36px;
+	transform: translateY(-50%);
 }
 
 .unwrapped-view .unwrapped-page.finale .unwrapped-title {
@@ -541,6 +542,10 @@
 	color: var(--vscode-input-foreground);
 }
 
+.unwrapped-view .unwrapped-palette-prefix {
+	flex: none;
+}
+
 .unwrapped-view .unwrapped-palette-field {
 	flex: 1;
 	min-width: 0;
@@ -629,10 +634,10 @@
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-palette-progress::before {
-	animation: unwrapped-progress 1.6s linear infinite;
+	animation: unwrapped-palette-progress 1.6s linear infinite;
 }
 
-@keyframes unwrapped-progress {
+@keyframes unwrapped-palette-progress {
 	from {
 		transform: translateX(-100%);
 	}
@@ -1344,17 +1349,18 @@
 	transform: rotateX(180deg);
 }
 
-.unwrapped-view .unwrapped-cursor.rested {
+/* Once its line is done, a cursor rests at the end of it and its flag folds away. */
+.unwrapped-view .unwrapped-cursor.rested .unwrapped-cursor-flag {
 	opacity: 0;
-	transform: translateY(-4px);
+	transform: translateY(3px) scale(0.55);
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-cursor {
-	transition: opacity 260ms ease, transform 420ms ease;
+	transition: opacity 260ms ease;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-cursor-flag {
-	transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1);
+	transition: transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 320ms ease;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-cursor:not(.shown) .unwrapped-cursor-flag {

@@ -181,12 +181,12 @@ export function unwrappedPaletteMotif(options: IUnwrappedPaletteOptions): Unwrap
 			return;
 		}
 
+		// The command prefix stays put in front of the field, so the field holds only the query.
+		decorative(el(inputRow, 'span.unwrapped-palette-prefix', '>'));
 		const input = el<HTMLInputElement>(inputRow, 'input.unwrapped-palette-field');
 		input.type = 'text';
 		input.spellcheck = false;
-		input.value = '>';
 		input.setAttribute('aria-label', localize('unwrapped.palette.input', "Command Palette"));
-		input.setAttribute('aria-describedby', '');
 		const row = el<HTMLButtonElement>(list, 'button.unwrapped-palette-row.focused');
 		row.type = 'button';
 		const label = el(row, 'span.unwrapped-palette-label');
@@ -196,7 +196,7 @@ export function unwrappedPaletteMotif(options: IUnwrappedPaletteOptions): Unwrap
 
 		let runnable = true;
 		const render = () => {
-			const query = input.value.replace(/^>\s*/, '');
+			const query = input.value.trim();
 			const matches = query ? matchesFuzzy(query, options.command, true) : [];
 			runnable = !!matches;
 			row.hidden = !runnable;
@@ -222,9 +222,6 @@ export function unwrappedPaletteMotif(options: IUnwrappedPaletteOptions): Unwrap
 		};
 		context.store.add(DOM.addDisposableListener(input, DOM.EventType.INPUT, () => {
 			touched = true;
-			if (!input.value.startsWith('>')) {
-				input.value = `>${input.value}`;
-			}
 			render();
 		}));
 		context.store.add(DOM.addDisposableListener(input, DOM.EventType.FOCUS, () => touched = true));
@@ -239,10 +236,27 @@ export function unwrappedPaletteMotif(options: IUnwrappedPaletteOptions): Unwrap
 			run();
 		}));
 
+		// Typing anywhere on the page goes into the palette, as it does once the Command Palette is open.
+		const motif: IUnwrappedMotif = {
+			onKeyDown: event => {
+				const key = event.browserEvent.key;
+				if (key.length === 1 && key !== ' ' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+					// Your own typing replaces the query the palette typed for you.
+					if (!touched) {
+						touched = true;
+						input.value = '';
+						render();
+					}
+					input.focus();
+				}
+				// Let the key through, so the character lands in the field.
+				return false;
+			}
+		};
 		if (context.reduced) {
-			input.value = `>${options.query}`;
+			input.value = options.query;
 			render();
-			return;
+			return motif;
 		}
 		// The query types itself, at a person's pace, unless you get there first.
 		const characters = [...options.query];
@@ -251,11 +265,12 @@ export function unwrappedPaletteMotif(options: IUnwrappedPaletteOptions): Unwrap
 			if (touched || typed >= characters.length) {
 				return;
 			}
-			input.value = `>${characters.slice(0, ++typed).join('')}`;
+			input.value = characters.slice(0, ++typed).join('');
 			render();
 			context.after(85 + Math.random() * 70, typeNext);
 		};
 		context.after(900, typeNext);
+		return motif;
 	};
 }
 
@@ -322,9 +337,10 @@ export function unwrappedGhostMotif(options: IUnwrappedGhostOptions): UnwrappedM
 			const line = el(value, 'span.unwrapped-ghost-line');
 			const caret = unwrappedCaret(line);
 			const ghost = el(line, 'span.unwrapped-ghost', text);
-			// The hint the editor shows next to an inline suggestion. It is a real button: clicking it accepts too.
+			// The hint the editor shows next to an inline suggestion. Clicking it accepts too; on the keyboard, Tab itself does.
 			const hint = el<HTMLButtonElement>(line, 'button.unwrapped-ghost-hint');
 			hint.type = 'button';
+			hint.tabIndex = -1;
 			hint.setAttribute('aria-label', localize('unwrapped.ghost.accept', "Accept Suggestion"));
 			el(hint, 'span', localize('unwrapped.ghost.acceptLabel', "Accept"));
 			el(hint, 'span.unwrapped-keycap', localize('unwrapped.ghost.tab', "Tab"));
@@ -335,11 +351,12 @@ export function unwrappedGhostMotif(options: IUnwrappedGhostOptions): UnwrappedM
 				accepted = true;
 				line.classList.add('accepted');
 				caret.style.transform = `translateX(${ghost.offsetWidth}px)`;
-				hint.tabIndex = -1;
 			};
 			context.store.add(DOM.addDisposableListener(hint, DOM.EventType.CLICK, e => {
 				DOM.EventHelper.stop(e, true);
-				accept();
+				if (offered) {
+					accept();
+				}
 			}));
 			const offer = () => {
 				offered = true;
@@ -358,7 +375,7 @@ export function unwrappedGhostMotif(options: IUnwrappedGhostOptions): UnwrappedM
 		}
 		return {
 			onKeyDown: event => {
-				if (event.keyCode === KeyCode.Tab && !event.shiftKey && !accepted && offered) {
+				if (event.keyCode === KeyCode.Tab && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !accepted && offered) {
 					accept();
 					return true;
 				}
@@ -590,6 +607,10 @@ export function unwrappedProposedEditMotif(options: IUnwrappedProposedEditOption
 				return;
 			}
 			kept = true;
+			// Keep hides itself, so keyboard focus moves to the page's heading instead of being lost.
+			if (DOM.isAncestor(DOM.getActiveElement(), actions)) {
+				context.title.parentElement?.focus();
+			}
 			text.classList.add('kept');
 			actions.classList.add('kept');
 			keep.enabled = false;
@@ -654,20 +675,27 @@ const cursorInks = ['blue', 'purple', 'green', 'orange', 'yellow'] as const;
 /**
  * The year's totals, typed by many cursors at once: one per line, each in its own color with a small flag that shows
  * what it is writing. The cursors start a beat apart and type at their own pace; each flag flips to a check when its line
- * is done, a few 0s and 1s spark, and the cursors fade.
+ * is done, a few 0s and 1s spark, and the cursors rest at the ends of their lines, as in the shared image.
  */
 export function unwrappedCursorsMotif(icons: readonly (ThemeIcon | undefined)[] = []): UnwrappedMotifFactory {
 	return context => {
-		if (context.reduced) {
-			return;
-		}
-		const writers = context.stats.map(({ row, label, value }, index) => {
-			row.dataset.ink = cursorInks[index % cursorInks.length];
+		const cursorFor = (index: number) => {
 			const cursor = decorative(DOM.$('span.unwrapped-cursor'));
 			const flag = el(cursor, 'span.unwrapped-cursor-flag');
 			const faces = el(flag, 'span.unwrapped-cursor-faces');
 			el(faces, `span.unwrapped-cursor-face${ThemeIcon.asCSSSelector(icons[index] ?? Codicon.edit)}`);
 			el(faces, `span.unwrapped-cursor-face.back${ThemeIcon.asCSSSelector(Codicon.check)}`);
+			return cursor;
+		};
+		context.stats.forEach(({ row }, index) => row.dataset.ink = cursorInks[index % cursorInks.length]);
+		if (context.reduced) {
+			for (const [index, { value }] of context.stats.entries()) {
+				value.appendChild(cursorFor(index)).classList.add('shown', 'done', 'rested');
+			}
+			return;
+		}
+		const writers = context.stats.map(({ row, label, value }, index) => {
+			const cursor = cursorFor(index);
 			const labelText = label.textContent ?? '';
 			const valueText = value.textContent ?? '';
 			label.textContent = '';
@@ -679,7 +707,6 @@ export function unwrappedCursorsMotif(icons: readonly (ThemeIcon | undefined)[] 
 			const speed = 30 + (index * 11) % 17;
 			return { row, label, value, cursor, labelText, valueText, start, speed, shown: -1, done: false };
 		});
-		context.text.classList.add('cursors');
 		context.after(120, () => writers.forEach((writer, index) => context.after(index * 110, () => writer.cursor.classList.add('shown'))));
 		const host = context.stage.parentElement ?? context.stage;
 		const spark = (cursor: HTMLElement) => {

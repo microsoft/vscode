@@ -19,7 +19,9 @@ suite('VS Code Unwrapped motifs', () => {
 		const document = mainWindow.document;
 		const root = document.createElement('div');
 		const text = root.appendChild(document.createElement('div'));
-		const title = text.appendChild(document.createElement('h2')).appendChild(document.createElement('span'));
+		const heading = text.appendChild(document.createElement('h2'));
+		heading.tabIndex = -1;
+		const title = heading.appendChild(document.createElement('span'));
 		let valueElement: HTMLElement | undefined;
 		if (value !== undefined) {
 			valueElement = text.appendChild(document.createElement('span'));
@@ -39,11 +41,11 @@ suite('VS Code Unwrapped motifs', () => {
 			describe: () => { },
 			next: () => calls.next++,
 		};
-		return { context: result, calls, stage, text, value: valueElement };
+		return { context: result, calls, root, stage, text, heading, value: valueElement };
 	}
 
-	function tab(motif: IUnwrappedMotif | void): boolean {
-		return !!motif?.onKeyDown?.(new StandardKeyboardEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9 })));
+	function tab(motif: IUnwrappedMotif | void, ctrlKey = false): boolean {
+		return !!motif?.onKeyDown?.(new StandardKeyboardEvent(new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', keyCode: 9, ctrlKey })));
 	}
 
 	test('Tab accepts an inline suggestion only while one is offered', () => {
@@ -52,8 +54,8 @@ suite('VS Code Unwrapped motifs', () => {
 		const motif = unwrappedGhostMotif({ year: 2026, today: 300, describe: count => String(count) })(motifContext);
 		const states: (string | boolean)[] = [tab(motif)];
 		clock.tick(600);
-		states.push(value!.firstElementChild!.className, tab(motif), value!.firstElementChild!.className, tab(motif));
-		assert.deepStrictEqual(states, [false, 'unwrapped-ghost-line shown', true, 'unwrapped-ghost-line shown accepted', false]);
+		states.push(value!.firstElementChild!.className, tab(motif, true), tab(motif), value!.firstElementChild!.className, tab(motif));
+		assert.deepStrictEqual(states, [false, 'unwrapped-ghost-line shown', false, true, 'unwrapped-ghost-line shown accepted', false]);
 	});
 
 	test('the palette filters like the Command Palette and only runs a matching command', () => {
@@ -67,16 +69,22 @@ suite('VS Code Unwrapped motifs', () => {
 			input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
 			return { hidden: row.hidden, runs: calls.next };
 		};
-		assert.deepStrictEqual([typeAndRun('>zzz'), typeAndRun('>unwr')], [{ hidden: true, runs: 0 }, { hidden: false, runs: 1 }]);
+		assert.deepStrictEqual([typeAndRun('zzz'), typeAndRun('unwr')], [{ hidden: true, runs: 0 }, { hidden: false, runs: 1 }]);
 	});
 
-	test('Keep settles the proposed edit once', () => {
-		const { context: motifContext, calls, stage, text } = context(true);
+	test('Keep settles the proposed edit once and leaves focus on the page', () => {
+		const { context: motifContext, calls, root, stage, text, heading } = context(true);
+		mainWindow.document.body.appendChild(root);
+		store.add(toDisposable(() => root.remove()));
 		unwrappedProposedEditMotif({ removed: 'So... who were you this year?' })(motifContext);
 		const keep = stage.getElementsByClassName('unwrapped-keep')[0] as HTMLElement;
 		const before = text.className;
+		keep.focus();
 		keep.click();
 		keep.click();
-		assert.deepStrictEqual({ before, after: text.className, announced: calls.announced }, { before: 'unwrapped-diff proposed', after: 'unwrapped-diff proposed kept', announced: ['Kept.'] });
+		assert.deepStrictEqual(
+			{ before, after: text.className, announced: calls.announced, focusOnHeading: mainWindow.document.activeElement === heading },
+			{ before: 'unwrapped-diff proposed', after: 'unwrapped-diff proposed kept', announced: ['Kept.'], focusOnHeading: true },
+		);
 	});
 });

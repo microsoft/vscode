@@ -7,7 +7,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
-import { dayOfYear, IUnwrappedSnapshot } from '../common/unwrapped.js';
+import { dayOfYear, daysInYear, IUnwrappedSnapshot } from '../common/unwrapped.js';
 import { IUnwrappedHistory } from './unwrappedHistory.js';
 import { IUnwrappedChapter, IUnwrappedStat, formatUnwrappedDuration, formatUnwrappedNumber, formatUnwrappedRankingCount, unwrappedChapterText, unwrappedVerdict } from './unwrappedPresentation.js';
 import { IUnwrappedPickItem, UnwrappedMotifFactory, unwrappedCursorsMotif, unwrappedDebugMotif, unwrappedGhostMotif, unwrappedPaletteMotif, unwrappedProposedEditMotif, unwrappedQuickPickMotif, unwrappedWorkingMotif, unwrappedYearLineMotif } from './unwrappedMotifs.js';
@@ -85,7 +85,8 @@ interface IChapterMotif {
 /** Picks the VS Code feature that tells a chapter, from the data behind it. */
 function chapterMotif(chapter: IUnwrappedChapter, snapshot: IUnwrappedSnapshot): IChapterMotif {
 	const editor = snapshot.editor;
-	const today = dayOfYear(snapshot.asOf, snapshot.year);
+	// A recap made after the year ends still ends on December 31.
+	const today = Math.min(dayOfYear(snapshot.asOf, snapshot.year), daysInYear(snapshot.year) - 1);
 	switch (chapter.id) {
 		case 'year':
 			return {

@@ -19,8 +19,9 @@ export interface IUnwrappedStoryPalette {
 	readonly accent: string;
 	readonly fg: string;
 	readonly muted: string;
-	readonly cursor: string;
 	readonly lineNumber: string;
+	/** The colors of the finale's cursors, one per line, in order. */
+	readonly inks: readonly string[];
 }
 
 export interface IUnwrappedStoryImage {
@@ -38,7 +39,7 @@ export interface IUnwrappedStoryImage {
 
 /**
  * Draws the closing card of the story at 1080 by 1920, with the same text and layout as the page: the totals as lines in
- * an editor, each with the cursor that typed it, so what people preview on the card is what they share.
+ * an editor, each ending in the colored cursor that typed it, so what people preview on the card is what they share.
  */
 export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnwrappedStoryImage): void {
 	canvas.width = unwrappedStoryImageWidth;
@@ -73,11 +74,18 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 	}
 	context.fillText(image.brand, u(logo ? 41 : 18), offsetY + u(32));
 
-	// The words sit straight on the card, where the page puts them.
+	// The words sit straight on the card, in the middle, where the page puts them.
 	const x = u(36);
 	const right = u(unwrappedCardWidth - 36);
 	const textWidth = right - x;
-	let y = offsetY + u(90);
+	context.font = `600 ${u(40)}px ${uiFont}`;
+	const titleLines = wrapUnwrappedText(image.title, text => context.measureText(text).width, textWidth);
+	context.font = `${u(17)}px ${uiFont}`;
+	const captionLines = image.caption ? wrapUnwrappedText(image.caption, text => context.measureText(text).width, textWidth) : [];
+	const statsHeight = image.stats.length ? 26 + image.stats.length * (19.6 + 11) - 11 : 0;
+	// Card units, matching unwrapped.css: eyebrow and gap, title lines, caption, totals, then the sign.
+	const blockHeight = 15.4 + 8 + titleLines.length * 44.8 + (captionLines.length ? 8 + captionLines.length * 23.8 : 0) + statsHeight + 26 + 18;
+	let y = offsetY + u((unwrappedCardHeight - blockHeight) / 2);
 	context.textBaseline = 'top';
 	context.fillStyle = palette.muted;
 	context.font = `${u(11)}px ${uiFont}`;
@@ -87,22 +95,24 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 	y += u(15.4 + 8);
 	context.fillStyle = palette.fg;
 	context.font = `600 ${u(40)}px ${uiFont}`;
-	for (const line of wrapUnwrappedText(image.title, text => context.measureText(text).width, textWidth)) {
+	for (const line of titleLines) {
 		context.fillText(line, x, y + u(2));
 		y += u(44.8);
 	}
-	if (image.caption) {
+	if (captionLines.length) {
 		y += u(8);
 		context.fillStyle = palette.accent;
 		context.font = `${u(17)}px ${uiFont}`;
-		for (const line of wrapUnwrappedText(image.caption, text => context.measureText(text).width, textWidth)) {
+		for (const line of captionLines) {
 			context.fillText(line, x, y + u(2));
 			y += u(23.8);
 		}
 	}
-	// The totals, one line each in the editor font, with line numbers in the gutter and a cursor at the end of each line.
-	y += u(26);
+	// The totals, one line each, with line numbers in the gutter and the cursor that typed each line at its end.
 	const mono = EDITOR_FONT_DEFAULTS.fontFamily;
+	if (image.stats.length) {
+		y += u(26);
+	}
 	image.stats.forEach((stat, index) => {
 		context.font = `${u(12)}px ${mono}`;
 		context.fillStyle = palette.lineNumber;
@@ -112,8 +122,8 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 		const valueWidth = context.measureText(stat.value).width;
 		context.fillStyle = palette.fg;
 		context.fillText(stat.value, right - valueWidth, y + u(2));
-		context.fillStyle = palette.cursor;
-		context.fillRect(right + u(2), y + u(1), u(2), u(18));
+		context.fillStyle = palette.inks[index % palette.inks.length] ?? palette.fg;
+		context.fillRect(right + u(1), y + u(2.5), u(2), u(14));
 		context.font = `${u(14)}px ${uiFont}`;
 		const labelWidth = context.measureText(stat.label).width;
 		context.fillStyle = palette.muted;
@@ -127,7 +137,7 @@ export function renderUnwrappedStoryImage(canvas: HTMLCanvasElement, image: IUnw
 		context.globalAlpha = 1;
 		y += u(19.6 + 11);
 	});
-	y += u(26 - 11);
+	y += u(image.stats.length ? 26 - 11 : 26);
 	if (logo) {
 		context.drawImage(logo, x, y, u(18), u(18));
 	}

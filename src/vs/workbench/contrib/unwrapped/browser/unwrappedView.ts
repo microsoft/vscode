@@ -33,7 +33,7 @@ import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultS
 import { chartsBlue, chartsGreen, chartsOrange, chartsPurple, chartsRed, chartsYellow, descriptionForeground, foreground } from '../../../../platform/theme/common/colorRegistry.js';
 import { ColorScheme, isHighContrast } from '../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../platform/theme/common/themeService.js';
-import { editorCursorForeground, editorLineNumbers } from '../../../../editor/common/core/editorColorRegistry.js';
+import { editorLineNumbers } from '../../../../editor/common/core/editorColorRegistry.js';
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IChatPetService } from '../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetVariant, getChatPetColorVariant } from '../../../../workbench/contrib/chat/browser/chatPetColors.js';
@@ -199,7 +199,6 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(root, DOM.EventType.KEY_DOWN, e => this.onKeyDown(e)));
 		this._register(this.themeService.onDidColorThemeChange(() => this.applyPalette()));
 		this._register(this.accessibilityService.onDidChangeReducedMotion(() => {
-			card.classList.toggle('reduced', this.isReduced());
 			this.setPlaying(this.playing && !this.isReduced(), false);
 		}));
 
@@ -387,16 +386,16 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	private renderPage(page: IUnwrappedPage, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
+		// Turning the page removes the page's controls. If one of them had focus, focus moves to the new page's heading, so
+		// the keyboard keeps working when autoplay or Replay turns the page.
+		const hadFocus = DOM.isAncestor(DOM.getActiveElement(), this.root);
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
 		const animate = !this.isReduced() && how !== 'init';
-		// Focus inside the page that leaves follows to the next one, so the keyboard keeps working when autoplay turns the page.
-		const hadFocus = !!this.current && DOM.isAncestor(DOM.getActiveElement(), this.current.element);
 		this.leave(animate);
 		this.card.dataset.page = page.id;
 		this.card.dataset.kind = page.kind;
 		this.card.dataset.accent = page.accent;
-		this.card.classList.toggle('reduced', this.isReduced());
 		this.applyPalette();
 		this.renderSegments();
 		const element = DOM.append(this.pageHost, DOM.$(`.unwrapped-page.${page.kind}`));
@@ -429,15 +428,20 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		const stats: IUnwrappedStatRow[] = [];
 		if (page.stats?.length) {
-			const list = DOM.append(text, DOM.$(page.kind === 'finale' ? 'dl.unwrapped-stats' : 'ul.unwrapped-evidence'));
+			// The finale's totals are typed in by its cursors, so screen readers read a complete copy instead.
+			const list = DOM.append(text, page.kind === 'finale' ? DOM.$('dl.unwrapped-stats', { 'aria-hidden': 'true' }) : DOM.$('ul.unwrapped-evidence'));
+			const spoken = page.kind === 'finale' ? DOM.append(text, DOM.$('dl.unwrapped-sr-only')) : undefined;
 			for (const stat of page.stats) {
-				if (page.kind === 'finale') {
+				if (spoken) {
 					const row = DOM.append(list, DOM.$('div'));
 					const label = DOM.append(row, DOM.$('dt'));
 					label.textContent = stat.label;
 					const value = DOM.append(row, DOM.$('dd'));
 					value.textContent = stat.value;
 					stats.push({ row, label, value });
+					const spokenRow = DOM.append(spoken, DOM.$('div'));
+					DOM.append(spokenRow, DOM.$('dt')).textContent = stat.label;
+					DOM.append(spokenRow, DOM.$('dd')).textContent = stat.value;
 				} else {
 					const item = DOM.append(list, DOM.$('li'));
 					item.setAttribute('aria-label', stat.text);
@@ -466,12 +470,12 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		const motif = page.motif?.(context) ?? undefined;
 		this.current = { page, element, heading, caption, motif };
-		if (hadFocus) {
-			heading.focus();
-		}
 		this.renderBlobby(page);
 		this.renderBelow(page);
 		this.readout.textContent = '';
+		if (hadFocus && !DOM.isAncestor(DOM.getActiveElement(), this.root)) {
+			heading.focus();
+		}
 		this.scheduleAutoplay(true);
 	}
 
@@ -740,14 +744,19 @@ export class UnwrappedView extends AbstractCustomView {
 
 	private onKeyDown(e: KeyboardEvent): void {
 		const event = new StandardKeyboardEvent(e);
-		if (this.current?.motif?.onKeyDown?.(event)) {
+		// Keys typed into a text field, such as the palette's, stay there.
+		if (DOM.isHTMLInputElement(e.target)) {
+			return;
+		}
+		const onButton = DOM.isHTMLElement(e.target) && !!e.target.closest('button, a, summary');
+		// A page's feature takes keys, such as Tab to accept a suggestion, only while focus is on the story itself.
+		if (!onButton && this.current?.motif?.onKeyDown?.(event)) {
 			DOM.EventHelper.stop(e, true);
 			return;
 		}
 		if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !this.pages.length) {
 			return;
 		}
-		const onButton = DOM.isHTMLElement(e.target) && !!e.target.closest('button, a, summary, input');
 		let target: number | undefined;
 		switch (event.keyCode) {
 			case KeyCode.RightArrow: target = this.index + 1; break;
@@ -877,8 +886,9 @@ export class UnwrappedView extends AbstractCustomView {
 			accent: highContrast ? fg : accent === 'yellow' ? gold : charts[accent],
 			fg,
 			muted: color(descriptionForeground, fg),
-			cursor: color(editorCursorForeground, fg),
 			lineNumber: color(editorLineNumbers, color(descriptionForeground, fg)),
+			// The same order as the finale's cursors in unwrapped.css.
+			inks: [charts.blue, charts.purple, charts.green, charts.orange, charts.yellow],
 		};
 	}
 
