@@ -18,6 +18,7 @@ import { ActionListItemKind, IActionListDelegate, IActionListItem, IActionListOp
 import { IActionWidgetService } from '../../../../../platform/actionWidget/browser/actionWidget.js';
 import { IContextViewDelegate, IContextViewService, IOpenContextView } from '../../../../../platform/contextview/browser/contextView.js';
 import { IPickOptions, IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IWorkbenchLayoutService } from '../../../../services/layout/browser/layoutService.js';
 import { pickDateTime, pickDateTimeAtAnchor, ScheduledChatTimePickerService } from '../../browser/scheduledChatTimePicker.js';
 
 suite('Scheduled chat time picker', () => {
@@ -26,7 +27,7 @@ suite('Scheduled chat time picker', () => {
 	const fixedNow = new Date(2030, 4, 15, 12, 0).getTime();
 	const timedTest = (name: string, fn: () => Promise<void>) => test(name, () => runWithFakedTimers({ startTime: fixedNow }, fn));
 
-	function create(preset?: string, offerSendNow = false, dateTime?: { initialValue?: Date; token?: CancellationToken }) {
+	function create(preset?: string, offerSendNow = false, dateTime?: { initialValue?: Date; token?: CancellationToken }, phoneAnchor?: HTMLElement) {
 		const onDidHide = store.add(new Emitter<IQuickInputHideEvent>());
 		const shown = new DeferredPromise<void>();
 		const container = document.body.appendChild($('div'));
@@ -66,7 +67,8 @@ suite('Scheduled chat time picker', () => {
 		const choice = dateTime ? pickDateTime(quickInput, {
 			title: 'End Date', confirmLabel: 'Select', hint: 'Device time zone',
 			summary: date => `Ends ${date.toLocaleString()}`, initialValue: dateTime.initialValue,
-		}, dateTime.token) : new ScheduledChatTimePickerService(quickInput, new class extends mock<IActionWidgetService>() { }, new class extends mock<IContextViewService>() { }).pickTime(undefined, offerSendNow);
+		}, dateTime.token) : new ScheduledChatTimePickerService(quickInput, new class extends mock<IActionWidgetService>() { }, new class extends mock<IContextViewService>() { },
+			upcastPartial<IWorkbenchLayoutService>({ mainContainer: $(phoneAnchor ? 'div.phone-layout' : 'div') })).pickTime(phoneAnchor, offerSendNow);
 		const result = choice.then(value => value === 'sendNow' ? undefined : value);
 		const ready = async () => {
 			await shown.p;
@@ -129,7 +131,7 @@ suite('Scheduled chat time picker', () => {
 			override getContextViewElement(): HTMLElement { return view; }
 			override layout(): void { }
 		};
-		const picker = new ScheduledChatTimePickerService(new class extends mock<IQuickInputService>() { }, actionWidget, contextView);
+		const picker = new ScheduledChatTimePickerService(new class extends mock<IQuickInputService>() { }, actionWidget, contextView, upcastPartial<IWorkbenchLayoutService>({ mainContainer: $('div') }));
 		const query = (selector: string) => view.querySelector<HTMLElement>(selector)!;
 		return {
 			anchor, picker, contextView,
@@ -368,6 +370,20 @@ suite('Scheduled chat time picker', () => {
 			date: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 15, 9, 30),
 			removed: true,
 			focusReturned: true,
+		});
+	});
+
+	timedTest('on a phone, a control that asks gets the choices and the calendar from Quick Input, which docks them there', async () => {
+		const anchor = document.body.appendChild($('button'));
+		store.add(toDisposable(() => anchor.remove()));
+		const fixture = create(undefined, false, undefined, anchor);
+		const { nextMonth, day, selectTime, schedule } = await fixture.ready();
+		nextMonth.click();
+		day(15).click();
+		selectTime(38);
+		schedule.click();
+		assert.deepStrictEqual({ choices: fixture.choices.length, date: (await fixture.result)?.getTime() }, {
+			choices: 4, date: new Date(new Date().getFullYear(), new Date().getMonth() + 1, 15, 9, 30).getTime(),
 		});
 	});
 

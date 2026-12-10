@@ -21,6 +21,8 @@ import { IContextViewService } from '../../../../platform/contextview/browser/co
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { defaultButtonStyles, defaultInputBoxStyles, defaultSelectBoxStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+import { isPhoneLayout } from '../../../browser/parts/sessions/mobileLayout.js';
+import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { parseScheduledChatTime } from '../common/scheduledChatRequest.js';
 
 function startOfDay(date: Date): Date {
@@ -222,8 +224,8 @@ export interface IScheduledChatTimePickerService {
 	readonly _serviceBrand: undefined;
 
 	/**
-	 * Asks when to send a request. Given the control that asked, the choices open beside it;
-	 * otherwise they open at the top of the window.
+	 * Asks when to send a request. Given the control that asked, the choices open beside it, except on a phone;
+	 * otherwise they open where Quick Input does.
 	 */
 	pickTime(anchor?: HTMLElement, offerSendNow?: boolean): Promise<ScheduledChatTimeChoice | undefined>;
 }
@@ -235,6 +237,7 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 		@IQuickInputService private readonly quickInputService: IQuickInputService,
 		@IActionWidgetService private readonly actionWidgetService: IActionWidgetService,
 		@IContextViewService private readonly contextViewService: IContextViewService,
+		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 	) { }
 
 	async pickTime(anchorElement?: HTMLElement, offerSendNow = false): Promise<ScheduledChatTimeChoice | undefined> {
@@ -242,8 +245,9 @@ export class ScheduledChatTimePickerService implements IScheduledChatTimePickerS
 		const sendNow: ISendLaterChoice | undefined = offerSendNow ? { id: 'sendLater.sendNow', label: localize('sendLater.sendNow', "Send Now") } : undefined;
 		const customTime: ISendLaterChoice = { id: 'sendLater.customTime', label: localize('sendLater.customTime', "Choose Date and Time...") };
 		const title = offerSendNow ? localize('sendLater.whenToSend', "When to Send") : localize('sendLater.title', "Send Later");
-		// A rerender may replace the control while the choices are open, or before the calendar opens after them.
-		const anchor = anchorElement && new PopupAnchor(anchorElement);
+		// A phone shows its pickers as sheets at the bottom of the screen, which Quick Input does there, not beside a control.
+		// Elsewhere, a rerender may replace the control while the choices are open, or before the calendar opens after them.
+		const anchor = anchorElement && !isPhoneLayout(this.layoutService) ? new PopupAnchor(anchorElement) : undefined;
 		const choices = [...times, customTime];
 		const picked = anchor
 			? await this.pickChoiceAtAnchor(anchor, title, sendNow, choices)
@@ -449,7 +453,7 @@ class DateTimePickerForm extends Disposable {
 	}
 }
 
-/** Opens the shared calendar and time picker at the top of the window, without the Send Later presets. */
+/** Opens the shared calendar and time picker where Quick Input does, without the Send Later presets. */
 export async function pickDateTime(quickInputService: IQuickInputService, options: IDateTimePickerOptions, token = CancellationToken.None): Promise<Date | undefined> {
 	if (token.isCancellationRequested) {
 		return undefined;
@@ -476,7 +480,7 @@ export async function pickDateTime(quickInputService: IQuickInputService, option
 	}
 }
 
-/** Opens the shared calendar and time picker beside the control that asked for it. */
+/** Opens the shared calendar and time picker beside the control that asked for it. A phone uses {@link pickDateTime} instead. */
 export function pickDateTimeAtAnchor(contextViewService: IContextViewService, anchor: HTMLElement, options: IDateTimePickerOptions, token = CancellationToken.None): Promise<Date | undefined> {
 	return showDateTimePopup(contextViewService, new PopupAnchor(anchor), options, token);
 }
