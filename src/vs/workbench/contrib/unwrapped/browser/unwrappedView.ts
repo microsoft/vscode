@@ -389,6 +389,8 @@ export class UnwrappedView extends AbstractCustomView {
 		// Turning the page removes the page's controls. If one of them had focus, focus moves to the new page's heading, so
 		// the keyboard keeps working when autoplay or Replay turns the page.
 		const hadFocus = DOM.isAncestor(DOM.getActiveElement(), this.root);
+		// The page that leaves stays on screen for a moment, inert, and only loses focus a frame later.
+		const focusOnLeavingPage = !!this.current && DOM.isAncestor(DOM.getActiveElement(), this.current.element);
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
 		const animate = !this.isReduced() && how !== 'init';
@@ -473,7 +475,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this.renderBlobby(page);
 		this.renderBelow(page);
 		this.readout.textContent = '';
-		if (hadFocus && !DOM.isAncestor(DOM.getActiveElement(), this.root)) {
+		if (focusOnLeavingPage || (hadFocus && !DOM.isAncestor(DOM.getActiveElement(), this.root))) {
 			heading.focus();
 		}
 		this.scheduleAutoplay(true);
