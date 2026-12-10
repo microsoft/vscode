@@ -559,9 +559,9 @@ export class ModelRoutersWidget extends Disposable {
 		}
 		const fileName = basename(item.file);
 		const action = (id: string, label: string, run: () => Promise<void>): Action => new Action(id, label, undefined, true, run);
-		const withSkill = [action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName)))];
+		const withSkill = [action('modelRouter.editWithAI', localize('modelRouters.editWithAI', "Edit with AI..."), () => this.runModelRouterSkill(localize({ key: 'modelRouters.editRequest', comment: ['{0} is a file name. The user finishes the sentence, so it ends with a comma and a space.'] }, "In {0}, ", fileName), item))];
 		if (item.hasWarning) {
-			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName))));
+			withSkill.push(action('modelRouter.fix', localize('modelRouters.fix', "Fix with AI"), () => this.runModelRouterSkill(localize({ key: 'modelRouters.fixRequest', comment: ['{0} is a file name'] }, "Fix {0}", fileName), item)));
 		}
 		const open = [action('modelRouter.openFile', localize('modelRouters.openFile', "Open File"), () => this.openRouterFile(item))];
 		if (canEdit) {
@@ -610,11 +610,14 @@ export class ModelRoutersWidget extends Disposable {
 		}
 	}
 
-	/** Starts a chat with the model router skill, followed by `request` when there is one. */
-	private async runModelRouterSkill(request: string): Promise<void> {
+	/**
+	 * Starts a chat with the model router skill, followed by `request` when there is one. A chat about a router
+	 * starts on the model that router falls back to, not on the router it is about.
+	 */
+	private async runModelRouterSkill(request: string, item?: IModelRouterItem): Promise<void> {
 		if (await this.host.beforeNavigate()) {
 			// The routers are this window's own Copilot agent's, whichever agent the session that is showing has.
-			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID);
+			await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${request}`, !!this.environmentService.isSessionsWindow, this.commandService, this.chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID, item && this.viewModel.getTuningModel(item));
 		}
 	}
 

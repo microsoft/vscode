@@ -3,6 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { IAccessibleViewService } from '../../../../../platform/accessibility/browser/accessibleView.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { renderIcon } from '../../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
@@ -27,7 +29,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { TestSessionWorkspacesService } from '../../../../contrib/sessions/test/browser/testSessionWorkspacesService.js';
-import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
@@ -55,7 +57,7 @@ const docs = URI.file('/Users/me/work/vscode-docs');
 const remote = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+devbox', path: '/home/me/vscode-copilot-chat' });
 const AGENTS: IRecentSessionWorkspace = { uri: URI.file('/Users/me/AgentsWorkspaces/Agents.code-workspace'), name: 'VS Code Agents', folders: [vscode, docs, remote], owned: true, icon: 'rocket', color: 'terminal.ansiGreen' };
 
-type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName';
+type Interaction = 'rest' | 'focusName' | 'focusIcon' | 'openColors' | 'enableAppearanceColors' | 'focusFolderRow' | 'remotePathHover' | 'newReady' | 'clearName' | 'appearance' | 'appearanceMoreColors' | 'appearanceMoreIcons';
 
 /** The window the modal shows over, and the modal part's compact header and border, which it fits the content with. */
 const WINDOW_WIDTH = 1000;
@@ -151,6 +153,25 @@ export default defineThemedFixtureGroup({ path: 'sessions/workspaceEditor/' }, {
 		additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: 'terminal.ansiMagenta' } }),
 	}),
+	// With Appearance customization on: the group's colors and icons in the editor, under its name, with no popup over it.
+	// The group's color and icon are presets, so both rows show their selected choice.
+	EditGroupAppearance: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'beaker', color: 'terminal.ansiBrightMagenta' } }, 'appearance'),
+	}),
+	// More colors open in place: the custom color, its hex value and the color picker
+	EditGroupAppearanceMoreColors: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026'],
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: 'rocket', color: '#ff8800' } }, 'appearanceMoreColors'),
+	}),
+	// More icons open in place: the search, which also finds emoji, and every icon
+	EditGroupAppearanceMoreIcons: defineComponentFixture({
+		labels: { kind: 'screenshot' },
+		additionalThemes: ['light2026', 'darkHighContrast'],
+		render: context => renderWorkspaceEditor(context, { kind: 'group', group: { id: 'release', name: 'Release work', createdAt: 0, icon: '\u{1F680}', color: 'terminal.ansiMagenta' } }, 'appearanceMoreIcons'),
+	}),
 	EditGroupEmoji: defineComponentFixture({
 		labels: { kind: 'screenshot' },
 		additionalThemes: ['light2026', 'darkHighContrast', 'lightHighContrast'],
@@ -231,6 +252,11 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			registerWorkbenchServices(registration);
 			registration.definePartialInstance(ILayoutService, { getContainer: () => container, activeContainer: container, mainContainer: container, onDidLayoutContainer: Event.None, onDidAddContainer: Event.None, get containers() { return [container]; } });
 			registration.define(IMarkdownRendererService, MarkdownRendererService);
+			// The appearance controls, which the editor embeds with Appearance customization on
+			registration.defineInstance(IAccessibleViewService, new class extends mock<IAccessibleViewService>() {
+				override getOpenAriaHint() { return null; }
+			}());
+			registration.defineInstance(IHostService, new class extends mock<IHostService>() { }());
 			// The last custom color the user picked, which the editor stores
 			const storage = disposableStore.add(new InMemoryStorageService());
 			if (lastCustomColor) {
@@ -274,7 +300,18 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 			}());
 		},
 	});
+	if (interaction === 'appearance' || interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+		await (instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, true);
+	}
 	const widget = disposableStore.add(instantiationService.createInstance(SessionWorkspaceEditorWidget, editorHost, target));
+	if (interaction === 'appearanceMoreColors' || interaction === 'appearanceMoreIcons') {
+		const more = editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-appearance .appearance-more');
+		const button = more[interaction === 'appearanceMoreColors' ? 0 : 1];
+		if (!button) {
+			throw new Error('Expected More in the colors and the icons.');
+		}
+		button.click();
+	}
 	// Titled by its input, as the modal is
 	const input = disposableStore.add(new SessionWorkspaceEditorInput(target, extUri));
 	titleLabel.textContent = input.getName();
@@ -291,18 +328,19 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 	}
 
 	// As the modal part fits a modal to its content, within the window, centered
-	editorHost.style.width = `${SESSION_WORKSPACE_EDITOR_WIDTH}px`;
-	widget.layout(new DOM.Dimension(SESSION_WORKSPACE_EDITOR_WIDTH, WINDOW_HEIGHT));
-	const width = SESSION_WORKSPACE_EDITOR_WIDTH + 2 * MODAL_BORDER;
+	const contentWidth = widget.contentWidth;
+	editorHost.style.width = `${contentWidth}px`;
+	widget.layout(new DOM.Dimension(contentWidth, WINDOW_HEIGHT));
+	const width = contentWidth + 2 * MODAL_BORDER;
 	const height = Math.min(widget.contentHeight + MODAL_HEADER_HEIGHT + 2 * MODAL_BORDER, WINDOW_HEIGHT);
 	box.style.width = `${width}px`;
 	box.style.height = `${height}px`;
 	box.style.left = `${(WINDOW_WIDTH - width) / 2}px`;
 	box.style.top = `${(WINDOW_HEIGHT - height) / 2}px`;
-	widget.layout(new DOM.Dimension(SESSION_WORKSPACE_EDITOR_WIDTH, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
+	widget.layout(new DOM.Dimension(contentWidth, height - MODAL_HEADER_HEIGHT - 2 * MODAL_BORDER));
 	const caption = DOM.append(container, DOM.$('div'));
 	caption.style.cssText = 'position: absolute; left: 8px; bottom: 4px; font-size: 11px; color: var(--vscode-descriptionForeground);';
-	caption.textContent = `Modal ${width} × ${height} (content ${SESSION_WORKSPACE_EDITOR_WIDTH} × ${widget.contentHeight})`;
+	caption.textContent = `Modal ${width} × ${height} (content ${contentWidth} × ${widget.contentHeight})`;
 
 	if (interaction === 'remotePathHover') {
 		const remoteLabel = Array.from(editorHost.querySelectorAll<HTMLElement>('.session-workspace-editor-path-label')).find(label => label.textContent?.includes('vscode-copilot-chat'));

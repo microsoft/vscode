@@ -389,6 +389,14 @@ export default defineThemedFixtureGroup({ path: 'sessions/' }, {
 	SessionsList_SeparateGroupsAndWorkspaces_GroupContextMenu: defineSessionsListFixture({
 		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
 		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: false },
+		interaction: { contextMenu: { group: 'release' } },
+	}),
+	// With Appearance enabled, the same group offers Appearance and inline Rename instead of Edit Group.
+	SessionsList_SeparateGroupsAndWorkspaces_GroupAppearanceContextMenu: defineSessionsListFixture({
+		...SEPARATE_GROUPS_AND_WORKSPACES_STATE,
+		frame: { ...CONTEXT_MENU_FRAME, height: 820 },
+		settings: { [AppearanceCustomizationSettings.ENABLED]: true },
 		interaction: { contextMenu: { group: 'release' } },
 	}),
 	// The pointer over the Workspaces header: its twistie after the label and its actions on the right

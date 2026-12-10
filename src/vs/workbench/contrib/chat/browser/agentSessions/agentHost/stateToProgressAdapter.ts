@@ -56,6 +56,7 @@ import {
 import { readAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { isAgentMergeMessage } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { readArtifactIntegrationNotice, readArtifactIntegrationRequest } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
+import { getReasoningEffortLabel } from '../../../../../../platform/agentHost/common/reasoningEffort.js';
 import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, readAgentSystemNotificationMeta, type IAgentSystemNotificationHookMeta } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { isViewUnreviewedCommentsTool, isAddCommentTool } from '../../../../../../platform/agentHost/common/meta/agentFeedbackAnnotations.js';
 import { AGENT_HOST_SESSION_LINK_SCHEME, buildOpenSessionLinkUri, isCreateChatTool, isCreateSessionTool, isSendMessageTool, parseOpenSessionLinkChatId, parseOpenSessionLinkUri } from '../../../../../../platform/agentHost/common/openSessionLink.js';
@@ -71,7 +72,7 @@ import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../common/sessio
 import { resolveCopilotCliHookType } from '../../../common/promptSyntax/hookCopilotCliCompat.js';
 import { HOOK_METADATA } from '../../../common/promptSyntax/hookTypes.js';
 import { EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, TUNE_DECISION_MODEL_ROUTER_COMMAND_ID, type IModelRouterDecisionTarget } from '../../chatManagement/modelRoutersEditorInput.js';
-import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type ChatExternalEditKind, type IChatCommandButton, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
+import { formatCopilotCreditsLabel, getSubagentIsActive, ElicitationState, type ChatExternalEditKind, type IChatCommandButton, type ChatMcpAppData, type IChatAgentFeedbackReviewConfirmationData, type IChatAutomationConfiguredData, type IChatAutoModeResolutionPart, type IChatSystemNotificationPart, type IChatExternalEdit, type IChatGeneratedImageData, type IChatMarkdownContent, type IChatMcpAuthenticationRequiredServer, type IChatModifiedFilesConfirmationData, type IChatProgress, type IChatQuestion, type IChatQuestionAnswerValue, type IChatQuestionAnswers, type IChatSingleSelectAnswer, type IChatResponseErrorDetails, type IChatSearchToolInvocationData, type IChatSessionTargetData, type IChatSubagentToolInvocationData, type IChatTerminalToolInvocationData, type IChatThinkingPart, type IChatToolInputInvocationData, type IChatToolInvocationSerialized, type IChatUsage, type IChatUsagePromptTokenDetail, ToolConfirmKind, AgentFeedbackReviewCommandId } from '../../../common/chatService/chatService.js';
 import { isTerminalCommandPrompt, type IChatSessionHistoryItem } from '../../../common/chatSessionsService.js';
 import { type IQuotaSnapshot, type IRateLimitSnapshot } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
@@ -928,6 +929,52 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 	};
 }
 
+/**
+ * A routing decision's turn as one card, when its marker says the decision as a card. The card takes the place
+ * of the turn's parts, which say the same as text for a client that does not draw it. That text stays the
+ * card's content, which is what is copied and what the accessible view reads.
+ */
+export function modelRouterDecisionToCard(turn: Turn, connectionAuthority: string, lookup: TurnModelLookup | undefined): IChatSystemNotificationPart | undefined {
+	const marker = turn.responseParts.findLast(part => part.kind === ResponsePartKind.SystemNotification && !!readAgentSystemNotificationMeta(part).modelRouterDecision?.card);
+	const decision = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision : undefined;
+	if (marker?.kind !== ResponsePartKind.SystemNotification || !decision?.card) {
+		return undefined;
+	}
+	const { card } = decision;
+	const textOf = (part: ResponsePart): string | undefined => {
+		if (part.kind === ResponsePartKind.Markdown) {
+			return part.content;
+		}
+		const converted = part.kind === ResponsePartKind.SystemNotification ? systemNotificationToChatPart(part.content, connectionAuthority, part._meta) : undefined;
+		return converted?.kind === 'systemNotification' ? converted.content.value : undefined;
+	};
+	// The marker's own text is a title, and under it the rest of the decision.
+	const rest = textOf(marker)?.trim() ?? '';
+	const titleEnd = rest.indexOf('\n');
+	const details = titleEnd === -1 ? '' : rest.slice(titleEnd).trim();
+	const buttons = modelRouterDecisionToCommands(marker._meta, turn.message.text, lookup);
+	const commands = buttons ? [buttons.command, ...(buttons.additionalCommands ?? [])] : [];
+	const primaryCommand = commands.find(command => command.id === TUNE_DECISION_MODEL_ROUTER_COMMAND_ID);
+	return {
+		kind: 'systemNotification',
+		content: new MarkdownString(turn.responseParts.map(textOf).filter(text => !!text).join('\n\n')),
+		presentation: 'modelRouterDecision',
+		alwaysVisible: true,
+		modelRouterDecision: {
+			title: card.title,
+			...(card.effort ? { effort: getReasoningEffortLabel(card.effort) } : {}),
+			reason: rawMarkdownToString(card.reason, connectionAuthority),
+			routes: card.routes,
+			usedRoute: decision.route,
+			...(card.previousRoute ? { previousRoute: card.previousRoute } : {}),
+			matchDecided: card.matchDecided,
+			...(details ? { details: new MarkdownString(details), detailsTitle: titleEnd === -1 ? rest : rest.slice(0, titleEnd).trim() } : {}),
+			...(primaryCommand ? { primaryCommand } : {}),
+			commands: commands.filter(command => command !== primaryCommand),
+		},
+	};
+}
+
 /** Names the hook with its Local harness label, since Copilot names hook events as in its hook files (`sessionStart`). */
 function formatHookFailure(hook: IAgentSystemNotificationHookMeta, hostText: string): string {
 	const label = hook.type && getCopilotHookLabel(hook.type);
@@ -1601,7 +1648,12 @@ export function turnsToHistory(backendSession: URI, turns: readonly Turn[], part
 			parts.push(usage);
 		}
 
-		for (const rp of turn.responseParts) {
+		// A routing decision that says itself as a card is drawn as that card, in place of its parts.
+		const decisionCard = modelRouterDecisionToCard(turn, connectionAuthority, lookup);
+		if (decisionCard) {
+			parts.push(decisionCard);
+		}
+		for (const rp of decisionCard ? [] : turn.responseParts) {
 			switch (rp.kind) {
 				case ResponsePartKind.Markdown:
 					if (rp.content) {

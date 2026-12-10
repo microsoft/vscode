@@ -140,17 +140,20 @@ suite('CopilotModelRouter', () => {
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
 					'**Stayed on OPUS** · Medium effort\n\nThis message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
+					// How well the routes matched did not decide, so every route is under a fold of its own.
 					[
-						'What the router was sent, and how long it took',
-						'Decided by decider in 1.2s.',
-						'Does it continue earlier work? Yes, the **opus** work (80%).',
-						'How well each route matched the message on its own, which was not used because the message continues earlier work:',
+						'How well each route matched the message on its own, which was not used',
 						[
 							'| Route | Model | Match |  |',
 							'| --- | --- | --- | --- |',
 							'| haiku | HAIKU | `██████░░░░`\u00a055% |  |',
 							'| **opus** | OPUS | `█████░░░░░`\u00a045% | Used |',
 						].join('\n'),
+					].join('\n\n'),
+					[
+						'What the router was sent, and how long it took',
+						'Decided by decider in 1.2s.',
+						'Does it continue earlier work? Yes, the **opus** work (80%).',
 						'Effort: Medium, from the router\'s estimate of 1.2 out of 4.',
 						'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
 						'**Earlier turns (1)**',
@@ -185,6 +188,11 @@ suite('CopilotModelRouter', () => {
 			return part?.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown.split('\n\n')[2] : undefined;
 		};
 		const onFeature = [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })];
+		const marker = async (previousTurns: Turn[], asked: IModelRouterPicker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			const part = decisions?.[0].turn.responseParts.at(-1);
+			return part?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision : undefined;
+		};
 		// An earlier turn's work the decision is not sure of is not a continuation, and the chat moves.
 		const unsure = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'feature', probability: 0.4 }, call });
 		// A chat stays on a named route by its name, and the route can by now run on another model.
@@ -197,7 +205,10 @@ suite('CopilotModelRouter', () => {
 			continues: await details([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues),
 			unsure: [(await answer(onFeature, unsure))[0], await details(onFeature, unsure)],
 			// How well the routes matched on their own, which a client's request to tune the router says.
-			matches: (await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns: [], picker })).decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision?.matches : undefined).at(-1),
+			matches: (await marker([], picker))?.matches,
+			// The decision as a client draws it itself: what the text says, with every route's match as a number.
+			card: (await marker(onFeature, picker))?.card,
+			cardNotDecided: (await marker([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix', effort: 'high' })], continues))?.card,
 		}, {
 			first: [
 				'**Sent to OPUS**',
@@ -224,6 +235,20 @@ suite('CopilotModelRouter', () => {
 			continues: 'Does it continue earlier work? Yes, the **bug-fix** work (90%).',
 			unsure: ['**Moved to the bug-fix route, still on OPUS**', 'Does it continue earlier work? Not clearly: the **feature** work came closest (40%), which is too unsure to go by.'],
 			matches: [{ route: 'bug-fix', percent: 97 }, { route: 'quick', percent: 3 }],
+			card: {
+				title: 'Moved to the bug-fix route, still on OPUS',
+				reason: 'This message starts new work, and it matches the **bug-fix** route: "Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing…"',
+				routes: [{ route: 'bug-fix', model: 'OPUS', percent: 97 }, { route: 'quick', model: 'HAIKU', percent: 3 }, { route: 'feature', model: 'OPUS', percent: 0 }, { route: 'write', model: 'HAIKU', percent: 0 }],
+				matchDecided: true,
+				previousRoute: 'feature',
+			},
+			cardNotDecided: {
+				title: 'Stayed on OPUS',
+				effort: 'high',
+				reason: 'This message continues the **bug-fix** work, so the chat stayed on that route.',
+				routes: [{ route: 'bug-fix', model: 'OPUS', percent: 97 }],
+				matchDecided: false,
+			},
 		});
 	});
 

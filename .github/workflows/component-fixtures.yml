@@ -160,9 +160,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      # Only this job posts PR comments and authenticates uploads to the screenshot service.
-      pull-requests: write
-      id-token: write
     runs-on: *runner
     steps:
       - *image-scripts
@@ -321,40 +318,6 @@ jobs:
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "Using base SHA: $BASE_SHA (base for $EVENT_SHA)"
 
-      - name: Get OIDC token (non-fork only)
-        id: oidc
-        if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-        run: |
-          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
-            | jq -r .value)
-          echo "::add-mask::$TOKEN"
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Upload screenshots to service
-        if: steps.oidc.outputs.token
-        run: |
-          cd test/componentFixtures/.screenshots/current
-          zip -qr "$GITHUB_WORKSPACE/screenshots.zip" .
-          set +e
-          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
-            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
-            -H "Content-Type: application/zip" \
-            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
-            --data-binary @"$GITHUB_WORKSPACE/screenshots.zip")
-          CURL_EXIT=$?
-          set -e
-          if [ "$CURL_EXIT" -ne 0 ]; then
-            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
-          elif [ "${STATUS:0:1}" != "2" ]; then
-            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
-            cat /tmp/screenshot-upload.out || true
-          else
-            echo "Uploaded screenshots (HTTP $STATUS)."
-          fi
-        env:
-          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
-
       - name: Fetch base commit manifest
         id: base_manifest
         if: steps.base.outputs.base_sha != ''
@@ -401,9 +364,9 @@ jobs:
 
       - name: Build comment body
         id: comment_body
-        if: always() && (steps.diff.outputs.has_changes == 'true' || steps.blocks-ci.outputs.match == 'false')
-        # Single source of truth for the markdown body shared by the job
-        # summary (the only surface fork PRs see) and the non-fork PR comment.
+        if: always()
+        # Single source of truth for the markdown body shared by the job summary
+        # (the only surface fork PRs see) and the trusted publication workflow.
         # Fixture rendering errors are already part of the screenshot diff via the
         # "Errored" section emitted by screenshotDiffReport.ts, so reporting
         # errors is not tied to blocks-ci here.
@@ -436,74 +399,20 @@ jobs:
         if: always() && steps.comment_body.outputs.path
         run: cat "${{ steps.comment_body.outputs.path }}" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Post PR comment (non-fork PR only)
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Prepare publication metadata
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/screenshot-publication"
+          cp /tmp/comment-body.md "$RUNNER_TEMP/screenshot-publication/comment-body.md"
+          printf '%s' "${{ github.sha }}" > "$RUNNER_TEMP/screenshot-publication/tested-sha.txt"
+
+      - name: Upload publication metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          script: |
-            const fs = require('fs');
-            const { pathToFileURL } = require('url');
-            const { COMMENT_MARKER: marker, formatScreenshotComment } = await import(
-              pathToFileURL(`${process.env.GITHUB_WORKSPACE}/build/lib/screenshotComment.ts`).href
-            );
-            const bodyPath = process.env.COMMENT_BODY_PATH;
-            let body = bodyPath && fs.existsSync(bodyPath)
-              ? fs.readFileSync(bodyPath, 'utf8').replace(/\s+$/, '')
-              : '';
-
-            const { data: comments } = await github.rest.issues.listComments({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              per_page: 100,
-            });
-            const existing = comments.find(c => c.body?.startsWith(marker));
-
-            if (!body) {
-              // No changes to report — update existing comment if present, otherwise do nothing
-              if (existing) {
-                const baseSha = (process.env.BASE_SHA || '').slice(0, 8);
-                const currentSha = (process.env.CURRENT_SHA || '').slice(0, 8);
-                let noChangesBody = '~No screenshot changes.~';
-                if (baseSha && currentSha) {
-                  noChangesBody = `**Base:** \`${baseSha}\` **Current:** \`${currentSha}\`\n\n` + noChangesBody;
-                }
-                await github.rest.issues.updateComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: existing.id,
-                  body: marker + '\n' + noChangesBody,
-                });
-              }
-              return;
-            }
-
-            body = formatScreenshotComment(body, {
-              runUrl: process.env.WORKFLOW_RUN_URL,
-              baseSha: process.env.BASE_SHA,
-              currentSha: process.env.CURRENT_SHA,
-            });
-
-            if (existing) {
-              await github.rest.issues.updateComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                comment_id: existing.id,
-                body,
-              });
-            } else {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                body,
-              });
-            }
-        env:
-          COMMENT_BODY_PATH: ${{ steps.comment_body.outputs.path }}
-          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-          CURRENT_SHA: ${{ github.sha }}
+          name: screenshot-publication
+          path: ${{ runner.temp }}/screenshot-publication/
+          retention-days: 1
 
       - name: Fail if blocks-ci hashes changed
         if: steps.blocks-ci.outputs.match == 'false'
@@ -552,6 +461,58 @@ jobs:
       #       --input - <<EOF || echo "::warning::Could not create commit status (expected for fork PRs)"
       #     {"state":"$STATE","target_url":"$DETAILS_URL","description":"$TITLE","context":"Component Screenshots"}
       #     EOF
+
+  publish-screenshots:
+    name: Publish Screenshots
+    if: always() && github.event_name == 'push'
+    needs:
+      - screenshots
+    permissions:
+      actions: read
+      id-token: write
+    runs-on: *runner
+    steps:
+      - name: Download screenshots
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screenshots
+          path: screenshots
+
+      - name: Get OIDC token
+        id: oidc
+        if: steps.download.outcome == 'success'
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://hediet-screenshots.azurewebsites.net" \
+            | jq -r .value)
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Upload screenshots to service
+        if: steps.oidc.outputs.token
+        run: |
+          cd screenshots
+          zip -qr "$RUNNER_TEMP/screenshots.zip" .
+          set +e
+          STATUS=$(curl -sS -o /tmp/screenshot-upload.out -w '%{http_code}' \
+            -X POST "https://hediet-screenshots.azurewebsites.net/upload" \
+            -H "Content-Type: application/zip" \
+            -H "Authorization: Bearer $SCREENSHOT_SERVICE_TOKEN" \
+            --data-binary @"$RUNNER_TEMP/screenshots.zip")
+          CURL_EXIT=$?
+          set -e
+          if [ "$CURL_EXIT" -ne 0 ]; then
+            echo "::warning::Screenshot service unreachable (curl exit $CURL_EXIT) -- skipping upload."
+          elif [ "${STATUS:0:1}" != "2" ]; then
+            echo "::warning::Screenshot service returned HTTP $STATUS -- skipping upload."
+            cat /tmp/screenshot-upload.out || true
+          else
+            echo "Uploaded screenshots (HTTP $STATUS)."
+          fi
+        env:
+          SCREENSHOT_SERVICE_TOKEN: ${{ steps.oidc.outputs.token }}
 
   component-fixtures:
     name: Screenshots & Tests

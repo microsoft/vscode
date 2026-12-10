@@ -24,7 +24,7 @@ import { startCopilotChatWithPrompt } from '../agentSessions/copilotChatPrompt.j
 import { IChatWidgetService } from '../chat.js';
 import { ModelRoutersEditor } from './modelRoutersEditor.js';
 import { EDIT_DECISION_MODEL_ROUTER_COMMAND_ID, hasModelRoutersEditor, IModelRouterDecisionTarget, TUNE_DECISION_MODEL_ROUTER_COMMAND_ID } from './modelRoutersEditorInput.js';
-import { isModelRouterListed } from './modelRoutersViewModel.js';
+import { getModelRouterTuningModel, isModelRouterListed } from './modelRoutersViewModel.js';
 
 /** The router a decision's button is for, as it is now: buttons stay in a chat after a router or a setting changes. */
 interface IDecisionRouter {
@@ -127,12 +127,13 @@ function describeDecisionOutcome({ action, reason, route }: IModelRouterDecision
 /**
  * Starts a chat with the model router skill about a decision, with what the router did filled in and not sent,
  * for the user to say what should have happened. The skill changes the router's file, which only this window's
- * own agent can reach.
+ * own agent can reach. The chat starts on the model the router falls back to, not on the router it is about.
  */
 async function tuneDecisionModelRouter(accessor: ServicesAccessor, target: IModelRouterDecisionTarget): Promise<void> {
 	const commandService = accessor.get(ICommandService);
 	const chatWidgetService = accessor.get(IChatWidgetService);
 	const notificationService = accessor.get(INotificationService);
+	const languageModelsService = accessor.get(ILanguageModelsService);
 	const isSessionsWindow = !!accessor.get(IWorkbenchEnvironmentService).isSessionsWindow;
 	const router = findDecisionRouter(accessor, target);
 	if (!router) {
@@ -143,7 +144,7 @@ async function tuneDecisionModelRouter(accessor: ServicesAccessor, target: IMode
 		return;
 	}
 	try {
-		await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${describeDecisionForTuning(target, basename(router.file))} `, isSessionsWindow, commandService, chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID);
+		await startCopilotChatWithPrompt(`/${ModelRouterSkillName} ${describeDecisionForTuning(target, basename(router.file))} `, isSessionsWindow, commandService, chatWidgetService, COPILOT_CLI_AGENT_PROVIDER_ID, getModelRouterTuningModel(languageModelsService, router.file));
 	} catch (error) {
 		notificationService.error(localize('modelRouterDecision.tuneFailed', "The chat to tune {0} could not be started. {1}", router.name, getErrorMessage(error)));
 	}

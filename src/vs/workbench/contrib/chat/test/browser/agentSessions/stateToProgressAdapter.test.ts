@@ -30,7 +30,7 @@ import { buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLi
 import { toAgentMergeMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentMergeMessageMeta.js';
 import { AgentHostArtifactNoticeMetaKey, AgentHostArtifactRequestMetaKey, AgentHostArtifactRunMetaKey } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactIntegrationMeta.js';
 import { createTestArtifactRequestPresentation } from '../../../../../../platform/artifactIntegrations/test/common/artifactIntegrationTestUtils.js';
-import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta, type ModelRouterDecisionReason } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
+import { AgentHookOutcome, AgentSystemNotificationKind, AgentSystemNotificationSeverity, AgentSystemNotificationWorkspaceKind, toAgentSystemNotificationMeta, type IAgentModelRouterDecisionMeta, type ModelRouterDecisionReason } from '../../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { toAgentWorkspaceContinuationMessageMeta } from '../../../../../../platform/agentHost/common/meta/agentWorkspaceContinuationMeta.js';
 import { getComputerUseActivationAnswers, withComputerUseActivationCard, withComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
@@ -335,6 +335,50 @@ suite('stateToProgressAdapter', () => {
 	test('an answer the user\'s assistant gave stays out of the completed steps', () => {
 		const notice = systemNotificationToChatPart('Answered by your assistant: stderr', 'local', toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AutomaticAnswer }));
 		assert.deepStrictEqual(notice?.kind === 'systemNotification' ? notice.alwaysVisible : notice, true);
+	});
+
+	test('a model router decision that says itself as a card is one card in place of its parts, and its parts otherwise', () => {
+		const lookup = makeLookup('agent-host:', {});
+		const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', matches: [{ route: 'quick', percent: 90 }] } as const;
+		const card = { title: 'Switched to Haiku', effort: 'medium', reason: 'It matches the **quick** route.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', model: 'Opus', percent: 0 }], matchDecided: true, previousRoute: 'feature' };
+		const decisionTurn = (marker: IAgentModelRouterDecisionMeta) => createTurn({
+			message: message('rename this', MessageKind.Tool),
+			responseParts: [
+				{ kind: ResponsePartKind.Markdown, id: 'answer', content: '**Switched to Haiku** · Medium effort' },
+				{ kind: ResponsePartKind.SystemNotification, content: { markdown: '1 other route didn\'t match\n\n| feature | 0% |' }, _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }) },
+				{ kind: ResponsePartKind.SystemNotification, content: { markdown: 'What the router was sent\n\nDecided by decider in 1s.' }, _meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: marker }) },
+			],
+		});
+		const partsOf = (turn: Turn, modelLookup: TurnModelLookup | undefined) => turnsToHistory(URI.parse('ahp-session:/decisions'), [turn], 'participant', modelLookup).find(item => item.type === 'response')?.parts ?? [];
+		const drawn = partsOf(decisionTurn({ ...decision, card }), lookup);
+		const shown = drawn[0]?.kind === 'systemNotification' ? drawn[0] : undefined;
+		const target = [{ model: 'agent-host:model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', matches: [{ route: 'quick', percent: 90 }], text: 'rename this' }];
+		assert.deepStrictEqual({
+			drawn: drawn.map(part => part.kind),
+			presentation: shown?.presentation,
+			alwaysVisible: shown?.alwaysVisible,
+			// The text of the parts the card stands for, which is what is copied and read out.
+			content: shown?.content.value,
+			decision: shown?.modelRouterDecision && { ...shown.modelRouterDecision, reason: shown.modelRouterDecision.reason.value, details: shown.modelRouterDecision.details?.value, primaryCommand: shown.modelRouterDecision.primaryCommand?.id, commands: shown.modelRouterDecision.commands.map(command => `${command.id} ${JSON.stringify(command.arguments)}`) },
+			// A chat drawn without its models has the card without its buttons.
+			withoutModels: partsOf(decisionTurn({ ...decision, card }), undefined).map(part => part.kind === 'systemNotification' ? [part.modelRouterDecision?.primaryCommand, part.modelRouterDecision?.commands] : part.kind),
+			// A host that does not say the decision as a card has its text, with the buttons before the details.
+			withoutCard: partsOf(decisionTurn(decision), lookup).map(part => part.kind),
+		}, {
+			drawn: ['systemNotification'],
+			presentation: 'modelRouterDecision',
+			alwaysVisible: true,
+			content: '**Switched to Haiku** · Medium effort\n\n1 other route didn\'t match\n\n| feature | 0% |\n\nWhat the router was sent\n\nDecided by decider in 1s.',
+			decision: {
+				title: 'Switched to Haiku', effort: 'Medium', reason: 'It matches the **quick** route.',
+				routes: card.routes, usedRoute: 'quick', previousRoute: 'feature', matchDecided: true,
+				details: 'Decided by decider in 1s.', detailsTitle: 'What the router was sent',
+				primaryCommand: 'workbench.action.chat.tuneDecisionModelRouter',
+				commands: [`workbench.action.chat.editDecisionModelRouter ${JSON.stringify(target)}`],
+			},
+			withoutModels: [[undefined, []]],
+			withoutCard: ['markdownContent', 'systemNotification', 'command', 'systemNotification'],
+		});
 	});
 
 	test('Fusion selections from other hosts are not shown, including their workflow hint', () => {

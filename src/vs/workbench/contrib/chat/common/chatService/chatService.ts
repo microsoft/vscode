@@ -309,6 +309,39 @@ export interface IChatProgressMessage {
 	remove?: boolean;
 }
 
+/** A route of a model router as a routing decision lists it. */
+export interface IChatModelRouterDecisionRoute {
+	readonly route: string;
+	/** The name of the model the route runs on. */
+	readonly model?: string;
+	/** How well the route matched the message on its own, as a whole percentage. */
+	readonly percent: number;
+}
+
+/** A model router's decision about a message, which a chat draws as one card. */
+export interface IChatModelRouterDecision {
+	/** What became of the chat's model, such as "Sent to Claude Haiku 5.5". */
+	readonly title: string;
+	/** The effort the turn ran on, as it is shown, when the router set one. */
+	readonly effort?: string;
+	/** Why the turn ran on that model. */
+	readonly reason: IMarkdownString;
+	/** Every route with how well it matched, best first. */
+	readonly routes: readonly IChatModelRouterDecisionRoute[];
+	/** The route the turn ran on. */
+	readonly usedRoute: string;
+	/** The route the chat was on, when the turn moved it. */
+	readonly previousRoute?: string;
+	/** Whether how well the routes matched decided the turn. */
+	readonly matchDecided: boolean;
+	/** The rest of the decision, folded under {@link detailsTitle}. */
+	readonly details?: IMarkdownString;
+	readonly detailsTitle?: string;
+	/** The action that leads, for a decision the router can be changed for with AI. */
+	readonly primaryCommand?: Command;
+	readonly commands: readonly Command[];
+}
+
 export interface IChatSystemNotificationPart {
 	content: IMarkdownString;
 	kind: 'systemNotification';
@@ -323,8 +356,10 @@ export interface IChatSystemNotificationPart {
 	renderInlineTiming?: boolean;
 	/** Keep the notification visible after the response completes instead of folding it into the completed steps. */
 	alwaysVisible?: boolean;
-	/** Use a quiet transcript boundary or an always-visible workflow introduction instead of a progress row. */
-	presentation?: 'workspaceTransition' | 'workflow';
+	/** Use a quiet transcript boundary, an always-visible workflow introduction or a model router decision's card instead of a progress row. */
+	presentation?: 'workspaceTransition' | 'workflow' | 'modelRouterDecision';
+	/** The decision the `modelRouterDecision` presentation draws. The content says the same as text, for where the card is not drawn. */
+	modelRouterDecision?: IChatModelRouterDecision;
 	/** Workspace folder name emphasized by the transition presentation. */
 	workspaceName?: string;
 	/** Complete accessible description for non-visual presentation and announcements. */

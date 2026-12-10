@@ -647,7 +647,7 @@ class AbstractResponse implements IResponse {
 				if (part.content.value.length > 0) {
 					break;
 				}
-			} else if (part.kind === 'inlineReference') {
+			} else if (part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				break;
 			}
 			i--;
@@ -661,7 +661,7 @@ class AbstractResponse implements IResponse {
 		const end = i;
 		while (i >= 0) {
 			const part = parts[i];
-			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference') {
+			if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || part.kind === 'inlineReference' || standsInForResponseText(part)) {
 				i--;
 			} else {
 				break;
@@ -675,7 +675,7 @@ class AbstractResponse implements IResponse {
 			const part = parts[j];
 			if (part.kind === 'inlineReference') {
 				segments.push(this.inlineRefToRepr(part));
-			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln') {
+			} else if (part.kind === 'markdownContent' || part.kind === 'markdownVuln' || standsInForResponseText(part)) {
 				if (part.content.value.length > 0) {
 					segments.push(part.content.value);
 				}
@@ -937,6 +937,14 @@ class ResponseView extends AbstractResponse {
 }
 
 type ChatResponseConfirmationPart = IChatToolInvocation | IChatConfirmation | IChatQuestionCarousel | IChatPlanReview | IChatElicitationRequest;
+
+/**
+ * Whether a part is drawn in place of the text of its response, which its content is. A model router's
+ * decision drawn as a card is, so its response still has a final response to copy.
+ */
+function standsInForResponseText(part: IChatProgressResponseContent): part is IChatSystemNotificationPart {
+	return part.kind === 'systemNotification' && part.presentation === 'modelRouterDecision';
+}
 
 function isChatResponseConfirmationPart(part: IChatProgressResponseContent): part is ChatResponseConfirmationPart {
 	return part.kind === 'toolInvocation'
