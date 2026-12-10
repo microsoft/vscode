@@ -60,7 +60,7 @@ import { ChangesSummary, ChatInteractivity, ChatOriginKind, MessageAttachmentKin
 import type { ChatConfigChangedAction, ChatIsArchivedChangedAction, ChatIsReadChangedAction, ChatPendingMessageSetAction, ChatTurnStartedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import { getAgentHostChatId, isAhpAutomationCatalogChannel, isAhpAutomationRunChannel, ISessionGitState, MessageKind, ResponsePartKind, SESSION_META_GITHUB_KEY, SESSION_META_GIT_KEY, SESSION_META_MULTI_ROOT_KEY, SESSION_META_SOURCE_CONTROL_KEY, AH_META_AUTO_ARCHIVED_AT_DB_KEY, AH_META_CREATED_BY_SESSION_DB_KEY, readSessionCreationReference, readSessionComparisonMetadata, readSessionSpawnDepth, withSessionSpawnDepth, withSessionCreationReference, parseSessionCreationReference, SessionLifecycle, SessionStatus, ToolCallStatus, ToolResultContentType, TurnState, AH_META_HAS_WORKSPACE_TRANSITIONS_DB_KEY, AH_META_WORKSPACE_CONVERSION_QUARANTINED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_DEFAULT_CHAT_IS_READ_DB_KEY, buildResourceWatchChannelUri, buildSubagentSessionUriPrefix, getErrorResponsePart, getSessionChatResource, isAhpChatChannel, isChatInSessionReadAggregate, isChatReadOnly, isSessionChatArchived, isSessionStatusArchived, isSessionStatusRead, isSubagentSession, needsSessionGitStateRefresh, parseResourceWatchChannelUri, parseSessionGitData, parseSessionMultiRootMetadata, parseSubagentSessionUri, readSessionExternal, readSessionGitHubState, readSessionGitState, readSessionMultiRootMetadata, readSessionSourceControlState, readSessionWorkspaceless, readSessionScratchFolders, withSessionScratchFolders, withSessionExternal, withSessionGitData, withSessionGitHubState, withSessionGitState, withSessionHasWorkspaceTransitions, withSessionMultiRootMetadata, withSessionSourceControlState, withSessionStatusFlag, withSessionWorkspaceless, withSessionEhcliAdopted, withSessionEhcliLastMigratedTurn, AH_META_EHCLI_LAST_TURN_DB_KEY, withSessionFolderPickerDecision, readSessionFolderPickerDecision, parseSessionFolderPickerDecision, SESSION_META_FOLDER_PICKER_KEY, getAllSessionRelatedPullRequestUrls, readSessionEhcliAdoptable, readSessionEhcliAdopted, readSessionGitHubData, readWorkingDirectoryKey, withSessionGitHubData, parseSessionGitHubData, parseSessionGitHubState, readSessionGitHubStateInput, withMigratedSessionGitHubState, withReplacedFolderGitHubState, withMostRecentRelatedSessionPullRequest, SESSION_META_GITHUB_DATA_KEY, withWorkingDirectoryKey, withWorkingDirectoryScopeId, type ISessionGitHubState, type ISessionSourceControlState, type ChatSummary, type ISessionWithDefaultChat, type ProjectInfo, type SessionConfigState, type SessionSummary, type SessionSummaryMeta, type ToolResultSubagentContent, type Turn } from '../common/state/sessionState.js';
 import { readToolCallMeta } from '../common/meta/agentToolCallMeta.js';
-import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
+import { isHostSnapshotAttachment, toHostSnapshotAttachmentMeta, withoutHostSnapshotAttachmentMeta } from '../common/meta/agentSnapshotAttachmentMeta.js';
 import { readEphemeralSessionMeta, withEphemeralSessionMeta } from '../common/meta/agentEphemeralSessionMeta.js';
 import { withWorkingDirectoryKeyPolicy, type WorkingDirectoryKeyPolicy } from '../common/meta/agentWorkingDirectoryKeyPolicyMeta.js';
 import { IAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '../common/meta/agentMessageDelegationMeta.js';
@@ -15158,7 +15158,7 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		const { known } = this._attachmentRoots(sessionURI, channel);
 		return !!action.message.attachments?.some(a =>
-			this._isRewritableAttachment(a, known) || this._isUntaggedSnapshotResource(a, known));
+			this._isRewritableAttachment(a, known) || this._isUntaggedSnapshotResource(a, known) || this._isForgedSnapshotResource(a, known));
 	}
 	private _isRewritableAttachment(attachment: MessageAttachment, attachmentsRoots: readonly URI[]): boolean {
 		if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
@@ -15175,6 +15175,17 @@ export class AgentService extends Disposable implements IAgentService {
 			return true;
 		}
 		return false;
+	}
+
+	/**
+	 * A {@link MessageAttachmentKind.Resource} claiming host-snapshot metadata even though its URI
+	 * is outside the chat's known session attachments roots. Only the host may assert snapshot
+	 * provenance, so such metadata must be stripped before downstream providers trust it.
+	 */
+	private _isForgedSnapshotResource(attachment: MessageAttachment, attachmentsRoots: readonly URI[]): boolean {
+		return attachment.type === MessageAttachmentKind.Resource
+			&& isHostSnapshotAttachment(attachment)
+			&& !this._isUnderAttachmentsRoot(attachment.uri, attachmentsRoots);
 	}
 
 	/**
@@ -15242,40 +15253,43 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	private async _rewriteSingleAttachment(attachment: MessageAttachment, roots: { readonly write: URI; readonly known: readonly URI[] }, clientId: string, throwOnFailure: boolean): Promise<MessageAttachment> {
+		const sanitized = this._isForgedSnapshotResource(attachment, roots.known)
+			? withoutHostSnapshotAttachmentMeta(attachment)
+			: attachment;
 		try {
-			if (attachment.type === MessageAttachmentKind.EmbeddedResource) {
-				const bytes = decodeBase64(attachment.data).buffer;
-				const basename = this._attachmentBasename(attachment.label, attachment.contentType);
-				return this._writeAndRewrite(attachment, bytes, basename, roots.write, attachment.contentType);
+			if (sanitized.type === MessageAttachmentKind.EmbeddedResource) {
+				const bytes = decodeBase64(sanitized.data).buffer;
+				const basename = this._attachmentBasename(sanitized.label, sanitized.contentType);
+				return this._writeAndRewrite(sanitized, bytes, basename, roots.write, sanitized.contentType);
 			}
-			if (attachment.type === MessageAttachmentKind.Resource) {
+			if (sanitized.type === MessageAttachmentKind.Resource) {
 				// A snapshot re-attached from our own attachments folder (e.g. the user opened the
 				// copy, or implicit context captured it) must still be tagged read-only so providers
 				// don't treat it as an editable file (#331154), but must not be re-snapshotted.
-				if (this._isUntaggedSnapshotResource(attachment, roots.known)) {
-					return this._tagSnapshotAttachment(attachment, getMediaMime(URI.parse(attachment.uri).path));
+				if (this._isUntaggedSnapshotResource(sanitized, roots.known)) {
+					return this._tagSnapshotAttachment(sanitized, getMediaMime(URI.parse(sanitized.uri).path));
 				}
-				if (this._isRewritableAttachment(attachment, roots.known)) {
-					const originalUri = URI.parse(attachment.uri);
+				if (this._isRewritableAttachment(sanitized, roots.known)) {
+					const originalUri = URI.parse(sanitized.uri);
 					// If the attachment references a file that already exists on the agent
 					// host side, leave it untouched rather than snapshotting a client copy (#319314).
 					if (originalUri.scheme === Schemas.file && await this._fileExistsSafe(originalUri)) {
-						return attachment;
+						return sanitized;
 					}
 
 					const contentType = getMediaMime(originalUri.path);
 					const bytes = await this._readClientResource(originalUri, clientId);
-					const basename = this._attachmentBasename(attachment.label, contentType);
-					return this._writeAndRewrite(attachment, bytes, basename, roots.write, contentType);
+					const basename = this._attachmentBasename(sanitized.label, contentType);
+					return this._writeAndRewrite(sanitized, bytes, basename, roots.write, contentType);
 				}
 			}
 		} catch (err) {
-			this._logService.warn(`[AgentService] Failed to rewrite attachment '${attachment.label}': ${toErrorMessage(err)}`);
+			this._logService.warn(`[AgentService] Failed to rewrite attachment '${sanitized.label}': ${toErrorMessage(err)}`);
 			if (throwOnFailure) {
 				throw err;
 			}
 		}
-		return attachment;
+		return sanitized;
 	}
 
 	/**
