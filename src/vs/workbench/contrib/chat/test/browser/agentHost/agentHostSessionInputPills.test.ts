@@ -1092,6 +1092,7 @@ suite('AgentHostSessionInputPills', () => {
 				opened.push(args);
 				return undefined;
 			},
+			getWidgetBySessionResource: () => undefined,
 		});
 		const executeCommand: ICommandService['executeCommand'] = async (id, ...args) => {
 			const command = CommandsRegistry.getCommand(id);

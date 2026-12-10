@@ -18,6 +18,7 @@ import { MOUSE_BACK_FORWARD_NAVIGATION_SETTING } from '../services/history/commo
 import { ActivityBarPosition, EditorActionsLocation, EditorTabsMode, LayoutSettings, ModernUIDensity, ModernUIEditorTabStyle, ModernUIFrostedGlassOpacity } from '../services/layout/browser/layoutService.js';
 import { defaultWindowTitle, defaultWindowTitleSeparator } from './parts/titlebar/windowTitle.js';
 import { NEW_TAB_BUTTON_SETTING } from './parts/editor/newTabButton.js';
+import { AppearanceCustomizationSettings } from './appearanceCustomization/appearanceCustomizationModel.js';
 
 const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
 
@@ -409,6 +410,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				experiment: {
 					mode: 'startup'
 				}
+			},
+			'workbench.editor.openLinksInModalOnMiddleClick': {
+				'type': 'boolean',
+				'description': localize('openLinksInModalOnMiddleClick', "Controls whether middle-clicking a link in chat or the Markdown editor opens the target in a modal editor overlay."),
+				'default': false
 			},
 			'workbench.editor.swipeToNavigate': {
 				'type': 'boolean',
@@ -850,6 +856,24 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 				'default': true,
 				'description': localize('tips.enabled', "When enabled, will show the watermark tips when no editor is open."),
 				agentsWindow: { default: false },
+			},
+			[AppearanceCustomizationSettings.ENABLED]: {
+				type: 'boolean',
+				default: false,
+				tags: ['experimental'],
+				experiment: { mode: 'auto' },
+				description: localize('appearanceCustomization.enabled', "Controls whether context menus of session groups and terminals offer an Appearance item that changes the color and the icon together, in place of their separate color and icon pickers."),
+			},
+			[AppearanceCustomizationSettings.LAYOUT]: {
+				type: 'string',
+				enum: ['combined', 'separate'],
+				enumDescriptions: [
+					localize('appearanceCustomization.layout.combined', "Context menus offer one Appearance item that changes the color and the icon."),
+					localize('appearanceCustomization.layout.separate', "Context menus offer separate Change Color and Change Icon items."),
+				],
+				default: 'combined',
+				tags: ['experimental', 'advanced'],
+				description: localize('appearanceCustomization.layout', "Controls how context menus of session groups and terminals offer changing the color and icon."),
 			},
 			[LayoutSettings.SHADOWS]: {
 				'type': 'boolean',

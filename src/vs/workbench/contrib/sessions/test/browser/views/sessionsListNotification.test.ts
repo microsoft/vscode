@@ -100,9 +100,10 @@ suite('Sessions - List notification', () => {
 			help: test.notification.getAccessibilityHelp(),
 			message: element.querySelector('.sessions-list-notification-label')?.textContent,
 		};
+		const finished = new DeferredPromise<void>();
+		store.add(DOM.addDisposableListener(exit, 'finish', () => finished.complete()));
 		exit.finish();
-		await exit.finished;
-		await timeout(0);
+		await finished.p;
 		assert.deepStrictEqual({
 			entering: enteringOpacity > 0 && enteringOpacity < 1 && enteringStart.top > enteringMiddle.top && enteringMiddle.top > settled.top,
 			leaving: leavingOpacity > 0 && leavingOpacity < 1 && settled.top < leavingMiddle.top && leavingMiddle.top < leavingEnd.top,

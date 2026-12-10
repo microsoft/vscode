@@ -32,10 +32,11 @@ import { readNewChatDraftState } from '../../../../workbench/contrib/sessions/co
 import { IRemoteWorkspaceHandoffService } from '../../../common/remoteWorkspaceHandoff.js';
 import { IAgentsWindowRemoteWorkspace } from './agentsWindowOpenIntent.js';
 import { ISessionWorkspace, ISessionWorkspaceConfig, isSessionCreated } from '../../../../workbench/services/sessions/common/session.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace, isSameSessionWorkspaceFolders, isSessionWorkspaceFileTrustRequired, ISessionWorkspacesService, SessionWorkspaceError } from '../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
-import { isSavedWorkspace } from '../../../../platform/workspace/common/workspace.js';
 import { IWorkbenchEnvironmentService } from '../../../../workbench/services/environment/common/environmentService.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logSessionWorkspaceAction } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
 
 export const WORKSPACE_HANDOFF_TIMEOUT_MS = 15_000;
 
@@ -48,9 +49,9 @@ export interface IAgentsWindowWorkspaceHandoff {
 	 */
 	readonly remote?: IAgentsWindowRemoteWorkspace;
 	/**
-	 * The multi-root workspace of the editor window. Where workspaces are enabled, a non-draft intent selects it instead
-	 * of {@link folderUri}: a workspace file selects that workspace, adding it when it isn't known yet; an untitled
-	 * workspace selects its folders.
+	 * The multi-root workspace of the editor window. A non-draft intent selects it instead of {@link folderUri}: where
+	 * workspaces are enabled, a workspace file selects that workspace, adding it when it isn't known yet; otherwise, and
+	 * for an untitled workspace, it selects the workspace's folders.
 	 */
 	readonly workspace?: IAgentsWindowWorkspaceFolders;
 	readonly preferDevContainer: boolean;
@@ -106,6 +107,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IWorkspaceTrustManagementService private readonly workspaceTrustManagementService: IWorkspaceTrustManagementService,
 		@IWorkbenchEnvironmentService private readonly environmentService: IWorkbenchEnvironmentService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
 		this._register(lifecycleService.onWillShutdown(() => this.cancel()));
@@ -382,16 +384,17 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 	}
 
 	/**
-	 * What to select for the editor window's workspace where workspaces are enabled: the workspace of its file, also of
-	 * one folder, as the file is now and kept as a known workspace, with its first folder as the selected one; the
-	 * folders of an untitled workspace, or of a workspace file that can't be read.
+	 * What to select for the editor window's workspace: where workspaces are enabled, the workspace of its file, also of
+	 * one folder, as the file is now and kept as a known workspace, with its first folder as the selected one; otherwise
+	 * its folders, as for an untitled workspace or a workspace file that can't be read.
 	 */
 	private async _resolveWorkspaceSelection(workspace: IAgentsWindowWorkspaceFolders, token: CancellationToken): Promise<IWorkspaceSelection | undefined> {
-		if (!this.sessionWorkspacesService.enabled.get() || workspace.folders.length === 0) {
+		if (workspace.folders.length === 0) {
 			return undefined;
 		}
 		const folders: IWorkspaceSelection | undefined = workspace.folders.length > 1 ? { folderUri: workspace.folders[0], folders: workspace.folders } : undefined;
-		if (!workspace.file) {
+		// A session works in several folders also where workspaces are disabled; only the workspace of the file needs them
+		if (!workspace.file || !this.sessionWorkspacesService.enabled.get()) {
 			return folders;
 		}
 		// A superseded handoff adds nothing. Once started, adding the workspace is the effect of opening the Agents
@@ -405,14 +408,15 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		try {
 			known = await this.sessionWorkspacesService.openWorkspace(this.sessionWorkspacesService.getWorkspace(workspace.file)?.uri ?? workspace.file);
 		} catch (error) {
+			logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'editorWindow', outcome: 'failed', errorCode: error instanceof SessionWorkspaceError ? error.code : 'unknown', folderCount: workspace.folders.length });
 			this.logService.warn('[AgentsHandoff] Could not add the editor window\'s workspace; selecting its folders', error);
 			return folders;
 		}
+		logSessionWorkspaceAction(this.telemetryService, { action: 'open', kind: 'workspace', source: 'editorWindow', outcome: 'done', folderCount: known.folders.length });
 		// A file it can't read the folders of now leaves the workspace as it last read it, marked missing, or, when it can't
 		// tell whether they are on this computer, unmarked: the editor window has the folders the file has now, so a
 		// workspace whose folders are not those selects the editor window's folders
-		const extUri = this.uriIdentityService.extUri;
-		if (known.missing || known.folders.length !== workspace.folders.length || known.folders.some((folder, index) => !extUri.isEqual(folder, workspace.folders[index]))) {
+		if (known.missing || !isSameSessionWorkspaceFolders(known.folders, workspace.folders, this.uriIdentityService.extUri)) {
 			return folders;
 		}
 		return { folderUri: known.folders[0], workspaceConfig: { uri: known.uri, name: known.name, folders: known.folders } };
@@ -430,7 +434,7 @@ export class AgentsWindowWorkspaceHandoff extends Disposable {
 		}
 		const folders = workspaceSelection?.folders ?? workspaceSelection?.workspaceConfig?.folders ?? [folderUri];
 		const workspaceFile = workspaceSelection?.workspaceConfig?.uri;
-		const savedWorkspaceFile = workspaceFile && isSavedWorkspace(workspaceFile, this.environmentService) ? workspaceFile : undefined;
+		const savedWorkspaceFile = workspaceFile && isSessionWorkspaceFileTrustRequired(workspaceFile, this.environmentService) ? workspaceFile : undefined;
 		const uris = savedWorkspaceFile ? [...folders, savedWorkspaceFile] : folders;
 		const trustInfos = await raceCancellationError(
 			Promise.all(uris.map(uri => this.workspaceTrustManagementService.getUriTrustInfo(uri))),

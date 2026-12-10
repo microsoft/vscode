@@ -125,6 +125,19 @@ export class EditorWindowSessionsNavigationHost extends Disposable implements IS
 		await this._sessionsService.openNewSession({ folderUri: workspace.folders[0], newComposer: true });
 	}
 
+	/** In a new composer aimed at `folderUri`, with the provider asked for, else the one the composer picks for it. */
+	async openNewSessionInFolder(folderUri: URI, providerId: string | undefined): Promise<void> {
+		this._open.start();
+		await this._sessionsService.openNewSession({ folderUri, providerId, newComposer: true });
+	}
+
+	/** In a new composer aimed at a chat without a workspace, also in place of a composer that shows, as the Agents window's Chat does. */
+	async openNewQuickChat(): Promise<void> {
+		// Through the sessions service, whose new composer supersedes its opens still resolving, as the sessions list's are
+		this._open.start();
+		await this._sessionsService.openNewSession({ newComposer: true, noWorkspace: true });
+	}
+
 	private _getNewSessionTarget(like: ISession, environmentOnly: boolean): INewSessionTarget {
 		const agent = { providerId: like.providerId, sessionTypeId: like.sessionType };
 		const folderUri = !environmentOnly ? like.workspace.get()?.folders[0]?.root : undefined;

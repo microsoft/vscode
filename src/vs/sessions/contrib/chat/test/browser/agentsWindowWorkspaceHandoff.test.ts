@@ -41,6 +41,8 @@ import { IRemoteWorkspaceFolder, IRemoteWorkspaceHandoffService, RemoteWorkspace
 import { AGENT_HOST_SCHEME } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 
 suite('Agents Window workspace handoff', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -161,6 +163,7 @@ suite('Agents Window workspace handoff', () => {
 		instantiationService.stub(ISessionsSetUpService, upcastPartial<ISessionsSetUpService>({ whenWelcomeDone: () => welcome }));
 		instantiationService.stub(INewSessionComposerService, composerService);
 		instantiationService.stub(IStorageService, storage);
+		instantiationService.stub(ITelemetryService, NullTelemetryService);
 		disposables.add(composerService.registerComposer({
 			sessionResource: composerSessionResource,
 			get canApplyWorkspaceDefault() { return defaultAllowed; },
@@ -797,7 +800,7 @@ suite('Agents Window workspace handoff', () => {
 		});
 	}
 
-	test('selects the editor window\'s multi-root workspace where workspaces are enabled', async () => {
+	test('selects the editor window\'s multi-root workspace where workspaces are enabled, and its folders where they are not', async () => {
 		const file = URI.file('/work/app.code-workspace');
 		const folders = [URI.file('/work/client'), URI.file('/work/server')];
 		const workspace = { uri: file, name: 'App', folders, owned: false };
@@ -846,7 +849,13 @@ suite('Agents Window workspace handoff', () => {
 				// this computer: as last read, not marked missing
 				harness.openWorkspaceResult = async () => workspace;
 			}, { file, folders: [folders[1], URI.file('/work/docs')] }),
-			await run('workspaces disabled', harness => harness.workspacesEnabled.set(false, undefined), { file, folders }),
+			await run('workspaces disabled selects the folders of a known workspace file', harness => {
+				harness.workspacesEnabled.set(false, undefined);
+				harness.knownWorkspaces.push(workspace);
+				harness.openWorkspaceResult = async () => workspace;
+			}, { file, folders }),
+			await run('workspaces disabled selects the folders of an untitled workspace', harness => harness.workspacesEnabled.set(false, undefined), { folders }),
+			await run('workspaces disabled, workspace file of one folder', harness => harness.workspacesEnabled.set(false, undefined), { file, folders: [folders[1]] }),
 			await run('draft keeps its folder', harness => harness.knownWorkspaces.push(workspace), { file, folders }, { inputText: 'Continue here', attachments: [] }),
 		];
 		assert.deepStrictEqual(results, [
@@ -859,7 +868,9 @@ suite('Agents Window workspace handoff', () => {
 			{ name: 'workspace known by its earlier file is read under its current one', state: 'applied', opened: ['/work/app-renamed.code-workspace'], folder: '/work/client', workspaceConfig: { ...appConfig, uri: '/work/app-renamed.code-workspace' }, folders: undefined },
 			{ name: 'file whose folders cannot be read now selects the folders', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
 			{ name: 'known workspace whose folders cannot be confirmed now, and which the file no longer has, selects the editor window\'s folders', state: 'applied', opened: ['/work/app.code-workspace'], folder: '/work/server', workspaceConfig: undefined, folders: ['/work/server', '/work/docs'] },
-			{ name: 'workspaces disabled', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
+			{ name: 'workspaces disabled selects the folders of a known workspace file', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+			{ name: 'workspaces disabled selects the folders of an untitled workspace', state: 'applied', opened: [], folder: '/work/client', workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
+			{ name: 'workspaces disabled, workspace file of one folder', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 			{ name: 'draft keeps its folder', state: 'applied', opened: [], folder: '/private/from-editor', workspaceConfig: undefined, folders: undefined },
 		]);
 	});
@@ -918,6 +929,14 @@ suite('Agents Window workspace handoff', () => {
 		untrustedWorkspaceFile.isTrustedUri = uri => uri.path !== wsFile.path;
 		await untrustedWorkspaceFile.openWorkspace({ file: wsFile, folders: wsFolders });
 
+		// A workspace file the Agents window owns is not asked for: only its folders are
+		const untrustedOwnedWorkspaceFile = createHarness();
+		untrustedOwnedWorkspaceFile.requiresWorkspaceTrust = true;
+		const ownedFile = URI.file('/AgentsWorkspaces/1/App.code-workspace');
+		untrustedOwnedWorkspaceFile.openWorkspaceResult = async () => ({ uri: ownedFile, name: 'App', folders: wsFolders, owned: true });
+		untrustedOwnedWorkspaceFile.isTrustedUri = uri => uri.path !== ownedFile.path;
+		await untrustedOwnedWorkspaceFile.openWorkspace({ file: ownedFile, folders: wsFolders });
+
 		const untrustedWithDraft = createHarness();
 		untrustedWithDraft.requiresWorkspaceTrust = true;
 		untrustedWithDraft.isTrustedUri = () => false;
@@ -928,13 +947,33 @@ suite('Agents Window workspace handoff', () => {
 			trustedLocal: { state: trustedLocal.states.at(-1), selections: trustedLocal.selections.map(s => s.folder.path), noWorkspace: trustedLocal.noWorkspaceSelections.length },
 			untrustedRemote: { state: untrustedRemote.states.at(-1), selections: untrustedRemote.selections.length, noWorkspace: untrustedRemote.noWorkspaceSelections, notifications: untrustedRemote.notificationMessages },
 			untrustedWorkspaceFile: { state: untrustedWorkspaceFile.states.at(-1), selections: untrustedWorkspaceFile.selections.length, noWorkspace: untrustedWorkspaceFile.noWorkspaceSelections },
+			untrustedOwnedWorkspaceFile: { state: untrustedOwnedWorkspaceFile.states.at(-1), selections: untrustedOwnedWorkspaceFile.selections.map(s => s.folder.path), noWorkspace: untrustedOwnedWorkspaceFile.noWorkspaceSelections.length },
 			untrustedWithDraft: { state: untrustedWithDraft.states.at(-1), selections: untrustedWithDraft.selections.map(s => s.folder.path), noWorkspace: untrustedWithDraft.noWorkspaceSelections.length },
 		}, {
 			untrustedLocal: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
 			trustedLocal: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
 			untrustedRemote: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }], notifications: [] },
 			untrustedWorkspaceFile: { state: 'applied', selections: 0, noWorkspace: [{ userSelection: false, preserveNavigation: true, isDefault: false, persist: false, automaticFallback: true }] },
+			untrustedOwnedWorkspaceFile: { state: 'applied', selections: ['/work/client'], noWorkspace: 0 },
 			untrustedWithDraft: { state: 'applied', selections: ['/private/from-editor'], noWorkspace: 0 },
+		});
+	});
+
+	test('selects the editor window\'s folders rather than its workspace when the workspace file has the same folders in another order', async () => {
+		const file = URI.file('/work/app.code-workspace');
+		const client = URI.file('/work/client');
+		const server = URI.file('/work/server');
+		const select = async (known: readonly URI[]) => {
+			const harness = createHarness();
+			harness.openWorkspaceResult = async () => ({ uri: file, name: 'App', folders: known, owned: false });
+			await harness.openWorkspace({ file, folders: [client, server] });
+			const options = harness.selections[0]?.options;
+			return { workspaceConfig: options?.workspaceConfig?.uri.path, folders: options?.folders?.map(uri => uri.path) };
+		};
+
+		assert.deepStrictEqual({ same: await select([client, server]), reordered: await select([server, client]) }, {
+			same: { workspaceConfig: '/work/app.code-workspace', folders: undefined },
+			reordered: { workspaceConfig: undefined, folders: ['/work/client', '/work/server'] },
 		});
 	});
 });

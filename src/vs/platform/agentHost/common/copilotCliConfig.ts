@@ -41,6 +41,8 @@ export const enum CopilotCliConfigKey {
 	RuntimePath = 'runtimePath',
 	/** Copilot runtime policy helper executable. An empty path disables it. */
 	PolicyHelper = 'policyHelper',
+	/** Local fallback for the runtime's policy helper failure mode. Empty removes the environment override. */
+	PolicyHelperFailureMode = 'policyHelperFailureMode',
 	/** Requested M365 account-choice rollout value, not the startup-effective account/service mode. */
 	M365Enabled = 'm365Enabled',
 	/** Enable the rubber duck critic subagent. */
@@ -64,6 +66,9 @@ export const enum CopilotCliConfigKey {
 	ExecutionSubagentModelDefaultControlled = 'executionSubagentModelDefaultControlled',
 	/** Enable the SDK cross-session store and Chronicle commands. */
 	LocalIndexEnabled = 'localIndexEnabled',
+	SessionSyncEnabled = 'sessionSyncEnabled',
+	SessionSyncPolicy = 'sessionSyncPolicy',
+	SessionSyncExcludeRepositories = 'sessionSyncExcludeRepositories',
 	/** Apply Opus 4.8-tuned system-prompt overrides on Opus 4.8 models. Off by default. */
 	Opus48Prompt = 'opus48Prompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
@@ -72,6 +77,8 @@ export const enum CopilotCliConfigKey {
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
 	SecurityReviewSecretDetection = 'securityReviewSecretDetection',
+	/** Hand `/review` off to the runtime's built-in Copilot code review agent. Off by default. */
+	CodeReviewAgent = 'codeReviewAgent',
 	/** Ask GPT and Auto sessions for brief user-visible progress updates before and between tool calls. Off by default. */
 	ProgressUpdatesPrompt = 'progressUpdatesPrompt',
 	/** Whether the workbench progress-update prompt value is controlled by its configuration default. */
@@ -117,18 +124,31 @@ export const AgentHostCopilotRuntimePathSettingId = 'chat.agentHost.copilot.runt
 
 export const AgentHostCopilotPolicyHelperSettingId = 'chat.agentHost.copilot.policyHelper';
 
+export const AgentHostCopilotPolicyHelperFailureModeSettingId = 'chat.agentHost.copilot.policyHelperFailureMode';
+
+export type CopilotPolicyHelperFailureMode = 'ignore' | 'failClosed';
+
+/** Returns only failure modes supported by the runtime environment contract. */
+export function normalizeCopilotPolicyHelperFailureMode(value: unknown): CopilotPolicyHelperFailureMode | undefined {
+	return value === 'ignore' || value === 'failClosed' ? value : undefined;
+}
+
 /** Policy helper executable for the Copilot runtime, subject to device and server policy precedence. */
 export interface ICopilotPolicyHelperConfig {
 	readonly path: string;
 	readonly args?: readonly string[];
+	readonly timeoutMs?: number;
 }
 
-/** Normalizes policy helper arguments and treats invalid or empty paths as unset. */
+/** Normalizes policy helper registration and treats invalid or empty values as unset. */
 export function normalizeCopilotPolicyHelperConfig(value: unknown): ICopilotPolicyHelperConfig | undefined {
 	if (!copilotCliConfigSchema.validate(CopilotCliConfigKey.PolicyHelper, value) || !value.path.trim()) {
 		return undefined;
 	}
-	return { path: value.path, args: value.args ?? [] };
+	if (value.timeoutMs !== undefined && (!Number.isInteger(value.timeoutMs) || value.timeoutMs < 1 || value.timeoutMs > 30_000)) {
+		return undefined;
+	}
+	return { path: value.path, args: value.args ?? [], ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }) };
 }
 
 export const CopilotClaudeAdvisorEnabledSettingId = 'chat.copilot.claudeAdvisor.enabled';
@@ -160,6 +180,8 @@ export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptive
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
 export const CopilotSecurityReviewSecretDetectionEnabledSettingId = 'chat.copilot.securityReview.secretDetection.enabled';
+
+export const CopilotCodeReviewAgentEnabledSettingId = 'chat.copilot.codeReviewAgent.enabled';
 
 export const AgentHostCopilotProgressUpdatesPromptSettingId = 'chat.agentHost.copilot.progressUpdatesPrompt.enabled';
 
@@ -306,8 +328,20 @@ export const copilotCliConfigSchema = createSchema({
 				title: localize('agentHost.config.copilotPolicyHelper.args.title', "Arguments"),
 				description: localize('agentHost.config.copilotPolicyHelper.args.description', "Arguments passed to the policy helper executable."),
 			},
+			timeoutMs: {
+				type: 'number',
+				title: localize('agentHost.config.copilotPolicyHelper.timeoutMs.title', "Timeout"),
+				description: localize('agentHost.config.copilotPolicyHelper.timeoutMs.description', "Timeout for one helper run, in whole milliseconds from 1 through 30000. If omitted, the runtime uses 5000 milliseconds."),
+			},
 		},
 		required: ['path'],
+	}),
+	[CopilotCliConfigKey.PolicyHelperFailureMode]: schemaProperty<CopilotPolicyHelperFailureMode | ''>({
+		type: 'string',
+		title: localize('agentHost.config.copilotPolicyHelperFailureMode.title', "Copilot Policy Helper Failure Mode"),
+		description: localize('agentHost.config.copilotPolicyHelperFailureMode.description', "Local fallback for policy helper failures. Device and server policies take precedence. Empty removes the environment override. Requires a runtime that supports COPILOT_CLI_POLICY_HELPER_FAILURE_MODE. Changes restart the runtime after active turns and subagents finish."),
+		enum: ['', 'ignore', 'failClosed'],
+		default: '',
 	}),
 	[CopilotCliConfigKey.M365Enabled]: schemaProperty<boolean>({
 		type: 'boolean',
@@ -381,6 +415,25 @@ export const copilotCliConfigSchema = createSchema({
 		description: localize('agentHost.config.localIndexEnabled.description', "Whether Copilot SDK sessions use the local cross-session store for Chronicle indexing and retrieval."),
 		default: true,
 	}),
+	[CopilotCliConfigKey.SessionSyncEnabled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.sessionSync.title', "Session Sync"),
+		description: localize('agentHost.config.sessionSync.description', "Sync eligible Copilot conversations to GitHub for read-only access."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.SessionSyncPolicy]: schemaProperty<'enabled' | 'disabled' | 'unmanaged'>({
+		type: 'string',
+		enum: ['enabled', 'disabled', 'unmanaged'],
+		title: localize('agentHost.config.sessionSyncPolicy.title', "Session Sync Policy"),
+		readOnly: true,
+	}),
+	[CopilotCliConfigKey.SessionSyncExcludeRepositories]: schemaProperty<string[]>({
+		type: 'array',
+		items: { type: 'string', title: localize('agentHost.config.sessionSyncExclusions.item', "Repository Pattern") },
+		title: localize('agentHost.config.sessionSyncExclusions.title', "Session Sync Repository Exclusions"),
+		description: localize('agentHost.config.sessionSyncExclusions.description', "Repositories excluded from Copilot session sync."),
+		default: [],
+	}),
 	[CopilotCliConfigKey.Opus48Prompt]: schemaProperty<boolean>({
 		type: 'boolean',
 		title: localize('agentHost.config.opus48Prompt.title', "Opus 4.8 Agent Prompt"),
@@ -403,6 +456,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.securityReviewSecretDetection.title', "Security Review Secret Detection"),
 		description: localize('agentHost.config.securityReviewSecretDetection.description', "When enabled, /security-review in Copilot SDK sessions also runs a purpose-built secret detection model alongside the existing analysis to find unstructured credentials, such as passwords without a recognizable token format."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.CodeReviewAgent]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.codeReviewAgent.title', "Copilot Code Review Agent"),
+		description: localize('agentHost.config.codeReviewAgent.description', "When enabled, /review in Copilot SDK sessions hands off to the built-in Copilot code review agent, which reviews local changes with several independent reviewers, the way Copilot code review reviews pull requests."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: schemaProperty<boolean>({

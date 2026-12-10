@@ -112,7 +112,7 @@ suite('Model picker startup rendering', () => {
 		instantiationService.stub(IInstantiationService, instantiationService);
 		instantiationService.stub(IConfigurationService, new TestConfigurationService());
 		instantiationService.stub(IWorkbenchEnvironmentService, {});
-		instantiationService.stub(IManagedSettingsService, { onDidChangeManagedSettings: Event.None });
+		instantiationService.stub(IManagedSettingsService, { onDidChangeManagedSettings: Event.None, getManagedSettings: () => ({}) });
 		instantiationService.stub(IChatPhoneInputPresenter, {});
 
 		const delegate: IModelPickerDelegate = {

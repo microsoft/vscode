@@ -13,10 +13,11 @@ import { extUri } from '../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
+import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CommentThread } from '../../../../../editor/common/languages.js';
-import { withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
+import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/test/browser/testCodeEditor.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
@@ -27,10 +28,14 @@ import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
 import { CommentController } from '../../browser/commentsController.js';
-import { ICommentInfo, ICommentService } from '../../browser/commentService.js';
+import { CommentGlyphWidget } from '../../browser/commentGlyphWidget.js';
+import { ICommentInfo, ICommentService, CommentUserAction } from '../../browser/commentService.js';
 import { ReviewZoneWidget } from '../../browser/commentThreadZoneWidget.js';
+import { ReviewFloatingWidget } from '../../browser/commentThreadFloatingWidget.js';
 import { ICommentThreadChangedEvent } from '../../common/commentModel.js';
-import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING } from '../../common/commentsConfiguration.js';
+import { AGENTS_WINDOW_EDITOR_COMMENTS_SETTING, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING } from '../../common/commentsConfiguration.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 
 suite('CommentController', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -52,7 +57,8 @@ suite('CommentController', () => {
 	 * updated and disposed, and runs the test with a way to compute the comments again.
 	 * @param display Lets the test decide when displaying a thread's widget finishes.
 	 */
-	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void) => Promise<void>): Promise<void> {
+	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController) => Promise<void>, options?: { isAgentsWindow?: boolean; telemetryService?: ITelemetryService; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }): Promise<void> {
+		const events: string[] = [];
 		const onDidUpdateCommentingRanges = store.add(new Emitter<{ uniqueOwner: string }>());
 		const onDidUpdateCommentThreads = store.add(new Emitter<ICommentThreadChangedEvent>());
 		const commentService = new class extends mock<ICommentService>() {
@@ -70,6 +76,13 @@ suite('CommentController', () => {
 			override removeContinueOnComment(): undefined {
 				return undefined;
 			}
+			override createCommentThreadTemplate(_uniqueOwner: string, _resource: URI, range: IRange | undefined): Promise<void> {
+				events.push(`template:${range && Range.lift(range)}`);
+				return Promise.resolve();
+			}
+			override logCommentAction(uniqueOwner: string, action: CommentUserAction, commentCount: number): void {
+				events.push(`action:${uniqueOwner}:${action}:${commentCount}`);
+			}
 			override resourceHasCommentingRanges(): boolean {
 				return false;
 			}
@@ -77,19 +90,23 @@ suite('CommentController', () => {
 				return Disposable.None;
 			}
 		}();
+		const contextKeyService = new MockContextKeyService();
+		IsSessionsWindowContext.bindTo(contextKeyService).set(!!options?.isAgentsWindow);
 		const services = new ServiceCollection(
 			[ICommentService, commentService],
-			[IConfigurationService, new TestConfigurationService({ 'diffEditor.renderSideBySide': true })],
-			[IContextKeyService, new MockContextKeyService()],
+			[IConfigurationService, new TestExperimentConfigurationService({ 'diffEditor.renderSideBySide': true, [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, ...options?.assignedSettings }, options?.userSettings)],
+			[IContextKeyService, contextKeyService],
 			[IContextMenuService, new class extends mock<IContextMenuService>() { }()],
 			[IQuickInputService, new class extends mock<IQuickInputService>() { }()],
 			[IViewsService, new class extends mock<IViewsService>() { }()],
 			[IEditorService, new class extends mock<IEditorService>() { }()],
 			[IUriIdentityService, new class extends mock<IUriIdentityService>() { override readonly extUri = extUri; }()],
 		);
+		if (options?.telemetryService) {
+			services.set(ITelemetryService, options.telemetryService);
+		}
 
 		await withAsyncTestCodeEditor(['line 1', 'line 2', 'line 3'], { serviceCollection: services }, async (editor, _viewModel, instantiationService) => {
-			const events: string[] = [];
 			const createWidget = (uniqueOwner: string, thread: CommentThread<IRange>) => new class extends mock<ReviewZoneWidget>() {
 				override get uniqueOwner() {
 					return uniqueOwner;
@@ -117,8 +134,10 @@ suite('CommentController', () => {
 					events.push(`dispose:${thread.threadId}`);
 				}
 			}();
-			sinon.stub(instantiationService, 'createInstance').callThrough()
-				.withArgs(ReviewZoneWidget).callsFake((_ctor, _editor, uniqueOwner, thread) => createWidget(uniqueOwner as string, thread as CommentThread<IRange>));
+			const createInstance = sinon.stub(instantiationService, 'createInstance').callThrough();
+			for (const widgetCtor of [ReviewZoneWidget, ReviewFloatingWidget]) {
+				createInstance.withArgs(widgetCtor).callsFake((_ctor, _editor, uniqueOwner, thread) => createWidget(uniqueOwner as string, thread as CommentThread<IRange>));
+			}
 
 			const controller = instantiationService.createInstance(CommentController, editor);
 			try {
@@ -132,7 +151,7 @@ suite('CommentController', () => {
 				}, thread => {
 					thread.resource = editor.getModel().uri.toString();
 					onDidUpdateCommentThreads.fire({ uniqueOwner: 'test', owner: 'test', ownerLabel: 'Test', added: [], removed: [], changed: [thread], pending: [] });
-				});
+				}, editor, controller);
 			} finally {
 				controller.dispose();
 			}
@@ -196,6 +215,53 @@ suite('CommentController', () => {
 			await timeout(0);
 
 			assert.deepStrictEqual(events, ['display:thread-1', 'update:thread-1']);
+		});
+	});
+
+	test('keeps a new comment on the selected code of a line that has a comment at the edge of the commenting range', async () => {
+		await withCommentWidgets(() => [], () => Promise.resolve(), async (_recompute, events, _add, _change, editor, controller) => {
+			// The glyph of a comment on the first line of the commenting range, which shows no button to add another.
+			const glyph = new CommentGlyphWidget(editor, 1);
+			try {
+				editor.setSelection(new Selection(1, 1, 1, 5));
+				await controller.addCommentAtLine(editor.getSelection(), undefined);
+			} finally {
+				glyph.dispose();
+			}
+
+			assert.deepStrictEqual(events.filter(event => event.startsWith('template:')), ['template:[1,1 -> 1,5]']);
+		});
+	});
+
+	test('logs that a thread is started when a comment is added', async () => {
+		await withCommentWidgets(() => [], () => Promise.resolve(), async (_recompute, events, _add, _change, editor, controller) => {
+			editor.setSelection(new Selection(2, 1, 2, 1));
+			await controller.addCommentAtLine(editor.getSelection(), undefined);
+
+			assert.deepStrictEqual(events, ['action:test:startThread:0', 'template:[2,1 -> 2,1]']);
+		});
+	});
+
+	test('logs the thread style trigger once an editor window shows a thread, in either style, unless the user chose the style', async () => {
+		const triggers = async (threads: readonly CommentThread<IRange>[], options: { isAgentsWindow?: boolean; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }) => {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			await withCommentWidgets(() => threads, () => Promise.resolve(), async () => { }, { ...options, telemetryService });
+			return telemetryService.triggers;
+		};
+		const trigger = [`config.${COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING}`];
+
+		assert.deepStrictEqual({
+			inline: await triggers([createThread(1)], { assignedSettings: { [COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: 'inline' } }),
+			floating: await triggers([createThread(1)], { assignedSettings: { [COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: 'floating' } }),
+			onlyCommentingRanges: await triggers([], { assignedSettings: { [COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: 'floating' } }),
+			chosenByUser: await triggers([createThread(1)], { userSettings: { [COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: 'floating' } }),
+			agentsWindow: await triggers([createThread(1)], { isAgentsWindow: true, assignedSettings: { [COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING]: 'floating' } }),
+		}, {
+			inline: trigger,
+			floating: trigger,
+			onlyCommentingRanges: [],
+			chosenByUser: [],
+			agentsWindow: [],
 		});
 	});
 

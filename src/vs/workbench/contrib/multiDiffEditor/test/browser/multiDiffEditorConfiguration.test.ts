@@ -43,7 +43,6 @@ suite('MultiDiffEditorConfiguration', () => {
 			enum: property.enum,
 			enumDescriptions: property.enumDescriptions,
 			default: property.default,
-			agentsWindowDefault: property.agentsWindow?.default,
 			scope: property.scope,
 			isExperimental: property.tags?.includes('experimental'),
 			experiment: property.experiment,
@@ -54,13 +53,12 @@ suite('MultiDiffEditorConfiguration', () => {
 				'Use the compact card-based variant.',
 				'Use the compact variant without cards.',
 			],
-			default: 'noCards',
-			agentsWindowDefault: 'cards',
+			default: 'cards',
 			scope: ConfigurationScope.WINDOW,
 			isExperimental: true,
 			experiment: { mode: 'auto' },
 		});
-		assert.strictEqual(defaultMultiDiffEditorExperimentalVariant, 'noCards');
+		assert.strictEqual(defaultMultiDiffEditorExperimentalVariant, 'cards');
 	});
 
 	test('registers original line number visibility as an inheritable setting', () => {

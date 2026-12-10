@@ -8,7 +8,7 @@ import { SequencerByKey } from '../../../../base/common/async.js';
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
-import { Schemas } from '../../../../base/common/network.js';
+import { isLocalFolderUri } from '../../common/agentHostWorkingDirectories.js';
 import { findAgentSessionMessage, getPendingSteeringMessages, readOwnedAgentSessionMessage } from '../../common/agentSessionMessage.js';
 import { toAgentMessageDelegationMeta, type IAgentMessageDelegationMeta, type IAgentMessageSessionDelegationMeta } from '../../common/meta/agentMessageDelegationMeta.js';
 import { localize } from '../../../../nls.js';
@@ -427,6 +427,8 @@ export type IAddSessionWorkingDirectoryOptions = ({
 	readonly forceNewWorktree?: boolean;
 	/** Branch the new worktree starts from; defaults to the repository's default branch. */
 	readonly baseBranch?: string;
+	/** Pull request a new worktree checks out instead of a new branch from {@link baseBranch}. */
+	readonly pullRequestUrl?: string;
 }) & { readonly credentialSource?: IAgentHostCredentialSource };
 
 /** A folder prepared for a new chat and added to its session. */
@@ -472,7 +474,8 @@ export interface IAgentServiceSessionServerToolAccessor {
 	readonly getCreationDefaults: (source: URI, sourceTurnId?: string) => ISessionCreationDefaults | undefined;
 	/** Restores the target session and chat before deciding whether a message must be queued. */
 	readonly restoreChat: (session: URI, chat: URI, credentials?: IAgentHostCredentialSource) => Promise<void>;
-	readonly startPrompt: (session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource) => Promise<void>;
+	/** @param model The model the prompt is sent with, recorded on its turn; omitted keeps the chat's current model. */
+	readonly startPrompt: (session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource, model?: ModelSelection) => Promise<void>;
 	readonly createChat: (session: URI, chat: URI, options?: { title?: string; model?: ModelSelection; workingDirectories?: readonly URI[]; provider?: AgentProvider }, credentials?: IAgentHostCredentialSource) => Promise<void>;
 	/**
 	 * The agents a new chat of `session` may use (`create_session`'s `harness`): `undefined` unless chats of one session
@@ -779,11 +782,6 @@ function parseWorkspaceUri(workspace: string): URI | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-/** Whether `folder` names a local folder by its path alone: an absolute `file` URI without a query or fragment. */
-function isLocalFolderUri(folder: URI): boolean {
-	return folder.scheme === Schemas.file && folder.path.startsWith('/') && !folder.query && !folder.fragment;
 }
 
 /** Validates and resolves the workspace requested by `set_workspace`. */
@@ -1444,7 +1442,7 @@ export async function applyCreateSessionTool(accessor: ISessionServerToolAccesso
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined, credentials);
+	} : undefined, credentials, routerSelection(model));
 	return { relationship: args.relationship, session: session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(session) };
 }
 
@@ -1586,8 +1584,16 @@ async function createChat(accessor: ISessionServerToolAccessor, args: ICreateCha
 		sourceSession: currentSession.toString(),
 		sourceChat: source?.toString(),
 		...(sourceTurnId !== undefined ? { sourceTurnId } : {}),
-	} : undefined, credentials);
+	} : undefined, credentials, routerSelection(args.model));
 	return { session: args.session.toString(), chat: chat.toString(), openLink: buildOpenSessionLinkUri(args.session, getAgentHostChatId(chat)) };
+}
+
+/**
+ * The model router a new chat was requested with. The host creates the chat on its provider's default and routes per
+ * turn, so the first prompt has to carry the router for it to pick a model and remain the chat's selection.
+ */
+function routerSelection(model: ModelSelection | undefined): ModelSelection | undefined {
+	return isModelRouterModelId(model?.id) ? model : undefined;
 }
 
 /** Executes the retired `create_chat` contract for sessions that advertised it previously. */

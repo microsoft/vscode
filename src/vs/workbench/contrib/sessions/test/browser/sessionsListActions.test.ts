@@ -9,7 +9,8 @@ import { constObservable } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
-import { isIMenuItem, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { ChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IFolderToOpen, IOpenEmptyWindowOptions, IOpenWindowOptions, isFolderToOpen, isWorkspaceToOpen, IWindowOpenable } from '../../../../../platform/window/common/window.js';
@@ -19,9 +20,9 @@ import { IHostService } from '../../../../services/host/browser/host.js';
 import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace } from '../../../../services/sessions/common/session.js';
 import { ChatContextKeys } from '../../../chat/common/actions/chatContextKeys.js';
 import { Menus } from '../../browser/menus.js';
-import { registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
-import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
-import { groupByRepository, groupByWorkspace } from '../../browser/views/sessionsListHelpers.js';
+import { getSessionsArchiveActionConstructors, registerSessionsListActions } from '../../browser/views/sessionsListActions.js';
+import { ISessionSection, SessionItemContextMenuId, SessionItemHasPinnedCanvasContext, SessionItemIsAutomationContext, SessionItemIsInSessionsListContext, SessionSectionHasRootFolderContext, SessionSectionHasSessionsContext, SessionSectionOpensLocallyContext, SessionSectionTypeContext, SessionSectionWorkspaceIsLocalContext, SessionSectionWorkspaceKindContext } from '../../browser/views/sessionsListCommon.js';
+import { groupByRepository, groupByWorkspace, QUICK_CHATS_SECTION_ID } from '../../browser/views/sessionsListHelpers.js';
 import { HIDE_CANVAS_SESSION_FROM_LIST_COMMAND_ID, OPEN_SESSION_SECTION_FOLDER_IN_NEW_WINDOW_COMMAND_ID } from '../../common/sessionCommands.js';
 import { SessionIsArchivedContext } from '../../common/contextkeys.js';
 import { IPinnedCanvas, IPinnedCanvasService } from '../../browser/pinnedCanvases.js';
@@ -129,6 +130,24 @@ suite('Sessions list actions', () => {
 		return MenuRegistry.getMenuItems(Menus.SessionSectionContext).filter(isIMenuItem)
 			.some(item => item.command.id === commandId && !!item.when?.evaluate({ getValue: <T>(key: string) => context[key] as T }));
 	}
+
+	test('offers Mark All as Done on the Chats section while it lists chats', () => {
+		const registrations = new DisposableStore();
+		try {
+			for (const action of getSessionsArchiveActionConstructors(ChatSessionArchiveActionWording.MarkAsDone)) {
+				registrations.add(registerAction2(action));
+			}
+			const shown = (type: string, hasSessions: boolean) => isSectionActionShown('sessionsView.sectionArchive', { [SessionSectionTypeContext.key]: type, [SessionSectionHasSessionsContext.key]: hasSessions });
+
+			assert.deepStrictEqual({
+				chats: shown(QUICK_CHATS_SECTION_ID, true),
+				emptyChats: shown(QUICK_CHATS_SECTION_ID, false),
+				emptyWorkspace: shown('workspace', false),
+			}, { chats: true, emptyChats: false, emptyWorkspace: true });
+		} finally {
+			registrations.dispose();
+		}
+	});
 
 	test('in an editor window in Agents mode, offers Open in New Window on rows on this computer only: folders, workspace files and repositories with a local folder', () => {
 		const registrations = new DisposableStore();

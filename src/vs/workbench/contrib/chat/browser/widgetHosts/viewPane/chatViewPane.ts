@@ -1535,9 +1535,12 @@ export class ChatViewPane extends ViewPane implements IViewWelcomeDelegate {
 		this._register(addDisposableListener(parent, EventType.CONTEXT_MENU, e => {
 			EventHelper.stop(e, true);
 
+			// While the sessions list shows, its empty space's actions, such as starting a new session, come first
+			const sessionsListActions = this.sessionsViewerVisible ? this.sessionsControl?.getEmptySpaceContextMenuActions?.() ?? [] : [];
 			this.contextMenuService.showContextMenu({
 				menuId: MenuId.ChatWelcomeContext,
 				contextKeyService: this.contextKeyService,
+				getActions: () => sessionsListActions,
 				getAnchor: () => new StandardMouseEvent(getWindow(parent), e)
 			});
 		}));
