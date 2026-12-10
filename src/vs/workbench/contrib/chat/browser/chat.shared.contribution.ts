@@ -2540,7 +2540,7 @@ configurationRegistry.registerConfiguration({
 				nls.localize('chat.welcomePage.agentsWindowGraphic.banner', "Show a banner at the top of the page that describes the Agents window next to a picture of it, with a button that opens it."),
 			],
 			description: nls.localize('chat.welcomePage.agentsWindowGraphic', "Controls which graphic explains the Agents window on the Welcome page. Graphics are only shown when signed in."),
-			default: AgentsWindowGraphicVariant.WindowComparison,
+			default: AgentsWindowGraphicVariant.Banner,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 		},

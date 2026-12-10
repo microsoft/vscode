@@ -14,7 +14,6 @@ import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../../../platform/hover/browser/hoverService.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
 import { toDisposable } from '../../../../../base/common/lifecycle.js';
-import { constObservable } from '../../../../../base/common/observable.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { Event } from '../../../../../base/common/event.js';
 import { IMarkdownRendererService, MarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
@@ -27,6 +26,7 @@ import { IConfigurationChangeEvent, IConfigurationService } from '../../../../..
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { AppearanceCustomizationSettings } from '../../../../browser/appearanceCustomization/appearanceCustomizationModel.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { SESSION_WORKSPACE_EDITOR_WIDTH, SessionWorkspaceEditorWidget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.js';
 import { SessionWorkspaceEditorInput, SessionWorkspaceEditorTarget } from '../../../../contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorInput.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../fixtureUtils.js';
@@ -174,10 +174,7 @@ function renderRemoveDialog(context: ComponentFixtureContext, workspace: IRecent
 		colorTheme: theme,
 		additionalServices: registration => {
 			registerWorkbenchServices(registration);
-			registration.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-				declare readonly _serviceBrand: undefined;
-				override getWorkspace(): IRecentSessionWorkspace { return workspace; }
-			}());
+			registration.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService([workspace]));
 			registration.defineInstance(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 				declare readonly _serviceBrand: undefined;
 				override readonly extUri = extUri;
@@ -258,13 +255,10 @@ async function renderWorkspaceEditor(context: ComponentFixtureContext, target: S
 				override setGroupIcon(): void { }
 				override setGroupColor(): void { }
 			}());
-			registration.defineInstance(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-				declare readonly _serviceBrand: undefined;
-				override readonly workspaces = constObservable(target.kind === 'edit' ? [target.workspace] : []);
-				override getWorkspace(): IRecentSessionWorkspace | undefined { return target.kind === 'edit' ? target.workspace : undefined; }
-				override async updateWorkspace(): Promise<IRecentSessionWorkspace> { return target.kind === 'edit' ? target.workspace : AGENTS; }
-				override async createWorkspace(): Promise<IRecentSessionWorkspace> { return AGENTS; }
-			}());
+			registration.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService(target.kind === 'edit' ? [target.workspace] : [], true, {
+				updateWorkspace: async () => target.kind === 'edit' ? target.workspace : AGENTS,
+				createWorkspace: async () => AGENTS,
+			}));
 			registration.define(IListService, ListService);
 			// The icon picker is a quick pick, which the fixtures do not open
 			registration.definePartialInstance(IQuickInputService, {});

@@ -80,6 +80,17 @@ const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecis
 export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
 const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
 
+/** How well a route matched a message on its own, whatever the router then did with the turn. */
+export interface IAgentModelRouterDecisionMatch {
+	/** The route, as the decision names it. */
+	readonly route: string;
+	/** Its share of the match, as a whole percentage. */
+	readonly percent: number;
+}
+
+/** The most routes a decision's marker names as matches. */
+export const MAX_MODEL_ROUTER_DECISION_MATCHES = 3;
+
 /** Marks a {@link AgentSystemNotificationKind.ModelRouterDecisionDetail} notification as a decision, so a client can act on it. */
 export interface IAgentModelRouterDecisionMeta {
 	/** The model id the turn selected, `model-router:<key>`, which a client finds the router by. */
@@ -92,6 +103,8 @@ export interface IAgentModelRouterDecisionMeta {
 	readonly routeName?: string;
 	/** The entry of the route's `model` that matched, when it is not the model's id. */
 	readonly routeReference?: string;
+	/** The routes that matched the message best on its own, best first, when any matched. The route the turn ran on can be among them, or not. */
+	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
 }
 
 export const enum AgentSystemNotificationWorkspaceKind {
@@ -189,7 +202,7 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return undefined;
 	}
-	const { router, action, reason, route, routeName, routeReference } = value as Record<string, unknown>;
+	const { router, action, reason, route, routeName, routeReference, matches } = value as Record<string, unknown>;
 	if (typeof router !== 'string' || !router || typeof route !== 'string' || !route || typeof action !== 'string' || !modelRouterDecisionActions.has(action) || typeof reason !== 'string' || !modelRouterDecisionReasons.has(reason)) {
 		return undefined;
 	}
@@ -200,7 +213,22 @@ function readModelRouterDecisionMeta(value: unknown): IAgentModelRouterDecisionM
 		route,
 		...(typeof routeName === 'string' && routeName ? { routeName } : {}),
 		...(typeof routeReference === 'string' && routeReference ? { routeReference } : {}),
+		...readModelRouterDecisionMatches(matches),
 	};
+}
+
+function readModelRouterDecisionMatches(value: unknown): Pick<IAgentModelRouterDecisionMeta, 'matches'> {
+	if (!Array.isArray(value)) {
+		return {};
+	}
+	const matches = value.flatMap((entry: unknown): IAgentModelRouterDecisionMatch[] => {
+		if (!entry || typeof entry !== 'object') {
+			return [];
+		}
+		const { route, percent } = entry as { route?: unknown; percent?: unknown };
+		return typeof route === 'string' && route && typeof percent === 'number' && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? [{ route, percent }] : [];
+	}).slice(0, MAX_MODEL_ROUTER_DECISION_MATCHES);
+	return matches.length ? { matches } : {};
 }
 
 function readHookMeta(value: unknown): IAgentSystemNotificationHookMeta | undefined {

@@ -293,6 +293,7 @@ export interface IListHarness {
 	readonly instantiationService: TestInstantiationService;
 	readonly managementService: TestSessionsManagementService;
 	readonly commandService: TestCommandService;
+	readonly workspacesService: TestSessionWorkspacesService;
 	readonly deletedGroupIds: string[];
 	readonly cancelledComparisonIds: string[];
 	readonly archivedComparisonIds: string[];
@@ -495,7 +496,8 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 			return status === SessionStatus.Error ? Codicon.error : isArchived ? Codicon.passFilled : completedStateIcon ?? Codicon.circleSmallFilled;
 		}
 	});
-	instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(options.workspaces));
+	const workspacesService = new TestSessionWorkspacesService(options.workspaces);
+	instantiationService.stub(ISessionWorkspacesService, workspacesService);
 	const appearanceChanges = store.add(new Emitter<ISessionGroupsChangeEvent>());
 	const sectionAppearances = new Map(options.sectionAppearances);
 	instantiationService.stub(ISessionGroupsService, new class extends mock<ISessionGroupsService>() {
@@ -656,5 +658,5 @@ export function createListHarness(disposables: Pick<DisposableStore, 'add'>, ses
 		return container;
 	};
 
-	return { store, instantiationService, managementService, commandService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
+	return { store, instantiationService, managementService, commandService, workspacesService, deletedGroupIds, cancelledComparisonIds, archivedComparisonIds, addedToGroups, removedFromGroups, createdGroups, movedGroups, movedSections, pinChanges, sortChanges, sectionReorders, createContainer };
 }

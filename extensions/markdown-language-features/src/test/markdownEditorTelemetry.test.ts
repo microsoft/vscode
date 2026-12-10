@@ -74,6 +74,26 @@ suite('Markdown editor telemetry', () => {
 			hasMermaid: 'true', hasMath: 'false', hasHtmlBlock: 'false', hasFrontMatter: 'false', hasTable: 'false', hasFootnote: 'false', hasTaskList: 'false', headingCountBucket: '1-5',
 		});
 	});
+	test('reports insert action menu opens and executions with session correlation', () => {
+		const { session, events, clock, sessionId } = createSession({ scheme: 'file', textLength: 50, mode: 'edit' });
+		clock.now += 120;
+		session.recordInsertAction({ kind: 'opened', trigger: 'button' });
+		clock.now += 80;
+		session.recordInsertAction({ kind: 'executed', trigger: 'button', actionId: 'link' });
+		clock.now += 50;
+		session.recordInsertAction({ kind: 'opened', trigger: 'shortcut' });
+		session.recordInsertAction({ kind: 'executed', trigger: 'shortcut', actionId: 'codeBlock.ts' });
+		session.end('closed');
+		session.recordInsertAction({ kind: 'opened', trigger: 'button' });
+
+		assert.deepStrictEqual(events.slice(0, 4), [
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'opened', trigger: 'button' }, measurements: { msSinceOpen: 120 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'executed', trigger: 'button', actionId: 'link' }, measurements: { msSinceOpen: 200 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'opened', trigger: 'shortcut' }, measurements: { msSinceOpen: 250 } },
+			{ name: 'markdownEditor.insertAction', properties: { sessionId: sessionId(), kind: 'executed', trigger: 'shortcut', actionId: 'codeBlock.ts' }, measurements: { msSinceOpen: 250 } },
+		]);
+		assert.strictEqual(events.length, 5);
+	});
 });
 
 suite('Markdown document features', () => {

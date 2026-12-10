@@ -683,7 +683,6 @@ await joinSession({
 			dispatchTurn(client, sessionUri, 'turn-env-canvas', `[scenario:${ENV_CANVAS_SCENARIO_ID}] Open the env canvas.`, clientSeq++);
 			const openCanvasReady = await waitForConfirmation('open_canvas');
 			confirm(chat, openCanvasReady);
-			// Since runtime 1.0.124 a project extension in a trusted workspace starts without asking; it asks only for the variable.
 			const consentReady = await waitForConfirmation('extension_env_consent');
 			confirm(chat, consentReady, 'allow-once');
 			const openCanvasComplete = getActionEnvelope(await client.waitForNotification(n =>

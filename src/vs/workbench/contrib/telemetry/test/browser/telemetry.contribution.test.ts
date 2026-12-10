@@ -103,6 +103,16 @@ suite('ConfigurationTelemetryContribution', () => {
 		});
 	}
 
+	test('reports explicit nested session status opt-in and opt-out choices', () => {
+		assert.deepStrictEqual(reportSettings({
+			user: { 'sessions.list.nestedStatus.enabled': true },
+			workspace: { 'sessions.list.nestedStatus.enabled': false },
+		}), [
+			{ name: 'sessions.list.nestedStatus.enabled', data: { settingValue: 'true', source: 'USER_LOCAL' } },
+			{ name: 'sessions.list.nestedStatus.enabled', data: { settingValue: 'false', source: 'WORKSPACE' } },
+		]);
+	});
+
 	test('does not report default settings as explicit choices', () => {
 		assert.deepStrictEqual(reportSettings(), []);
 	});
