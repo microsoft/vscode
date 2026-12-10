@@ -13,6 +13,8 @@ import { FileAccess } from '../../../base/common/network.js';
 import { IWindowsMainService } from '../../windows/electron-main/windows.js';
 import Severity from '../../../base/common/severity.js';
 import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+import { toAssignmentContextTelemetry } from '../../telemetry/common/assignmentContext.js';
+import { ICodeWindow } from '../../window/electron-main/window.js';
 import { ILifecycleMainService } from '../../lifecycle/electron-main/lifecycleMainService.js';
 import { removeDangerousEnvVariables, restoreSnapExportedVariables } from '../../../base/common/processes.js';
 import { deepClone } from '../../../base/common/objects.js';
@@ -222,6 +224,13 @@ export class UtilityProcess extends Disposable {
 		return true;
 	}
 
+	/**
+	 * The window the utility process belongs to, if any.
+	 */
+	protected getWindow(): ICodeWindow | undefined {
+		return undefined;
+	}
+
 	start(configuration: IUtilityProcessConfiguration): boolean {
 		const started = this.doStart(configuration);
 
@@ -352,6 +361,7 @@ export class UtilityProcess extends Disposable {
 					type: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The type of utility process to understand the origin of the crash better.' };
 					reason: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The reason of the utility process crash to understand the nature of the crash better.' };
 					code: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'The exit code of the utility process to understand the nature of the crash better' };
+					isAgentsWindow: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the utility process belongs to an Agents window, to attribute its crashes to it.' };
 					owner: 'bpasero';
 					comment: 'Provides insight into reasons the utility process crashed.';
 				};
@@ -359,11 +369,15 @@ export class UtilityProcess extends Disposable {
 					type: string;
 					reason: string;
 					code: number;
+					isAgentsWindow: boolean;
 				};
+				const window = this.getWindow();
 				this.telemetryService.publicLog2<UtilityProcessCrashEvent, UtilityProcessCrashClassification>('utilityprocesscrash', {
 					type: configuration.type,
 					reason: details.reason,
-					code: details.exitCode
+					code: details.exitCode,
+					isAgentsWindow: !!window?.config?.isSessionsWindow,
+					...toAssignmentContextTelemetry(window?.assignmentContext)
 				});
 
 				// Event
@@ -465,6 +479,8 @@ export class UtilityProcess extends Disposable {
 
 export class WindowUtilityProcess extends UtilityProcess {
 
+	private responseWindowId: number | undefined;
+
 	constructor(
 		@ILogService logService: ILogService,
 		@IWindowsMainService private readonly windowsMainService: IWindowsMainService,
@@ -474,6 +490,10 @@ export class WindowUtilityProcess extends UtilityProcess {
 		super(logService, telemetryService, lifecycleMainService);
 	}
 
+	protected override getWindow(): ICodeWindow | undefined {
+		return typeof this.responseWindowId === 'number' ? this.windowsMainService.getWindowById(this.responseWindowId) : undefined;
+	}
+
 	override start(configuration: IWindowUtilityProcessConfiguration): boolean {
 		const responseWindow = this.windowsMainService.getWindowById(configuration.responseWindowId);
 		if (!responseWindow?.win || responseWindow.win.isDestroyed() || responseWindow.win.webContents.isDestroyed()) {
@@ -481,6 +501,8 @@ export class WindowUtilityProcess extends UtilityProcess {
 
 			return true;
 		}
+
+		this.responseWindowId = configuration.responseWindowId;
 
 		// Start utility process
 		const started = super.doStart(configuration);
