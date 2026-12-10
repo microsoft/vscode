@@ -61,6 +61,15 @@
 	display: none;
 }
 
+/* The action already names the mode. Keep the status in the accessibility tree. */
+.session-desktop-editor.has-control-action .session-desktop-editor-status.mode-status {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
 .session-desktop-editor-actions {
 	display: flex;
 	flex-wrap: wrap;

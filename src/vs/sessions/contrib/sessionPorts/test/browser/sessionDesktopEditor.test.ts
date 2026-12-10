@@ -209,7 +209,8 @@ suite('SessionDesktopEditor', () => {
 		await timeout(0);
 		rfbs[0].dispatchEvent(new CustomEvent('connect'));
 		button.click();
-		const readOnly = { viewers: rfbs.length, controlHidden: button.hidden };
+		const status = parent.querySelector<HTMLElement>('[role="status"]')!;
+		const readOnly = { viewers: rfbs.length, controlHidden: button.hidden, visibleStatus: status.offsetWidth > 1 && status.textContent };
 		ports.desktopSupport.set('error', undefined);
 		const retry = { action: parent.querySelector('.session-desktop-editor-toolbar .monaco-button')?.textContent, disconnected: rfbs[0].disconnectCount };
 		ports.desktopSupport.set('control', undefined);
@@ -222,7 +223,7 @@ suite('SessionDesktopEditor', () => {
 		ports.desktopSupport.set(undefined, undefined);
 		assert.deepStrictEqual({ unsupported, readOnly, retry, revoked, disconnected: rfbs[0].disconnectCount }, {
 			unsupported: { viewers: 0, controlHidden: true },
-			readOnly: { viewers: 1, controlHidden: true },
+			readOnly: { viewers: 1, controlHidden: true, visibleStatus: 'View only' },
 			retry: { action: 'Try Again', disconnected: 0 },
 			revoked: { viewers: 1, controlHidden: true, forwarded: [6081] },
 			disconnected: 1,
@@ -350,10 +351,12 @@ suite('SessionDesktopEditor', () => {
 		await editor.setInput(input, undefined, {}, CancellationToken.None);
 		const button = parent.querySelector<HTMLElement>('.session-desktop-editor-control')!;
 		const hint = parent.querySelector<HTMLElement>('.session-desktop-editor-control-hint')!;
+		const status = parent.querySelector<HTMLElement>('[role="status"]')!;
 		const screen = parent.querySelector<HTMLElement>('.session-desktop-editor-screen:not(.control)')!;
 		const controlScreen = parent.querySelector<HTMLElement>('.session-desktop-editor-screen.control')!;
 		const snapshot = () => ({
-			status: editor.status,
+			status: status.checkVisibility({ visibilityProperty: true }) ? status.textContent : undefined,
+			statusShown: status.offsetWidth > 1,
 			button: button.hidden ? undefined : `${button.textContent}${button.classList.contains('disabled') ? ' (disabled)' : ''}`,
 			buttonAriaLabel: button.getAttribute('aria-label'),
 			hintShown: !hint.hidden,
@@ -374,31 +377,37 @@ suite('SessionDesktopEditor', () => {
 		await timeout(0);
 		rfbs[1].dispatchEvent(new CustomEvent('connect'));
 		const controlling = snapshot();
-		controlScreen.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey: true, bubbles: true }));
+		const canvas = controlScreen.appendChild(mainWindow.document.createElement('canvas'));
+		canvas.tabIndex = 0;
+		canvas.focus();
+		canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey: true, bubbles: true }));
 		const released = snapshot();
+		const focusRestored = mainWindow.document.activeElement === button;
 		await timeout(0);
 		editor.clearInput();
 
 		assert.deepStrictEqual({
 			forwardedPorts: ports.forwarded,
 			desktopFocused: rfbs[1].focusCount,
+			focusRestored,
 			releasedKeys: rfbs[1].sent,
 			connecting, watching, taking, controlling, released,
 		}, {
 			forwardedPorts: [6081],
 			desktopFocused: 1,
+			focusRestored: true,
 			releasedKeys: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up'],
-			connecting: { status: 'Getting the desktop ready...', button: undefined, buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: undefined, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
-			watching: { status: 'View only', button: 'Interact with Desktop', buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
-			taking: { status: 'Connecting desktop input...', button: 'Return to View Only', buttonAriaLabel: 'Return to View Only', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			connecting: { status: 'Getting the desktop ready...', statusShown: true, button: undefined, buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: undefined, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			watching: { status: 'View only', statusShown: false, button: 'Interact with Desktop', buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
+			taking: { status: 'Connecting desktop input...', statusShown: true, button: 'Return to View Only', buttonAriaLabel: 'Return to View Only', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			controlling: {
-				status: 'Your input is on. The agent can still use the desktop.', button: 'Return to View Only', buttonAriaLabel: 'Return to View Only', hintShown: true, shown: 'control', viewers: [
+				status: 'Your input is on. The agent can still use the desktop.', statusShown: false, button: 'Return to View Only', buttonAriaLabel: 'Return to View Only', hintShown: true, shown: 'control', viewers: [
 					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
 					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 0 },
 				]
 			},
 			released: {
-				status: 'View only', button: 'Interact with Desktop', buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: 'read-only', viewers: [
+				status: 'View only', statusShown: false, button: 'Interact with Desktop', buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: 'read-only', viewers: [
 					{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 },
 					{ url: 'wss://control.example/', readOnly: false, disconnectCount: 1 },
 				]

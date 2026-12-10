@@ -307,7 +307,7 @@ export class SessionDesktopEditor extends EditorPane {
 			// A refresh can keep the same live stream, but can't start a new one on the old capability.
 			if (this.shownItem) {
 				if (this.action === 'refresh') {
-					this.setStatus(this.watchStatus);
+					this.setStatus();
 				}
 				this.setAction(undefined);
 			} else {
@@ -328,7 +328,7 @@ export class SessionDesktopEditor extends EditorPane {
 		}
 		if (this.shownItem && this.action !== 'reconnect') {
 			if (this.action === 'refresh') {
-				this.setStatus(this.watchStatus);
+				this.setStatus();
 			}
 			this.setAction('reconnect');
 		}
@@ -412,7 +412,7 @@ export class SessionDesktopEditor extends EditorPane {
 		}
 		// While in control, the status describes control, and the desktop shown stays until control is released.
 		if (!this.control) {
-			this.setStatus(this.watchStatus);
+			this.setStatus();
 		}
 		this.updatePresentation();
 	}
@@ -469,7 +469,7 @@ export class SessionDesktopEditor extends EditorPane {
 			case 'connected': {
 				const hadFocus = !!this.container && isAncestorOfActiveElement(this.container);
 				this.control = 'active';
-				this.setStatus(localize('sessionDesktopEditor.inputOn', "Your input is on. The agent can still use the desktop."));
+				this.setStatus();
 				this.updatePresentation();
 				// Don't steal focus if the user left the editor while connecting.
 				if (hadFocus) {
@@ -502,7 +502,7 @@ export class SessionDesktopEditor extends EditorPane {
 		if (this.controlScreen) {
 			clearNode(this.controlScreen);
 		}
-		this.setStatus(status ?? this.watchStatus);
+		this.setStatus(status);
 		this.updatePresentation();
 		// The desktop had focus, so keep it in the editor.
 		if (hadFocus) {
@@ -543,6 +543,7 @@ export class SessionDesktopEditor extends EditorPane {
 			: localize('sessionDesktopEditor.enableInputDescription', "Send your keyboard and mouse input to the desktop. The agent can still use it."));
 		button.setAriaLabel(label);
 		button.element.hidden = !this.control && (!this.watchConnected || this.ports?.desktopSupport?.get() !== 'control');
+		this.container?.classList.toggle('has-control-action', !button.element.hidden);
 		button.enabled = !button.element.hidden && (!!this.control || this.watchConnected);
 		if (this.controlHint) {
 			this.controlHint.hidden = this.control !== 'active';
@@ -619,7 +620,10 @@ export class SessionDesktopEditor extends EditorPane {
 		}
 	}
 
-	private setStatus(status: string): void {
+	private setStatus(message?: string): void {
+		const controlling = this.control === 'active';
+		const status = message ?? (controlling ? localize('sessionDesktopEditor.inputOn', "Your input is on. The agent can still use the desktop.") : this.watchStatus);
+		this.statusElement?.classList.toggle('mode-status', message === undefined && (controlling || this.watchConnected));
 		if (this._status === status) {
 			return;
 		}
