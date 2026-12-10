@@ -58,7 +58,7 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -2148,6 +2148,10 @@ suite('ProtocolServerHandler', () => {
 				calls.push('stop');
 				setStatus({});
 			},
+			async requestSignIn(checkAuthorization) {
+				checkAuthorization();
+				calls.push('signIn');
+			},
 		};
 		const results = [];
 		for (const connection of ['direct', 'relay roots', 'passive relay', 'relay', 'GitHub environment relay'] as const) {
@@ -2176,7 +2180,7 @@ suite('ProtocolServerHandler', () => {
 			const initialStatus = getAgentHostDevTunnelStatus(initialize.result as InitializeResult);
 			transport.sent.length = 0;
 			const responses = [];
-			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {})]) {
+			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {}), request(4, RequestDevTunnelSignInExtensionMethod, {})]) {
 				const response = waitForResponse(transport, responses.length + 2);
 				transport.simulateMessage(message);
 				responses.push(await response);
@@ -2193,17 +2197,17 @@ suite('ProtocolServerHandler', () => {
 				}),
 			});
 		}
-		const unserved = { status: undefined, order: ['response 2', 'response 3'] };
-		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3'] };
+		const unserved = { status: undefined, order: ['response 2', 'response 3', 'response 4'] };
+		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3', 'response 4'] };
 		assert.deepStrictEqual({ results, calls }, {
 			results: [
-				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
-				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
-				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
+				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
+				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
+				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
 				{ connection: 'relay', ...served },
 				{ connection: 'GitHub environment relay', ...served },
 			],
-			calls: ['share', 'stop', 'share', 'stop'],
+			calls: ['share', 'stop', 'signIn', 'share', 'stop', 'signIn'],
 		});
 	});
 

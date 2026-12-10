@@ -14,6 +14,7 @@ import { URI } from '../../../../base/common/uri.js';
 import { ChannelClient, ChannelServer, IChannel, IChannelClient, IChannelServer, IServerChannel, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
 import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ConfigurationTarget, IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../environment/common/environment.js';
@@ -33,7 +34,7 @@ import { AGENT_HOST_CLIENT_BYOK_LM_CHANNEL, AgentHostClientByokLmChannel } from 
 import { AgentHostClientType, editorWindowAgentHostClientInfo } from '../../common/agentHostClientInfo.js';
 import { AgentHostStartupTelemetry } from '../../common/agentHostStartupTelemetry.js';
 import { AgentHostClientConnectionKind } from '../../common/agentHostTelemetry.js';
-import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
+import { AgentHostOTelEnabledSettingId, AgentHostOTelOtlpEndpointSettingId, AgentHostOTelPolicyState, IAgentCreateChatRequestOptions, IAgentHostDevTunnelRequest, IAgentHostManagementService, IAgentHostOTelPolicyReadiness, IAgentHostOTelSettings } from '../../common/agentService.js';
 import { ActionEnvelope, ActionType, INotification, NotificationType } from '../../common/state/sessionActions.js';
 import type { OtlpExportLogsParams } from '../../common/state/protocol/channels-otlp/notifications.js';
 import { ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -391,6 +392,53 @@ suite('LocalAgentHostServiceClient events', () => {
 
 		assert.deepStrictEqual({ counts, listening: onDidChangeRemoteDeviceCount.hasListeners() }, { counts: [0, 2, 3, 0], listening: false });
 	});
+
+	test('a window that already asks its user to sign in to Dev Tunnels claims the next request first', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const onDidRequestDevTunnel = disposables.add(new Emitter<IAgentHostDevTunnelRequest>());
+		const claimed = new Set<string>();
+		const completed: string[] = [];
+		const managementService = new class extends mock<IAgentHostManagementService>() {
+			override readonly onDidRequestDevTunnel = onDidRequestDevTunnel.event;
+			override async claimDevTunnelRequest(id: string) {
+				const first = !claimed.has(id);
+				claimed.add(id);
+				return first;
+			}
+			override async completeDevTunnelRequest(id: string) { completed.push(id); }
+		}();
+		const signIns: string[] = [];
+		const windows = ['first', 'second'].map(name => {
+			const { service, setConnectionState } = createService();
+			const window = { name, asking: false };
+			disposables.add(service.registerDevTunnelSharingHandler({
+				share: async () => assert.fail('Only sign-in is requested'),
+				stop: async () => assert.fail('Only sign-in is requested'),
+				requestSignIn: async () => {
+					signIns.push(`${name} window asked for ${window.asking ? 'the shown' : 'a new'} sign-in`);
+					window.asking = true;
+				},
+				isRequestingSignIn: () => window.asking,
+			}));
+			return { window, service, setConnectionState };
+		});
+		sinon.stub(Object.getPrototypeOf(windows[0].service), '_getManagementService').returns(managementService);
+		for (const { service, setConnectionState } of windows) {
+			service.startAgentHost();
+			setConnectionState(AgentHostClientState.Connected);
+		}
+		windows[1].window.asking = true;
+
+		onDidRequestDevTunnel.fire({ id: 'shown', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+		windows[1].window.asking = false;
+		onDidRequestDevTunnel.fire({ id: 'closed', action: 'signIn', accountId: 'account' });
+		await timeout(2000);
+
+		assert.deepStrictEqual({ signIns, completed }, {
+			signIns: ['second window asked for the shown sign-in', 'first window asked for a new sign-in'],
+			completed: ['shown', 'closed'],
+		});
+	}));
 
 	test('forwards worktree cleanup preparation to the protocol client and propagates failures', async () => {
 		const { service, prepareSessionWorktreeCleanup } = createService();
