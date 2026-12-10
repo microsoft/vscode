@@ -8,4 +8,4 @@ import { unwrappedSkyline } from '../../../browser/celebrations/unwrappedSkyline
 import { unwrappedCelebrationFixtures } from './unwrappedCelebrationFixtureUtils.js';
 
 // Keep this list in step with the celebration's moments: each gets a settled still.
-export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedSkyline, ['finale']));
+export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedSkyline, ['grid', 'rise', 'busiest', 'streak', 'hour', 'quiet', 'saves', 'commits', 'languages', 'github', 'verdict', 'finale']));
