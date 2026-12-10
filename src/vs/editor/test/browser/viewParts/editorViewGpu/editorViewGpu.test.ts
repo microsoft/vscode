@@ -6,7 +6,10 @@
 import assert from 'assert';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { editorViewFontSmoothing } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
+import { editorViewFontSmoothing, inlineDecorationMouseCursors } from '../../../../browser/viewParts/editorViewGpu/editorViewGpu.js';
+import { EditorViewDecorationResolver } from '../../../../browser/viewParts/editorViewGpu/editorViewDecorations.js';
+import { Range } from '../../../../common/core/range.js';
+import { InlineDecoration, InlineDecorationType } from '../../../../common/viewModel/inlineDecorations.js';
 
 suite('editorViewFontSmoothing', () => {
 
@@ -28,6 +31,46 @@ suite('editorViewFontSmoothing', () => {
 			);
 		} finally {
 			workbench.remove();
+		}
+	});
+});
+
+suite('inlineDecorationMouseCursors', () => {
+
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('combines separate overlapping decorations and injected text as the DOM does', () => {
+		const editorRoot = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
+		editorRoot.className = 'monaco-editor';
+		const style = mainWindow.document.head.appendChild(mainWindow.document.createElement('style'));
+		style.textContent = `
+			.monaco-editor .view-lines { cursor: text; }
+			.monaco-editor .detected-link-active { cursor: pointer; }
+			.monaco-editor .detected-link-active.plain-link { cursor: inherit; }
+			.monaco-editor .hint-with-edits { cursor: default; }
+		`;
+		try {
+			const resolver = new EditorViewDecorationResolver(editorRoot);
+			// `edit` stands in for an inlay hint's injected text.
+			const content = 'see Direction now edit';
+			const decoration = (startColumn: number, endColumn: number, className: string) => new InlineDecoration(new Range(1, startColumn, 1, endColumn), className, InlineDecorationType.Regular);
+			assert.deepStrictEqual(inlineDecorationMouseCursors(1, {
+				content,
+				minColumn: 1,
+				maxColumn: content.length + 1,
+				inlineDecorations: [
+					decoration(5, 14, 'detected-link-active'),
+					// Sets no cursor on its own, but with the link the span inherits the view lines' one.
+					decoration(9, 14, 'plain-link'),
+					decoration(18, 23, 'hint-with-edits'),
+				],
+			}, className => resolver.resolveMouseCursor(className)), [
+				{ start: 4, end: 7, cursor: 'pointer' },
+				{ start: 17, end: 21, cursor: 'default' },
+			]);
+		} finally {
+			style.remove();
+			editorRoot.remove();
 		}
 	});
 });
