@@ -511,6 +511,8 @@ export interface ISkylineScene {
 	night: number;
 	/** How far the windows have lit, against each window's own time. */
 	windows: number;
+	/** Lights windows by each floor's height instead of one per chat turn, so no day's count can be read off the shared image. */
+	plainWindows: boolean;
 	/** The skyline traced in VS Code blue. */
 	outline: number;
 	/** Blends the day sky toward {@link hour}'s sky. */
@@ -552,7 +554,7 @@ export interface ISkylineScene {
 export function createSkylineScene(pose: ISkylinePose): ISkylineScene {
 	return {
 		pose, time: 0, blink: false, grid: Infinity, rise: Infinity, dim: [0, 0, 0], streak: 0, quiet: 0, beam: 0, spotlight: undefined, spot: 0, night: 0,
-		windows: 0, outline: 0, sky: 0, hour: 12, sun: 1, labels: 1, ghosts: 1, shadows: 1, wave: -1, hover: undefined, focus: undefined, ring: false, bounce: undefined, sparks: false, cheer: -1, lifts: new Map(), ripple: undefined, solo: 0, full: [0, 0, 0],
+		windows: 0, plainWindows: false, outline: 0, sky: 0, hour: 12, sun: 1, labels: 1, ghosts: 1, shadows: 1, wave: -1, hover: undefined, focus: undefined, ring: false, bounce: undefined, sparks: false, cheer: -1, lifts: new Map(), ripple: undefined, solo: 0, full: [0, 0, 0],
 	};
 }
 
@@ -1403,12 +1405,17 @@ export class SkylineRenderer {
 
 	/** One lit window per chat turn, in a grid on the faces of the chat floor that face the camera. */
 	private drawWindows(context: CanvasRenderingContext2D, tower: ISkylineTower, sides: readonly number[], palette: ISkylinePalette, scene: ISkylineScene, height: number): void {
-		if (!tower.windows || !sides.length) {
+		const windows = scene.plainWindows && tower.windows ? Math.max(2, Math.round(height * 5)) : tower.windows;
+		if (!windows || !sides.length) {
 			return;
 		}
 		let lit = 0;
-		while (lit < tower.windows && tower.lights[lit] <= scene.windows) {
-			lit++;
+		if (scene.plainWindows) {
+			lit = windows;
+		} else {
+			while (lit < windows && tower.lights[lit] <= scene.windows) {
+				lit++;
+			}
 		}
 		if (!lit) {
 			return;
@@ -1420,7 +1427,7 @@ export class SkylineRenderer {
 		const [c0, c1, c2, c3] = this.corners;
 		for (let s = 0; s < count; s++) {
 			const side = sides[s];
-			const share = Math.floor(tower.windows / count) + (s < tower.windows % count ? 1 : 0);
+			const share = Math.floor(windows / count) + (s < windows % count ? 1 : 0);
 			const litHere = Math.floor(lit / count) + (s < lit % count ? 1 : 0);
 			if (!share || !litHere) {
 				continue;

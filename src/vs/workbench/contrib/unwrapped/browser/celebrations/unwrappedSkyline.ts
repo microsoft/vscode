@@ -191,12 +191,16 @@ class UnwrappedSkyline extends Disposable implements IUnwrappedExperience {
 		button(Codicon.debugRestart, localize('unwrapped.skyline.replay', "Replay Tour (Home)"), () => this.restart()).item.classList.add('restart');
 
 		this.help = [
-			localize('unwrapped.skyline.help.city', "Every day of your year is a tower: chat turns at the base, saves in the middle and commits on top. Days with nothing are flat squares and days still to come are outlines."),
-			localize('unwrapped.skyline.help.tour', "A tour flies over your busiest day, your longest streak, your busiest hour, your quiet stretch and your chapters, then night falls and every chat turn becomes a lit window. Space pauses and resumes it, Page Down and Page Up step between stops, Home replays it and End jumps to the end."),
+			this.city.hasChat
+				? localize('unwrapped.skyline.help.city', "Every day of your year is a tower: chat turns at the base, saves in the middle and commits on top. Days with nothing are flat squares and days still to come are outlines.")
+				: localize('unwrapped.skyline.help.cityNoChat', "Every day of your year is a tower: saves at the base and commits on top. Days with nothing are flat squares and days still to come are outlines."),
+			this.city.hasChat
+				? localize('unwrapped.skyline.help.tour', "A tour flies over your busiest day, your longest streak, your busiest hour, your quiet stretch and your chapters, then night falls and your chat turns light the windows. Space pauses and resumes it, Page Down and Page Up step between stops, Home replays it and End jumps to the end.")
+				: localize('unwrapped.skyline.help.tourNoChat', "A tour flies over your busiest day, your longest streak, your busiest hour, your quiet stretch and your chapters, then night falls and your saves light the windows. Space pauses and resumes it, Page Down and Page Up step between stops, Home replays it and End jumps to the end."),
 			localize('unwrapped.skyline.help.camera', "Drag, or use Left and Right Arrow, to turn the city. Drag up and down, or use Up and Down Arrow, to tilt it. Scroll, or press + and -, to zoom. Double-click or press 0 to reset the view."),
 			localize('unwrapped.skyline.help.days', "Shift with Left and Right Arrow walks one day at a time, and Shift with Up and Down Arrow a week at a time; each day is read out. Enter flies to that day and Escape lets go of it. Point at a tower to see its day, and click it to fly there."),
 			localize('unwrapped.skyline.help.ripple', "Click the ground between the towers, or press Shift+Enter, to send a ripple through the city from there."),
-			localize('unwrapped.skyline.help.share', "The end of the tour has Copy Image, Save Image, Copy Text and Replay. The image is your city at night with your totals and verdict. It has no dates and no names of projects, models or tools."),
+			localize('unwrapped.skyline.help.share', "The end of the tour has Copy Image, Save Image, Copy Text and Replay. The image is your city at night with your totals and verdict. Like a contribution graph it shows the shape of your year, with no dates, no numbers for single days and no names of projects, models or tools."),
 		];
 
 		this.registerInput();
@@ -1026,8 +1030,12 @@ class UnwrappedSkyline extends Disposable implements IUnwrappedExperience {
 		}));
 		this._register(DOM.addDisposableListener(stage, DOM.EventType.DBLCLICK, () => this.resetView()));
 		this._register(DOM.addDisposableListener(stage, DOM.EventType.MOUSE_WHEEL, (e: WheelEvent) => {
+			// Only vertical scrolling zooms; a sideways swipe leaves the tour alone.
+			if (!e.deltaY) {
+				return;
+			}
 			e.preventDefault();
-			const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+			const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * this.height : e.deltaY;
 			this.zoomBy(Math.exp(delta * 0.0016));
 		}, { passive: false }));
 		this._register(DOM.addDisposableListener(stage, DOM.EventType.FOCUS, () => {
@@ -1304,7 +1312,9 @@ class UnwrappedSkyline extends Disposable implements IUnwrappedExperience {
 
 	/**
 	 * The city at night with the totals and verdict, 1080 by 1920. Like a contribution graph, it shows the shape of the
-	 * year but no dates, no numbers for single days and no names of projects, models or tools.
+	 * year but no dates, no numbers for single days and no names of projects, models or tools. Its windows follow each
+	 * floor's height rather than its chat turns, and days still to come aren't drawn, so neither a day's count nor the day
+	 * the image was made can be read off it.
 	 */
 	private readonly poster: UnwrappedPoster = (canvas, colors) => {
 		const width = 1080;
@@ -1324,12 +1334,13 @@ class UnwrappedSkyline extends Disposable implements IUnwrappedExperience {
 		const scene = createSkylineScene(pose);
 		scene.night = 1;
 		scene.windows = 1;
+		scene.plainWindows = true;
 		scene.outline = 1;
 		scene.labels = 0;
-		scene.ghosts = 0.6;
+		scene.ghosts = 0;
 		renderer.draw(context, width, height, scene, palette, this.fonts);
 		const sky = renderer.skyOf(scene, palette);
-		const sign = skylineFinaleSign(this.context.year, this.city);
+		const sign = skylineFinaleSign(this.context.year, this.city, false);
 		const layout = layoutSkylineSign(context, sign, this.fonts, 2.05, width - 160);
 		renderer.drawSign(context, layout, 80, 190, palette, sky, height, 1, false);
 		const logo = this.logo.complete && this.logo.naturalWidth ? this.logo : undefined;

@@ -339,8 +339,8 @@ export function buildSkylineStops(year: IUnwrappedYear, city: SkylineCity): ISky
 		announce: !city.totals.windows
 			? localize('unwrapped.skyline.finale.announcePlain', "Night falls on your {0}.", year.year)
 			: hasChat
-				? localize('unwrapped.skyline.finale.announce', "Night falls on your {0}. {1} lit windows, one for every chat turn.", year.year, n(city.totals.windows))
-				: localize('unwrapped.skyline.finale.announceSaves', "Night falls on your {0}. {1} lit windows, one for every save.", year.year, n(city.totals.windows)),
+				? localize('unwrapped.skyline.finale.announce', "Night falls on your {0}. Every lit window is a chat turn.", year.year)
+				: localize('unwrapped.skyline.finale.announceSaves', "Night falls on your {0}. Every lit window is a save.", year.year),
 		duration: Infinity, flight: 2.4, hop: 0.18, drift: 0, signs: [skylineFinaleSign(year, city)], targets: { ...neutral, night: 1, outline: 1, labels: 0.45, ghosts: 0.7 },
 		pose: (width, height) => skylineIsTall(width, height)
 			? fitSkylinePose({ x: center.x, y: 0, z: center.z, yaw: 0.95, pitch: 0.2 }, whole, { left: -0.02, top: 0.04, right: 1.02, bottom: 0.46 }, width, height)
@@ -362,9 +362,9 @@ function finaleInk(stat: IUnwrappedFinaleStat): number {
 }
 
 /** The finale's sign: the totals, and the verdict. Only what is safe to share. */
-export function skylineFinaleSign(year: IUnwrappedYear, city: SkylineCity): ISkylineSign {
+export function skylineFinaleSign(year: IUnwrappedYear, city: SkylineCity, lights = true): ISkylineSign {
 	const verdict = year.verdict;
-	const windows = !city.totals.windows ? undefined : city.hasChat
+	const windows = !lights || !city.totals.windows ? undefined : city.hasChat
 		? localize('unwrapped.skyline.finale.windows', "Every lit window is a chat turn.")
 		: localize('unwrapped.skyline.finale.windowsSaves', "Every lit window is a save.");
 	const you = verdict ? localize('unwrapped.skyline.finale.verdict', "You're {0}.", verdict.title) : undefined;
