@@ -3898,6 +3898,11 @@ suite('RemotesWidget', () => {
 		setConnection(RemoteAgentHostConnectionStatus.connecting, 'The agent host exited');
 		await timeout(0);
 		const retrying = readTroubleshooting(parent);
+		// The retry's transport drops during the handshake while the protocol client restores it.
+		model.troubleshootingInfo = withLastStep('started', 2500);
+		setConnection(RemoteAgentHostConnectionStatus.reconnectingUntil(undefined), 'The agent host exited');
+		await timeout(0);
+		const reconnecting = readTroubleshooting(parent);
 		model.troubleshootingInfo = withLastStep('failed', 3000, 'The agent host exited again');
 		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited again');
 		await timeout(0);
@@ -3911,9 +3916,10 @@ suite('RemotesWidget', () => {
 			actions: ['Retry Connection', 'Restart Distribution...'],
 			links: ['WSL troubleshooting', 'Open Diagnostic Report'],
 		});
-		assert.deepStrictEqual({ failed, retrying, failedAgain }, {
+		assert.deepStrictEqual({ failed, retrying, reconnecting, failedAgain }, {
 			failed: page('Connection failed', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
 			retrying: page('Connecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			reconnecting: page('Reconnecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
 			failedAgain: page('Connection failed', `factory.wsl failed at ${time(3000)}: The agent host exited again`, 'The agent host exited again'),
 		});
 	});

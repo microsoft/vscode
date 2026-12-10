@@ -164,18 +164,23 @@ function getSSHRemoteLogCommand(destination: string | undefined, remoteLog: stri
 	return destination && remoteLog && /^[\w.-]+(?:\/[\w.-]+)*$/.test(remoteLog) ? `ssh ${destination} tail -n 50 ${remoteLog}` : undefined;
 }
 
+/** Whether the remote is connecting, including a transport the protocol client is restoring. */
+function isConnectionAttempt(remote: ICustomizationRemote): boolean {
+	return RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus);
+}
+
 /**
- * Whether a connection attempt follows a failure, such as an automatic retry. Until the attempt ends, the
- * troubleshooting page keeps explaining that failure instead of changing its layout for each attempt.
+ * Whether a connection attempt follows a failure, such as an automatic retry, including one whose transport dropped
+ * during the handshake. Until the attempt ends, the troubleshooting page keeps explaining that failure instead of
+ * changing its layout for each attempt.
  */
 export function isRetryingAfterFailure(remote: ICustomizationRemote, error: string | undefined): boolean {
-	return RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) && !!error;
+	return isConnectionAttempt(remote) && !!error;
 }
 
 /** Whether the remote is connecting or reconnecting without a failure to explain. */
 export function isConnectionPending(remote: ICustomizationRemote, error: string | undefined): boolean {
-	return (RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus))
-		&& !isRetryingAfterFailure(remote, error);
+	return isConnectionAttempt(remote) && !error;
 }
 
 /** The remote's state and connection error, explained per connection type with the actions that may unblock it. */
