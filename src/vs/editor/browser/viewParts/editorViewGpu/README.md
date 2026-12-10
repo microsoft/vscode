@@ -273,6 +273,15 @@ text in `editor.inlineSuggest.fontFamily` keeps its font in a box. It aligns
 `vertical-align: middle` by the editor's x-height, so text in such a box
 (inlay hints in their own font or size) keeps the editor's font.
 
+With a renderer that also draws inline blocks (`supportsInlineBlocks`), a class
+that is a fixed-size `inline-block` on the baseline (`width`, `height` and
+`line-height` in px), such as the color decorator's swatch, draws as one around
+the white space it covers, like the swatch's non-breaking space: the space
+collapses, the class's content width becomes the box's right padding, the box
+takes its border box's height on a line of its `line-height`, and its side
+margins become empty space. Around other text, and with older renderers, the
+class is an inline box like the others.
+
 Text that a class collapses with `display: none` or `font-size: 0`, such as
 `ghost-text-hidden` on the rest of the line a multi-line suggestion moves,
 becomes collapsed tokens: they take no space, so the text, caret and hit

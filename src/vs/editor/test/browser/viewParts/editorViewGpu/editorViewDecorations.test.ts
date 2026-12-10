@@ -499,6 +499,61 @@ suite('EditorViewDecorationResolver', () => {
 		);
 	});
 
+	test('resolves fixed-size inline-blocks such as color swatches when the renderer draws inline blocks', () => {
+		// The color picker's swatch CSS (with a whole-pixel border) and a
+		// decoration's background color.
+		const inlineResolver = resolver(`
+			.monaco-editor .color { background-color: rgb(188, 190, 196); }
+			.monaco-editor .swatch { border: solid 1px #eee; box-sizing: border-box; margin: 0.1em 0.2em 0; width: 0.8em; height: 0.8em; line-height: 0.8em; display: inline-block; }
+			.monaco-editor .content-box { display: inline-block; width: 10px; height: 8px; line-height: 8px; padding: 1px 2px; border: 1px solid red; }
+			.monaco-editor .auto-size { display: inline-block; background-color: red; }
+			.monaco-editor .normal-line { display: inline-block; width: 10px; height: 10px; line-height: normal; background-color: red; }
+			.monaco-editor .middle { display: inline-block; width: 10px; height: 10px; line-height: 10px; vertical-align: middle; background-color: red; }
+		`);
+		inlineResolver.setFontInfo(createBareFontInfoFromRawSettings({ fontFamily: 'Menlo', fontSize: 14, lineHeight: 19 }, 1, true));
+		inlineResolver.inlineBoxes = true;
+		const block = (className: string) => {
+			const block = inlineResolver.resolveInlineStyle(className)?.block;
+			return block && { ...block, id: undefined };
+		};
+		assert.strictEqual(block('color swatch'), undefined, 'renderer without inline blocks');
+
+		inlineResolver.inlineBlocks = true;
+		const swatch = inlineResolver.resolveInlineStyle('color swatch');
+		assert.deepStrictEqual({
+			// Inline, it stays the box it was around the text.
+			swatch: swatch && { ...swatch, id: undefined, block: undefined },
+			swatchBlock: block('color swatch'),
+			contentBox: block('content-box'),
+			autoSize: block('auto-size'),
+			normalLine: block('normal-line'),
+			middle: block('middle'),
+		}, {
+			swatch: {
+				id: undefined,
+				box: { background: 0xbcbec4ff, paddingLeft: 0, paddingRight: 0, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0], borderWidths: [1, 1, 1, 1], borderColor: 0xeeeeeeff },
+				block: undefined,
+			},
+			// Its text collapses, and its 0.8em border box less the border is
+			// its content width, as right padding.
+			swatchBlock: {
+				id: undefined,
+				collapsed: true,
+				box: { background: 0xbcbec4ff, paddingLeft: 0, paddingRight: 11.2 - 2, paddingTop: 0, paddingBottom: 0, radii: [0, 0, 0, 0], borderWidths: [1, 1, 1, 1], borderColor: 0xeeeeeeff, height: 11.2, lineHeight: 11.2 },
+				margins: [2.8, 2.8],
+			},
+			contentBox: {
+				id: undefined,
+				collapsed: true,
+				box: { paddingLeft: 2, paddingRight: 2 + 10, paddingTop: 1, paddingBottom: 1, radii: [0, 0, 0, 0], borderWidths: [1, 1, 1, 1], borderColor: 0xff0000ff, height: 12, lineHeight: 8 },
+			},
+			// Sizes that depend on layout or on the font, and other alignments.
+			autoSize: undefined,
+			normalLine: undefined,
+			middle: undefined,
+		});
+	});
+
 	test('resolves font family and size changes to token fonts', () => {
 		// TextMate `fontSize` rules scale `--editor-font-size`, which the editor sets.
 		editorRoot.style.setProperty('--editor-font-size', '10px');
