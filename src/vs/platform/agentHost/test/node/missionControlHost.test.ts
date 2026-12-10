@@ -707,6 +707,7 @@ suite('Mission Control host integration', () => {
 			assert.deepStrictEqual({
 				scoped: config.scopedRelayCredentials,
 				delegated: !!config.resolveRelayCredentials,
+				automationsUseHostCredentials: config.relayAutomationsUseHostCredentials,
 				copilot: captured.getCredential({ resource })?.token,
 				repository: scope.getCredential({ resource: repository })?.token,
 				repositoryWithoutClientAuthentication,
@@ -716,6 +717,7 @@ suite('Mission Control host integration', () => {
 			}, {
 				scoped: true,
 				delegated: useLocalCredentials,
+				automationsUseHostCredentials: useLocalCredentials,
 				copilot: useLocalCredentials ? 'desktop-token' : 'ios-token',
 				repository: useLocalCredentials ? 'desktop-repository-token' : 'ios-repository-token',
 				repositoryWithoutClientAuthentication: useLocalCredentials ? 'desktop-repository-token' : undefined,

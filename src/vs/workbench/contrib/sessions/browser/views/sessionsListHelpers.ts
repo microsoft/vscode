@@ -978,12 +978,6 @@ function getWorkspaceRowId(uri: URI, workspaces: ISessionListWorkspaces): string
 	return `workspace:${workspaces.getKey(workspaces.getWorkspace(uri)?.uri ?? uri)}`;
 }
 
-/** The id of the workspace row of {@link groupByWorkspaces} that a session lists under. */
-function getSessionWorkspaceRowId(session: ISession, workspaces: ISessionListWorkspaces): string {
-	const uri = getSessionWorkspaceUri(session);
-	return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
-}
-
 /** Whether a persisted collapse state id belongs to a grouping-specific section. */
 export function isGroupingSpecificCollapseStateId(id: string): boolean {
 	return id.startsWith('workspace:') || id.startsWith(ENVIRONMENT_SECTION_PREFIX) || id === 'recent' || id === 'older';
@@ -1018,7 +1012,9 @@ export function getRepositorySectionId(repository: ISessionRepository): string {
  */
 export function getSessionGroupingSectionId(session: ISession, grouping: SessionsGrouping, workspaces?: ISessionListWorkspaces, labelWorkspaces?: Pick<ISessionListWorkspaces, 'getWorkspace'>): string {
 	if (grouping === SessionsGrouping.Workspace && workspaces) {
-		return getSessionWorkspaceRowId(session, workspaces);
+		// The row of groupByWorkspaces that the session lists under
+		const uri = getSessionWorkspaceUri(session);
+		return uri ? getWorkspaceRowId(uri, workspaces) : `workspace:${localize('unknown', "Unknown")}`;
 	}
 	if (grouping === SessionsGrouping.Environment) {
 		return `${ENVIRONMENT_SECTION_PREFIX}${session.environment}`;

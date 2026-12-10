@@ -6,6 +6,7 @@
 import { spawn } from 'child_process';
 import { promises as fs, constants as fsConstants } from 'fs';
 import { constants as osConstants } from 'os';
+import { containerWrapperContainerPathEnvironmentVariable } from './containerWrapperLaunch.js';
 
 export interface ICommandResult {
 	readonly stdout: string;
@@ -31,8 +32,6 @@ export interface IAppleContainerCli {
 	passthrough(args: readonly string[], options: IPassthroughOptions): Promise<number>;
 }
 
-/** The environment variable with the path of Apple's `container` CLI, which is otherwise looked up on the `PATH`. */
-export const containerPathEnvironmentVariable = 'VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH';
 
 const appleNotFoundPatterns = [
 	/^Error: .*?\b(?<kind>container|image|volume) not found: (?<name>.*)$/,
@@ -90,9 +89,9 @@ export class AppleErrorTranslator {
 	}
 }
 
-/** Finds Apple's `container` CLI on macOS: the path of {@link containerPathEnvironmentVariable}, or else `container` on the `PATH` or in `/usr/local/bin`. */
+/** Finds Apple's `container` CLI on macOS: the path of {@link containerWrapperContainerPathEnvironmentVariable}, or else `container` on the `PATH` or in `/usr/local/bin`. */
 export async function findContainerExecutable(env: Readonly<Record<string, string | undefined>>): Promise<string | undefined> {
-	const configured = env[containerPathEnvironmentVariable];
+	const configured = env[containerWrapperContainerPathEnvironmentVariable];
 	const candidates = configured ? [configured] : [...(env.PATH ?? '').split(':').filter(dir => dir).map(dir => `${dir.replace(/\/+$/, '')}/container`), '/usr/local/bin/container'];
 	for (const candidate of candidates) {
 		try {

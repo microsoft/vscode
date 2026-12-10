@@ -43,7 +43,8 @@ export interface IChatSessionArchiveNudgeOptions {
 	readonly compact?: boolean;
 	readonly onArchive: () => Promise<void>;
 	readonly onDismiss: () => void;
-	readonly onOpenCleanupSettings: () => Promise<unknown>;
+	/** Omitted where settings cannot be opened, which hides the configure button. */
+	readonly onOpenCleanupSettings?: () => Promise<unknown>;
 }
 
 /** A session-scoped suggestion whose owner decides when archiving is appropriate. */
@@ -156,6 +157,7 @@ export class ChatSessionArchiveNudge extends Disposable {
 		this.cleanupSettingsButton.label = compact
 			? localize('chat.sessionArchiveNudge.configure', "Configure")
 			: localize('chat.sessionArchiveNudge.configureAutomaticCleanup', "Configure Automatic Cleanup");
+		dom.setVisibility(!!options.onOpenCleanupSettings, this.cleanupSettingsButton.element);
 		const parent = compact ? this.contentElement : this.domNode;
 		if (this.footerElement.parentElement !== parent) {
 			const focusedElement = dom.getActiveElement();
@@ -305,7 +307,7 @@ export class ChatSessionArchiveNudge extends Disposable {
 
 	private async openCleanupSettings(): Promise<void> {
 		try {
-			await this.options.onOpenCleanupSettings();
+			await this.options.onOpenCleanupSettings?.();
 		} catch (error) {
 			this.notificationService.error(localize('chat.sessionArchiveNudge.openCleanupSettingsError', "Unable to open automatic cleanup settings: {0}", toErrorMessage(error)));
 		}

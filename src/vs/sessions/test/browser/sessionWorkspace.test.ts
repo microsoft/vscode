@@ -6,14 +6,15 @@
 import assert from 'assert';
 import { Codicon } from '../../../base/common/codicons.js';
 import { DisposableStore } from '../../../base/common/lifecycle.js';
-import { autorun, constObservable, derived, observableValue } from '../../../base/common/observable.js';
-import { basename, isEqual } from '../../../base/common/resources.js';
+import { autorun, constObservable, derived } from '../../../base/common/observable.js';
+import { basename } from '../../../base/common/resources.js';
 import { URI } from '../../../base/common/uri.js';
 import { upcastPartial } from '../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { getSessionWorkspaceDisplayInfo } from '../../../workbench/services/sessions/common/sessionWorkspaceDisplay.js';
 import { IChat, ISessionWorkspace, ISessionWorkspaceConfig } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ITestSessionWithChat } from '../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 suite('Session Workspace Display Info', () => {
@@ -81,13 +82,8 @@ suite('Session Workspace Display Info', () => {
 		}
 
 		function catalogue(enabled: boolean, ...known: IRecentSessionWorkspace[]) {
-			const workspaces = observableValue<readonly IRecentSessionWorkspace[]>('workspaces', known);
-			const service = upcastPartial<ISessionWorkspacesService>({
-				enabled: constObservable(enabled),
-				workspaces,
-				getWorkspace: uri => workspaces.get().find(candidate => isEqual(candidate.uri, uri) || candidate.previousUris?.some(previous => isEqual(previous, uri))),
-			});
-			return { workspaces, service };
+			const service = new TestSessionWorkspacesService(known, enabled);
+			return { workspaces: service.managedWorkspaces, service };
 		}
 
 		function titleOf(sessionWorkspace: ISessionWorkspace, workspaces: ISessionWorkspacesService | undefined): string | undefined {

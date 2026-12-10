@@ -11,3 +11,9 @@ export const containerWrapperScriptName = 'containerWrapper.sh';
  * VS Code's executable, which it runs with `ELECTRON_RUN_AS_NODE=1`. Without it, the script runs `node` on the `PATH`.
  */
 export const containerWrapperNodeEnvironmentVariable = 'VSCODE_CONTAINER_WRAPPER_NODE';
+
+/**
+ * The environment variable with the path of Apple's `container` CLI that {@link containerWrapperScriptName} runs. Without it,
+ * the wrapper looks up `container` on the `PATH` or in `/usr/local/bin`.
+ */
+export const containerWrapperContainerPathEnvironmentVariable = 'VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH';
