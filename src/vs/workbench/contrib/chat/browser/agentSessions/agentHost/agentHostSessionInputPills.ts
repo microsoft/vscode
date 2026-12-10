@@ -248,10 +248,10 @@ function addSubagentBrowserOwnerIds(ownerIds: Set<string>, sessionResource: URI,
 	const query = new URLSearchParams(sessionResource.query);
 	query.set(CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, chatResource);
 	ownerIds.add(sessionResource.with({ fragment: chatResource, query: query.toString() }).toString());
-	// Retain browser ownership for editors restored with the legacy local chat fragment.
 	const chatId = getAgentHostChatId(chatResource);
 	// The originating chat resource the agent host stamps keeps the session's other query fields.
 	ownerIds.add(getAgentHostSessionResource(sessionResource).with({ fragment: chatId }).toString());
+	// Retain browser ownership for editors restored with the legacy local chat fragment.
 	ownerIds.add(sessionResource.with({ fragment: chatId, query: null }).toString());
 	ownerIds.add(sessionResource.with({ fragment: chatId, query: query.toString() }).toString());
 }
