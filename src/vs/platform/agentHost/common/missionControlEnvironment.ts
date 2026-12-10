@@ -107,6 +107,12 @@ export interface IMissionControlSharingService {
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;
+	/**
+	 * Whether this computer is to be shared as a GitHub environment next to the Dev Tunnel that is its Remote Connections
+	 * method, e.g. so that its sessions can be continued in GitHub Mobile. The Dev Tunnel stays the method, and the GitHub
+	 * environment turns off with it. Choosing GitHub Environments as the method keeps sharing the GitHub environment.
+	 */
+	readonly nextToDevTunnel: IObservable<boolean>;
 	/** The ID of the GitHub account this computer is shared with as a GitHub environment, once that sharing was set up. */
 	readonly accountId: string | undefined;
 	/** Machine-local name override used when registering this environment. */
@@ -115,8 +121,10 @@ export interface IMissionControlSharingService {
 	/**
 	 * Enabling waits for the latest configuration and bounded transient retries; disabling cancels pending enablement.
 	 * Enabling rejects with a cancellation error when sign-in is canceled, and with a {@link GitHubEnvironmentSharingError} for known failures.
+	 * With `nextToDevTunnel`, enabling shares this computer next to its Dev Tunnel (see {@link nextToDevTunnel}) unless
+	 * GitHub Environments already is the method.
 	 */
-	setEnabled(enabled: boolean): Promise<void>;
+	setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void>;
 	/** Supplies the local folder catalogue from the window's workspace-selection surface. */
 	setProjectFolders(folders: readonly URI[]): void;
 }
@@ -135,9 +143,9 @@ export interface IRemoteGitHubEnvironmentShare {
 }
 
 /**
- * Shares directly connected remote agent hosts (SSH, WSL, tunnels) as GitHub
- * environments with this window's GitHub account, so other applications that
- * support GitHub environments can use them.
+ * Shares directly connected remote agent hosts (SSH, WSL, tunnels, Dev Containers)
+ * as GitHub environments with this window's GitHub account, so other applications
+ * that support GitHub environments can use them.
  */
 export interface IRemoteGitHubEnvironmentSharingService {
 	readonly _serviceBrand: undefined;
