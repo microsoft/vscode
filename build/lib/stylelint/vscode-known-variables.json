@@ -1118,6 +1118,8 @@
 		"--sessions-voice-icon-glow-color",
 		"--unwrapped-accent",
 		"--unwrapped-backdrop",
+		"--unwrapped-delay",
+		"--unwrapped-word",
 		"--unwrapped-card-background",
 		"--unwrapped-card-border",
 		"--unwrapped-shadow",

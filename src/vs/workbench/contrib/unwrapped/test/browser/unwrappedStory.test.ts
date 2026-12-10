@@ -5,10 +5,15 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IUnwrappedEffects, UnwrappedField, unwrappedMorphPairs, unwrappedRows } from '../../browser/unwrappedField.js';
 import { unwrappedChapters } from '../../browser/unwrappedPresentation.js';
-import { unwrappedDailyScene, unwrappedLongestRun } from '../../browser/unwrappedScenes.js';
+import { unwrappedDailyScene, unwrappedLongestRun, unwrappedRankingScene } from '../../browser/unwrappedScenes.js';
 import { unwrappedFinaleStats, unwrappedStoryPages } from '../../browser/unwrappedStory.js';
 import { createUnwrappedFixtureHistory } from './unwrappedFixtureData.js';
+
+/** A field that ignores every effect, for checking what a toy says it did. */
+const quietField = new Proxy({}, { get: () => () => undefined }) as unknown as UnwrappedField;
+const quietEffects: IUnwrappedEffects = { shake: () => { }, later: () => { } };
 
 suite('VS Code Unwrapped story', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -53,6 +58,34 @@ suite('VS Code Unwrapped story', () => {
 		const at = (date: number) => scene.describe?.(5 + date, row) ?? '';
 		assert.ok(at(4).endsWith('3 turns, day 2 of your 3-day streak'), at(4));
 		assert.ok(at(1).endsWith('3 turns') && !at(1).includes('streak'), at(1));
+	});
+
+	test('gives every page after the year a toy to play', () => {
+		const history = createUnwrappedFixtureHistory();
+		const pages = unwrappedStoryPages(history, unwrappedChapters(history.snapshot, history.github, history.blobby));
+		const layout = { top: 20, bottom: unwrappedRows - 3 };
+		assert.deepStrictEqual(pages.filter(page => !page.scene(layout).toy?.label).map(page => page.id), ['gift', 'intro']);
+	});
+
+	test('says what a toy did, so playing never depends on seeing it', () => {
+		const daily = Array.from({ length: 365 }, (_, day) => day === 0 ? 2 : day >= 2 && day <= 4 ? (day === 3 ? 5 : 3) : 0);
+		const year = unwrappedDailyScene({ daily, year: 2026, last: 364, describe: count => `${count} turns` }, { top: 10, bottom: 50 });
+		// From the keyboard, the year pops its busiest day, which here is in the middle of the streak.
+		const popped = year.toy?.play(quietField, quietEffects, 0) ?? '';
+		assert.ok(popped.endsWith('5 turns, day 2 of your 3-day streak'), popped);
+		const race = unwrappedRankingScene([{ name: 'TypeScript', count: 537, value: '537' }, { name: 'CSS', count: 132, value: '132' }], { top: 20, bottom: 52 });
+		assert.strictEqual(race.toy?.play(quietField, quietEffects, 0), 'TypeScript wins with 537.');
+	});
+
+	test('morphs bits from one shape to the next without any appearing from nowhere', () => {
+		const ring = (size: number) => [{ x: 0, y: -size }, { x: size, y: 0 }, { x: 0, y: size }, { x: -size, y: 0 }];
+		// Each bit keeps its side of the shape as it grows.
+		assert.deepStrictEqual(unwrappedMorphPairs(ring(1), ring(5)), { pairs: [0, 1, 2, 3], left: [] });
+		// With more new bits than old ones, old bits are shared, still by side.
+		assert.deepStrictEqual(unwrappedMorphPairs(ring(1), [...ring(5), ...ring(8)]), { pairs: [0, 1, 2, 3, 0, 1, 2, 3], left: [] });
+		// With fewer, the extras are left over to fall away.
+		assert.deepStrictEqual(unwrappedMorphPairs([...ring(1), ...ring(2)], ring(5)), { pairs: [0, 1, 2, 3], left: [4, 5, 6, 7] });
+		assert.deepStrictEqual(unwrappedMorphPairs([], ring(5)), { pairs: [-1, -1, -1, -1], left: [] });
 	});
 
 	test('finds the longest run of active days, earliest first on ties', () => {

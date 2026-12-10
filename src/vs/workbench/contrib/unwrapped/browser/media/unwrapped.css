@@ -418,27 +418,131 @@
 	height: 18px;
 }
 
-/* The bits sweep first, then each line of the page arrives a beat after the one before. */
+/* The bits move first, then each line of the page arrives a beat after the one before. A drumroll delays it all. */
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > * {
-	animation: unwrapped-enter 500ms cubic-bezier(0.2, 0.7, 0.2, 1) 220ms both;
+	animation: unwrapped-enter 500ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 220ms);
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(2) {
-	animation-delay: 300ms;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 300ms);
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(3) {
-	animation-delay: 380ms;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 380ms);
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(n + 4) {
-	animation-delay: 460ms;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 460ms);
 }
 
 @keyframes unwrapped-enter {
 	from {
 		opacity: 0;
 		transform: translateY(10px);
+	}
+}
+
+/* Titles pop in a word at a time, with a little overshoot. */
+.unwrapped-view .unwrapped-word {
+	display: inline-block;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > .unwrapped-title {
+	animation: none;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-word {
+	animation: unwrapped-word 560ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+	animation-delay: calc(var(--unwrapped-delay, 0ms) + 280ms + var(--unwrapped-word, 0) * 70ms);
+}
+
+@keyframes unwrapped-word {
+	from {
+		opacity: 0;
+		transform: translateY(0.45em) scale(0.6) rotate(-6deg);
+	}
+}
+
+/* A big number lands with a bounce once it has counted up. */
+.unwrapped-view .unwrapped-value > span {
+	display: inline-block;
+	transform-origin: left bottom;
+}
+
+.monaco-enable-motion .unwrapped-view .unwrapped-value.landed > span {
+	animation: unwrapped-land 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes unwrapped-land {
+	35% {
+		transform: translateY(-3px) scale(1.1);
+	}
+}
+
+/* A page's toy: a quiet button at the foot of the card that says what to try. */
+.unwrapped-view .unwrapped-toy {
+	position: absolute;
+	bottom: 8px;
+	left: 50%;
+	z-index: 3;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size100);
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-large);
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-label1);
+	white-space: nowrap;
+	cursor: pointer;
+	transform: translateX(-50%);
+}
+
+.unwrapped-view .unwrapped-toy:hover {
+	color: var(--vscode-foreground);
+	background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
+}
+
+.unwrapped-view .unwrapped-toy:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.unwrapped-view .unwrapped-toy[hidden] {
+	display: none;
+}
+
+/* Clicking Blobby, the toy or an arrow is play, not navigation, so only keyboard focus draws a ring. */
+.monaco-workbench .unwrapped-view :is(.unwrapped-blobby, .unwrapped-toy, .unwrapped-nav):focus:not(:focus-visible) {
+	outline: none;
+}
+
+/* While a detail shows under the pointer, it takes the toy's place. */
+.unwrapped-view .unwrapped-card.reading .unwrapped-toy {
+	visibility: hidden;
+}
+
+/* The toy's icon gives a small nudge now and then, as an invitation. */
+.monaco-enable-motion .unwrapped-view .unwrapped-toy .codicon {
+	animation: unwrapped-nudge 3.2s ease-in-out infinite;
+}
+
+@keyframes unwrapped-nudge {
+	0%,
+	82%,
+	100% {
+		transform: rotate(0);
+	}
+
+	88% {
+		transform: rotate(-14deg) scale(1.15);
+	}
+
+	94% {
+		transform: rotate(10deg) scale(1.1);
 	}
 }
 

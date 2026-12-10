@@ -3,9 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Codicon } from '../../../../base/common/codicons.js';
 import { localize } from '../../../../nls.js';
 import { daysInYear, dayOfYear } from '../common/unwrapped.js';
-import { IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedTone, unwrappedChars, unwrappedCols, unwrappedNoise } from './unwrappedField.js';
+import { IUnwrappedGlyph, IUnwrappedScene, IUnwrappedSceneContext, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedChars, unwrappedCols, unwrappedNoise, unwrappedRows } from './unwrappedField.js';
 import { formatUnwrappedNumber } from './unwrappedPresentation.js';
 
 /** Rows a scene may draw in, below or around the page's text. */
@@ -32,6 +33,18 @@ function livelyBit(c: number, r: number, t: number, reduced: boolean): string {
 	const period = 900 + unwrappedNoise(c, r, 3) * 2400;
 	return unwrappedNoise(c, r, Math.floor(t / period) + 11) < 0.1 ? (bit === '0' ? '1' : '0') : bit;
 }
+
+/** The middle of a cell, in card pixels. */
+function cellX(c: number): number {
+	return c * unwrappedCellWidth + unwrappedCellWidth / 2;
+}
+
+function cellY(r: number): number {
+	return r * unwrappedCellHeight + unwrappedCellHeight / 2;
+}
+
+/** Chart colors that look good together in one firework. */
+export const unwrappedFireworkTones: readonly (readonly UnwrappedTone[])[] = [['blue', 'fg'], ['purple', 'gold'], ['green', 'blue'], ['orange', 'gold'], ['red', 'purple'], ['gold', 'fg']];
 
 function ease(t: number): number {
 	const k = Math.max(0, Math.min(1, t));
@@ -237,6 +250,8 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - 24) / 2));
 	const max = Math.max(1, ...daily);
 	const streak = unwrappedLongestRun(daily);
+	const inStreak = (day: number) => !!streak && day >= streak.start && day < streak.start + streak.length;
+	const busiest = daily.reduce((best, count, day) => day <= last && count > (daily[best] ?? 0) ? day : best, 0);
 	const monthLabels = Array.from({ length: 12 }, (_, month) => new Date(year, month, 1).toLocaleDateString(undefined, { month: 'narrow' }));
 	const dayAt = (c: number, r: number) => {
 		const offset = r - top;
@@ -250,11 +265,27 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 		}
 		return { month, date, day: dayOfYear(new Date(year, month, date).getTime(), year) };
 	};
+	const cellOf = (day: number) => {
+		const date = new Date(year, 0, 1 + day);
+		return { c: left + date.getDate() - 1, r: top + date.getMonth() * 2 };
+	};
+	const dayText = (day: number) => {
+		const date = new Date(year, 0, 1 + day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+		const text = localize('unwrapped.scene.day', "{0}: {1}", date, options.describe(daily[day] ?? 0));
+		// The streak is gold, and it says so too, so it never depends on color alone.
+		return streak && inStreak(day)
+			? localize('unwrapped.scene.streakDay', "{0}, day {1} of your {2}-day streak", text, day - streak.start + 1, streak.length)
+			: text;
+	};
 	const streakSweep = 1300;
+	const settle = streakSweep + (streak?.length ?? 0) * 35 + 300;
+	/** A day that was just popped flashes bright. */
+	let popped: { readonly day: number; readonly at: number } | undefined;
 	return {
-		settle: streakSweep + (streak?.length ?? 0) * 35 + 300,
+		settle,
 		stableBits: true,
-		glyph(c, r, t, out) {
+		ambient: true,
+		glyph(c, r, t, out, context) {
 			const offset = r - top;
 			if (offset >= 0 && offset < 24 && offset % 2 === 0 && c === left - 3) {
 				return t > offset * 40 ? set(out, monthLabels[offset / 2], 0.7, 'muted') : false;
@@ -277,22 +308,52 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 			if (!count) {
 				return set(out, '0', 0.26, 'muted');
 			}
-			if (streak && cell.day >= streak.start && cell.day < streak.start + streak.length && t >= streakSweep + (cell.day - streak.start) * 35) {
+			if (popped && popped.day === cell.day && t - popped.at >= 0 && t - popped.at < 450) {
+				return set(out, '1', 1, 'fg');
+			}
+			if (streak && inStreak(cell.day) && t >= streakSweep + (cell.day - streak.start) * 35) {
+				// Every few seconds a spark runs the length of the streak, like a lit fuse.
+				if (!context.reduced && t > settle) {
+					const head = streak.start + ((t - settle) % 4200) / 1100 * (streak.length + 4);
+					if (cell.day <= head && cell.day > head - 2.5) {
+						return set(out, '1', 1, 'fg');
+					}
+				}
 				return set(out, '1', 1, 'gold');
 			}
 			return set(out, '1', 0.5 + 0.5 * Math.log1p(count) / Math.log1p(max), 'accent');
 		},
 		describe(c, r) {
 			const cell = dayAt(c, r);
-			if (!cell || cell.day > last || cell.day >= daily.length) {
-				return undefined;
-			}
-			const date = new Date(year, cell.month, cell.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-			const text = localize('unwrapped.scene.day', "{0}: {1}", date, options.describe(daily[cell.day] ?? 0));
-			// The streak is gold, and it says so too, so it never depends on color alone.
-			return streak && cell.day >= streak.start && cell.day < streak.start + streak.length
-				? localize('unwrapped.scene.streakDay', "{0}, day {1} of your {2}-day streak", text, cell.day - streak.start + 1, streak.length)
-				: text;
+			return cell && cell.day <= last && cell.day < daily.length ? dayText(cell.day) : undefined;
+		},
+		toy: {
+			label: localize('unwrapped.toy.popDay', "Pop your busiest day"),
+			icon: Codicon.sparkle,
+			hit(c, r) {
+				const cell = dayAt(c, r);
+				return !!cell && cell.day <= last;
+			},
+			play(field, effects, t, at) {
+				const clicked = at && dayAt(Math.floor(at.x / unwrappedCellWidth), Math.floor(at.y / unwrappedCellHeight));
+				const day = clicked && clicked.day <= last ? clicked.day : busiest;
+				const { c, r } = cellOf(day);
+				const count = daily[day] ?? 0;
+				popped = { day, at: t };
+				// Busier days pop bigger.
+				const size = count ? 8 + Math.round(34 * Math.log1p(count) / Math.log1p(max)) : 4;
+				field.burst(cellX(c), cellY(r), size, inStreak(day) ? ['gold', 'fg'] : ['accent', 'fg'], { speed: 0.1 + 0.22 * size / 42, up: 0.12 });
+				if (streak && inStreak(day)) {
+					// Popping a streak day lights the whole streak, one day after another.
+					for (let i = 0; i < streak.length; i++) {
+						const cell = cellOf(streak.start + i);
+						effects.later(i * 45, () => field.burst(cellX(cell.c), cellY(cell.r), 4, ['gold'], { speed: 0.14, up: 0.12 }));
+					}
+					effects.later(streak.length * 45, () => effects.shake(0.35));
+				}
+				field.animateFor(900);
+				return dayText(day);
+			},
 		},
 	};
 }
@@ -311,7 +372,10 @@ export interface IUnwrappedBarsOptions {
 	readonly peakLabel?: string;
 }
 
-/** An equalizer of block bars, one per value, that grow in and then bounce gently, with the busiest bar in gold. */
+/**
+ * An equalizer of block bars, one per value, that grow in and bounce gently, with the busiest bar in gold. Bars rise
+ * toward the pointer like keys, a playhead runs across the day now and then, and playing it pops every hour in turn.
+ */
 export function unwrappedBarsScene(options: IUnwrappedBarsOptions, layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const { values } = options;
 	const left = Math.floor((unwrappedCols - values.length) / 2);
@@ -322,6 +386,19 @@ export function unwrappedBarsScene(options: IUnwrappedBarsOptions, layout: IUnwr
 	const settle = values.length * 30 + 700;
 	const label = options.peakLabel;
 	const labelColumn = label ? Math.max(0, Math.min(unwrappedCols - label.length, left + peak - Math.floor(label.length / 2))) : 0;
+	const sweep = 1300;
+	let playedAt = -Infinity;
+	const barHeight = (index: number) => values[index] ? Math.max(1, Math.round(values[index] / max * height)) : 0;
+	/** Where the playhead is, in bars, or undefined when it is resting. */
+	const playhead = (t: number) => {
+		const since = t - playedAt;
+		if (since >= 0 && since < sweep) {
+			return since / sweep * (values.length + 2) - 1;
+		}
+		const loop = (t - settle) % 7000;
+		return t > settle && loop < 2400 ? loop / 2400 * (values.length + 4) - 2 : undefined;
+	};
+	const inBars = (c: number, r: number) => c >= left && c < left + values.length && r <= axis + 1 && r >= axis - height - 3;
 	return {
 		settle,
 		ambient: true,
@@ -343,20 +420,64 @@ export function unwrappedBarsScene(options: IUnwrappedBarsOptions, layout: IUnwr
 			}
 			const grow = context.reduced ? 1 : ease((t - index * 30) / 650);
 			const bounce = context.reduced || t < settle || index === peak ? 1 : 0.93 + 0.07 * Math.sin(t / 260 + index * 0.8);
-			const bar = values[index] ? Math.max(1, Math.round(values[index] / max * height * grow * bounce)) : 0;
+			let bar = values[index] ? Math.max(1, Math.round(values[index] / max * height * grow * bounce)) : 0;
+			let lit = false;
+			if (!context.reduced && values[index]) {
+				const pointer = context.pointer;
+				if (pointer && inBars(pointer.c, pointer.r)) {
+					bar += Math.max(0, 2 - Math.abs(pointer.c - c));
+				}
+				const head = playhead(t);
+				if (head !== undefined && Math.abs(index - head) < 1) {
+					bar += 2;
+					lit = true;
+				}
+			}
 			const fromBottom = axis - r;
-			return fromBottom >= 1 && fromBottom <= bar
-				? set(out, half, index === peak ? 1 : 0.55 + 0.45 * values[index] / max, index === peak ? 'gold' : 'accent')
-				: false;
+			if (fromBottom < 1 || fromBottom > bar) {
+				return false;
+			}
+			if (lit) {
+				return set(out, half, 1, index === peak ? 'gold' : 'fg');
+			}
+			return set(out, half, index === peak ? 1 : 0.55 + 0.45 * values[index] / max, index === peak ? 'gold' : 'accent');
 		},
 		describe(c, r) {
 			const index = c - left;
 			return index >= 0 && index < values.length && r <= axis + 1 && r >= axis - height - 3 ? options.describe(index, values[index]) : undefined;
 		},
+		toy: {
+			label: localize('unwrapped.toy.playDay', "Play your day"),
+			icon: Codicon.play,
+			hit: inBars,
+			play(field, effects, t) {
+				playedAt = t;
+				values.forEach((value, index) => {
+					if (!value) {
+						return;
+					}
+					effects.later((index + 1) / (values.length + 2) * sweep, () => {
+						const x = cellX(left + index);
+						const y = cellY(axis - barHeight(index) - 2);
+						if (index === peak) {
+							field.burst(x, y, 44, ['gold', 'fg'], { speed: 0.3, up: 0.24 });
+							effects.shake(0.4);
+						} else {
+							field.burst(x, y, 2 + Math.round(10 * value / max), ['accent'], { speed: 0.15, up: 0.22, chars: '1' });
+						}
+					});
+				});
+				field.animateFor(sweep + 1500);
+				return options.describe(peak, values[peak]);
+			},
+		},
 	};
 }
 
-/** A tank that fills with dithered pixels, split into layers such as input and output tokens, with labels on the right. */
+/**
+ * A tank that fills with dithered pixels poured in from the top, split into layers such as input and output tokens,
+ * with labels on the right. Shaking it sloshes the surface and throws bits up.
+ */
 export function unwrappedLevelScene(layers: readonly { readonly share: number; readonly label: string; readonly tone: UnwrappedTone }[], layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const bottom = layout.bottom - 1;
 	const full = Math.max(8, Math.floor((bottom - layout.top) * 0.78));
@@ -364,13 +485,23 @@ export function unwrappedLevelScene(layers: readonly { readonly share: number; r
 	const right = unwrappedCols - 13;
 	// Each layer gets at least one row so a small share stays visible.
 	const thickness = layers.map(layer => Math.max(1, Math.round(layer.share / total * full)));
+	const pour = Math.floor((right - 1) / 2);
+	const fill = 1500;
+	let shakenAt = -Infinity;
+	const inTank = (c: number, r: number) => c < right - 1 && r <= bottom && r >= bottom - full - 2;
 	return {
 		settle: 1600,
 		ambient: true,
 		glyph(c, r, t, out, context) {
-			const level = full * (context.reduced ? 1 : ease(t / 1500));
-			const wave = context.reduced ? 0 : Math.sin(c * 0.35 + t / 520) * 0.7 + Math.sin(c * 0.12 - t / 800) * 0.5;
+			const level = full * (context.reduced ? 1 : ease(t / fill));
+			const since = t - shakenAt;
+			const slosh = since >= 0 ? 1 + 3.2 * Math.exp(-since / 650) : 1;
+			const wave = context.reduced ? 0 : (Math.sin(c * 0.35 + t / 520 * slosh) * 0.7 + Math.sin(c * 0.12 - t / 800) * 0.5) * slosh;
 			const depth = bottom - r;
+			// While it fills, a stream of bits pours in from the top.
+			if (!context.reduced && t < fill + 150 && Math.abs(c - pour) < 1 && r >= layout.top && depth >= level) {
+				return unwrappedNoise(c, r, Math.floor(t / 60)) < 0.75 ? set(out, unwrappedNoise(c, r, Math.floor(t / 90) + 5) < 0.5 ? '0' : '1', 0.85, layers[layers.length - 1]?.tone ?? 'accent') : false;
+			}
 			let base = 0;
 			for (const [i, layer] of layers.entries()) {
 				const layerTop = base + thickness[i];
@@ -392,10 +523,25 @@ export function unwrappedLevelScene(layers: readonly { readonly share: number; r
 			}
 			return false;
 		},
+		toy: {
+			label: localize('unwrapped.toy.shakeTank', "Shake the tank"),
+			icon: Codicon.zap,
+			hit: inTank,
+			play(field, effects, t) {
+				shakenAt = t;
+				effects.shake(0.7);
+				const y = cellY(bottom - full);
+				for (const [i, x] of [0.2, 0.5, 0.8].entries()) {
+					effects.later(i * 70, () => field.burst(x * (right - 1) * unwrappedCellWidth, y, 16, layers.map(layer => layer.tone), { speed: 0.2, up: 0.28, bounce: 0.3 }));
+				}
+				field.animateFor(2400);
+				return undefined;
+			},
+		},
 	};
 }
 
-/** An hourglass of bits that runs out, then reports the time, for the longest turn. */
+/** An hourglass of bits that runs out, then reports the time, for the longest turn. Flipping it runs it again. */
 export function unwrappedHourglassScene(duration: string, layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const half = Math.max(6, Math.min(10, Math.floor((layout.bottom - layout.top - 6) / 2)));
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - (half * 2 + 5)) / 2));
@@ -410,11 +556,14 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 		const k = Math.abs(row - glass - half + 0.5) / half;
 		return 0.9 + (widest - 0.9) * Math.pow(k, 0.85);
 	};
-	return {
+	/** When the sand last started to run, and how long it takes. The first run is slow; a flip runs quicker. */
+	let runFrom = 200;
+	let runFor = 2200;
+	const scene: IUnwrappedScene = {
 		settle: 2600,
 		ambient: true,
 		glyph(c, r, t, out, context) {
-			const p = context.reduced ? 1 : ease(Math.max(0, t - 200) / 2200);
+			const p = context.reduced ? 1 : ease(Math.max(0, t - runFrom) / runFor);
 			const x = Math.abs(c + 0.5 - center);
 			if ((r === top || r === bottom) && x < widest + 2) {
 				return set(out, full, 0.55, 'muted');
@@ -451,7 +600,28 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 			}
 			return false;
 		},
+		toy: {
+			label: localize('unwrapped.toy.flip', "Flip the hourglass"),
+			icon: Codicon.debugRestart,
+			hit: (c, r) => r >= top && r <= bottom + 2 && Math.abs(c + 0.5 - center) < widest + 2,
+			play(field, effects, t) {
+				const flip = 650;
+				// The sand flies back up into the top bulb, then runs again, quicker this time.
+				field.morph(scene, {
+					at: t + flip, duration: flip, arc: 26, stagger: 40, prepare: () => {
+						runFrom = t + flip + 150;
+						runFor = 1500;
+					},
+				});
+				effects.later(flip * 2 + 150 + 1500, () => {
+					effects.shake(0.45);
+					field.burst(center * unwrappedCellWidth, cellY(bottom + 2), 26, ['add', 'fg'], { speed: 0.24, up: 0.22 });
+				});
+				return undefined;
+			},
+		},
 	};
+	return scene;
 }
 
 export interface IUnwrappedRankItem {
@@ -460,7 +630,7 @@ export interface IUnwrappedRankItem {
 	readonly value: string;
 }
 
-/** A race of named bars: names type out, bars grow, and the leader is drawn in the page accent. */
+/** A race of named bars: names type out, bars grow, and the leader is drawn in the page accent. Racing again restarts it. */
 export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const shown = items.slice(0, 5);
 	const left = 3;
@@ -468,6 +638,21 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 	const spacing = Math.max(3, Math.min(4, Math.floor((layout.bottom - layout.top) / Math.max(1, shown.length))));
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - shown.length * spacing) / 2));
 	const max = Math.max(1, ...shown.map(item => item.count));
+	const lengthOf = (index: number) => Math.max(1, Math.round(shown[index].count / max * (right - left)));
+	let racedAt = -Infinity;
+	let races = 0;
+	/** In a race every bar sets off at once at its own pace, with a little wobble. */
+	const paceOf = (index: number) => 650 + unwrappedNoise(index, races, 4) * 650;
+	const grow = (index: number, t: number, reduced: boolean) => {
+		if (reduced) {
+			return 1;
+		}
+		const since = t - racedAt;
+		if (since >= 0) {
+			return Math.min(1, ease(since / paceOf(index)) * (1 + 0.06 * Math.sin(since / 80 + index)));
+		}
+		return ease((t - index * 160 - 200) / 700);
+	};
 	return {
 		settle: shown.length * 160 + 900,
 		glyph(c, r, t, out, context) {
@@ -482,7 +667,7 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 			if (line === 0) {
 				const value = item.value;
 				const name = truncate(item.name, right - left - value.length - 2);
-				const typed = context.reduced ? name.length : Math.floor((t - start) / 22);
+				const typed = context.reduced || t - racedAt >= 0 ? name.length : Math.floor((t - start) / 22);
 				const nameCh = textAt(name.slice(0, Math.max(0, typed)), c, left);
 				if (nameCh) {
 					return set(out, nameCh, index === 0 ? 1 : 0.8, index === 0 ? 'accent' : 'fg');
@@ -491,7 +676,7 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 				return valueCh ? set(out, valueCh, 0.75, 'muted') : false;
 			}
 			if (line === 1 && c >= left && c < right) {
-				const length = Math.max(1, Math.round(item.count / max * (right - left)) * (context.reduced ? 1 : ease((t - start - 200) / 700)));
+				const length = Math.max(1, Math.round(lengthOf(index) * grow(index, t, context.reduced)));
 				return c - left < length ? set(out, half, index === 0 ? 1 : 0.5, 'accent') : set(out, light, 0.8, 'muted');
 			}
 			return false;
@@ -500,10 +685,26 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 			const index = Math.floor((r - top) / spacing);
 			return r >= top && index < shown.length ? `${shown[index].name}: ${shown[index].value}` : undefined;
 		},
+		toy: shown.length ? {
+			label: localize('unwrapped.toy.race', "Race again"),
+			icon: Codicon.debugRestart,
+			hit: (c, r) => r >= top && r < top + shown.length * spacing && c >= left && c < right,
+			play(field, effects, t) {
+				racedAt = t;
+				races++;
+				// The leader crosses its line with a pop of gold.
+				effects.later(paceOf(0), () => {
+					field.burst(cellX(left + lengthOf(0)), cellY(top + 1), 30, ['gold', 'accent'], { speed: 0.26, up: 0.2 });
+					effects.shake(0.3);
+				});
+				field.animateFor(Math.max(...shown.map((_, index) => paceOf(index))) + 900);
+				return localize('unwrapped.toy.raceWinner', "{0} wins with {1}.", shown[0].name, shown[0].value);
+			},
+		} : undefined,
 	};
 }
 
-/** Projects as `tree` output, typed out one line at a time with dotted leaders to each count. */
+/** Projects as `tree` output, typed out one line at a time with dotted leaders to each count. Growing it again retypes it with a pop per line. */
 export function unwrappedTreeScene(items: readonly IUnwrappedRankItem[], layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const shown = items.slice(0, 6);
 	const left = 3;
@@ -514,8 +715,9 @@ export function unwrappedTreeScene(items: readonly IUnwrappedRankItem[], layout:
 		const branch = `${index === shown.length - 1 ? cornerUpRight : teeRight}${horizontal}${horizontal} `;
 		const name = truncate(item.name, right - left - branch.length - item.value.length - 3);
 		const dots = middleDot.repeat(Math.max(1, right - left - branch.length - name.length - item.value.length - 2));
-		return { branch, name, dots, value: item.value };
+		return { branch, name, dots, value: item.value, text: `${branch}${name} ${dots} ${item.value}` };
 	});
+	let grownAt = 0;
 	return {
 		settle: (shown.length + 1) * 260 + 400,
 		glyph(c, r, t, out, context) {
@@ -531,10 +733,9 @@ export function unwrappedTreeScene(items: readonly IUnwrappedRankItem[], layout:
 			if (!line) {
 				return false;
 			}
-			const start = index * 260;
-			const text = `${line.branch}${line.name} ${line.dots} ${line.value}`;
-			const typed = context.reduced ? text.length : Math.floor((t - start) / 14);
-			const ch = textAt(text.slice(0, Math.max(0, typed)), c, left);
+			const start = grownAt + index * 260;
+			const typed = context.reduced ? line.text.length : Math.floor((t - start) / 14);
+			const ch = textAt(line.text.slice(0, Math.max(0, typed)), c, left);
 			if (!ch) {
 				return false;
 			}
@@ -545,27 +746,48 @@ export function unwrappedTreeScene(items: readonly IUnwrappedRankItem[], layout:
 			if (at < line.branch.length + line.name.length) {
 				return set(out, ch, 1, index === 1 ? 'accent' : 'fg');
 			}
-			return set(out, ch, at >= text.length - line.value.length ? 0.85 : 0.35, 'muted');
+			return set(out, ch, at >= line.text.length - line.value.length ? 0.85 : 0.35, 'muted');
 		},
 		describe(_c, r) {
 			const index = (r - top) / spacing - 1;
 			return Number.isInteger(index) && index >= 0 && index < shown.length ? `${shown[index].name}: ${shown[index].value}` : undefined;
 		},
+		toy: shown.length ? {
+			label: localize('unwrapped.toy.grow', "Grow it again"),
+			icon: Codicon.wand,
+			hit: (c, r) => r >= top && r <= top + (shown.length + 1) * spacing && c >= left && c < right,
+			play(field, effects, t) {
+				grownAt = t;
+				lines.forEach((line, i) => {
+					const index = i + 1;
+					effects.later(index * 260 + line.text.length * 14, () => field.burst(cellX(left + line.text.length), cellY(top + index * spacing), 7, [i === 0 ? 'accent' : 'fg'], { speed: 0.14, up: 0.16, chars: '1' }));
+				});
+				field.animateFor((shown.length + 1) * 260 + 900);
+				return undefined;
+			},
+		} : undefined,
 	};
 }
 
-/** A pixel floppy disk, the save icon, whose label fills with bits as saves add up. */
+/** A pixel floppy disk, the save icon, whose label fills with bits as saves add up. Saving it slides the shutter and says so. */
 export function unwrappedFloppyScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const width = 22;
-	const height = Math.max(14, Math.min(20, layout.bottom - layout.top - 2));
+	const height = Math.max(14, Math.min(20, layout.bottom - layout.top - 3));
 	const left = Math.floor((unwrappedCols - width) / 2);
-	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - height) / 2));
+	const top = layout.top + 2 + Math.max(0, Math.floor((layout.bottom - layout.top - 2 - height) / 2));
 	const shutter = { left: left + 6, right: left + 16, bottom: top + Math.round(height * 0.32) };
 	const label = { left: left + 3, right: left + width - 3, top: top + Math.round(height * 0.5), bottom: top + height - 1 };
+	const saved = localize('unwrapped.scene.saved', "Saved!");
+	let savedAt = -Infinity;
 	return {
 		settle: 1700,
 		ambient: true,
 		glyph(c, r, t, out, context) {
+			const since = t - savedAt;
+			if (r === top - 2 && since >= 0 && since < 1500) {
+				const ch = textAt(saved, c, Math.floor((unwrappedCols - saved.length) / 2));
+				return ch ? set(out, ch, Math.min(1, (1500 - since) / 300), 'gold') : false;
+			}
 			const x = c - left;
 			const y = r - top;
 			if (x < 0 || x >= width || y < 0 || y >= height) {
@@ -576,18 +798,39 @@ export function unwrappedFloppyScene(layout: IUnwrappedSceneLayout): IUnwrappedS
 				return false;
 			}
 			if (r >= label.top && r < label.bottom && c >= label.left && c < label.right) {
+				if (since >= 0 && since < 350) {
+					return set(out, '1', 1, 'fg');
+				}
 				const filled = context.reduced ? label.bottom : label.bottom - Math.floor(ease((t - 300) / 1300) * (label.bottom - label.top));
 				return r >= filled ? set(out, livelyBit(c, r, t, context.reduced), 0.95, 'accent') : set(out, middleDot, 0.35, 'muted');
 			}
-			if (r < shutter.bottom && c >= shutter.left && c < shutter.right) {
-				return c === shutter.right - 3 && y >= 1 ? set(out, full, 0.25, 'fg') : set(out, full, 0.55, 'muted');
+			// Saving slides the shutter across and back, like a drive reading the disk.
+			const slide = !context.reduced && since >= 0 && since < 700 ? Math.round(Math.sin(since / 700 * Math.PI) * 4) : 0;
+			if (r < shutter.bottom && c >= shutter.left + slide && c < shutter.right + slide) {
+				return c === shutter.right + slide - 3 && y >= 1 ? set(out, full, 0.25, 'fg') : set(out, full, 0.55, 'muted');
 			}
 			return set(out, dark, 0.85, 'accent');
+		},
+		toy: {
+			label: localize('unwrapped.toy.save', "Save"),
+			icon: Codicon.save,
+			key: 'save',
+			hit: (c, r) => c >= left && c < left + width && r >= top && r < top + height,
+			play(field, effects, t) {
+				savedAt = t;
+				field.burst(cellX(left + width / 2), cellY(top), 28, ['gold', 'accent'], { speed: 0.26, up: 0.28, chars: '1' });
+				effects.shake(0.3);
+				field.animateFor(1700);
+				return saved;
+			},
 		},
 	};
 }
 
-/** Lines added and removed as a growing pile of + and minus signs, in proportion, with more falling in. */
+/**
+ * Lines added and removed as a growing pile of + and minus signs, in proportion, with more falling in. A quick pointer
+ * kicks signs loose, and pushing launches the whole pile off the top before it builds again.
+ */
 export function unwrappedDiffScene(added: number, removed: number, layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const total = Math.max(1, added + removed);
 	const share = added / total;
@@ -596,6 +839,17 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 	const header = `+${formatUnwrappedNumber(added)}  ${minus}${formatUnwrappedNumber(removed)}`;
 	const headerColumn = Math.floor((unwrappedCols - header.length) / 2);
 	const plus = header.indexOf(minus);
+	let pushedAt = -Infinity;
+	/** How tall the pile is: it grows in, and after a push it is gone for a moment, then builds again. */
+	const grown = (t: number, reduced: boolean) => {
+		if (reduced) {
+			return pile;
+		}
+		const since = t - pushedAt;
+		return since >= 0 ? Math.max(0, Math.min(pile, Math.floor((since - 900) / 70))) : Math.min(pile, Math.floor(t / 90));
+	};
+	const columnHeight = (c: number, t: number, reduced: boolean) => grown(t, reduced) - Math.floor(unwrappedNoise(c, 0, 4) * 3);
+	const inPile = (c: number, r: number) => c >= 2 && c < unwrappedCols - 2 && r > layout.top + 2 && r <= bottom;
 	return {
 		settle: pile * 90 + 400,
 		ambient: true,
@@ -608,13 +862,12 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 				return false;
 			}
 			const height = bottom - r;
-			const grown = context.reduced ? pile : Math.min(pile, Math.floor(t / 90));
-			const columnHeight = grown - Math.floor(unwrappedNoise(c, 0, 4) * 3);
-			if (height >= 0 && height < columnHeight) {
+			const column = columnHeight(c, t, context.reduced);
+			if (height >= 0 && height < column) {
 				const isAdd = unwrappedNoise(c, r, 12) < share;
 				return set(out, isAdd ? '+' : minus, 0.55 + 0.45 * (height / pile), isAdd ? 'add' : 'remove');
 			}
-			if (!context.reduced && r > layout.top + 2 && height >= columnHeight) {
+			if (!context.reduced && r > layout.top + 2 && height >= column) {
 				// A light rain of changes keeps falling onto the pile.
 				const speed = 0.012 + unwrappedNoise(c, 1, 2) * 0.01;
 				const span = bottom - layout.top - 3;
@@ -625,6 +878,21 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 				}
 			}
 			return false;
+		},
+		kickable: (c, r) => inPile(c, r) && bottom - r < pile,
+		toy: {
+			label: localize('unwrapped.toy.push', "Push it"),
+			icon: Codicon.repoPush,
+			hit: inPile,
+			play(field, effects, t) {
+				// The pile lifts off like a rocket, with exhaust below, and builds again once it is gone.
+				field.shatter((_glyph, _c, r) => r > layout.top + 2 && r <= bottom, { x: unwrappedCardWidth / 2, y: unwrappedCardHeight + 400 }, 0.42, { gravity: -0.0007 });
+				pushedAt = t;
+				field.burst(unwrappedCardWidth / 2, cellY(bottom), 46, ['orange', 'gold', 'muted'], { speed: 0.2, up: -0.12, chars: '01' });
+				effects.shake(0.8);
+				field.animateFor(900 + pile * 70 + 600);
+				return undefined;
+			},
 		},
 	};
 }
@@ -639,13 +907,16 @@ const graphFork = `${teeRight}${horizontal}${arcDownLeft}`;
 
 /**
  * A live `git log --graph`: the log flies by, slows down, then merges keep landing at the top in gold. Subjects are
- * bars rather than words, so nothing reads as a real commit.
+ * bars rather than words, so nothing reads as a real commit. Clicking a merge sends up a firework from it.
  */
 export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const left = 5;
 	const subjectColumn = left + 8;
 	const at = (line: number) => graphLog[((line % graphLog.length) + graphLog.length) % graphLog.length];
 	const isMerge = (line: number) => at(line) === commit && at(line + 1).startsWith(graphFork);
+	const scrollAt = (t: number, reduced: boolean) => reduced ? 0 : Math.floor(ease(t / 1800) * 48 + Math.max(0, t - 1800) / 1100);
+	/** A merge that was just celebrated flashes white. */
+	let celebrated: { readonly line: number; readonly at: number } | undefined;
 	return {
 		settle: 1800,
 		ambient: true,
@@ -653,15 +924,15 @@ export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 			if (r < layout.top || r >= layout.bottom) {
 				return false;
 			}
-			const scroll = context.reduced ? 0 : Math.floor(ease(t / 1800) * 48 + Math.max(0, t - 1800) / 1100);
-			const line = r - layout.top - scroll;
+			const line = r - layout.top - scrollAt(t, context.reduced);
 			const row = at(line);
 			const fade = Math.min(1, (layout.bottom - r) / 6);
 			const ch = textAt(row, c, left);
 			if (ch) {
 				const node = ch === commit;
 				const merge = node && c === left && isMerge(line);
-				return set(out, ch, (node ? 1 : 0.6) * fade, merge ? 'gold' : node ? 'accent' : 'muted');
+				const flash = merge && celebrated?.line === line && t - celebrated.at < 500;
+				return set(out, ch, (node ? 1 : 0.6) * fade, flash ? 'fg' : merge ? 'gold' : node ? 'accent' : 'muted');
 			}
 			if (row.includes(commit)) {
 				const merge = isMerge(line);
@@ -672,22 +943,51 @@ export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 			}
 			return false;
 		},
+		toy: {
+			label: localize('unwrapped.toy.merge', "Celebrate a merge"),
+			icon: Codicon.gitMerge,
+			hit: (c, r) => r >= layout.top && r < layout.bottom - 2 && c >= left - 1 && c < unwrappedCols - 3,
+			play(field, effects, t, point) {
+				// The merge nearest the click, or the newest one at the top.
+				const scroll = scrollAt(t, false);
+				let best: { readonly r: number; readonly line: number } | undefined;
+				for (let r = layout.top; r < layout.bottom - 4; r++) {
+					const line = r - layout.top - scroll;
+					if (isMerge(line) && (!best || (point ? Math.abs(r - point.y / unwrappedCellHeight) < Math.abs(best.r - point.y / unwrappedCellHeight) : false))) {
+						best = { r, line };
+					}
+				}
+				if (!best) {
+					return undefined;
+				}
+				celebrated = { line: best.line, at: t };
+				const x = cellX(left);
+				const y = cellY(best.r);
+				field.burst(x, y, 14, ['gold', 'fg'], { speed: 0.16, up: 0.1 });
+				field.firework(x + 40 + Math.random() * 180, Math.max(70, y - 150 - Math.random() * 60), { fromY: y, tones: ['gold', 'accent', 'fg'], size: 56 });
+				field.animateFor(2600);
+				return undefined;
+			},
+		},
 	};
 }
 
-/** A dithered wave for Blobby to ride, rising from the bottom. */
+/** A dithered wave for Blobby to ride, rising from the bottom. Poking Blobby sends a swell through it. */
 export function unwrappedWaveScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const crest = layout.bottom - Math.max(6, Math.floor((layout.bottom - layout.top) * 0.42));
-	const waveRow = (c: number, t: number, reduced: boolean) => crest + (reduced ? 0 : Math.sin(c * 0.22 + t / 1600) * 1.6 + Math.sin(c * 0.09 - t / 2400) * 1.1);
+	let swellAt = -Infinity;
+	const swell = (t: number) => t >= swellAt ? 1 + 1.8 * Math.exp(-(t - swellAt) / 700) : 1;
+	const waveRow = (c: number, t: number, reduced: boolean) => crest + (reduced ? 0 : (Math.sin(c * 0.22 + t / 1600) * 1.6 + Math.sin(c * 0.09 - t / 2400) * 1.1) * swell(t));
 	/** How far below its resting height the wave still is, as it rises from the bottom. */
 	const rise = (t: number) => (1 - ease(t / 900)) * (layout.bottom - crest);
+	const blobbyColumn = Math.floor(unwrappedCols * 0.66);
 	return {
 		settle: 900,
 		ambient: true,
 		glyph(c, r, t, out, context) {
 			const surface = waveRow(c, t, context.reduced) + (context.reduced ? 0 : rise(t));
 			const depth = (r - surface) / (layout.bottom - surface + 4);
-			if (depth <= 0) {
+			if (depth <= 0 || r >= layout.bottom) {
 				return false;
 			}
 			const shade = Math.min(1, 0.15 + depth * 1.4);
@@ -696,6 +996,19 @@ export function unwrappedWaveScene(layout: IUnwrappedSceneLayout): IUnwrappedSce
 		surface(c, t, reduced) {
 			// Blobby rides up with the wave instead of waiting for it in mid-air.
 			return waveRow(c, t, reduced) + (reduced ? 0 : rise(t));
+		},
+		kickable: (_c, r) => r > crest + 3,
+		toy: {
+			label: localize('unwrapped.toy.pokeBlobby', "Poke Blobby"),
+			icon: Codicon.heart,
+			// Blobby is a button of his own, so clicks on the wave turn the page as usual.
+			hit: () => false,
+			play(field, _effects, t) {
+				swellAt = t;
+				field.burst(cellX(blobbyColumn), waveRow(blobbyColumn, t, false) * unwrappedCellHeight, 24, ['accent', 'fg'], { speed: 0.24, up: 0.3, bounce: 0.3 });
+				field.animateFor(1600);
+				return undefined;
+			},
 		},
 	};
 }
@@ -754,11 +1067,15 @@ export function unwrappedTrophyTop(layout: IUnwrappedSceneLayout): number {
 	return layout.top + Math.max(3, Math.floor((layout.bottom - layout.top - 15) / 2));
 }
 
-/** A trophy of gold bits rises into place with rays turning slowly behind it and a few sparkles, for the reveal. */
+/**
+ * A trophy of gold bits rises into place with rays turning slowly behind it and a few sparkles, for the reveal.
+ * Polishing it sends a glint across the cup.
+ */
 export function unwrappedTrophyScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const top = unwrappedTrophyTop(layout);
 	const center = unwrappedCols / 2;
 	const glow = top + 4;
+	let polishedAt = -Infinity;
 	return {
 		settle: 1600,
 		ambient: true,
@@ -771,6 +1088,11 @@ export function unwrappedTrophyScene(layout: IUnwrappedSceneLayout): IUnwrappedS
 			const part = trophyPart(x, r - top - rise);
 			if (part) {
 				const shown = context.reduced ? 1 : ease(t / 500);
+				// A glint runs diagonally across the trophy after a polish.
+				const since = t - polishedAt;
+				if (!context.reduced && since >= 0 && since < 700 && Math.abs(x + (r - top) - (-14 + since / 700 * 36)) < 1.6) {
+					return set(out, part === 'cup' ? livelyBit(c, r, t, false) : full, 1, 'fg');
+				}
 				if (part === 'cup') {
 					return set(out, livelyBit(c, r, t, context.reduced), (x < -1 ? 1 : 0.8) * shown, 'gold');
 				}
@@ -792,6 +1114,19 @@ export function unwrappedTrophyScene(layout: IUnwrappedSceneLayout): IUnwrappedS
 			const angle = Math.atan2(dy, dx) + (context.reduced ? 0 : t / 12000);
 			return Math.abs(Math.sin(angle * 6)) > 0.95 ? set(out, livelyBit(c, r, t, context.reduced), Math.max(0.08, 0.3 - distance / 110), 'gold') : false;
 		},
+		toy: {
+			label: localize('unwrapped.toy.polish', "Polish your trophy"),
+			icon: Codicon.sparkleFilled,
+			hit: (c, r) => Math.abs(c + 0.5 - center) < 12 && r >= top - 2 && r <= top + 16,
+			play(field, effects, t) {
+				polishedAt = t;
+				for (let i = 0; i < 4; i++) {
+					effects.later(i * 140, () => field.burst(cellX(center - 8 + Math.random() * 16), cellY(top + 1 + Math.random() * 7), 9, ['fg', 'gold'], { speed: 0.12, up: 0.08, chars: '+*' }));
+				}
+				field.animateFor(1300);
+				return undefined;
+			},
+		},
 	};
 }
 
@@ -810,6 +1145,8 @@ export function unwrappedFrameScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 	const height = bottom - top;
 	/** Where a frame cell sits along the border, clockwise from the top left. */
 	const order = (c: number, r: number) => r === top ? c - first : c === last ? width + r - top : r === bottom ? width + height + last - c : 2 * width + height + bottom - r;
+	const pileOf = (c: number) => 2 + Math.round(unwrappedNoise(c, 0, 21) * 2 + 5 * (0.5 + 0.5 * Math.sin(c * 0.3 + 0.8)) * (0.6 + 0.4 * Math.sin(c * 0.11)));
+	let launches = 0;
 	return {
 		settle: 1800,
 		ambient: true,
@@ -825,13 +1162,53 @@ export function unwrappedFrameScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 				return set(out, livelyBit(c, r, t, context.reduced), lit ? 1 : 0.5, lit ? 'gold' : 'accent');
 			}
 			if (r < bottom && c > first && c < last) {
-				const pile = 2 + Math.round(unwrappedNoise(c, 0, 21) * 2 + 5 * (0.5 + 0.5 * Math.sin(c * 0.3 + 0.8)) * (0.6 + 0.4 * Math.sin(c * 0.11)));
+				const pile = pileOf(c);
 				const landed = context.reduced ? pile : Math.ceil(pile * ease((t - 700) / 900));
 				if (bottom - r <= landed) {
 					return set(out, messageBit(c, r), 0.9, confettiTones[Math.floor(unwrappedNoise(c, r, 22) * confettiTones.length)]);
 				}
 			}
 			return false;
+		},
+		kickable: (c, r) => r < bottom && c > first && c < last && bottom - r <= pileOf(c),
+		toy: {
+			label: localize('unwrapped.toy.fireworks', "Launch fireworks"),
+			icon: Codicon.rocket,
+			hit: () => true,
+			play(field, _effects, _t, point) {
+				if (point) {
+					field.firework(point.x, Math.max(70, Math.min(point.y, unwrappedCardHeight - 140)), { tones: unwrappedFireworkTones[launches++ % unwrappedFireworkTones.length], size: 72 });
+				} else {
+					for (let i = 0; i < 3; i++) {
+						field.firework(70 + Math.random() * (unwrappedCardWidth - 140), 90 + Math.random() * 170, { tones: unwrappedFireworkTones[launches++ % unwrappedFireworkTones.length], delay: i * 260 });
+					}
+				}
+				field.animateFor(3000);
+				return undefined;
+			},
+		},
+	};
+}
+
+/** Bits gather into a spinning disk in the middle of the card: the drumroll before the reveal. */
+export function unwrappedVortexScene(): IUnwrappedScene {
+	const cx = unwrappedCols / 2;
+	const cy = unwrappedRows * 0.46;
+	const radius = 5.5;
+	return {
+		settle: 0,
+		ambient: true,
+		glyph(c, r, t, out, context) {
+			const dx = c + 0.5 - cx;
+			const dy = (r + 0.5 - cy) * 1.33;
+			const distance = Math.hypot(dx, dy);
+			if (distance > radius) {
+				return false;
+			}
+			// Inner bits spin faster, so the disk swirls.
+			const angle = Math.atan2(dy, dx) - (context.reduced ? 0 : t / 150) * (1.7 - distance / radius);
+			const arm = Math.sin(angle * 3 + distance * 0.9);
+			return arm > -0.25 ? set(out, livelyBit(c, r, t, context.reduced), 0.45 + 0.55 * (1 - distance / radius), arm > 0.6 ? 'gold' : 'accent') : false;
 		},
 	};
 }

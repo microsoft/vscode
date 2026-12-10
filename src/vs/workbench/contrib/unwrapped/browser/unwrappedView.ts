@@ -36,17 +36,17 @@ import { IThemeService } from '../../../../platform/theme/common/themeService.js
 import { AccessibilityVerbositySettingId } from '../../../../workbench/contrib/accessibility/browser/accessibilityConfiguration.js';
 import { IChatPetService } from '../../../../workbench/contrib/chat/browser/chatPetService.js';
 import { ChatPetVariant, getChatPetColorVariant } from '../../../../workbench/contrib/chat/browser/chatPetColors.js';
-import { ChatPetState, getChatPetSpriteSources } from '../../../../workbench/contrib/chat/browser/widget/chatPetWidget.js';
+import { ChatPetState, getChatPetAnimationFrame, getChatPetSpriteSources } from '../../../../workbench/contrib/chat/browser/widget/chatPetWidget.js';
 import { AbstractCustomView } from '../../../../workbench/contrib/sessions/browser/customView.js';
 import { CHAT_OPEN_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
 import { ChatContextKeys } from '../../chat/common/actions/chatContextKeys.js';
 import { aggregateUnwrapped } from '../common/unwrapped.js';
-import { IUnwrappedScene, UnwrappedField, UnwrappedPalette, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
+import { IUnwrappedEffects, IUnwrappedPoint, IUnwrappedScene, IUnwrappedToy, UnwrappedField, UnwrappedPalette, UnwrappedTone, unwrappedCardHeight, unwrappedCardWidth, unwrappedCellHeight, unwrappedCellWidth, unwrappedCols, unwrappedRows } from './unwrappedField.js';
 import { IUnwrappedHistory, IUnwrappedHistoryService } from './unwrappedHistory.js';
 import { UnwrappedImageExport, unwrappedExportFileName } from './unwrappedImageExport.js';
 import { renderUnwrappedStoryImage } from './unwrappedStoryImage.js';
 import { formatUnwrappedNumber, hasUnwrappedActivity, unwrappedChapters, unwrappedShareCaption } from './unwrappedPresentation.js';
-import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop } from './unwrappedScenes.js';
+import { IUnwrappedSceneLayout, isUnwrappedRibbon, unwrappedFireworkTones, unwrappedGiftScene, UnwrappedGiftState, unwrappedTrophyTop, unwrappedVortexScene } from './unwrappedScenes.js';
 import { IUnwrappedPage, UnwrappedAccent, unwrappedStoryPages } from './unwrappedStory.js';
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
@@ -68,13 +68,22 @@ const stageGap = 20;
 /** The controls under the card: their top margin, one row of buttons and the About summary, with a little slack. */
 const belowHeight = 72;
 const stagePadding = 20;
+/** How long the drumroll before the verdict lasts, in milliseconds. */
+const drumroll = 950;
+/** How long after a page arrives its toy's hint appears, once the art has settled enough to play with. */
+const toyDelay = 1100;
+/** Bouncing bits land on the art's last row, so the hint under it stays clear. */
+const toyFloor = (unwrappedRows - 4) * unwrappedCellHeight;
 /** A press shorter than this is a tap that turns the page; longer, it holds the page and pauses. */
 const holdDelay = 220;
 /** The share of the card, from the left, that goes back a page when clicked. */
 const backZone = 0.3;
 /** Must match the sprite size multiplier in unwrapped.css so exactly one frame is visible. */
 const blobbyScale = 1;
-const blobbyReactions: readonly ChatPetState[] = ['love', 'jump', 'cool', 'clapping', 'sing', 'complete'];
+const blobbyReactions: readonly ChatPetState[] = ['love', 'jump', 'cool', 'clapping', 'sing'];
+/** Reactions that loop play a few times before Blobby settles. */
+const blobbyReactionPlays: Partial<Record<ChatPetState, number>> = { clapping: 3, sing: 2 };
+const celebrationTones: readonly UnwrappedTone[] = ['blue', 'purple', 'green', 'orange', 'gold', 'red'];
 
 interface IPageView {
 	readonly page: IUnwrappedPage;
@@ -106,6 +115,9 @@ export class UnwrappedView extends AbstractCustomView {
 	private pageHost!: HTMLElement;
 	private segments!: HTMLElement;
 	private readout!: HTMLElement;
+	private toyButton!: HTMLButtonElement;
+	private toyIcon!: HTMLElement;
+	private toyLabel!: HTMLElement;
 	private below!: HTMLElement;
 	private middle!: HTMLElement;
 	private blobby!: HTMLButtonElement;
@@ -126,8 +138,16 @@ export class UnwrappedView extends AbstractCustomView {
 	private scale = 1;
 	private blobbyBusy = false;
 	private blobbyReaction = 0;
+	/** When the current page's toy can be played, after its hint has arrived. */
+	private toyReadyAt = 0;
+	private toyEntrance: Animation | undefined;
 	private helpHintAnnounced = false;
 	private readonly viewportObserver = this._register(new MutableDisposable<DOM.DisposableResizeObserver>());
+	/** What toys can do to the card and the page: shake it, or do something later unless the page changes first. */
+	private readonly effects: IUnwrappedEffects = {
+		shake: strength => this.shake(strength),
+		later: (ms, callback) => this.later(ms, callback),
+	};
 
 	constructor(
 		@IInstantiationService instantiationService: IInstantiationService,
@@ -184,6 +204,18 @@ export class UnwrappedView extends AbstractCustomView {
 		this.blobby.hidden = true;
 		this.blobby.setAttribute('aria-label', localize('unwrapped.blobby.poke', "Poke Blobby"));
 		this.readout = DOM.append(card, DOM.$('.unwrapped-readout', { 'aria-hidden': 'true' }));
+		this.toyButton = DOM.append(card, DOM.$<HTMLButtonElement>('button.unwrapped-toy'));
+		this.toyButton.type = 'button';
+		this.toyButton.hidden = true;
+		this.toyIcon = DOM.append(this.toyButton, DOM.$('span', { 'aria-hidden': 'true' }));
+		this.toyLabel = DOM.append(this.toyButton, DOM.$('span'));
+		this._register(DOM.addDisposableListener(this.toyButton, DOM.EventType.CLICK, e => {
+			DOM.EventHelper.stop(e, true);
+			const button = this.toyButton.getBoundingClientRect();
+			const cardRect = this.card.getBoundingClientRect();
+			this.field.sparks((button.left + button.width / 2 - cardRect.left) / this.scale, (button.top - cardRect.top) / this.scale, ['accent', 'gold']);
+			this.playToy();
+		}));
 		this.nextButton = this.navButton(stage, 'next', Codicon.chevronRight, localize('unwrapped.nextPage', "Next Page"), () => this.go(this.index + 1, 'button'));
 
 		this.below = DOM.append(root, DOM.$('.unwrapped-below'));
@@ -201,6 +233,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(this.accessibilityService.onDidChangeReducedMotion(() => {
 			this.field.render();
 			this.setPlaying(this.playing && !this.isReduced(), false);
+			this.renderToy();
 		}));
 
 		const load = async (refreshHistory = false) => {
@@ -394,12 +427,14 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	private show(index: number, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
-		const leavingGift = this.current?.page.kind === 'gift' && this.pages[index]?.kind === 'intro';
+		const from = this.current?.page;
+		const leavingGift = from?.kind === 'gift' && this.pages[index]?.kind === 'intro';
 		if (leavingGift) {
 			this.unwrap();
 		}
+		const forward = index > this.index;
 		this.index = index;
-		this.renderPage(this.pages[index], how);
+		this.renderPage(this.pages[index], how, from, forward);
 		if (how === 'keyboard' || how === 'button') {
 			this.current?.heading.focus();
 		}
@@ -409,16 +444,157 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 	}
 
-	/** The ribbon flies off and the bits burst out of the box as it opens. */
+	/** The ribbon snaps off, confetti fires from both corners, and the box's own bits fountain up into the year. */
 	private unwrap(): void {
+		if (this.isReduced()) {
+			return;
+		}
 		const center = { x: unwrappedCardWidth / 2, y: unwrappedCardHeight * 0.36 };
-		this.field.shatter(isUnwrappedRibbon, center, 0.34);
-		this.field.burst(center.x, center.y, 90, ['accent', 'gold', 'purple', 'green', 'orange'], { speed: 0.42, up: 0.22 });
+		this.field.shatter(isUnwrappedRibbon, center, 0.4, { hide: 5000, bounce: 0.3 });
+		this.field.burst(center.x, center.y, 70, ['gold', 'accent', 'purple', 'green', 'orange'], { speed: 0.42, up: 0.22 });
+		this.cannons(150, 70);
+		this.later(120, () => this.shake(0.7));
 	}
 
-	private renderPage(page: IUnwrappedPage, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
+	/** Confetti made of bits from both bottom corners of the card. */
+	private cannons(delay: number, count: number): void {
+		const y = unwrappedCardHeight - 16;
+		this.field.cannon(10, y, -1.08, count, celebrationTones, { delay });
+		this.field.cannon(unwrappedCardWidth - 10, y, -2.06, count, celebrationTones, { delay });
+	}
+
+	/** Shakes the card, from a nudge (0.3) to a thump (1). */
+	private shake(strength = 0.5): void {
+		if (this.isReduced()) {
+			return;
+		}
+		const d = 2 + 6 * strength;
+		this.frame.animate([
+			{ transform: 'translate(0, 0)' },
+			{ transform: `translate(${-d}px, ${d * 0.5}px)` },
+			{ transform: `translate(${d * 0.8}px, ${-d * 0.4}px)` },
+			{ transform: `translate(${-d * 0.5}px, ${d * 0.3}px)` },
+			{ transform: `translate(${d * 0.25}px, 0)` },
+			{ transform: 'translate(0, 0)' },
+		], { duration: 260 + 140 * strength, easing: 'ease-out' });
+	}
+
+	/** Runs a callback after a delay, unless the page changes first. */
+	private later(ms: number, callback: () => void): void {
+		const targetWindow = DOM.getWindow(this.card);
+		const handle = targetWindow.setTimeout(callback, ms);
+		this.pageStore.add(toDisposable(() => targetWindow.clearTimeout(handle)));
+	}
+
+	/** How the artwork arrives: bits fly from one page's art into the next, fall away, or sweep through. */
+	private enterScene(page: IUnwrappedPage, scene: IUnwrappedScene, layout: IUnwrappedSceneLayout, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto', from: IUnwrappedPage | undefined, forward: boolean): void {
+		if (how === 'init' || !from || this.isReduced()) {
+			this.field.show(scene, how === 'init' && page.kind !== 'gift');
+			return;
+		}
+		if (from.kind === 'gift' && page.kind === 'intro') {
+			// The gift's bits fountain up and land as the year.
+			this.field.morph(scene, { arc: 170, duration: 1150, stagger: 220 });
+			return;
+		}
+		if (from.kind === 'intro' && forward) {
+			this.field.morph(scene, { arc: 40, duration: 1000 });
+			return;
+		}
+		if (page.kind === 'verdict' && forward) {
+			// A drumroll: every bit on the card gathers into a spinning disk, then bursts out as the trophy.
+			this.field.morph(unwrappedVortexScene(), { gather: true, duration: 700, arc: 0, stagger: 90 });
+			this.later(drumroll, () => {
+				this.field.morph(scene, { arc: 50, duration: 950, stagger: 120 });
+				this.cannons(0, 60);
+				this.shake(0.9);
+			});
+			this.later(drumroll + 650, () => this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 }));
+			return;
+		}
+		if (page.kind === 'finale' && from.kind === 'verdict') {
+			this.field.morph(scene, { arc: 60, duration: 1000 });
+			return;
+		}
+		if (forward) {
+			this.field.drop(scene);
+		} else {
+			this.field.show(scene);
+		}
+	}
+
+	/** The last page's show: confetti cannons, then a string of fireworks, then one now and then while it stays open. */
+	private finaleShow(): void {
+		if (this.isReduced()) {
+			return;
+		}
+		this.cannons(300, 80);
+		this.later(320, () => this.shake(0.5));
+		const rockets: readonly (readonly [number, number, number])[] = [[90, 160, 900], [290, 130, 1250], [190, 90, 1650], [120, 220, 2100], [260, 210, 2450], [190, 150, 2800]];
+		rockets.forEach(([x, y, delay], i) => this.field.firework(x, y, { delay, tones: unwrappedFireworkTones[i % unwrappedFireworkTones.length], size: i === 2 ? 96 : 64 }));
+		let next = 0;
+		const encore = () => this.later(4800 + Math.random() * 1800, () => {
+			this.field.firework(70 + Math.random() * (unwrappedCardWidth - 140), 90 + Math.random() * 150, { tones: unwrappedFireworkTones[next++ % unwrappedFireworkTones.length] });
+			encore();
+		});
+		encore();
+	}
+
+	/** The page's toy, played from a click at a point on the card, or from the button or keyboard without one. */
+	private playToy(at?: IUnwrappedPoint): void {
+		const current = this.current;
+		const toy = current?.scene.toy;
+		if (!current || !toy || this.isReduced() || !this.toyReady()) {
+			return;
+		}
+		if (current.page.id === 'blobby') {
+			this.pokeBlobby();
+		} else {
+			const message = toy.play(this.field, this.effects, this.field.sceneTime, at);
+			if (message) {
+				status(message);
+			}
+		}
+		// The story waits while you play.
+		if (this.playing) {
+			this.renderSegments();
+			this.scheduleAutoplay(true);
+		}
+	}
+
+	/** Shows the page's toy, if it has one. With a delay, the hint waits until there is something to play with. */
+	private renderToy(delay = 0): void {
+		const toy = this.current?.scene.toy;
+		this.toyEntrance?.cancel();
+		this.toyEntrance = undefined;
+		this.toyReadyAt = 0;
+		this.toyButton.hidden = !toy || this.isReduced();
+		if (!toy || this.toyButton.hidden) {
+			return;
+		}
+		this.toyIcon.className = ThemeIcon.asClassName(toy.icon);
+		this.toyLabel.textContent = this.toyText(toy);
+		if (delay > 0) {
+			this.toyReadyAt = Date.now() + delay;
+			this.toyEntrance = this.toyButton.animate([
+				{ opacity: 0, transform: 'translate(-50%, 6px)', visibility: 'hidden' },
+				{ opacity: 1, transform: 'translate(-50%, 0)', visibility: 'visible' },
+			], { duration: 420, delay, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)', fill: 'backwards' });
+		}
+	}
+
+	private toyReady(): boolean {
+		return Date.now() >= this.toyReadyAt;
+	}
+
+	private toyText(toy: IUnwrappedToy): string {
+		const key = toy.key === 'save' ? this.keybindingService.lookupKeybinding('workbench.action.files.save')?.getLabel() : undefined;
+		return key ? localize('unwrapped.toy.withKey', "{0} ({1})", toy.label, key) : toy.label;
+	}
+
+	private renderPage(page: IUnwrappedPage, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto', from?: IUnwrappedPage, forward = true): void {
 		// Re-rendering removes whatever had focus in the page or the controls below it, so focus moves to the new page.
-		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost) || DOM.isAncestorOfActiveElement(this.middle);
+		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost) || DOM.isAncestorOfActiveElement(this.middle) || DOM.isAncestorOfActiveElement(this.toyButton);
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
 		this.reading = false;
@@ -429,17 +605,20 @@ export class UnwrappedView extends AbstractCustomView {
 		this.applyPalette();
 		this.renderSegments();
 		const element = DOM.append(this.pageHost, DOM.$(`.unwrapped-page.${page.kind}`));
+		const drumrolling = page.kind === 'verdict' && how !== 'init' && forward && !this.isReduced();
 		if (!this.isReduced() && how !== 'init') {
 			element.classList.add('entering');
+			// The words wait for the drumroll to end.
+			element.style.setProperty('--unwrapped-delay', `${drumrolling ? drumroll : 0}ms`);
 		}
 		const text = DOM.append(element, DOM.$('.unwrapped-text'));
 		DOM.append(text, DOM.$('div.unwrapped-eyebrow')).textContent = page.eyebrow;
 		const heading = DOM.append(text, DOM.$('h2.unwrapped-title'));
 		heading.tabIndex = -1;
 		if (page.kind === 'verdict') {
-			this.decode(heading, page.title);
+			this.decode(heading, page.title, drumrolling ? drumroll : 0);
 		} else {
-			heading.textContent = page.title;
+			this.renderTitle(heading, page.title);
 		}
 		if (page.value !== undefined) {
 			const value = DOM.append(text, DOM.$('div.unwrapped-value'));
@@ -482,24 +661,19 @@ export class UnwrappedView extends AbstractCustomView {
 		const layout = this.sceneLayout(page, text);
 		const scene = page.scene(layout);
 		this.current = { page, text, heading, caption, layout, scene };
-		this.field.show(scene, how === 'init' && page.kind !== 'gift');
+		this.field.setFloor(scene.toy ? toyFloor : undefined);
+		this.enterScene(page, scene, layout, how, from, forward);
 		this.renderBlobby(page);
 		this.renderBelow(page);
+		this.renderToy(how === 'init' ? 0 : (drumrolling ? drumroll : 0) + toyDelay);
 		this.readout.textContent = '';
+		this.card.classList.remove('reading');
 		if (hadFocus) {
 			// An automatic turn is announced on its own, so focus waits on the story instead of reading the heading again.
 			(how === 'auto' ? this.root : heading).focus();
 		}
 		if (page.kind === 'finale' && how !== 'init') {
-			this.celebrate(unwrappedCardWidth / 2, unwrappedCardHeight * 0.45);
-		}
-		if (page.kind === 'verdict' && how !== 'init' && !this.isReduced()) {
-			// A few gold bits pop as the trophy lands.
-			const targetWindow = DOM.getWindow(this.card);
-			const handle = targetWindow.setTimeout(() => {
-				this.field.burst(unwrappedCardWidth / 2, (unwrappedTrophyTop(layout) + 1) * unwrappedCellHeight, 36, ['gold', 'accent'], { speed: 0.3, up: 0.24 });
-			}, 650);
-			this.pageStore.add(toDisposable(() => targetWindow.clearTimeout(handle)));
+			this.finaleShow();
 		}
 		this.scheduleAutoplay(true);
 	}
@@ -513,7 +687,8 @@ export class UnwrappedView extends AbstractCustomView {
 				return { top: chromeRows + 1, bottom: Math.max(chromeRows + 12, textTop - 1) };
 			}
 			case 'finale':
-				return { top: chromeRows, bottom: unwrappedRows - 1 };
+				// The frame stops short of the card's foot, where the toy's hint goes.
+				return { top: chromeRows, bottom: unwrappedRows - 3 };
 			default: {
 				const textBottom = Math.ceil((text.offsetTop + text.offsetHeight) / unwrappedCellHeight);
 				return { top: Math.min(unwrappedRows - 14, textBottom + 1), bottom: unwrappedRows - 3 };
@@ -737,8 +912,12 @@ export class UnwrappedView extends AbstractCustomView {
 			}
 			const page = this.pages[this.index];
 			const point = toCard(e);
+			const toy = this.current?.scene.toy;
+			if (toy && !this.isReduced() && this.toyReady() && toy.hit(Math.floor(point.x / unwrappedCellWidth), Math.floor(point.y / unwrappedCellHeight))) {
+				this.playToy(point);
+				return;
+			}
 			if (page.kind === 'finale') {
-				this.celebrate(point.x, point.y);
 				return;
 			}
 			if (page.kind !== 'gift' && point.x < unwrappedCardWidth * backZone) {
@@ -751,6 +930,12 @@ export class UnwrappedView extends AbstractCustomView {
 
 	private onKeyDown(e: KeyboardEvent): void {
 		const event = new StandardKeyboardEvent(e);
+		if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.keyCode === KeyCode.KeyS && this.current?.scene.toy?.key === 'save' && !this.isReduced()) {
+			// On the saves page, saving is the toy.
+			DOM.EventHelper.stop(e, true);
+			this.playToy();
+			return;
+		}
 		if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !this.pages.length) {
 			return;
 		}
@@ -764,6 +949,10 @@ export class UnwrappedView extends AbstractCustomView {
 			case KeyCode.Enter:
 				if (!onButton && this.pages[this.index].kind === 'gift') {
 					target = this.index + 1;
+				} else if (!onButton && this.current?.scene.toy && !this.isReduced()) {
+					DOM.EventHelper.stop(e, true);
+					this.playToy();
+					return;
 				}
 				break;
 			case KeyCode.Space:
@@ -780,11 +969,6 @@ export class UnwrappedView extends AbstractCustomView {
 		this.go(target, 'keyboard');
 	}
 
-	/** Bits burst from a point in every chart color, then rain down. */
-	private celebrate(x: number, y: number): void {
-		this.field.burst(x, y, 70, ['blue', 'purple', 'green', 'orange', 'gold', 'red'], { speed: 0.4, up: 0.2 });
-	}
-
 	private onDidRenderField(now: number): void {
 		const scene = this.current?.scene;
 		if (!scene) {
@@ -794,6 +978,7 @@ export class UnwrappedView extends AbstractCustomView {
 		const description = cell ? scene.describe?.(cell.c, cell.r) : undefined;
 		if (this.readout.textContent !== (description ?? '')) {
 			this.readout.textContent = description ?? '';
+			this.card.classList.toggle('reading', !!description);
 		}
 		this.setReading(!!description);
 		if (!this.blobby.hidden && scene.surface) {
@@ -812,62 +997,78 @@ export class UnwrappedView extends AbstractCustomView {
 		if (!show) {
 			return;
 		}
-		this.blobbyBusy = false;
-		const variant = () => getChatPetColorVariant(this.chatPetService.color.get());
-		const idle = () => {
-			this.blobbyBusy = false;
-			this.blobbyAnimation.value = this.animateBlobby('idle', variant());
-		};
 		// Blobby arrives with a jump.
 		this.blobbyBusy = true;
-		this.blobbyAnimation.value = this.animateBlobby(this.isReduced() ? 'idle' : 'jump', variant(), idle);
+		this.blobbyAnimation.value = this.animateBlobby(this.isReduced() ? 'idle' : 'jump', this.blobbyVariant(), 1, () => this.blobbyIdle());
 		this.pageStore.add(DOM.addDisposableListener(this.blobby, DOM.EventType.CLICK, e => {
 			DOM.EventHelper.stop(e, true);
-			if (this.blobbyBusy) {
-				return;
-			}
-			const reaction = blobbyReactions[this.blobbyReaction++ % blobbyReactions.length];
-			this.blobbyBusy = true;
-			this.blobbyAnimation.value = this.animateBlobby(reaction, variant(), idle);
-			const rect = this.blobby.getBoundingClientRect();
-			const cardRect = this.card.getBoundingClientRect();
-			this.field.burst((rect.left + rect.width / 2 - cardRect.left) / this.scale, (rect.top - cardRect.top) / this.scale + 10, 18, ['gold', 'accent'], { speed: 0.22, up: 0.25, chars: '1' });
-			status(localize('unwrapped.blobby.reacted', "Blobby reacts."));
+			this.pokeBlobby();
 		}));
 	}
 
-	private animateBlobby(state: ChatPetState, variant: ChatPetVariant, onDidPlayOnce?: () => void): IDisposable {
+	private blobbyVariant(): ChatPetVariant {
+		return getChatPetColorVariant(this.chatPetService.color.get());
+	}
+
+	private blobbyIdle(): void {
+		this.blobbyBusy = false;
+		this.blobbyAnimation.value = this.animateBlobby('idle', this.blobbyVariant());
+	}
+
+	/** Blobby reacts, bits pop off his head, and his wave swells. */
+	private pokeBlobby(): void {
+		if (this.blobbyBusy || this.blobby.hidden) {
+			return;
+		}
+		const reaction = blobbyReactions[this.blobbyReaction++ % blobbyReactions.length];
+		this.blobbyBusy = true;
+		this.blobbyAnimation.value = this.animateBlobby(reaction, this.blobbyVariant(), blobbyReactionPlays[reaction] ?? 1, () => this.blobbyIdle());
+		const rect = this.blobby.getBoundingClientRect();
+		const cardRect = this.card.getBoundingClientRect();
+		this.field.sparks((rect.left + rect.width / 2 - cardRect.left) / this.scale, (rect.top - cardRect.top) / this.scale + 10, ['gold', 'accent']);
+		this.current?.scene.toy?.play(this.field, this.effects, this.field.sceneTime);
+		status(localize('unwrapped.blobby.reacted', "Blobby reacts."));
+	}
+
+	/**
+	 * Plays one of Blobby's sprite animations with its own frame timings, the way the chat pet does. Steps can reuse
+	 * sheet frames, so each step looks its frame up in the sheet. Calls `onDone` after `plays` runs.
+	 */
+	private animateBlobby(state: ChatPetState, variant: ChatPetVariant, plays = Infinity, onDone?: () => void): IDisposable {
 		const sprite = this.blobby;
 		const sources = getChatPetSpriteSources(variant)[state];
 		const source = this.isReduced() ? sources.reducedMotion : sources.animated;
 		const size = 72;
 		const frameHeight = source.frameHeight ?? source.frameWidth;
 		const scale = size / frameHeight * blobbyScale;
+		const show = (step: number) => {
+			const frame = source.frameIndices?.[step] ?? step;
+			sprite.style.backgroundPosition = `${-frame * source.frameWidth * scale}px 0`;
+		};
 		sprite.style.width = `${source.frameWidth * scale}px`;
 		sprite.style.height = `${frameHeight * scale}px`;
 		sprite.style.backgroundImage = `url(${JSON.stringify(source.url)})`;
 		sprite.style.backgroundSize = `${source.frameWidth * source.frameCount * scale}px ${frameHeight * scale}px`;
-		sprite.style.backgroundPosition = '0 0';
+		show(0);
 		const targetWindow = DOM.getWindow(sprite);
-		if (source.frameCount <= 1) {
-			if (!onDidPlayOnce) {
+		if (source.frameDurations.length <= 1) {
+			if (!onDone) {
 				return Disposable.None;
 			}
-			const timeout = targetWindow.setTimeout(onDidPlayOnce, 900);
+			const timeout = targetWindow.setTimeout(onDone, 900);
 			return toDisposable(() => targetWindow.clearTimeout(timeout));
 		}
-		let frame = 0;
+		const start = targetWindow.performance.now();
+		const iterations = Math.min(plays, source.iterations === Infinity ? plays : source.iterations);
 		let timeout: number | undefined;
 		const step = () => {
-			sprite.style.backgroundPosition = `${-frame * source.frameWidth * scale}px 0`;
-			timeout = targetWindow.setTimeout(() => {
-				frame = (frame + 1) % source.frameCount;
-				if (frame === 0 && onDidPlayOnce) {
-					onDidPlayOnce();
-					return;
-				}
-				step();
-			}, source.frameDurations[frame]);
+			const frame = getChatPetAnimationFrame(source.frameDurations, targetWindow.performance.now() - start, iterations);
+			show(frame.frameIndex);
+			if (frame.complete) {
+				onDone?.();
+				return;
+			}
+			timeout = targetWindow.setTimeout(step, Math.max(16, frame.nextFrameDelay ?? 100));
 		};
 		step();
 		return toDisposable(() => targetWindow.clearTimeout(timeout));
@@ -889,13 +1090,38 @@ export class UnwrappedView extends AbstractCustomView {
 			target.textContent = progress < 1 ? format(Math.round(amount * (1 - Math.pow(1 - progress, 4)))) : value;
 			if (progress < 1) {
 				frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
+			} else {
+				this.land(target);
 			}
 		};
 		step();
 	}
 
-	/** The reveal: the title scrambles through bits, then resolves from left to right. */
-	private decode(heading: HTMLElement, title: string): void {
+	/** A number lands with a little bounce and a fan of sparks. */
+	private land(target: HTMLElement): void {
+		target.parentElement?.classList.add('landed');
+		const rect = target.getBoundingClientRect();
+		const cardRect = this.card.getBoundingClientRect();
+		if (rect.width) {
+			this.field.sparks((rect.left + rect.width * 0.5 - cardRect.left) / this.scale, (rect.top + rect.height * 0.3 - cardRect.top) / this.scale, ['accent', 'gold'], 11);
+		}
+	}
+
+	/** Titles arrive a word at a time; each word is its own span so it can pop in. */
+	private renderTitle(heading: HTMLElement, title: string): void {
+		const words = title.split(' ');
+		words.forEach((word, i) => {
+			const span = DOM.append(heading, DOM.$('span.unwrapped-word'));
+			span.textContent = word;
+			span.style.setProperty('--unwrapped-word', String(i));
+			if (i < words.length - 1) {
+				heading.append(' ');
+			}
+		});
+	}
+
+	/** The reveal: the title scrambles through bits, then each letter resolves through = + * # from left to right. */
+	private decode(heading: HTMLElement, title: string, delay = 0): void {
 		DOM.append(heading, DOM.$('span.unwrapped-sr-only')).textContent = title;
 		const visible = DOM.append(heading, DOM.$('span', { 'aria-hidden': 'true' }));
 		if (this.isReduced()) {
@@ -904,12 +1130,20 @@ export class UnwrappedView extends AbstractCustomView {
 		}
 		const targetWindow = DOM.getWindow(heading);
 		const frame = this.pageStore.add(new MutableDisposable());
-		const start = Date.now();
+		const start = Date.now() + delay;
+		const ramp = ['=', '+', '*', '#'];
 		const step = () => {
 			const elapsed = Date.now() - start;
-			const resolved = Math.floor(Math.max(0, elapsed - 500) / 45);
-			visible.textContent = [...title].map((ch, i) => i < resolved || ch === ' ' ? ch : Math.random() < 0.5 ? '0' : '1').join('');
-			if (resolved < title.length) {
+			const front = Math.max(0, elapsed - 500) / 45;
+			visible.textContent = elapsed < 0 ? '' : [...title].map((ch, i) => {
+				if (ch === ' ' || i < front - ramp.length) {
+					return ch;
+				}
+				// Just behind the front, a letter steps through the ramp; ahead of it, it is still a bit.
+				const k = Math.floor(front - i + ramp.length);
+				return k >= 0 && k < ramp.length ? ramp[k] : Math.random() < 0.5 ? '0' : '1';
+			}).join('');
+			if (front < title.length + ramp.length) {
 				frame.value = DOM.scheduleAtNextAnimationFrame(targetWindow, step);
 			}
 		};
