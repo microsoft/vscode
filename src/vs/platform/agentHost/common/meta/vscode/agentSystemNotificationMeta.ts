@@ -77,8 +77,8 @@ const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecis
  * Why a model router did what it did with a turn. `carriedOn` and `wentBack` go by the earlier turn the
  * message carries on with, and `noAnswer` by nothing, so the routes' wording decided none of the three.
  */
-export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
-const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
+export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable' | 'chatTooLong';
+const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable', 'chatTooLong']);
 
 /** How well a route matched a message on its own, whatever the router then did with the turn. */
 export interface IAgentModelRouterDecisionMatch {
