@@ -5,6 +5,7 @@
 
 import { Event } from '../../../base/common/event.js';
 import { IDisposable } from '../../../base/common/lifecycle.js';
+import { localize } from '../../../nls.js';
 import { createDecorator } from '../../instantiation/common/instantiation.js';
 import type { IRelayMessage } from './relayTransport.js';
 
@@ -33,6 +34,29 @@ export const WSL_MUSL_SERVER_LIBRARIES: readonly string[] = ['libstdc++.so.6', '
 
 /** Installs {@link WSL_MUSL_SERVER_LIBRARIES} with Alpine's `apk`; `libstdc++` depends on `libgcc`. */
 export const WSL_INSTALL_SERVER_LIBRARIES_COMMAND = 'apk add --update-cache libstdc++';
+
+/** A system library that the server's Node.js couldn't use, from the dynamic loader's error. */
+export interface IWSLServerLibraryError {
+	/** `missing` when the library isn't installed, `outdated` when it lacks a symbol or symbol version. */
+	readonly kind: 'missing' | 'outdated';
+	/** `libstdc++`, `libgcc` or `glibc` when the error tells which library it is. */
+	readonly library: string | undefined;
+	/** The library file, symbol or symbol version that wasn't found, verbatim. */
+	readonly detail: string;
+}
+
+/**
+ * Explains why the server can't run in a distribution. Connection errors include this message,
+ * which troubleshooting recognizes in the language it was localized in.
+ */
+export function formatWSLServerLibraryError(distro: string, error: IWSLServerLibraryError): string {
+	if (error.kind === 'missing') {
+		return localize('wslServerLibraryMissing', "The VS Code server can't run in '{0}' because {1} is missing. Install the package that provides it in the distribution as root, then connect again.", distro, error.detail);
+	}
+	return error.library
+		? localize('wslServerLibraryOutdated', "The VS Code server can't run in '{0}' because the distribution's {1} is too old ({2} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.library, error.detail)
+		: localize('wslServerLibrariesOutdated', "The VS Code server can't run in '{0}' because the distribution's system libraries are too old ({1} not found). Update the distribution's packages, upgrading to a newer release if needed, then connect again.", distro, error.detail);
+}
 
 /**
  * A WSL distribution discovered via `wsl --list`. Only WSL 2 distros are
