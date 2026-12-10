@@ -4809,6 +4809,13 @@ suite('AgentService (node dispatcher)', () => {
 			config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' },
 		});
 
+		const minted = await localService.createSession({
+			legacyChatUris: false,
+			provider: 'codex',
+			workingDirectories: [workingDirectory],
+			config: { [SessionConfigKey.Isolation]: 'worktree' },
+		});
+
 		const failedSession = AgentSession.uri('codex', 'failed-before-create');
 		failCreate = true;
 		await assert.rejects(localService.createSession({
@@ -4823,13 +4830,32 @@ suite('AgentService (node dispatcher)', () => {
 			pendingDuringCreate,
 			providerCreateConfigs,
 			pendingAfterCreate: isWorkingDirectoryPending(localService, session.toString()),
+			mintedPending: isWorkingDirectoryPending(localService, minted),
 			pendingAfterFailure: isWorkingDirectoryPending(localService, failedSession.toString()),
 		}, {
-			pendingDuringCreate: [true, true],
-			providerCreateConfigs: [{}, {}],
+			pendingDuringCreate: [true, true, true],
+			providerCreateConfigs: [{}, {}, {}],
+			mintedPending: true,
 			pendingAfterCreate: true,
 			pendingAfterFailure: false,
 		});
+		failCreate = false;
+		await localService.createSession({ legacyChatUris: false, provider: 'codex', session: failedSession, workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'folder' } });
+		assert.strictEqual(pendingDuringCreate.at(-1), false);
+
+		const store = getTestSessionStateStore(localService);
+		const writeMetadata = store.writeMetadata.bind(store);
+		let failedRegistration: URI | undefined;
+		store.writeMetadata = async (resource, chat, values, flush) => {
+			if (values[SESSION_INITIATOR_METADATA_KEY]) {
+				failedRegistration = resource;
+				throw new Error('metadata failed after provider creation');
+			}
+			return writeMetadata(resource, chat, values, flush);
+		};
+		await assert.rejects(localService.createSession({ legacyChatUris: false, provider: 'codex', workingDirectories: [workingDirectory], config: { [SessionConfigKey.Isolation]: 'worktree' } }), /metadata failed after provider creation/);
+		assert.ok(failedRegistration);
+		assert.strictEqual(isWorkingDirectoryPending(localService, failedRegistration), false);
 	});
 
 	test('createSession rejects virtual working directories without the provider opt-in', async () => {

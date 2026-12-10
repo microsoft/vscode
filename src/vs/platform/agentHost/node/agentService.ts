@@ -7098,7 +7098,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 		// Resolve host-owned isolation before provider creation. Providers such as
 		// Codex may schedule eager prewarming from createSession; marking a
-		// client-chosen worktree session pending first prevents that prewarm from
+		// worktree session pending first prevents that prewarm from
 		// materializing in the picked folder before the host creates the worktree.
 		const initializeSideEffects = this._sideEffects.initialize();
 		let sessionConfig = await this._resolveCreatedSessionConfig(provider, config);
@@ -7135,7 +7135,7 @@ export class AgentService extends Disposable implements IAgentService {
 					this._invalidateSessionList();
 				}
 			} catch (err) {
-				await this._rollbackProviderSession(provider, session, created.defaultChat);
+				await this._rollbackProviderSession(provider, session, created.defaultChat, deferWorktreeCreation && isIdleProvisional);
 				throw err;
 			}
 		} else {
@@ -7180,7 +7180,7 @@ export class AgentService extends Disposable implements IAgentService {
 					this._invalidateSessionList();
 				}
 			} catch (err) {
-				await this._rollbackProviderSession(provider, session, created.defaultChat);
+				await this._rollbackProviderSession(provider, session, created.defaultChat, deferWorktreeCreation && isIdleProvisional);
 				throw err;
 			}
 		}
@@ -11052,12 +11052,13 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	private async _createProviderSession(provider: IAgent, config: IAgentServiceCreateSessionConfig | undefined, deferWorktreeCreation: boolean, agentMergeEnabled: boolean): Promise<IAgentCreateSessionResult & { readonly defaultChat: URI }> {
-		const requestedSessionId = deferWorktreeCreation && config?.session ? AgentSession.id(config.session) : undefined;
-		if (requestedSessionId) {
-			this._worktree.notePending(requestedSessionId);
+		const session = config?.session ?? await this._mintSessionUri(provider, config);
+		const pendingId = deferWorktreeCreation ? AgentSession.id(session) : undefined;
+		if (pendingId !== undefined) {
+			this._worktree.notePending(pendingId);
 		}
 
-		const session = config?.session ?? await this._mintSessionUri(provider, config);
+		let retainPending = false;
 		let created: (IAgentCreateSessionResult & { readonly defaultChat: URI }) | undefined;
 		try {
 			if (config?.credentials) {
@@ -11087,10 +11088,8 @@ export class AgentService extends Disposable implements IAgentService {
 				...(result?.provisional ? { provisional: true } : {}),
 				...(result ? { chat: result } : {}),
 			};
-			if (deferWorktreeCreation && created.provisional) {
-				this._worktree.notePending(AgentSession.id(created.session));
-			}
 			await this._persistDefaultChatBacking(created);
+			retainPending = created.provisional === true;
 			return created;
 		} catch (err) {
 			if (created) {
@@ -11100,9 +11099,8 @@ export class AgentService extends Disposable implements IAgentService {
 			}
 			throw err;
 		} finally {
-			const returnedPendingSessionId = created?.provisional ? AgentSession.id(created.session) : undefined;
-			if (requestedSessionId && requestedSessionId !== returnedPendingSessionId) {
-				this._worktree.clearPending(requestedSessionId);
+			if (pendingId !== undefined && !retainPending) {
+				this._worktree.clearPending(pendingId);
 			}
 		}
 	}
@@ -11112,12 +11110,15 @@ export class AgentService extends Disposable implements IAgentService {
 	 * only provisions the default chat, so rollback disposes that one chat and
 	 * the caller rethrows the original error.
 	 */
-	private async _rollbackProviderSession(provider: IAgent, session: URI, defaultChatUri: URI): Promise<void> {
+	private async _rollbackProviderSession(provider: IAgent, session: URI, defaultChatUri: URI, releasePendingWorktree = false): Promise<void> {
 		try {
 			await provider.chats.disposeChat(defaultChatUri, this._chatContext(session, defaultChatUri, this._newDefaultChatStorageResource(session, defaultChatUri)));
 		} catch (disposeError) {
 			this._logService.error(disposeError, `[AgentService] Failed to roll back default chat of provider session ${session.toString()}`);
 		} finally {
+			if (releasePendingWorktree) {
+				this._worktree.clearPending(AgentSession.id(session));
+			}
 			this._titleController.clearSession(session.toString(), [defaultChatUri.toString()]);
 		}
 	}
