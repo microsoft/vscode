@@ -9,6 +9,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import {
 	AGENT_HOST_ENDPOINT_REGISTRY_SCHEMA_VERSION,
 	IAgentHostEndpointMetadata,
+	classifyAgentHostEndpointOrigin,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
 	getAgentHostEndpointIdentityKey,
@@ -103,6 +104,22 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 	test('a non-array top-level value yields an empty registry', () => {
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry({ not: 'an array' }), []);
 		assert.deepStrictEqual(parseAgentHostEndpointRegistry(null), []);
+	});
+
+	test('classifies whose PID namespace an entry belongs to', () => {
+		const origin = (bootId: string | undefined, localBootId: string | undefined) =>
+			classifyAgentHostEndpointOrigin({ bootId }, localBootId);
+		assert.deepStrictEqual([
+			origin(undefined, 'b1'),
+			origin('b1', undefined),
+			origin('b1', 'b1'),
+			origin('b1', 'b2'),
+		], ['local', 'local', 'local', 'foreign']);
+	});
+
+	test('round-trips bootId and hostname through the entry parser', () => {
+		const parsed = parseAgentHostEndpointMetadataEntry(createEntry({ bootId: 'boot-1', hostname: 'host-1' }));
+		assert.deepStrictEqual({ bootId: parsed?.bootId, hostname: parsed?.hostname }, { bootId: 'boot-1', hostname: 'host-1' });
 	});
 
 	test('dedupes by (type, pid, instanceId), the later entry winning', () => {

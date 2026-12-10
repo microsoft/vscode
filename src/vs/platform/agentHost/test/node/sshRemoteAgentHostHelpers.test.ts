@@ -52,11 +52,13 @@ suite('SSH Remote Agent Host Helpers', () => {
 			protocolVersion: '1.0.0',
 			connectionToken: 'tok',
 			endpoint: { type: 'tcp', host: '127.0.0.1', port: 8080 },
-			// The shared schema-v2 parser always spreads `quality`/`tunnelName`
+			// The shared schema-v2 parser always spreads these optional fields
 			// explicitly (even when absent from the input), so default them here
 			// too to keep deepStrictEqual comparisons against parser output exact.
 			quality: undefined,
 			tunnelName: undefined,
+			bootId: undefined,
+			hostname: undefined,
 			...overrides,
 		};
 	}
