@@ -7,7 +7,7 @@ import * as DOM from '../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { Button, ButtonWithDropdown } from '../../../../base/browser/ui/button/button.js';
-import { IAction } from '../../../../base/common/actions.js';
+import { IAction, IActionRunner } from '../../../../base/common/actions.js';
 import { Event } from '../../../../base/common/event.js';
 import { KeyCode } from '../../../../base/common/keyCodes.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
@@ -70,17 +70,25 @@ export class AutomationHeaderButtonActionViewItem extends BaseActionViewItem {
 	}
 }
 
+/** Options for {@link AutomationHeaderSplitButtonActionViewItem}. */
+export interface IAutomationHeaderSplitButtonActionViewItemOptions extends IActionViewItemOptions {
+	/** Runs the dropdown's actions. Without it, the dropdown menu runs them itself. */
+	readonly dropdownActionRunner?: IActionRunner;
+}
+
 export class AutomationHeaderSplitButtonActionViewItem extends BaseActionViewItem {
 
 	private button: ButtonWithDropdown | undefined;
+	private readonly dropdownActionRunner: IActionRunner | undefined;
 
 	constructor(
 		action: IAction,
-		options: IActionViewItemOptions,
+		options: IAutomationHeaderSplitButtonActionViewItemOptions,
 		private readonly dropdownActions: readonly IAction[],
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 	) {
 		super(undefined, action, options);
+		this.dropdownActionRunner = options.dropdownActionRunner;
 	}
 
 	override render(container: HTMLElement): void {
@@ -91,6 +99,7 @@ export class AutomationHeaderSplitButtonActionViewItem extends BaseActionViewIte
 			title: this._action.label,
 			contextMenuProvider: this.contextMenuService,
 			actions: this.dropdownActions,
+			actionRunner: this.dropdownActionRunner,
 			addPrimaryActionToDropdown: false,
 		}));
 		button.label = this._action.label;

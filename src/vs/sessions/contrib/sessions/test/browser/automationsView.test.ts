@@ -27,7 +27,9 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ResolvedKeybinding } from '../../../../../base/common/keybindings.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { getErrorMessage } from '../../../../../base/common/errors.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { constObservable, IObservable, ITransaction, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { isWeb } from '../../../../../base/common/platform.js';
 import { ExtUri } from '../../../../../base/common/resources.js';
 import { DisposableStore, IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -70,6 +72,9 @@ import { onboardingScenarioRegistry } from '../../../../../workbench/contrib/onb
 import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/common/onboardingScenario.js';
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ICustomViewDescriptor, ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
+import { takeAutomationCatalogueRefreshHandOff } from '../../../automations/browser/automationCommands.js';
+import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { IChat, ISession, SessionStatus, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
@@ -93,7 +98,8 @@ import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../../auto
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { EditorInputCapabilities } from '../../../../../workbench/common/editor.js';
-import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { workbenchInstantiationService, TestPathService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
+import { IPathService } from '../../../../../workbench/services/path/common/pathService.js';
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
@@ -4320,6 +4326,38 @@ suite('AutomationsCardsWidget', () => {
 		});
 	});
 
+	test('Export suggests a local folder on desktop only with the Automations modal on, and the window default folder as before with it off', async () => {
+		const dialogs: { defaultUri: string | undefined; availableFileSystems: readonly string[] | undefined }[] = [];
+		let defaultFolderRequests = 0;
+		const { configurationService, dialogService, instantiationService } = setup('archive', NullHoverService);
+		instantiationService.stub(IPathService, new TestPathService(URI.file('/home/me')));
+		instantiationService.stub(IFileDialogService, new class extends mock<IFileDialogService>() {
+			// A window on a GitHub repository resolves its default folder over the network; the desktop modal doesn't wait for it.
+			override async defaultFilePath(): Promise<URI> {
+				defaultFolderRequests++;
+				return URI.from({ scheme: 'vscode-vfs', authority: 'github', path: '/microsoft/vscode' });
+			}
+
+			override async showSaveDialog(options: ISaveDialogOptions): Promise<URI | undefined> {
+				dialogs.push({ defaultUri: options.defaultUri?.toString(), availableFileSystems: options.availableFileSystems });
+				return undefined;
+			}
+		}());
+		const command = CommandsRegistry.getCommand('sessions.automations.export');
+		assert.ok(command);
+		for (const modal of [false, true]) {
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, modal);
+			await instantiationService.invokeFunction(accessor => command.handler(accessor, automation()));
+		}
+		const windowDefault = { defaultUri: 'vscode-vfs://github/microsoft/vscode/daily-review.automation.md', availableFileSystems: undefined };
+		assert.deepStrictEqual({ dialogs, defaultFolderRequests, errors: dialogService.errors }, {
+			// The web can't save on this computer, so it keeps the window's folder.
+			dialogs: [windowDefault, isWeb ? windowDefault : { defaultUri: 'file:///home/me/daily-review.automation.md', availableFileSystems: [Schemas.file] }],
+			defaultFolderRequests: isWeb ? 2 : 1,
+			errors: [],
+		});
+	});
+
 	test('imports a dropped Automation blueprint through the same review flow', async () => {
 		const resource = URI.file('/shared/weekly-review.automation.md');
 		const fileService = new class extends mock<IFileService>() {
@@ -8045,6 +8083,61 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		});
 		assert.deepStrictEqual({ before, unregisters: off.unregisters, refreshes: off.automationService.refreshCalls }, {
 			before: [1, 1, 0], unregisters: 1, refreshes: 0,
+		});
+	});
+
+	/** The cards view's contribution, with Automations on and the modal setting as given. */
+	function contributionServices(modal: boolean, { activeView, aiDisabled = false }: { activeView?: string; aiDisabled?: boolean } = {}) {
+		const calls: string[] = [];
+		const services = disposables.add(new TestInstantiationService());
+		const configurationService = new TestConfigurationService({ [CHAT_AUTOMATIONS_ENABLED_SETTING]: true, [AUTOMATIONS_MODAL_SETTING]: modal, [ChatAIDisabledSettingId]: aiDisabled });
+		services.stub(IConfigurationService, configurationService);
+		const contextKeyService = new MockContextKeyService();
+		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(true);
+		services.stub(IContextKeyService, contextKeyService);
+		services.stub(IAutomationService, new FakeAutomationService());
+		services.stub(IStorageService, disposables.add(new InMemoryStorageService()));
+		services.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
+			override register() { return { dispose() { } }; }
+		}());
+		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+			override readonly activeCustomView = constObservable<ICustomViewDescriptor | undefined>(activeView ? upcastPartial<ICustomViewDescriptor>({ id: activeView }) : undefined);
+			override registerCustomView() { return toDisposable(() => { }); }
+			override showCustomView() { }
+			override hideCustomView() { calls.push('hide'); }
+		}());
+		services.stub(ICommandService, new class extends mock<ICommandService>() {
+			override async executeCommand<T>(id: string): Promise<T> {
+				// The modal takes the hand-off as it opens, which skips its first refresh.
+				calls.push(takeAutomationCatalogueRefreshHandOff() ? `${id} keeping the catalogue` : id);
+				return undefined as T;
+			}
+		}());
+		return { services, configurationService, calls };
+	}
+
+	test('turning the modal on while the cards view shows opens the modal in its place and keeps the catalogue', async () => {
+		const turnOn = async (activeView: string | undefined, aiDisabled = false) => {
+			const { services, configurationService, calls } = contributionServices(false, { activeView, aiDisabled });
+			disposables.add(services.createInstance(AutomationsCustomViewContribution));
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => key === AUTOMATIONS_MODAL_SETTING,
+				affectedKeys: new Set([AUTOMATIONS_MODAL_SETTING]),
+				change: { keys: [AUTOMATIONS_MODAL_SETTING], overrides: [] },
+				source: ConfigurationTarget.USER,
+			});
+			await timeout(0);
+			return { calls, leftOver: takeAutomationCatalogueRefreshHandOff() };
+		};
+		assert.deepStrictEqual({
+			showing: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID),
+			elsewhere: await turnOn(undefined),
+			aiDisabled: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID, true),
+		}, {
+			showing: { calls: ['hide', 'sessionsView.manageAutomations keeping the catalogue'], leftOver: false },
+			elsewhere: { calls: [], leftOver: false },
+			aiDisabled: { calls: ['hide'], leftOver: false },
 		});
 	});
 

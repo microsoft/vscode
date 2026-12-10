@@ -16,6 +16,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { AccessibleViewType } from '../../../../../../platform/accessibility/browser/accessibleView.js';
 import { AccessibleViewRegistry } from '../../../../../../platform/accessibility/browser/accessibleViewRegistry.js';
 import { IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
+import { agentHostAuthority } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { AgentHostRemoteConnectionsSettingId, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { RemoteAgentHostConnectionStatus, RemoteAgentHostsEnabledSettingId } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { ISSHRemoteAgentHostService } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
@@ -41,7 +42,7 @@ import { showWindowLogActionId } from '../../../../../../workbench/services/log/
 import { IPreferencesService } from '../../../../../../workbench/services/preferences/common/preferences.js';
 import { TestEditorGroupView, workbenchInstantiationService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestProductService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
-import { OPEN_REMOTES_EDITOR_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { OPEN_REMOTES_EDITOR_COMMAND_ID, CONNECT_REMOTE_COMMAND_ID, TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID } from '../../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IsPhoneLayoutContext } from '../../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../../../workbench/contrib/sessions/browser/menus.js';
 import { RemotesEditorInput } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesEditorInput.js';
@@ -70,7 +71,7 @@ class TestRemotesModel extends Disposable implements IRemotesModel {
 		return this.pendingRefresh?.p ?? [];
 	}
 
-	async setConnected(): Promise<void> { }
+	async setConnected(_id: string, _connected: boolean): Promise<void> { }
 	async rename(): Promise<void> { }
 	async copyAddress(): Promise<void> { }
 	getPreferredAgentLocation(): undefined { return undefined; }
@@ -982,5 +983,45 @@ suite('RemotesEditor', () => {
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden: true } });
 		await assert.rejects(async () => instantiation.invokeFunction(accessor => command.handler(accessor)), /disabled/);
 		assert.deepStrictEqual(opened, [{ type: 'sessions.input.remotes', options: { pinned: true } }]);
+	});
+
+	test('Connect discovers whether a Dev Tunnel needs a sign-in and discovers again after signing in, but connects other remotes and tunnels whose discovery failed as before', async () => {
+		const instantiation = workbenchInstantiationService(undefined, store);
+		const command = CommandsRegistry.getCommand(CONNECT_REMOTE_COMMAND_ID)!;
+		const tunnel: ICustomizationRemote = { id: 'tunnel:abc', kind: 'tunnel', name: 'Workstation', detail: 'abc (usw2)', canRemove: true, availability: 'pending', connectionStatus: RemoteAgentHostConnectionStatus.disconnected };
+		const ssh: ICustomizationRemote = { id: 'ssh:build', kind: 'ssh', name: 'Build server', detail: 'build.example.com', canRemove: true, availability: 'unknown', connectionStatus: RemoteAgentHostConnectionStatus.disconnected };
+		const connect = async (id: string, discovery: 'signedOut' | 'failed') => {
+			const calls: string[] = [];
+			const model = store.add(new class extends TestRemotesModel {
+				signedIn = false;
+				override async refresh(_token: CancellationToken, _progress?: unknown, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]> {
+					calls.push(`refresh ${kinds?.join(', ') ?? 'all'}`);
+					// A signed-out window learns that tunnels need a sign-in only from discovery; a network failure reports no sign-in.
+					const requiresTunnelSignIn = discovery === 'signedOut' && !this.signedIn;
+					this.remotes.set([{ ...tunnel, availability: 'unknown', ...(requiresTunnelSignIn ? { requiresTunnelSignIn } : {}) }, ssh], undefined);
+					return this.signedIn ? [] : ['tunnel'];
+				}
+				override async signInToTunnels(): Promise<void> {
+					calls.push('signIn');
+					this.signedIn = true;
+				}
+				override async setConnected(id: string, connected: boolean): Promise<void> {
+					calls.push(`setConnected ${id} ${connected}${this.remotes.get().find(remote => remote.id === id)?.requiresTunnelSignIn ? ' while signed out' : ''}`);
+				}
+			}());
+			model.remotes.set([tunnel, ssh], undefined);
+			instantiation.stubInstance(RemotesModel, model);
+			const found = await instantiation.invokeFunction(accessor => command.handler(accessor, `agenthost-${agentHostAuthority(id)}`));
+			return { found, calls, disposed: model.disposed };
+		};
+		assert.deepStrictEqual({
+			signedOutTunnel: await connect('tunnel:abc', 'signedOut'),
+			tunnelDiscoveryFailed: await connect('tunnel:abc', 'failed'),
+			ssh: await connect('ssh:build', 'signedOut'),
+		}, {
+			signedOutTunnel: { found: true, calls: ['refresh tunnel', 'signIn', 'refresh tunnel', 'setConnected tunnel:abc true'], disposed: true },
+			tunnelDiscoveryFailed: { found: true, calls: ['refresh tunnel', 'setConnected tunnel:abc true'], disposed: true },
+			ssh: { found: true, calls: ['setConnected ssh:build true'], disposed: true },
+		});
 	});
 });

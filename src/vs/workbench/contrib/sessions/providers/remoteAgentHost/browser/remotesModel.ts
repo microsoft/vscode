@@ -225,8 +225,8 @@ export interface IRemotesModel extends IDisposable {
 	readonly canCreateDevContainer: IObservable<boolean>;
 	readonly tunnelAuthenticationRequired: IObservable<'github' | 'microsoft' | undefined>;
 	signInToTunnels(): Promise<void>;
-	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. */
-	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]>;
+	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. Discovers only `kinds` when given. */
+	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]>;
 	setConnected(id: string, connected: boolean): Promise<void>;
 	rename(id: string): Promise<void>;
 	copyAddress(id: string): Promise<void>;
@@ -306,7 +306,8 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 	private readonly pickerVisibility: RemoteAgentHostPickerVisibility;
 	private remoteTunnelStatus: TunnelStatus | undefined;
 	private receivedTunnelStatusEvent = false;
-	private refreshVersion = 0;
+	/** The latest discovery of each kind; an older one neither applies its results nor ends the kind's check. */
+	private readonly refreshVersions = new Map<RemoteKind, number>();
 	private tunnelDiscoveryVersion = 0;
 	/** Account that the most recent successful tunnel discovery listed tunnels for, if any. */
 	private tunnelDiscoveryAuthProvider: 'github' | 'microsoft' | undefined;
@@ -420,16 +421,20 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			&& this.configurationService.getValue<boolean>('chat.disableAIFeatures') !== true;
 	}
 
-	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]> {
+	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]> {
 		if (!this.enabled || token.isCancellationRequested) {
 			return [];
 		}
-		const refreshVersion = ++this.refreshVersion;
 		let discoveredTunnelAuthProvider: 'github' | 'microsoft' | undefined;
 		const discover = async (kind: RemoteKind, task: () => Promise<readonly RemoteTarget[]>, afterApply?: () => Promise<void>): Promise<RemoteKind | undefined> => {
+			if (kinds && !kinds.includes(kind)) {
+				return undefined;
+			}
+			const refreshVersion = (this.refreshVersions.get(kind) ?? 0) + 1;
+			this.refreshVersions.set(kind, refreshVersion);
 			const tunnelDiscoveryVersion = this.tunnelDiscoveryVersion;
 			const sshDiscoveryVersion = this.sshDiscoveryVersion;
-			const isCurrent = () => refreshVersion === this.refreshVersion && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
+			const isCurrent = () => refreshVersion === this.refreshVersions.get(kind) && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
 				&& (kind !== 'tunnel' || tunnelDiscoveryVersion === this.tunnelDiscoveryVersion)
 				&& (kind !== 'ssh' || sshDiscoveryVersion === this.sshDiscoveryVersion);
 			progress?.report({ kind, refreshing: true });
@@ -502,7 +507,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					return kind;
 				}
 			} finally {
-				if (refreshVersion === this.refreshVersion && !this._store.isDisposed) {
+				if (refreshVersion === this.refreshVersions.get(kind) && !this._store.isDisposed) {
 					this.checkingKinds.delete(kind);
 					this.update();
 				}

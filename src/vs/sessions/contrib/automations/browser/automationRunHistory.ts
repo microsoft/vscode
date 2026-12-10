@@ -5,10 +5,11 @@
 
 import * as DOM from '../../../../base/browser/dom.js';
 import { Gesture, GestureEvent, EventType as TouchEventType } from '../../../../base/browser/touch.js';
+import { StandardMouseEvent } from '../../../../base/browser/mouseEvent.js';
 import { status } from '../../../../base/browser/ui/aria/aria.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
-import { Action, IAction } from '../../../../base/common/actions.js';
+import { Action, IAction, Separator, toAction } from '../../../../base/common/actions.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
@@ -19,10 +20,11 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
-import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
+import { Action2, IMenuService, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionPresentation, getChatSessionArchiveActionWording } from '../../../../platform/chat/common/sessionArchiveActions.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, ContextKeyValue, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
@@ -63,6 +65,17 @@ export interface IAutomationRunHistoryOptions {
 	readonly toolbarTelemetrySource?: string;
 	readonly showHeader?: boolean;
 	readonly openSession?: (resource: URI) => Promise<void>;
+	/** Context keys the owning surface adds to a row's menus for the run it shows. */
+	readonly getRunContextKeys?: (run: IAutomationRun, reader: IReader | undefined) => [string, ContextKeyValue][];
+	/**
+	 * Runs an action the owning surface contributes for the exact run of a row; returns whether it handled it. A row
+	 * whose run has no session yet offers these actions too, inline and in its context menu, with the same context keys.
+	 */
+	readonly handleRunAction?: (action: IAction, run: IAutomationRun) => boolean | Promise<boolean>;
+	/** Describes the listed items as the sessions an automation started rather than as run history. */
+	readonly sessionWording?: boolean;
+	/** When false, a cloud run's row opens it on GitHub itself instead of showing an Open on GitHub button. */
+	readonly inlineOpenOnGitHub?: boolean;
 }
 
 export function resolveAutomationRunSessions(runs: readonly IAutomationRun[], sessions: readonly ISession[], uriIdentityService: IUriIdentityService): ReadonlyMap<string, ISession> {
@@ -77,6 +90,34 @@ export function resolveAutomationRunSessions(runs: readonly IAutomationRun[], se
 		}
 	}
 	return result;
+}
+
+/** Runs that continue a session share it, so history shows the session once, for its newest run. */
+function withoutContinuedSessionRuns(runs: readonly IAutomationRun[], sessions: ReadonlyMap<string, ISession>): IAutomationRun[] {
+	const shownSessions = new Set<ISession>();
+	return runs.filter(run => {
+		const session = sessions.get(run.id);
+		if (session && shownSessions.has(session)) {
+			return false;
+		}
+		if (session) {
+			shownSessions.add(session);
+		}
+		return true;
+	});
+}
+
+/** History lists a run with its session, or without one only when the run links to an external page. */
+function isListedAutomationRun(run: IAutomationRun, sessions: ReadonlyMap<string, ISession>): boolean {
+	return sessions.has(run.id) || !!run.externalResource;
+}
+
+/**
+ * The runs an {@link AutomationHistorySection} lists for runs ordered newest first: each session once, for its
+ * newest run, and runs without a session only when they link to an external page.
+ */
+export function getListedAutomationRuns(runs: readonly IAutomationRun[], sessions: ReadonlyMap<string, ISession>): IAutomationRun[] {
+	return withoutContinuedSessionRuns(runs, sessions).filter(run => isListedAutomationRun(run, sessions));
 }
 
 export class AutomationHistoryActionsContribution extends Disposable {
@@ -108,6 +149,15 @@ const OPEN_AUTOMATION_RUN_ON_GITHUB_COMMAND_ID = 'sessions.automations.openRunOn
 const DELETE_AUTOMATION_HISTORY_COMMAND_ID = 'sessions.automations.deleteHistory';
 
 const RETRY_DELETE_AUTOMATION_HISTORY_COMMAND_ID = 'sessions.automations.retryDeleteHistory';
+
+/**
+ * The commands the history contributes to a session's row menus. A row whose run has no session offers its own Open
+ * on GitHub, Stop and Mark as Done instead, and the session commands don't apply to it.
+ */
+const AUTOMATION_HISTORY_ROW_COMMAND_IDS: ReadonlySet<string> = new Set([
+	OPEN_AUTOMATION_RUN_ON_GITHUB_COMMAND_ID, STOP_AUTOMATION_RUN_SESSION_COMMAND_ID, MARK_SESSION_READ_COMMAND_ID, MARK_SESSION_UNREAD_COMMAND_ID,
+	RENAME_SESSION_COMMAND_ID, ARCHIVE_SESSION_COMMAND_ID, UNARCHIVE_SESSION_COMMAND_ID, DELETE_AUTOMATION_HISTORY_COMMAND_ID, RETRY_DELETE_AUTOMATION_HISTORY_COMMAND_ID,
+]);
 
 const AutomationRunHasExternalResourceContext = new RawContextKey<boolean>('sessionsAutomationRunHasExternalResource', false);
 
@@ -280,6 +330,9 @@ export class AutomationHistorySection extends Disposable {
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
 		@IStorageService private readonly storageService: IStorageService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IMenuService private readonly menuService: IMenuService,
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 	) {
 		super();
 		this.chatModels = chatService.chatModels.map(models => [...models]);
@@ -297,7 +350,9 @@ export class AutomationHistorySection extends Disposable {
 			this.pendingFocusRunId = this.firstHiddenRunId;
 			this.shouldRestoreFocus = true;
 			this.visibleRunCount.set(this.nextVisibleRunCount, undefined);
-			status(localize('moreHistoryShown', "More run history shown."));
+			status(this.options.sessionWording
+				? localize('moreSessionsShown', "More sessions shown.")
+				: localize('moreHistoryShown', "More run history shown."));
 		}));
 	}
 
@@ -308,18 +363,7 @@ export class AutomationHistorySection extends Disposable {
 		const focusedSession = focusedList?.getFocusedSession();
 		const focused = focusedSession ? [...this.runFocusTargets].find(([, target]) =>
 			target.list === focusedList && target.session === focusedSession) : undefined;
-		// Runs that continue a session share it: show the session once, for its newest run.
-		const shownSessions = new Set<ISession>();
-		const runs = allRuns.filter(run => {
-			const session = sessions.get(run.id);
-			if (session && shownSessions.has(session)) {
-				return false;
-			}
-			if (session) {
-				shownSessions.add(session);
-			}
-			return true;
-		});
+		const runs = withoutContinuedSessionRuns(allRuns, sessions);
 		const runIds = new Set(runs.map(run => run.id));
 		for (const id of this.cloudSessions.keys()) {
 			if (!runIds.has(id) || !sessions.has(id)) {
@@ -340,10 +384,7 @@ export class AutomationHistorySection extends Disposable {
 		}
 		const sessionRuns = runs.filter(run => sessions.has(run.id));
 		const historySessions = new Map(this.resolveSessionItems(sessionRuns, sessions).map(item => [item.run.id, item.session]));
-		const visibleRuns = runs.filter(run =>
-			sessions.has(run.id)
-			|| !!run.externalResource
-		);
+		const visibleRuns = runs.filter(run => isListedAutomationRun(run, sessions));
 		const historyOwners = new Map<string, IAutomationRun>();
 		for (const run of runs) {
 			if (this.automationService.getAutomationHistoryState?.(run.automationId) !== undefined && !historyOwners.has(run.automationId)) {
@@ -378,7 +419,9 @@ export class AutomationHistorySection extends Disposable {
 			this.focusFallback.focus();
 		}
 		this.showMoreButton.element.style.display = hiddenRunCount ? '' : 'none';
-		this.showMoreButton.element.setAttribute('aria-label', localize('showMoreHistoryLabel', "Show more run history, {0} remaining", hiddenRunCount));
+		this.showMoreButton.element.setAttribute('aria-label', this.options.sessionWording
+			? localize('showMoreSessionsLabel', "Show more sessions, {0} remaining", hiddenRunCount)
+			: localize('showMoreHistoryLabel', "Show more run history, {0} remaining", hiddenRunCount));
 		this.runFocusTargets.clear();
 		this.renderedFocusableRunIds = [];
 
@@ -618,6 +661,7 @@ export class AutomationHistorySection extends Disposable {
 					[AutomationRunCanArchiveContext.key, !run?.externalResource || canArchiveAutomationSession(session, reader)],
 					[AutomationRunHistoryStateContext.key, run ? this.automationService.getAutomationHistoryState?.(run.automationId) ?? '' : ''],
 					[AutomationRunCanDeleteHistoryContext.key, run ? this.automationService.canDeleteAutomationHistory?.(run.automationId) === true : false],
+					...(run && this.options.getRunContextKeys ? this.options.getRunContextKeys(run, reader) : []),
 				];
 			},
 		}));
@@ -692,6 +736,7 @@ export class AutomationHistorySection extends Disposable {
 
 	private createTemporaryRunRow(run: IAutomationRun, title: string): IAutomationTemporaryRunRow {
 		let currentRun = run;
+		const currentRunValue = observableValue(this, run);
 		const disposables = new DisposableStore();
 		const element = $('.automations-temporary-run.session-item');
 		element.setAttribute('role', 'group');
@@ -727,7 +772,8 @@ export class AutomationHistorySection extends Disposable {
 		if (run.externalResource) {
 			const actions = DOM.append(element, $('.automations-run-actions'));
 			const toolbar = disposables.add(this.instantiationService.createInstance(WorkbenchToolBar, actions, { telemetrySource: 'automationRun' }));
-			focus = () => currentRun.sessionResource ? main.focus() : toolbar.focus();
+			const inlineOpen = this.options.inlineOpenOnGitHub !== false;
+			focus = () => currentRun.sessionResource || !inlineOpen ? main.focus() : toolbar.focus();
 			disposables.add(Gesture.addTarget(element));
 			for (const eventType of [DOM.EventType.CLICK, TouchEventType.Tap]) {
 				disposables.add(DOM.addDisposableListener(element, eventType, event => {
@@ -737,13 +783,15 @@ export class AutomationHistorySection extends Disposable {
 					}
 					if (currentRun.sessionResource) {
 						void this.openRunSession(currentRun.sessionResource);
+					} else if (!inlineOpen) {
+						void this.openRunOnGitHub(currentRun);
 					}
 				}));
 			}
 			disposables.add(DOM.addDisposableListener(main, DOM.EventType.KEY_DOWN, event => {
-				if (event.target === main && currentRun.sessionResource && (event.key === 'Enter' || event.key === ' ')) {
+				if (event.target === main && (currentRun.sessionResource || !inlineOpen) && (event.key === 'Enter' || event.key === ' ')) {
 					DOM.EventHelper.stop(event, true);
-					void this.openRunSession(currentRun.sessionResource);
+					void (currentRun.sessionResource ? this.openRunSession(currentRun.sessionResource) : this.openRunOnGitHub(currentRun));
 				}
 			}));
 			const external = disposables.add(new Action(OPEN_AUTOMATION_RUN_ON_GITHUB_COMMAND_ID, localize('automationOpenExternal', "Open on GitHub"), ThemeIcon.asClassName(Codicon.linkExternal), true, () => this.openRunOnGitHub(currentRun)));
@@ -777,24 +825,45 @@ export class AutomationHistorySection extends Disposable {
 					}
 				}));
 			let actionsKey: string | undefined;
+			// Changes before updateActions is assigned below reach the row with its first update.
+			const runActions = this.createTemporaryRunActions(element, currentRunValue, () => updateActions?.(), disposables);
+			const getOwnActions = () => {
+				const canStop = this.automationService.canStopRun?.(currentRun) === true;
+				const canOpen = currentRun.sessionResource !== undefined;
+				return { canStop, canOpen, canArchive: canOpen && (currentRun.status === 'completed' || currentRun.status === 'failed') };
+			};
 			updateActions = () => {
 				if (disposables.isDisposed) {
 					return;
 				}
-				const canStop = this.automationService.canStopRun?.(currentRun) === true;
-				const canOpen = currentRun.sessionResource !== undefined;
-				const canArchive = canOpen && (currentRun.status === 'completed' || currentRun.status === 'failed');
+				const { canStop, canOpen, canArchive } = getOwnActions();
 				stop.enabled = canStop && !this.stoppingRuns.get().has(currentRun.id);
-				const key = `${canOpen}:${canStop}:${canArchive}`;
+				const surfaceActions = runActions?.getToolbarActions() ?? [];
+				const key = `${canOpen}:${canStop}:${canArchive}:${surfaceActions.map(action => `${action.id}:${action.enabled}:${action.tooltip}`).join(',')}`;
 				if (actionsKey !== key) {
 					const hadFocus = actions.contains(DOM.getActiveElement());
 					actionsKey = key;
-					toolbar.setActions([external, ...(canStop ? [stop] : []), ...(canArchive ? [archive] : [])]);
+					toolbar.setActions([...(inlineOpen ? [external] : []), ...surfaceActions, ...(canStop ? [stop] : []), ...(canArchive ? [archive] : [])]);
 					if (hadFocus) {
 						toolbar.focus(0);
 					}
 				}
 			};
+			if (runActions) {
+				// As on a session's row, the context menu offers the row's actions, with Open on GitHub, and the owning surface's.
+				disposables.add(DOM.addDisposableListener(element, DOM.EventType.CONTEXT_MENU, e => {
+					const { canStop, canArchive } = getOwnActions();
+					const groups = runActions.getContextMenuActions();
+					const menuActions = Separator.join(
+						[external, ...groups.filter(([group]) => group === 'navigation').flatMap(([, groupActions]) => groupActions), ...(canStop ? [stop] : [])],
+						canArchive ? [archive] : [],
+						...groups.filter(([group]) => group !== 'navigation').map(([, groupActions]) => groupActions),
+					);
+					DOM.EventHelper.stop(e, true);
+					const anchor = new StandardMouseEvent(DOM.getWindow(element), e);
+					this.contextMenuService.showContextMenu({ getAnchor: () => anchor, getActions: () => menuActions });
+				}));
+			}
 			disposables.add(autorun(reader => {
 				this.stoppingRuns.read(reader);
 				updateActions?.();
@@ -806,6 +875,7 @@ export class AutomationHistorySection extends Disposable {
 			focus,
 			update: (run, title) => {
 				currentRun = run;
+				currentRunValue.set(run, undefined);
 				titleElement.textContent = title;
 				const label = run.externalResource ? run.statusDescription ?? (
 					run.status === 'pending' ? localize('automationRunQueued', "Queued on GitHub")
@@ -824,12 +894,14 @@ export class AutomationHistorySection extends Disposable {
 				}
 				element.setAttribute('aria-label', localize('automationRunState', "{0}, {1}", title, details));
 				if (run.externalResource) {
-					const canOpen = run.sessionResource !== undefined;
+					const canOpen = run.sessionResource !== undefined || this.options.inlineOpenOnGitHub === false;
 					element.classList.toggle('can-open', canOpen);
 					if (canOpen) {
 						main.tabIndex = 0;
 						main.setAttribute('role', 'button');
-						main.setAttribute('aria-label', localize('automationOpenRunSession', "Open session: {0}, {1}", title, details));
+						main.setAttribute('aria-label', run.sessionResource
+							? localize('automationOpenRunSession', "Open session: {0}, {1}", title, details)
+							: localize('automationOpenRunOnGitHub', "Open on GitHub: {0}, {1}", title, details));
 					} else {
 						main.removeAttribute('tabindex');
 						main.removeAttribute('role');
@@ -847,6 +919,53 @@ export class AutomationHistorySection extends Disposable {
 				disposables.dispose();
 				element.remove();
 			},
+		};
+	}
+
+	/**
+	 * The actions the owning surface contributes for a run that has no session yet, such as the modal's guarded Run
+	 * Again, for the row's toolbar and its context menu by group, as on a session's row: its menus' actions with the
+	 * run's context keys, run through {@link IAutomationRunHistoryOptions.handleRunAction}.
+	 */
+	private createTemporaryRunActions(row: HTMLElement, run: IObservable<IAutomationRun>, onDidChange: () => void, disposables: DisposableStore): { getToolbarActions(): IAction[]; getContextMenuActions(): [string, IAction[]][] } | undefined {
+		const handleRunAction = this.options.handleRunAction;
+		if (!handleRunAction) {
+			return undefined;
+		}
+		const contextKeyService = disposables.add(this.contextKeyService.createScoped(row));
+		const contextKeys = new Map<string, IContextKey<ContextKeyValue>>();
+		disposables.add(autorun(reader => {
+			const values = new Map(this.options.getRunContextKeys?.(run.read(reader), reader));
+			contextKeyService.bufferChangeEvents(() => {
+				for (const [key, contextKey] of contextKeys) {
+					if (!values.has(key)) {
+						contextKey.reset();
+						contextKeys.delete(key);
+					}
+				}
+				for (const [key, value] of values) {
+					let contextKey = contextKeys.get(key);
+					if (!contextKey) {
+						contextKey = contextKeyService.createKey<ContextKeyValue>(key, undefined);
+						contextKeys.set(key, contextKey);
+					}
+					contextKey.set(value);
+				}
+			});
+			onDidChange();
+		}));
+		const toRunActions = (actions: readonly IAction[]) => actions
+			.filter(action => action instanceof MenuItemAction && !AUTOMATION_HISTORY_ROW_COMMAND_IDS.has(action.id))
+			.map(action => toAction({
+				id: action.id, label: action.label, tooltip: action.tooltip, class: action.class, enabled: action.enabled,
+				run: () => handleRunAction(action, run.get()),
+			}));
+		const contextMenuId = this.options.contextMenuId ?? Menus.AutomationsHistoryItemContext;
+		const menu = disposables.add(this.menuService.createMenu(this.options.toolbarMenuId ?? Menus.AutomationsHistoryItem, contextKeyService));
+		disposables.add(menu.onDidChange(onDidChange));
+		return {
+			getToolbarActions: () => toRunActions(menu.getActions({ shouldForwardArgs: true }).filter(([group]) => group === 'navigation').flatMap(([, actions]) => actions)),
+			getContextMenuActions: () => this.menuService.getMenuActions(contextMenuId, contextKeyService, { shouldForwardArgs: true }).map(([group, actions]) => [group, toRunActions(actions)]),
 		};
 	}
 
@@ -893,6 +1012,9 @@ export class AutomationHistorySection extends Disposable {
 		const run = runsBySession.get(session.resource.toString());
 		if (!run) {
 			return false;
+		}
+		if (this.options.handleRunAction && await this.options.handleRunAction(action, run)) {
+			return true;
 		}
 		switch (action.id) {
 			case OPEN_AUTOMATION_RUN_ON_GITHUB_COMMAND_ID:
