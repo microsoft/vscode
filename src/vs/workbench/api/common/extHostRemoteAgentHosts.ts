@@ -29,6 +29,9 @@ export class ExtHostRemoteAgentHosts {
 		if (host.connectionToken !== undefined && typeof host.connectionToken !== 'string') {
 			throw new Error('The connection token of a remote agent host must be a string.');
 		}
+		if (host.icon !== undefined && (typeof host.icon?.id !== 'string' || !host.icon.id)) {
+			throw new Error('The icon of a remote agent host must be a ThemeIcon.');
+		}
 
 		const handle = this._handlePool++;
 		this._proxy.$registerRemoteAgentHost(handle, {
@@ -37,6 +40,8 @@ export class ExtHostRemoteAgentHosts {
 			name: host.name.trim(),
 			address: parsed.address,
 			connectionToken: host.connectionToken ?? parsed.connectionToken,
+			...(host.icon ? { icon: { id: host.icon.id } } : {}),
+			...(host.hideAgentIdentityInResponses ? { hideAgentIdentityInResponses: true } : {}),
 		});
 		return new Disposable(() => this._proxy.$unregisterRemoteAgentHost(handle));
 	}

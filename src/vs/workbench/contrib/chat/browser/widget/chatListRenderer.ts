@@ -796,10 +796,13 @@ export function showsResponseToolbar(element: IChatResponseViewModel): boolean {
 	return element.isComplete && !isInlineTimingNotificationResponse(element);
 }
 
-export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean): boolean {
+/**
+ * @param agentHidesResponseIdentity Whether the responding agent asks Chat to omit its name and icon above its responses.
+ */
+export function shouldHideChatUserIdentity(username: string, sessionResource: URI, isResponse: boolean, isSessionsWindow: boolean, isSystemInitiatedRequest: boolean, agentHidesResponseIdentity = false): boolean {
 	const sessionType = getChatSessionType(sessionResource);
 	return username === COPILOT_USERNAME ||
-		(isResponse && isCopilotAgentHostSessionType(sessionType)) ||
+		(isResponse && (agentHidesResponseIdentity || isCopilotAgentHostSessionType(sessionType))) ||
 		isSessionsWindow ||
 		isSystemInitiatedRequest;
 }
@@ -2343,7 +2346,7 @@ export class ChatListItemRenderer extends Disposable implements ITreeRenderer<Ch
 		templateData.username.textContent = responseIdentity?.label ?? element.username;
 		const hideChatUserIdentity = responseIdentity
 			? this.isSessionsChat
-			: shouldHideChatUserIdentity(element.username, element.sessionResource, isResponseVM(element), this.isSessionsChat, isSystemInitiatedRequest);
+			: shouldHideChatUserIdentity(element.username, element.sessionResource, isResponseVM(element), this.isSessionsChat, isSystemInitiatedRequest, isResponseVM(element) && !!element.agent?.metadata.hideResponseIdentity);
 		templateData.username.classList.toggle('hidden', hideChatUserIdentity);
 		templateData.avatarContainer.classList.toggle('hidden', hideChatUserIdentity);
 

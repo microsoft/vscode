@@ -47,4 +47,25 @@ suite('MainThreadRemoteAgentHosts', () => {
 			remaining: [],
 		});
 	});
+
+	test('registers how the host\'s agents are presented and rejects an invalid icon', () => {
+		const registry = store.add(new ExtensionRemoteAgentHostsService(store.add(new InMemoryStorageService())));
+		const mainThread = store.add(new MainThreadRemoteAgentHosts(SingleProxyRPCProtocol(undefined), registry));
+		const host = { extensionId: 'publisher.hub', extensionDisplayName: 'Hub', name: 'Hub', address: 'localhost:8445' };
+		mainThread.$registerRemoteAgentHost(0, { ...host, icon: { id: 'hub' }, hideAgentIdentityInResponses: true });
+		const registered = registry.hosts.get().map(({ icon, hideAgentIdentityInResponses }) => ({ icon, hideAgentIdentityInResponses }));
+		mainThread.$unregisterRemoteAgentHost(0);
+		let invalidIcon = 'registered';
+		try {
+			mainThread.$registerRemoteAgentHost(1, { ...host, icon: { id: '' } });
+		} catch {
+			invalidIcon = 'rejected';
+		}
+		mainThread.$unregisterRemoteAgentHost(1);
+
+		assert.deepStrictEqual({ registered, invalidIcon }, {
+			registered: [{ icon: { id: 'hub' }, hideAgentIdentityInResponses: true }],
+			invalidIcon: 'rejected',
+		});
+	});
 });
