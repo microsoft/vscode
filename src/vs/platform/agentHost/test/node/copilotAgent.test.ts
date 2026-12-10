@@ -3815,7 +3815,11 @@ suite('CopilotAgent', () => {
 			},
 			browsePluginMarketplace: async (name: string) => {
 				calls.push(['browse', name]);
-				return [{ name: 'plugin', description: 'Plugin description' }];
+				return [
+					{ name: 'plugin', description: 'Plugin description' },
+					{ name: 'assigned', assignment: { state: 'defaultEnabled', reason: 'Used by the team' } },
+					{ name: 'blocked', managedDesiredEnabled: false },
+				];
 			},
 			removePluginMarketplace: async (name: string, force?: boolean) => {
 				calls.push(['remove', name, force]);
@@ -3868,7 +3872,11 @@ suite('CopilotAgent', () => {
 				managed: false,
 				available: true,
 			},
-			browsed: [{ name: 'plugin', description: 'Plugin description' }],
+			browsed: [
+				{ name: 'plugin', description: 'Plugin description' },
+				{ name: 'assigned', description: undefined, assignment: { state: 'defaultEnabled', reason: 'Used by the team' } },
+				{ name: 'blocked', description: undefined, managedDesiredEnabled: false },
+			],
 			removed: { removed: true, dependentPlugins: undefined },
 			refreshed: [{ name: 'marketplace', success: true, error: undefined }],
 			calls: [

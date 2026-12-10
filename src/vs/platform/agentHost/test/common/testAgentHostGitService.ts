@@ -4,15 +4,19 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { constObservable } from '../../../../base/common/observable.js';
+import type { URI } from '../../../../base/common/uri.js';
 import type { IAgentHostGitService } from '../../common/agentHostGitService.js';
 
 const defaultGitService = createNoopGitService();
 
+/** The test double of {@link IAgentHostGitService}: an empty repository. Subclass it to override what a test needs. */
 export class TestAgentHostGitService implements IAgentHostGitService {
 	declare readonly _serviceBrand: undefined;
 
 	getCurrentBranch(...args: Parameters<IAgentHostGitService['getCurrentBranch']>) { return defaultGitService.getCurrentBranch(...args); }
 	getHEAD(...args: Parameters<IAgentHostGitService['getHEAD']>) { return defaultGitService.getHEAD(...args); }
+	/** The checkout is on the branch {@link getCurrentBranch} reports, so tests set the branch once. */
+	getCurrentBranchName(workingDirectory: URI): Promise<string | undefined> { return this.getCurrentBranch(workingDirectory); }
 	getDefaultBranch(...args: Parameters<IAgentHostGitService['getDefaultBranch']>) { return defaultGitService.getDefaultBranch(...args); }
 	getDefaultBranch2(...args: Parameters<IAgentHostGitService['getDefaultBranch2']>) { return defaultGitService.getDefaultBranch2(...args); }
 	getBranch(...args: Parameters<IAgentHostGitService['getBranch']>) { return defaultGitService.getBranch(...args); }
@@ -21,6 +25,7 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	hasGitRoot(...args: Parameters<IAgentHostGitService['hasGitRoot']>) { return defaultGitService.hasGitRoot(...args); }
 	getRepositoryRoot(...args: Parameters<IAgentHostGitService['getRepositoryRoot']>) { return defaultGitService.getRepositoryRoot(...args); }
 	getWorktreeRoots(...args: Parameters<IAgentHostGitService['getWorktreeRoots']>) { return defaultGitService.getWorktreeRoots(...args); }
+	findRepositories(...args: Parameters<IAgentHostGitService['findRepositories']>) { return defaultGitService.findRepositories(...args); }
 	getWorktrees(...args: Parameters<IAgentHostGitService['getWorktrees']>) { return defaultGitService.getWorktrees(...args); }
 	addWorktree(...args: Parameters<IAgentHostGitService['addWorktree']>) { return defaultGitService.addWorktree(...args); }
 	copyWorktreeIncludeFiles(...args: Parameters<IAgentHostGitService['copyWorktreeIncludeFiles']>) { return defaultGitService.copyWorktreeIncludeFiles(...args); }
@@ -45,12 +50,16 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	resolveBaseBranch(...args: Parameters<IAgentHostGitService['resolveBaseBranch']>) { return defaultGitService.resolveBaseBranch(...args); }
 	resolveMergeTargetBranch(...args: Parameters<IAgentHostGitService['resolveMergeTargetBranch']>) { return defaultGitService.resolveMergeTargetBranch(...args); }
 	computeSessionFileDiffs(...args: Parameters<IAgentHostGitService['computeSessionFileDiffs']>) { return defaultGitService.computeSessionFileDiffs(...args); }
+	getSubmoduleRoot(...args: Parameters<IAgentHostGitService['getSubmoduleRoot']>) { return defaultGitService.getSubmoduleRoot(...args); }
 	resolveBranchBaselineCommit(...args: Parameters<IAgentHostGitService['resolveBranchBaselineCommit']>) { return defaultGitService.resolveBranchBaselineCommit(...args); }
+	getBranchDiffFingerprint(...args: Parameters<IAgentHostGitService['getBranchDiffFingerprint']>) { return defaultGitService.getBranchDiffFingerprint(...args); }
+	hasUnignoredPaths(...args: Parameters<IAgentHostGitService['hasUnignoredPaths']>) { return defaultGitService.hasUnignoredPaths(...args); }
 	showBlob(...args: Parameters<IAgentHostGitService['showBlob']>) { return defaultGitService.showBlob(...args); }
 	captureWorkingTreeAsTree(...args: Parameters<IAgentHostGitService['captureWorkingTreeAsTree']>) { return defaultGitService.captureWorkingTreeAsTree(...args); }
 	commitTree(...args: Parameters<IAgentHostGitService['commitTree']>) { return defaultGitService.commitTree(...args); }
 	updateRef(...args: Parameters<IAgentHostGitService['updateRef']>) { return defaultGitService.updateRef(...args); }
 	deleteRefs(...args: Parameters<IAgentHostGitService['deleteRefs']>) { return defaultGitService.deleteRefs(...args); }
+	listRefNamesWithOids(...args: Parameters<IAgentHostGitService['listRefNamesWithOids']>) { return defaultGitService.listRefNamesWithOids(...args); }
 	revParse(...args: Parameters<IAgentHostGitService['revParse']>) { return defaultGitService.revParse(...args); }
 	getEmptyTree(...args: Parameters<IAgentHostGitService['getEmptyTree']>) { return defaultGitService.getEmptyTree(...args); }
 	overlayPathIntoTree(...args: Parameters<IAgentHostGitService['overlayPathIntoTree']>) { return defaultGitService.overlayPathIntoTree(...args); }
@@ -63,12 +72,13 @@ export class TestAgentHostGitService implements IAgentHostGitService {
 	getDiffPatchBetweenRefs(...args: Parameters<IAgentHostGitService['getDiffPatchBetweenRefs']>) { return defaultGitService.getDiffPatchBetweenRefs(...args); }
 }
 
-/** Preserves a plain, spreadable service object for existing factory callers. */
+/** The same empty repository as {@link TestAgentHostGitService}, as a plain object to spread and override. */
 export function createNoopGitService(): IAgentHostGitService {
 	return {
 		_serviceBrand: undefined,
 		getCurrentBranch: async () => undefined,
 		getHEAD: async () => undefined,
+		getCurrentBranchName(workingDirectory) { return this.getCurrentBranch(workingDirectory); },
 		getDefaultBranch: async () => undefined,
 		getDefaultBranch2: async () => undefined,
 		getBranch: async () => undefined,
@@ -77,6 +87,7 @@ export function createNoopGitService(): IAgentHostGitService {
 		hasGitRoot: () => constObservable(undefined),
 		getRepositoryRoot: async () => undefined,
 		getWorktreeRoots: async () => [],
+		findRepositories: async () => [],
 		getWorktrees: async () => [],
 		addWorktree: async () => ({ gitLfsPointerFiles: false }),
 		copyWorktreeIncludeFiles: async () => { },
@@ -101,12 +112,16 @@ export function createNoopGitService(): IAgentHostGitService {
 		resolveBaseBranch: async () => undefined,
 		resolveMergeTargetBranch: async () => undefined,
 		computeSessionFileDiffs: async () => undefined,
+		getSubmoduleRoot: async () => undefined,
 		resolveBranchBaselineCommit: async () => undefined,
+		getBranchDiffFingerprint: async () => undefined,
+		hasUnignoredPaths: async () => undefined,
 		showBlob: async () => undefined,
 		captureWorkingTreeAsTree: async () => undefined,
 		commitTree: async () => undefined,
 		updateRef: async () => { },
 		deleteRefs: async () => { },
+		listRefNamesWithOids: async () => [],
 		revParse: async () => undefined,
 		getEmptyTree: async () => undefined,
 		overlayPathIntoTree: async () => undefined,

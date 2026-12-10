@@ -17197,6 +17197,41 @@ suite('ChatListRenderer', () => {
 		}
 
 		for (const carousel of [true, false]) {
+			for (const terminal of [true, false]) {
+				test(`wraps a long literal ${terminal ? 'terminal' : 'tool'} confirmation message under a short title ${carousel ? 'in the carousel' : 'inline'}`, () => {
+					const context = createConfirmationRenderer();
+					configureTerminalProgressRenderer(context);
+					context.confirmationContainer.style.width = '320px';
+					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
+					// A plain string is the model's own text: its Markdown stays literal and its spaces do not break.
+					const message = `Reason: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+					const title = terminal ? 'Run in terminal?' : 'Apply file changes?';
+					const tool = toolCallStateToInvocation({
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'long-reason',
+						toolName: terminal ? 'shell' : 'fileEdit',
+						displayName: terminal ? 'Run shell command' : 'Apply file changes',
+						invocationMessage: message,
+						toolInput: terminal ? 'npm install' : 'Edit a.ts',
+						confirmationTitle: title,
+						...(terminal ? { _meta: { toolKind: 'terminal' } } : {}),
+					}, undefined, context.model.sessionResource, 'local');
+					context.model.acceptResponseProgress(context.request, tool);
+					context.render();
+
+					const container = carousel ? context.confirmationContainer : context.template.value;
+					const body = container.querySelector<HTMLElement>(terminal ? '.chat-confirmation-message-terminal-reason' : '.message-wrapper');
+					assert.ok(body);
+					assert.deepStrictEqual({
+						title: container.querySelector(carousel ? '.chat-tool-carousel-collapsed-title' : '.chat-confirmation-widget-title .chat-title')?.textContent?.trim(),
+						message: body.textContent?.replaceAll('\u00a0', ' ').trim(),
+						cutOff: body.scrollWidth > body.clientWidth,
+					}, { title, message, cutOff: false });
+				});
+			}
+		}
+
+		for (const carousel of [true, false]) {
 			for (const selectedOption of ['save-session-sandbox-path', 'save-workspace-sandbox-path', 'save-sandbox-path', 'skip']) {
 				test(`preserves sandbox path file confirmation option ${selectedOption} ${carousel ? 'in the carousel' : 'inline'}`, async () => {
 					const context = createConfirmationRenderer();

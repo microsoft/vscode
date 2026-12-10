@@ -186,9 +186,9 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 
 			const subAgentName = this.normalizeRequestedAgentName(args.agentName);
 			const effectiveSubAgentName = subAgentName ?? currentModeInstructions?.name;
+			this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
 
 			if (subAgentName) {
-				this.validateSubagentAllowed(subAgentName, currentModeInstructions);
 				subagent = await this.getSubAgentByName(subAgentName, currentModeInstructions);
 				if (subagent) {
 					// Check the pre-resolved model cache from prepareToolInvocation
@@ -586,10 +586,9 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		const requestedAgentName = this.normalizeRequestedAgentName(args.agentName);
 		const callingSubagent = this.getRunningSubagent(context.invocationRequestId);
 		const currentModeInstructions = callingSubagent ? callingSubagent.modeInstructions : context.chatSessionResource ? this.getCurrentModeInstructions(context.chatSessionResource) : undefined;
+		const effectiveSubAgentName = requestedAgentName ?? currentModeInstructions?.name;
 
-		if (requestedAgentName) {
-			this.validateSubagentAllowed(requestedAgentName, currentModeInstructions);
-		}
+		this.validateSubagentAllowed(effectiveSubAgentName, currentModeInstructions);
 		const subagent = requestedAgentName ? await this.getSubAgentByName(requestedAgentName, currentModeInstructions) : undefined;
 
 		// Resolve the model early and cache it for invoke()
@@ -602,7 +601,7 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 			toolSpecificData: {
 				kind: 'subagent',
 				description: args.description,
-				agentName: subagent?.name ?? requestedAgentName ?? currentModeInstructions?.name,
+				agentName: subagent?.name ?? effectiveSubAgentName,
 				prompt: args.prompt,
 				modelId: resolved.modeModelId,
 				modelName: resolved.resolvedModelName,
@@ -629,10 +628,10 @@ export class RunSubagentTool extends Disposable implements IToolImpl {
 		return requestId !== undefined ? this._runningSubagents.get(requestId) : undefined;
 	}
 
-	private validateSubagentAllowed(subAgentName: string, currentModeInstructions: IChatRequestModeInstructions | undefined): void {
+	private validateSubagentAllowed(subAgentName: string | undefined, currentModeInstructions: IChatRequestModeInstructions | undefined): void {
 		const allowedSubagents = currentModeInstructions?.allowedSubagents;
-		if (allowedSubagents && !allowedSubagents.includes('*') && !allowedSubagents.includes(subAgentName)) {
-			throw new Error(`Requested agent '${subAgentName}' is not allowed by the current agent.`);
+		if (allowedSubagents && !allowedSubagents.includes('*') && (!subAgentName || !allowedSubagents.includes(subAgentName))) {
+			throw new Error(`Requested agent '${subAgentName ?? ''}' is not allowed by the current agent.`);
 		}
 	}
 }

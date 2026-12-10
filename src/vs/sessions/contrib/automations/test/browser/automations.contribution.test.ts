@@ -19,7 +19,13 @@ import { IEditorService } from '../../../../../workbench/services/editor/common/
 import { AUTOMATIONS_MODAL_SETTING, AutomationsEditorInput } from '../../browser/automationsEditorInput.js';
 import '../../../sessions/browser/views/sessionsViewActions.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationDefaults, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
+import { AgentHostConfigurationSyncTarget, getAgentHostConfigurationSyncEntries, resolveAgentHostConfigurationSyncValue } from '../../../../../platform/agentHost/common/agentHostConfigurationSync.js';
+import { createInMemoryFileService } from '../../../../../platform/files/test/common/inMemoryFileService.js';
+import { NullPolicyService } from '../../../../../platform/policy/common/policy.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -68,6 +74,45 @@ suite('Automations Contribution', () => {
 		const property = cloudAutomationEnabledProperty;
 		assert.deepStrictEqual({ id: CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment },
 			{ id: 'chat.automations.cloud.enabled', default: true, scope: ConfigurationScope.MACHINE, tags: ['preview', 'onExP'], experiment: { mode: 'auto' } });
+	});
+
+	test('GitHub environment Automation opt-in defaults off with automatic config treatment and mirrors only to the local host', () => {
+		const property = configurationRegistry.getConfigurationProperties()['chat.automations.githubEnvironments.enabled'];
+		assert.deepStrictEqual(property && { default: property.default, scope: property.scope, tags: property.tags, experiment: property.experiment, agentHost: property.agentHost },
+			{ default: false, scope: ConfigurationScope.MACHINE, tags: ['experimental', 'onExP'], experiment: { mode: 'auto' }, agentHost: { key: 'githubEnvironmentAutomationsEnabled', scope: AgentHostConfigurationSyncScope.Local } });
+	});
+
+	test('only an explicit choice opts a sharing host into GitHub environment Automations; an experiment treatment does not', async () => {
+		const setting = 'chat.automations.githubEnvironments.enabled';
+		const entry = getAgentHostConfigurationSyncEntries(AgentHostConfigurationSyncTarget.Local).find(candidate => candidate.settingId === setting);
+		assert.ok(entry);
+		const fileService = createInMemoryFileService(store);
+		const settingsResource = URI.from({ scheme: Schemas.inMemory, path: '/settings.json' });
+		const resolve = async (settings: Record<string, unknown>) => {
+			await fileService.writeFile(settingsResource, VSBuffer.fromString(JSON.stringify(settings)));
+			const configurationService = store.add(new ConfigurationService(settingsResource, fileService, new NullPolicyService(), new NullLogService()));
+			await configurationService.initialize();
+			return { setting: configurationService.getValue(setting), host: resolveAgentHostConfigurationSyncValue(configurationService, entry) };
+		};
+		const noTreatment = await resolve({});
+		// Experiment treatments are registered as defaults with this source; see ConfigurationService#processExperimentalSettings.
+		const treatment: IConfigurationDefaults = { overrides: { [setting]: true }, source: 'experiments' };
+		configurationRegistry.registerDefaultConfigurations([treatment]);
+		try {
+			assert.deepStrictEqual({
+				noTreatment,
+				treatmentOnly: await resolve({}),
+				explicitOff: await resolve({ [setting]: false }),
+				explicitOn: await resolve({ [setting]: true }),
+			}, {
+				noTreatment: { setting: false, host: false },
+				treatmentOnly: { setting: true, host: false },
+				explicitOff: { setting: false, host: false },
+				explicitOn: { setting: true, host: true },
+			});
+		} finally {
+			configurationRegistry.deregisterDefaultConfigurations([treatment]);
+		}
 	});
 
 	suite('Run Automation', () => {

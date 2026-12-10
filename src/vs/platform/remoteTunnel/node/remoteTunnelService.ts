@@ -136,6 +136,15 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		return this._tunnelStatus;
 	}
 
+	async startSecondaryTunnel(session: IRemoteTunnelSession): Promise<TunnelStatus> {
+		// Decided on the current mode, so a tunnel the user started or promoted to the sharing method in the meantime
+		// stays as the user shares the computer through it.
+		if (this._mode.active && this._tunnelStatus.type !== 'disconnected') {
+			return this._tunnelStatus;
+		}
+		return this.startTunnel(this._mode.active ? { ...this._mode, session } : { active: true, asService: false, secondary: true, session });
+	}
+
 	async stopTunnel(): Promise<void> {
 		if (this._mode.active) {
 			this.setMode(INACTIVE_TUNNEL_MODE);
@@ -154,6 +163,13 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 			this.setMode({ ...this._mode, secondary: false });
 		}
 		return this._mode;
+	}
+
+	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void> {
+		// Decided on the current mode and status, so a tunnel that was promoted, or that a client got, keeps running.
+		if (this._mode.active && this._mode.secondary && !(options?.unlessConnected && this._tunnelStatus.type === 'connected')) {
+			await this.stopTunnel();
+		}
 	}
 
 	async getTunnelName(): Promise<string | undefined> {

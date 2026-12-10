@@ -13,6 +13,7 @@ import { observableValue } from '../../../../../base/common/observable.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IInlineCompletionsService } from '../../../../../editor/browser/services/inlineCompletionsService.js';
+import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, type IConfigurationOverrides, type IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
@@ -20,6 +21,8 @@ import { IMarkdownRendererService } from '../../../../../platform/markdown/brows
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import product from '../../../../../platform/product/common/product.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ChatEntitlement, IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -251,6 +254,8 @@ suite('ChatStatusDashboard', () => {
 		defaultAccountService?: IDefaultAccountService;
 		openerService?: IOpenerService;
 		notificationService?: INotificationService;
+		commandService?: ICommandService;
+		telemetryService?: ITelemetryService;
 	} = {}): ChatStatusDashboard {
 		const configurationService = options.configurationService;
 		const instantiationService = workbenchInstantiationService(configurationService ? { configurationService: () => configurationService } : undefined, store);
@@ -281,6 +286,12 @@ suite('ChatStatusDashboard', () => {
 		}
 		if (options.notificationService) {
 			instantiationService.stub(INotificationService, options.notificationService);
+		}
+		if (options.commandService) {
+			instantiationService.stub(ICommandService, options.commandService);
+		}
+		if (options.telemetryService) {
+			instantiationService.stub(ITelemetryService, options.telemetryService);
 		}
 		if (options.activeTextEditorLanguageId) {
 			const activeTextEditorLanguageId = options.activeTextEditorLanguageId;
@@ -1212,6 +1223,31 @@ suite('ChatStatusDashboard', () => {
 		svc.fireQuotaRemaining();
 
 		assert.notStrictEqual(headerButton.style.display, 'none');
+	});
+
+	test('Level Up entry shows where the host asks for it when Level Up is enabled, after the experiment trigger in every arm', () => {
+		const quotas = { chat: { percentRemaining: 80, unlimited: false }, entitlement: ChatEntitlement.Free };
+		const render = (enabled: boolean, showLevelUp: boolean) => {
+			const executed: unknown[][] = [];
+			const commandService = new class extends mock<ICommandService>() {
+				override async executeCommand<R>(id: string, ...args: unknown[]): Promise<R | undefined> {
+					executed.push([id, ...args]);
+					return undefined;
+				}
+			};
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const configurationService = new TestConfigurationService({ chat: { levelUp: { enabled } } });
+			const dashboard = createDashboard(createEntitlementService(quotas), { dashboardOptions: { ...dashboardOptions, showLevelUp }, commandService, configurationService, telemetryService });
+			const entry = dashboard.element.querySelector<HTMLButtonElement>('.level-up-entry');
+			entry?.click();
+			return { entry: entry?.textContent ?? null, triggers: telemetryService.triggers, executed };
+		};
+
+		assert.deepStrictEqual({ treatment: render(true, true), control: render(false, true), notAsked: render(true, false) }, {
+			treatment: { entry: 'Work Like a Power User', triggers: ['config.chat.levelUp.enabled'], executed: [['workbench.action.chat.openLevelUp', { source: 'statusDashboard' }]] },
+			control: { entry: null, triggers: ['config.chat.levelUp.enabled'], executed: [] },
+			notAsked: { entry: null, triggers: [], executed: [] },
+		});
 	});
 
 });

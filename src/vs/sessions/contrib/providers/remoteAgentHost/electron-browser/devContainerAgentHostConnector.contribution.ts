@@ -26,10 +26,10 @@ import { AhpJsonlLogger } from '../../../../../platform/agentHost/common/ahpJson
 import { AgentHostClientProxy } from '../../../../../platform/agentHost/browser/agentHostClientProxy.js';
 import { AgentHostClientForwarding } from '../../../../../platform/agentHost/browser/agentHostClientForwarding.js';
 import { AGENT_HOST_CLIENT_FORWARDING_CHANNEL, IAgentHostClientForwardingMainService } from '../../../../../platform/agentHost/common/agentHostClientForwardingMainService.js';
-import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
+import { DEV_CONTAINER_AGENT_HOST_CHANNEL, DevContainerAgentHostSource, DevContainerConnectConfigFailureCause, DevContainerConnectFailureCause, DevContainerConnectStage, DevContainerEngine, DevContainerEnvironmentVolumeLookupTimeoutMs, getDevContainerEngines, IDevContainerAgentHostConfig, IDevContainerAgentHostConnectFailure, IDevContainerAgentHostMainService, IDevContainerAgentHostOutput, IDevContainerAgentHostSandboxSupport, IDevContainerAgentHostUserStateReport, IDevContainerEngines, IDevContainerHostFolderContainer, isDevContainerEngineAvailable, isValidDevContainerConnectionName, isDevContainerEngine } from '../../../../../platform/agentHost/common/devContainerAgentHost.js';
 import { findDevContainerSample } from '../../../../../platform/agentHost/common/devContainerSamples.js';
 import { devContainerEnvironmentImage, findDevContainerEnvironment, isLocalDevContainerEnvironment } from '../../../../../platform/agentHost/common/devContainerEnvironments.js';
-import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions, getNewDevContainerEngines, isDevContainerWslcEnabled, isNewDevContainerEngineAvailable } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
+import { areDevContainerEnvironmentsEnabled, areDevContainerSamplesEnabled, DevContainerAgentHostEnabledSettingId, DevContainerCredentialForwardingEnabledSettingId, DevContainerDiscoveryEnabledSettingId, DevContainerEngineSettingId, DevContainerEnvironmentsEnabledSettingId, DevContainerHandoffEnabledSettingId, DevContainerIdleTimeoutSettingId, DevContainerSamplesEnabledSettingId, DevContainerStateVolumeEnabledSettingId, DevContainerWorktreeEnabledSettingId, DevContainerWslcEnabledSettingId, DevContainerAppleContainerEnabledSettingId, IDevContainerAgentHostConnection, IDevContainerAgentHostConnectionOptions, IDevContainerAgentHostConnector, IDevContainerAgentHostService, IDevContainerEngineOptions, getNewDevContainerEngines, isNewDevContainerEngineAvailable, isNewDevContainerEngineEnabled } from '../../../../../workbench/contrib/sessions/common/devContainerAgentHostService.js';
 import { ReconnectingRelayTransport, type IRelayConnectionHandle, type IRelayMessage } from '../../../../../platform/agentHost/common/relayTransport.js';
 import { getEntryAddress, IRemoteAgentHostService, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { AgentHostTransportFailureReason, NonReconnectableTransportError } from '../../../../../platform/agentHost/common/state/sessionTransport.js';
@@ -57,15 +57,17 @@ import { CreateDevContainerTool } from '../browser/createDevContainerTool.js';
 type DevContainerEnvironmentEvent = {
 	dockerAvailable: boolean;
 	wslcAvailable: boolean;
+	appleContainerAvailable: boolean;
 	devContainerFolderCount: number;
 	devContainerEnabled: boolean;
 };
 
 type DevContainerEnvironmentClassification = {
 	owner: 'chrmarti';
-	comment: 'Reports whether the Agents window can resolve Docker and WSL containers, and how many recent local folders contain a default Dev Container configuration.';
+	comment: 'Reports whether the Agents window can resolve Docker, WSL containers and Apple container, and how many recent local folders contain a default Dev Container configuration.';
 	dockerAvailable: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the Docker executable can be resolved from the user shell environment.' };
 	wslcAvailable: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the WSL containers executable (wslc) can be resolved from the user shell environment.' };
+	appleContainerAvailable: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether Apple\'s container executable (container) can be resolved from the user shell environment on macOS.' };
 	devContainerFolderCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Number of unique recent local folders containing .devcontainer/devcontainer.json or .devcontainer.json.' };
 	devContainerEnabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Value of the chat.agentHost.devContainer.enabled setting when the event was emitted.' };
 };
@@ -211,7 +213,7 @@ type DevContainerConnectClassification = {
 	sandboxed: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the connection is for sandboxed sessions, which get only the Git identity forwarded.' };
 	sample: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container is for a Dev Container sample.' };
 	remote: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the container runs on a remote Docker host through SSH, Tunnel or WSL.' };
-	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker or wslc (WSL containers). The requested engine when it is not available.' };
+	engine: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The container engine that runs the Dev Container: docker, wslc (WSL containers) or appleContainer (Apple container). The requested engine when it is not available.' };
 	failureStage: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of the stage a failed attempt that was not cancelled failed in: readConfig, prepare, mount, up, link, userCommands, agentHostStart, connect, timeout, host (connecting to the SSH, Tunnel or WSL host) or other.' };
 	failureCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Fixed identifier of why a failed attempt that was not cancelled failed, not the error message: duplicateMount, volume, mount, daemon (Docker not running, recognized in the Dev Container CLI or container engine output, or WSLc not working, see engineErrorCode), config (see failureConfigCause), lifecycle, feature, disk (no space left), memory (out of memory), credentials (Docker credential helper), network, registry (image pull denied, not found or rate limited), platform (image architecture), gpu, port (already allocated), nameConflict (container name in use), runtime (other OCI runtime error), noContainer (expected container not found), build (other image build error) or compose (other Docker Compose up error), all recognized in the Dev Container CLI or container engine output, noResult (the Dev Container CLI exited without a result), stopped, removed or notRunning (container state), engineUnavailable, spawn or system (host system errors), containerCommand or shellExited (commands in the container), unsupportedPlatform, cliInstall, agentHostExit, timeout, relayClosed, relayError, hostConnection, hostNotRunning, hostAuthentication or hostUnsupported (the SSH, Tunnel or WSL host) or other.' };
 	failureConfigCause: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'For a failed attempt with failureCause config, the fixed identifier of the configuration error that the Dev Container CLI reported: configNotFound (devcontainer.json not found), configInvalid (devcontainer.json lacks an image, Dockerfile or Docker Compose file, or is not a JSON object), noConfig (no devcontainer.json and no workspace), composeNoWorkspace (Docker Compose without a workspace folder), dockerfileNotFound, serviceNotFound (Docker Compose service not found), composeConfig (docker compose config failed), noImage (no image information), buildKit (--platform or --push without BuildKit), secrets (secrets file unreadable) or envVarName (a variable without an environment variable name).' };
@@ -239,6 +241,7 @@ export async function getDevContainerEnvironment(
 	return {
 		dockerAvailable: available.includes('docker'),
 		wslcAvailable: available.includes('wslc'),
+		appleContainerAvailable: available.includes('appleContainer'),
 		devContainerFolderCount: configurations.filter(Boolean).length,
 	};
 }
@@ -375,18 +378,21 @@ class UnavailableDevContainerEngineError extends Error {
 	constructor(readonly engine: DevContainerEngine) {
 		super(engine === 'wslc'
 			? localize('devContainerEngine.wslcUnavailable', "WSL containers (wslc) are not available on the machine that runs this Dev Container.")
-			: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
+			: engine === 'appleContainer'
+				? localize('devContainerEngine.appleContainerUnavailable', "Apple container is not available on the machine that runs this Dev Container.")
+				: localize('devContainerEngine.dockerUnavailable', "Docker is not available on the machine that runs this Dev Container."));
 	}
 }
 
 /**
  * Selects the container engine of a Dev Container. Its existing container keeps its engine. Otherwise the `requested`
- * engine, which must be available, is used, also WSLc without `wslcEnabled`, since only remembered engines of existing
- * containers request it then. A new one gets the engine of {@link DevContainerEngineSettingId}, or the other engine when
- * that is not available, where WSLc counts only with `wslcEnabled`. With `ask`, `pick` lets the user choose when more than
- * one engine is available, and dismissing it cancels; without `pick`, `ask` prefers Docker.
+ * engine, which must be available, is used, also one that new containers cannot use (see `isNewEngineEnabled`), since
+ * only remembered engines of existing containers request it then. A new one gets the engine of
+ * {@link DevContainerEngineSettingId}, or the first available engine, Docker first, when that is not available, where
+ * only engines that `isNewEngineEnabled` accepts count. With `ask`, `pick` lets the user choose when more than one engine
+ * is available, and dismissing it cancels; without `pick`, `ask` prefers Docker.
  */
-export async function resolveDevContainerEngine(engines: IDevContainerEngines, setting: unknown, pick: ((engines: readonly DevContainerEngine[]) => Promise<DevContainerEngine | undefined>) | undefined, requested?: DevContainerEngine, wslcEnabled = true): Promise<DevContainerEngine> {
+export async function resolveDevContainerEngine(engines: IDevContainerEngines, setting: unknown, pick: ((engines: readonly DevContainerEngine[]) => Promise<DevContainerEngine | undefined>) | undefined, requested?: DevContainerEngine, isNewEngineEnabled: (engine: DevContainerEngine) => boolean = () => true): Promise<DevContainerEngine> {
 	if (engines.existing) {
 		return engines.existing;
 	}
@@ -396,7 +402,7 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 		}
 		return requested;
 	}
-	const available = wslcEnabled ? engines.available : engines.available.filter(engine => engine !== 'wslc');
+	const available = engines.available.filter(isNewEngineEnabled);
 	const [first] = available;
 	if (!first) {
 		// Connecting reports that Docker is not available.
@@ -409,7 +415,7 @@ export async function resolveDevContainerEngine(engines: IDevContainerEngines, s
 		}
 		return picked;
 	}
-	const preferred: DevContainerEngine = setting === 'wslc' ? 'wslc' : 'docker';
+	const preferred: DevContainerEngine = isDevContainerEngine(setting) ? setting : 'docker';
 	return available.includes(preferred) ? preferred : first;
 }
 
@@ -786,15 +792,18 @@ export class DevContainerAgentHostConnector extends Disposable implements IDevCo
 		const pick = options?.promptForEngine === false ? undefined : async (available: readonly DevContainerEngine[]) => {
 			const items = available.map((engine): IQuickPickItem & { readonly engine: DevContainerEngine } => engine === 'wslc'
 				? { engine, label: 'WSLc', description: localize('devContainerEngine.wslcDescription', "WSL containers") }
-				: { engine, label: 'Docker' });
+				: engine === 'appleContainer'
+					? { engine, label: 'Apple container' }
+					: { engine, label: 'Docker' });
 			const picked = await this._quickInputService.pick(items, {
 				placeHolder: localize('devContainerEngine.pick', "Select the container engine for '{0}'", name),
 				ignoreFocusLost: true,
 			}, token);
-			// WSLc may have been turned off while the pick was open, e.g., by an experiment. Docker is available, as it was listed.
-			return picked?.engine === 'wslc' && !isDevContainerWslcEnabled(this._configurationService) ? 'docker' : picked?.engine;
+			// WSLc or Apple's container may have been turned off while the pick was open, e.g., by an experiment. Docker is
+			// available, as the pick lists several engines and the others are only on Windows or only on macOS.
+			return picked && !isNewDevContainerEngineEnabled(picked.engine, this._configurationService) ? 'docker' : picked?.engine;
 		};
-		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine, isDevContainerWslcEnabled(this._configurationService));
+		return resolveDevContainerEngine(engines, this._configurationService.getValue(DevContainerEngineSettingId), pick, options?.engine, engine => isNewDevContainerEngineEnabled(engine, this._configurationService));
 	}
 
 	async createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection> {
@@ -1133,7 +1142,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		[DevContainerStateVolumeEnabledSettingId]: {
 			type: 'boolean',
 			description: localize('chat.agentHost.devContainer.stateVolume.enabled', "Keep user and agent state of new Dev Containers, including agent sessions and worktrees, on a per-container volume across rebuilds."),
-			default: false,
+			default: true,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
@@ -1155,7 +1164,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[DevContainerEnvironmentsEnabledSettingId]: {
 			type: 'boolean',
-			description: localize('chat.agentHost.devContainer.environments.enabled', "Enable creating Dev Container environments on this computer and on SSH, Tunnel, and WSL hosts that have Docker or WSL containers (wslc), from Remote Environments in the Agents window. An environment is a container from a base Linux image that keeps its files in a container volume and can be chosen in the Environment picker. One on a remote host connects and disconnects with that host. One on this computer starts when you first use it. Requires Dev Container Agent Host sessions to be enabled."),
+			description: localize('chat.agentHost.devContainer.environments.enabled', "Enable creating Dev Container environments on this computer and on SSH, Tunnel, and WSL hosts that have Docker, WSL containers (wslc) or Apple container, from Remote Environments in the Agents window. An environment is a container from a base Linux image that keeps its files in a container volume and can be chosen in the Environment picker. One on a remote host connects and disconnects with that host. One on this computer starts when you first use it. Requires Dev Container Agent Host sessions to be enabled."),
 			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
@@ -1187,13 +1196,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 		},
 		[DevContainerEngineSettingId]: {
 			type: 'string',
-			enum: ['docker', 'wslc', 'ask'],
+			enum: ['docker', 'wslc', 'appleContainer', 'ask'],
 			markdownEnumDescriptions: [
 				localize('chat.agentHost.devContainer.containerEngine.docker', "Use Docker."),
 				localize('chat.agentHost.devContainer.containerEngine.wslc', "Use WSL containers (`wslc`), which are available on Windows."),
-				localize('chat.agentHost.devContainer.containerEngine.ask', "Ask which engine to use when creating a Dev Container and both are available."),
+				localize('chat.agentHost.devContainer.containerEngine.appleContainer', "Use Apple's containerization (Apple's `container` CLI), which is available on macOS 26 with Apple silicon, while {0} is enabled. Its containers don't support Docker Compose or sandboxing.", '`#chat.agentHost.devContainer.appleContainer.enabled#`'),
+				localize('chat.agentHost.devContainer.containerEngine.ask', "Ask which engine to use when creating a Dev Container and more than one is available."),
 			],
-			markdownDescription: localize('chat.agentHost.devContainer.containerEngine', "Controls the container engine for new Dev Containers in the Agents window. When the selected engine is not available on the machine that runs the Dev Container, the other engine is used. WSL containers are only used while {0} is enabled; otherwise, new Dev Containers use Docker. Existing Dev Containers keep their engine.", '`#chat.agentHost.devContainer.wslc.enabled#`'),
+			markdownDescription: localize('chat.agentHost.devContainer.containerEngine', "Controls the container engine for new Dev Containers in the Agents window. When the selected engine is not available on the machine that runs the Dev Container, another available engine is used, Docker first. WSL containers are only used while {0} is enabled, and Apple container only while {1} is enabled. Existing Dev Containers keep their engine.", '`#chat.agentHost.devContainer.wslc.enabled#`', '`#chat.agentHost.devContainer.appleContainer.enabled#`'),
 			default: 'docker',
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
@@ -1203,6 +1213,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			type: 'boolean',
 			markdownDescription: localize('chat.agentHost.devContainer.wslc.enabled', "Controls whether new Dev Containers in the Agents window can use WSL containers (`wslc`) on Windows, when {0} selects them or Docker is not available. When disabled, new Dev Containers only use Docker, and existing Dev Containers in WSL containers keep working.", '`#chat.agentHost.devContainer.containerEngine#`'),
 			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+		},
+		[DevContainerAppleContainerEnabledSettingId]: {
+			type: 'boolean',
+			markdownDescription: localize('chat.agentHost.devContainer.appleContainer.enabled', "Controls whether new Dev Containers in the Agents window can use Apple's containerization (Apple's `container` CLI) on macOS 26 with Apple silicon, when {0} selects it or Docker is not available. When disabled, new Dev Containers don't use Apple container, and existing Dev Containers in Apple container keep working.", '`#chat.agentHost.devContainer.containerEngine#`'),
+			default: false,
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },

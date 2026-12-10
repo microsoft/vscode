@@ -139,19 +139,19 @@ suite('CopilotModelRouter', () => {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'**Stayed on opus**\n\nCarries on with the opus work.',
+					'**Stayed on OPUS** · Medium effort\n\nThis message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
 					[
-						'Decision details',
-						'decider answered in 1.2s.',
-						'Carries on with earlier work on **opus**: 0.80',
-						'The routes\' scores, which were not used:',
+						'What the router was sent, and how long it took',
+						'Decided by decider in 1.2s.',
+						'Does it continue earlier work? Yes, the **opus** work (80%).',
+						'How well each route matched the message on its own, which was not used because the message continues earlier work:',
 						[
-							'| Route | Score |  |',
-							'| --- | --- | --- |',
-							'| haiku | `██████░░░░` 0.55 |  |',
-							'| **opus** | `█████░░░░░` 0.45 | This turn |',
+							'| Route | Model | Match |  |',
+							'| --- | --- | --- | --- |',
+							'| haiku | HAIKU | `██████░░░░`\u00a055% |  |',
+							'| **opus** | OPUS | `█████░░░░░`\u00a045% | Used |',
 						].join('\n'),
-						'Effort: 1.2 on a scale from 0 (low) to 4 (max). The turn runs on Medium effort.',
+						'Effort: Medium, from the router\'s estimate of 1.2 out of 4.',
 						'| Sent with the message |  |\n| --- | --- |\n| Facts | Workspace: shop &#124; main &amp;lt; |\n| Current effort | High |\n| So far | Turns: 1 · Last turn: complete · Tool calls: 0, failed: 0 |',
 						'**Earlier turns (1)**',
 						'1. **User:** earlier\n\n   **Agent:** done \\*well\\*\n\n   **Route:** opus\n',
@@ -164,7 +164,63 @@ suite('CopilotModelRouter', () => {
 					].join('\n\n'),
 				],
 			}],
-			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Used haiku, the first route**\n\ndecider gave no answer after 1.2s.' }],
+			failed: [{ label: 'daily', outcome: 'Used haiku, the first route', failed: true, message: 'rename this variable', reply: '**Sent to HAIKU, your first route**\n\nThe router got no answer from decider after 1.2s, so it used the first route in your list, **haiku**.' }],
+		});
+	});
+
+	test('a decision leads with the model, quotes the start of the route\'s wording, and folds away the routes that did not match', async () => {
+		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'fix the crash', facts: [], recentTurns: [], routes: [], questions: [] };
+		const long = 'Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing checks on a pull request.';
+		const content = `version: 1\ndescription: Test.\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    effort: high\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: '${long} Examples: "why is this test failing?"'\n  - name: quick\n    model: haiku\n    when: Lookups.\n  - name: write\n    model: haiku\n    when: Prose.\n`;
+		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
+		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97, quick: 0.03, feature: 0.004, write: 0 }, call });
+		const answer = async (previousTurns: Turn[], asked: IModelRouterPicker = picker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			// The decision itself is the last part, which a client's buttons go by.
+			return (decisions?.[0].turn.responseParts.slice(0, -1) ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n') : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? ['(folded)', ...part.content.markdown.split('\n')] : []);
+		};
+		const details = async (previousTurns: Turn[], asked: IModelRouterPicker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			const part = decisions?.[0].turn.responseParts.at(-1);
+			return part?.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown.split('\n\n')[2] : undefined;
+		};
+		const onFeature = [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })];
+		// An earlier turn's work the decision is not sure of is not a continuation, and the chat moves.
+		const unsure = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'feature', probability: 0.4 }, call });
+		// A chat stays on a named route by its name, and the route can by now run on another model.
+		const continues = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'bug-fix', probability: 0.9 }, call });
+		assert.deepStrictEqual({
+			first: await answer([]),
+			moved: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })])).slice(0, 1),
+			stayed: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			stayedOnAnotherModel: (await answer([routedTurn({ router: 'daily', chosenModel: 'haiku', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			continues: await details([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues),
+			unsure: [(await answer(onFeature, unsure))[0], await details(onFeature, unsure)],
+		}, {
+			first: [
+				'**Sent to OPUS**',
+				'',
+				'Your message matched the **bug-fix** route: "Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing…"',
+				'',
+				'How well each route matched:',
+				'',
+				'| Route | Model | Match |  |',
+				'| --- | --- | --- | --- |',
+				'| **bug-fix** | OPUS | `██████████`\u00a097% | Used |',
+				'| quick | HAIKU | `░░░░░░░░░░`\u00a03% |  |',
+				'(folded)',
+				'2 other routes didn\'t match',
+				'',
+				'| Route | Model | Match |  |',
+				'| --- | --- | --- | --- |',
+				'| feature | OPUS | `░░░░░░░░░░`\u00a00% |  |',
+				'| write | HAIKU | `░░░░░░░░░░`\u00a00% |  |',
+			],
+			moved: ['**Moved to the bug-fix route, still on OPUS**'],
+			stayed: ['**Stayed on OPUS**'],
+			stayedOnAnotherModel: ['**Stayed on the bug-fix route, now on OPUS**'],
+			continues: 'Does it continue earlier work? Yes, the **bug-fix** work (90%).',
+			unsure: ['**Moved to the bug-fix route, still on OPUS**', 'Does it continue earlier work? Not clearly: the **feature** work came closest (40%), which is too unsure to go by.'],
 		});
 	});
 
@@ -195,19 +251,19 @@ suite('CopilotModelRouter', () => {
 			await marked(scores(0.1, 0.1, { model: 'sonnet', confidence: 0.8, probabilities: { sonnet: 0.8, haiku: 0.1, opus: 0.1 } }), onOpus),
 			await marked(noAnswer, onOpus),
 		], [
-			'model-router:daily opus: picked, freshPick. opus fit best.',
-			'model-router:daily haiku: usedFirst, noClearFit. No route was a clear fit.',
-			'model-router:daily haiku: usedFirst, noRouteWon. No route stood out.',
-			'model-router:daily haiku: usedFirst, noAnswer. decider gave no answer after 1ms.',
-			'model-router:daily opus: stayed, carriedOn. Carries on with the opus work.',
-			'model-router:daily haiku: moved, wentBack. Carries on with earlier haiku work.',
-			'model-router:daily haiku: moved, newWork. New work that fits haiku.',
-			'model-router:daily opus: stayed, sameRouteWon. New work that fits opus.',
-			'model-router:daily opus: stayed, noRouteWon. No route stood out.',
-			'model-router:daily opus: stayed, noClearFit. No route was a clear fit. haiku came closest.',
-			'model-router:daily opus: stayed, noClearFit. No route was a clear fit.',
-			'model-router:daily opus: stayed, routeUnavailable. The route it fit can\'t be used.',
-			'model-router:daily opus: stayed, noAnswer. decider gave no answer after 1ms.',
+			'model-router:daily opus: picked, freshPick. Your message matched the **opus** route: "Planning."',
+			'model-router:daily haiku: usedFirst, noClearFit. No route clearly matched this message, so the router used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No single route stood out for this message, so the router used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noAnswer. The router got no answer from decider after 1ms, so it used the first route in your list, **haiku**.',
+			'model-router:daily opus: stayed, carriedOn. This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
+			'model-router:daily haiku: moved, wentBack. This message continues earlier **haiku** work, so the chat went back to it.',
+			'model-router:daily haiku: moved, newWork. This message starts new work, and it matches the **haiku** route: "Small edits."',
+			'model-router:daily opus: stayed, sameRouteWon. This message starts new work, and it matches the route the chat is already on, **opus**.',
+			'model-router:daily opus: stayed, noRouteWon. No single route stood out for this message, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**. **haiku** came closest.',
+			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, routeUnavailable. The route this message matched can\'t be used, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, noAnswer. The router got no answer from decider after 1ms, so the chat stayed on **opus**.',
 		]);
 	});
 

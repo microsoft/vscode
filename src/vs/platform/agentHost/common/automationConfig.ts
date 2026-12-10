@@ -9,6 +9,7 @@ import { createSchema, migrateLegacyAutopilotConfig, schemaProperty } from './ag
 import { KNOWN_MODE_VALUES, SessionConfigKey } from './sessionConfigKeys.js';
 
 export const AGENT_HOST_AUTOMATIONS_ENABLED_CONFIG_KEY = 'automationsEnabled';
+export const AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY = 'githubEnvironmentAutomationsEnabled';
 export const AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY = 'automationsRunInBackground';
 export const CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING = 'chat.automations.runInBackground';
 
@@ -29,6 +30,14 @@ export const automationRootConfigSchema = createSchema({
 		title: localize('agentHost.automationsEnabled', "Automations"),
 		description: localize('agentHost.automationsEnabled.description', "Whether this Agent Host may run automations."),
 		default: false,
+	}),
+	// Written only by this machine's own client; relay clients cannot change read-only root keys.
+	[AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.githubEnvironmentAutomationsEnabled', "GitHub Environments Automations"),
+		description: localize('agentHost.githubEnvironmentAutomationsEnabled.description', "Whether clients connected through GitHub Environments may manage automations on this Agent Host."),
+		default: false,
+		readOnly: true,
 	}),
 	[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]: schemaProperty<boolean>({
 		type: 'boolean',
