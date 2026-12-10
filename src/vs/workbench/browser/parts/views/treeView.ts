@@ -696,7 +696,10 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		const aligner = this.treeDisposables.add(new Aligner(this.themeService, this.logService));
 		const checkboxStateHandler = this.treeDisposables.add(new CheckboxStateHandler());
 		const renderer = this.treeDisposables.add(this.instantiationService.createInstance(TreeRenderer, this.id, treeMenus, this.treeLabels, actionViewItemProvider, aligner, checkboxStateHandler, () => this.manuallyManageCheckboxes));
-		this.treeDisposables.add(renderer.onDidChangeCheckboxState(e => this._onDidChangeCheckboxState.fire(e)));
+		this.treeDisposables.add(renderer.onDidChangeCheckboxState(e => {
+			this._onDidChangeCheckboxState.fire(e);
+			this.autoCollapseCheckedFolders(e);
+		}));
 
 		const widgetAriaLabel = this._title;
 
@@ -1021,6 +1024,64 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 		return setCascadingCheckboxUpdates(elements);
 	}
 
+	/**
+	 * Collapses the expanded folders above the given items whose descendants are all checked, when
+	 * `workbench.tree.autoCollapseCheckedFolders` is enabled. A folder with its own checkbox collapses only
+	 * when that checkbox is checked too. Keeps keyboard focus in the tree when the focused row is hidden by a collapse.
+	 */
+	private autoCollapseCheckedFolders(items: readonly ITreeItem[]): void {
+		const tree = this.tree;
+		if (!tree || !items.length || !this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders')) {
+			return;
+		}
+
+		const folders = new Set<ITreeItem>();
+		for (const item of items) {
+			for (let folder = item.parent; folder && folder !== this.root && !folders.has(folder); folder = folder.parent) {
+				folders.add(folder);
+			}
+		}
+
+		const hadDomFocus = DOM.isAncestorOfActiveElement(tree.getHTMLElement());
+		const focused = tree.getFocus()[0];
+		const collapsed = new Set<ITreeItem>();
+		for (const folder of folders) {
+			try {
+				if (tree.hasNode(folder) && !tree.isCollapsed(folder) && folder.checkbox?.isChecked !== false && areAllDescendantsChecked(folder) && tree.collapse(folder, false)) {
+					collapsed.add(folder);
+				}
+			} catch (e) {
+				// The tree may have changed while the checkboxes were updated
+				this.logService.debug(`Failed to auto-collapse tree item '${folder.handle}'`, e);
+			}
+		}
+		if (!collapsed.size) {
+			return;
+		}
+
+		// Focus the outermost collapsed folder that now hides the focused row, or the changed item that had DOM focus
+		const outermostCollapsedAncestor = (item: ITreeItem): ITreeItem | undefined => {
+			let result: ITreeItem | undefined;
+			for (let parent = item.parent; parent; parent = parent.parent) {
+				if (collapsed.has(parent)) {
+					result = parent;
+				}
+			}
+			return result;
+		};
+		let newFocus = focused ? outermostCollapsedAncestor(focused) : undefined;
+		const lostDomFocus = hadDomFocus && !DOM.isAncestorOfActiveElement(tree.getHTMLElement());
+		if (!newFocus && lostDomFocus) {
+			newFocus = items.map(outermostCollapsedAncestor).find(folder => !!folder);
+		}
+		if (newFocus) {
+			tree.setFocus([newFocus]);
+		}
+		if (lostDomFocus) {
+			tree.domFocus();
+		}
+	}
+
 	async refresh(elements?: readonly ITreeItem[], checkboxes?: readonly ITreeItem[]): Promise<void> {
 		if (this.dataProvider && this.tree) {
 			if (this.refreshing) {
@@ -1036,7 +1097,11 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 			}
 			if (this.isVisible) {
 				const affectedElements = this.updateCheckboxes(checkboxes ?? []);
-				return this.doRefresh(elements.concat(affectedElements));
+				await this.doRefresh(elements.concat(affectedElements));
+				if (checkboxes?.length) {
+					this.autoCollapseCheckedFolders(affectedElements);
+				}
+				return;
 			} else {
 				if (this.elementsToRefresh.length) {
 					const seen: Set<string> = new Set<string>();
@@ -2139,6 +2204,33 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 	dispose(): void {
 		this.cancelDragOperation();
 	}
+}
+
+/**
+ * Whether every item with a checkbox below the given folder is checked, and there is at least one.
+ * Folders without a checkbox count through their descendants, and block when their children are not loaded.
+ */
+function areAllDescendantsChecked(folder: ITreeItem): boolean {
+	let someChecked = false;
+	const noneUnchecked = (item: ITreeItem): boolean => {
+		for (const child of item.children ?? []) {
+			if (child.checkbox) {
+				if (!child.checkbox.isChecked) {
+					return false;
+				}
+				someChecked = true;
+			}
+			if (child.children) {
+				if (!noneUnchecked(child)) {
+					return false;
+				}
+			} else if (!child.checkbox && child.collapsibleState !== TreeItemCollapsibleState.None) {
+				return false;
+			}
+		}
+		return true;
+	};
+	return !!folder.children && noneUnchecked(folder) && someChecked;
 }
 
 function setCascadingCheckboxUpdates(items: readonly ITreeItem[]) {
