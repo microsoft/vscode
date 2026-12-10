@@ -245,6 +245,29 @@ suite('ExtHostMcp', () => {
 
 			assert.deepStrictEqual(seenLastEventIds, [undefined, '42', undefined]);
 		});
+
+		test('applies backoff after failures even when a prior stream sent retry: 0', async () => {
+			const clock = sinon.useFakeTimers();
+			const connections: number[] = [];
+			const handle = createBackchannelHandle(() => {
+				connections.push(Date.now());
+				if (connections.length === 1) {
+					return { ...createMockResponse({ headers: { 'Content-Type': 'text/event-stream' } }), body: createSseBody('retry: 0\n\n') };
+				}
+				if (connections.length === 2) {
+					throw new Error('network error');
+				}
+				if (connections.length === 3) {
+					return createMockResponse({ status: 200, headers: { 'Content-Type': 'application/json' }, body: '{}' });
+				}
+				return createMockResponse({ status: 405 });
+			});
+
+			await handle.send(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
+			await clock.tickAsync(6_000);
+
+			assert.deepStrictEqual(connections, [0, 1, 2001, 5001]);
+		});
 	});
 
 	/* eslint-disable local/code-no-bracket-notation-for-identifiers -- Exercise private request entry points without widening the transport API. */
