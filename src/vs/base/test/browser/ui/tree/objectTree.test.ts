@@ -597,6 +597,16 @@ suite('ObjectTree', function () {
 			assert.strictEqual(tree.getAnchor(), 101);
 		});
 
+		test('releases an identity-tracked anchor whose element is removed without a replacement', () => {
+			const tree = createTree(new IdentityProvider());
+			tree.setChildren(null, [{ element: 0 }, { element: 1 }]);
+			clickElement(tree.getHTMLElement().querySelector<HTMLElement>('.monaco-list-row[data-index="1"]')!);
+			assert.strictEqual(tree.getAnchor(), 1);
+			tree.setFocus([0]);
+			tree.setChildren(null, [{ element: 0 }]);
+			assert.deepStrictEqual({ anchor: tree.getAnchor(), focus: tree.getFocus() }, { anchor: undefined, focus: [0] });
+		});
+
 		test('preserves an anchor when an unrelated child list changes or its parent collapses', () => {
 			const tree = createTree();
 			tree.setChildren(null, [{ element: 0 }, { element: 1, collapsed: false, children: [{ element: 11 }] }, { element: 2, children: [{ element: 21 }] }]);
