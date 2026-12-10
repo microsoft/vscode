@@ -93,6 +93,14 @@ type EarlyStagingDiagnosticClassification = {
 };
 
 const MAX_EARLY_STAGING_DIAGNOSTICS_PER_SESSION = 3;
+const MAX_SHIPIT_STATE_FILE_BYTES = 64 * 1024;
+const MAX_SHIPIT_LOG_TAIL_BYTES = 16 * 1024;
+const MAX_LAUNCHCTL_OUTPUT_BYTES = 64 * 1024;
+
+const LAUNCHCTL_STATE_REGEX = /^\tstate = (?<state>.+)$/m;
+const LAUNCHCTL_RUNS_REGEX = /^\truns = (?<runs>\d+)/m;
+const LAUNCHCTL_EXIT_CODE_REGEX = /^\tlast exit code = (?<exitCode>-?\d+)/m;
+const SHIPIT_ERROR_CODE_REGEX = /(?:code:\s*|Code=)(?<code>-?\d+)/g;
 
 const DARWIN_ERROR_DOMAIN_CATEGORY: Readonly<Record<string, UpdateErrorCategory | undefined>> = {
 	RACSignalErrorDomain: undefined,
@@ -138,9 +146,9 @@ export function classifyDarwinUpdateError(domain: string | undefined, code: numb
 }
 
 export function parseLaunchctlPrintOutput(output: string): { readonly shipItJobState: ShipItJobState; readonly shipItLastExitCode: number; readonly shipItRuns: number } {
-	const rawState = /^\tstate = (?<state>.+)$/m.exec(output)?.groups?.state.trim().toLowerCase();
-	const runs = /^\truns = (?<runs>\d+)/m.exec(output)?.groups?.runs;
-	const exitCode = /^\tlast exit code = (?<exitCode>-?\d+)/m.exec(output)?.groups?.exitCode;
+	const rawState = LAUNCHCTL_STATE_REGEX.exec(output)?.groups?.state.trim().toLowerCase();
+	const runs = LAUNCHCTL_RUNS_REGEX.exec(output)?.groups?.runs;
+	const exitCode = LAUNCHCTL_EXIT_CODE_REGEX.exec(output)?.groups?.exitCode;
 
 	return {
 		shipItJobState: rawState && Object.hasOwn(LAUNCHCTL_STATE_MAP, rawState) ? LAUNCHCTL_STATE_MAP[rawState] : 'unknown',
@@ -186,8 +194,10 @@ export function extractShipItLogErrorCode(tail: string, stage: ShipItLogStage): 
 	}
 	const lastInstallIndex = tail.lastIndexOf('Detected this as an install request');
 	const relevant = lastInstallIndex >= 0 ? tail.slice(lastInstallIndex) : tail;
+	SHIPIT_ERROR_CODE_REGEX.lastIndex = 0;
 	let deepestCode = -1;
-	for (const match of relevant.matchAll(/(?:code:\s*|Code=)(?<code>-?\d+)/g)) {
+	let match: RegExpExecArray | null;
+	while ((match = SHIPIT_ERROR_CODE_REGEX.exec(relevant)) !== null) {
 		if (match.groups?.code !== undefined) {
 			deepestCode = Number.parseInt(match.groups.code, 10);
 		}
@@ -272,6 +282,10 @@ async function isPathWritable(targetPath: string): Promise<boolean> {
 async function readJsonFileStatus(filePath: string): Promise<IParsedShipItRequest | null | undefined> {
 	let raw: string;
 	try {
+		const info = await stat(filePath);
+		if (!info.isFile() || info.size > MAX_SHIPIT_STATE_FILE_BYTES) {
+			return null;
+		}
 		raw = await readFile(filePath, 'utf8');
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException | undefined)?.code;
@@ -320,8 +334,7 @@ async function readShipItLogDiagnostic(stateDir: string, sinceWallMs: number): P
 		return { shipItLogStage: 'staleLog', shipItLogErrorCode: -1 };
 	}
 
-	const maxBytes = 16 * 1024;
-	const readLength = Math.min(latestSize, maxBytes);
+	const readLength = Math.min(latestSize, MAX_SHIPIT_LOG_TAIL_BYTES);
 	if (readLength <= 0) {
 		return { shipItLogStage: 'other', shipItLogErrorCode: -1 };
 	}
@@ -329,7 +342,7 @@ async function readShipItLogDiagnostic(stateDir: string, sinceWallMs: number): P
 	try {
 		const handle = await open(latestPath, 'r');
 		try {
-			const buffer = Buffer.alloc(readLength);
+			const buffer = Buffer.allocUnsafe(readLength);
 			const { bytesRead } = await handle.read(buffer, 0, readLength, offset);
 			const tail = buffer.toString('utf8', 0, bytesRead);
 			const shipItLogStage = classifyShipItLogTail(tail);
@@ -349,7 +362,7 @@ function probeLaunchctlJob(jobLabel: string, privileged: boolean): Promise<{ rea
 		return Promise.resolve({ shipItJobState: 'probeError', shipItLastExitCode: -1, shipItRuns: -1 });
 	}
 	return new Promise(resolve => {
-		execFile('/bin/launchctl', ['print', target], { encoding: 'utf8', timeout: 2000, maxBuffer: 256 * 1024 }, (err, stdout, stderr) => {
+		execFile('/bin/launchctl', ['print', target], { encoding: 'utf8', timeout: 2000, maxBuffer: MAX_LAUNCHCTL_OUTPUT_BYTES }, (err, stdout, stderr) => {
 			if (err) {
 				const combined = `${stdout ?? ''}\n${stderr ?? ''}`;
 				if (combined.includes('Could not find service')) {
