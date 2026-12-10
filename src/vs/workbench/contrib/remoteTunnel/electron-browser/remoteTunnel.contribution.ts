@@ -28,6 +28,7 @@ import { IProductService } from '../../../../platform/product/common/productServ
 import { IProgress, IProgressService, IProgressStep, ProgressLocation } from '../../../../platform/progress/common/progress.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator, QuickPickItem } from '../../../../platform/quickinput/common/quickInput.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { CONFIGURATION_KEY_HOST_NAME, CONFIGURATION_KEY_PREFIX, CONFIGURATION_KEY_PREVENT_SLEEP, ConnectionInfo, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, IRemoteTunnelSession, LOGGER_NAME, LOG_ID, MAX_TUNNEL_NAME_LENGTH, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IWorkspaceContextService, isUntitledWorkspace } from '../../../../platform/workspace/common/workspace.js';
@@ -153,7 +154,9 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		@ICommandService private commandService: ICommandService,
 		@IWorkspaceContextService private workspaceContextService: IWorkspaceContextService,
 		@IProgressService private progressService: IProgressService,
-		@INotificationService private notificationService: INotificationService
+		@INotificationService private notificationService: INotificationService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IMissionControlSharingService private readonly missionControlSharingService: IMissionControlSharingService,
 	) {
 		super();
 
@@ -336,7 +339,13 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		return session.session.accessToken || session.session.idToken;
 	}
 
-	private async startTunnel(asService: boolean, authenticationProviderId?: 'github'): Promise<ConnectionInfo | 'canceled' | undefined> {
+	/** Whether this computer is shared as a GitHub environment, which then stops tunnels other than one shared next to it. */
+	private isSharedAsGitHubEnvironment(): boolean {
+		return isGitHubEnvironmentBackend(this.configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId))
+			&& this.missionControlSharingService.enabled.get();
+	}
+
+	private async startTunnel(asService: boolean, authenticationProviderId?: 'github', secondary = false): Promise<ConnectionInfo | 'canceled' | undefined> {
 		if (this.connectionInfo) {
 			return this.connectionInfo;
 		}
@@ -396,7 +405,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 						});
 						const token = this.getPreferredTokenFromSession(authenticationSession);
 						const account: IRemoteTunnelSession = { sessionId: authenticationSession.session.id, token, providerId: authenticationSession.providerId, accountLabel: authenticationSession.session.account.label };
-						this.remoteTunnelService.startTunnel({ active: true, asService, session: account }).then(status => {
+						this.remoteTunnelService.startTunnel({ active: true, asService, session: account, ...(secondary ? { secondary } : {}) }).then(status => {
 							if (!completed && (status.type === 'connected' || status.type === 'disconnected')) {
 								listener.dispose();
 								if (status.type === 'connected') {
@@ -629,7 +638,10 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 					storageService.store(REMOTE_TUNNEL_PROMPTED_PREVIEW_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.USER);
 				}
 
-				const asService = options?.showServiceOption === false
+				// While this computer is shared as a GitHub environment, which stops other tunnels, the tunnel runs next to it
+				// and turns off with it, so it doesn't run as a service.
+				const secondary = that.isSharedAsGitHubEnvironment();
+				const asService = options?.showServiceOption === false || secondary
 					? false
 					: await new Promise<boolean | undefined>(resolve => {
 						const disposables = new DisposableStore();
@@ -654,7 +666,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 					return 'canceled';
 				}
 
-				const connectionInfo = await that.startTunnel(/* installAsService= */ asService, options?.authenticationProviderId);
+				const connectionInfo = await that.startTunnel(/* installAsService= */ asService, options?.authenticationProviderId, secondary);
 				if (connectionInfo === 'canceled') {
 					return 'canceled';
 				}

@@ -7,6 +7,7 @@ import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { constObservable } from '../../../../../base/common/observable.js';
 import { ITunnelApplicationConfig } from '../../../../../base/common/product.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
@@ -14,7 +15,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { IConfirmation, IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { AgentHostRemoteConnectionsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INativeEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -180,7 +181,7 @@ class TestWorkspaceContextService extends mock<IWorkspaceContextService>() {
 }
 class TestNotificationService extends mock<INotificationService>() { }
 
-function createContribution(store: Pick<DisposableStore, 'add'>, authenticationService: TestAuthenticationService, quickInputService: IQuickInputService, remoteTunnelService: TestRemoteTunnelService, dialogService: IDialogService = new TestDialogService()): RemoteTunnelWorkbenchContribution {
+function createContribution(store: Pick<DisposableStore, 'add'>, authenticationService: TestAuthenticationService, quickInputService: IQuickInputService, remoteTunnelService: TestRemoteTunnelService, dialogService: IDialogService = new TestDialogService(), gitHubEnvironment: { readonly backend: AgentHostRemoteConnectionsBackend; readonly shared: boolean } = { backend: 'devTunnel', shared: false }): RemoteTunnelWorkbenchContribution {
 	return store.add(new RemoteTunnelWorkbenchContribution(
 		authenticationService,
 		dialogService,
@@ -199,6 +200,10 @@ function createContribution(store: Pick<DisposableStore, 'add'>, authenticationS
 		new TestWorkspaceContextService(),
 		new TestProgressService(),
 		new TestNotificationService(),
+		new TestConfigurationService({ [AgentHostRemoteConnectionsSettingId]: gitHubEnvironment.backend }),
+		new class extends mock<IMissionControlSharingService>() {
+			override readonly enabled = constObservable(gitHubEnvironment.shared);
+		}(),
 	));
 }
 
@@ -334,6 +339,41 @@ suite('RemoteTunnelWorkbenchContribution', () => {
 		await turnOff;
 
 		assert.deepStrictEqual({ beforeStop, afterStop: resolved }, { beforeStop: false, afterStop: true });
+	});
+
+	test('turns on a tunnel next to the GitHub environment while this computer is shared as one, without offering a service', async () => {
+		const turnOn = async (gitHubEnvironment: { readonly backend: AgentHostRemoteConnectionsBackend; readonly shared: boolean }) => {
+			// Each contribution registers the commands, so it is disposed before the next one.
+			const disposables = new DisposableStore();
+			try {
+				const remoteTunnelService = new TestRemoteTunnelService();
+				// Dismisses the service option if it is offered.
+				const quickInputService = new DismissingQuickInputService();
+				createContribution(disposables, new TestAuthenticationService([githubSession]), quickInputService, remoteTunnelService, new TestDialogService(), gitHubEnvironment);
+				const instantiation = disposables.add(new TestInstantiationService());
+				instantiation.set(IStorageService, disposables.add(new InMemoryStorageService()));
+				instantiation.set(INotificationService, new TestNotificationService());
+				instantiation.set(ICommandService, new TestCommandService());
+				instantiation.set(IClipboardService, new class extends mock<IClipboardService>() { }());
+				instantiation.set(IDialogService, new TestDialogService());
+				instantiation.set(IQuickInputService, quickInputService);
+				instantiation.set(IProductService, new class extends mock<IProductService>() { }());
+				// Like the Command Palette, without options that skip the service option.
+				const result = await instantiation.invokeFunction(CommandsRegistry.getCommand(RemoteTunnelCommandIds.turnOn)!.handler, { authenticationProviderId: 'github', showSuccessNotification: false });
+				return { result, startedModes: remoteTunnelService.startedModes.map(mode => ({ asService: mode.asService, secondary: mode.secondary })) };
+			} finally {
+				disposables.dispose();
+			}
+		};
+		assert.deepStrictEqual({
+			shared: await turnOn({ backend: 'githubEnvironment', shared: true }),
+			notShared: await turnOn({ backend: 'githubEnvironment', shared: false }),
+			devTunnel: await turnOn({ backend: 'devTunnel', shared: true }),
+		}, {
+			shared: { result: 'completed', startedModes: [{ asService: false, secondary: true }] },
+			notShared: { result: 'canceled', startedModes: [] },
+			devTunnel: { result: 'canceled', startedModes: [] },
+		});
 	});
 
 	test('starts Agents remote access with an existing GitHub session without an authentication quick pick', async () => {
