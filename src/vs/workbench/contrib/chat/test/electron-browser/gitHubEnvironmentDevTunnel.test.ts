@@ -4,10 +4,12 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { AgentHostDevTunnelError, IAgentHostDevTunnelSharingHandler, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
@@ -19,20 +21,29 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	for (const [name, started, expected] of [
-		['shares the computer through the tunnel that connected', TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'tunnel: laptop']],
-		['stops a tunnel whose sign-in Dev Tunnels rejected', TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
+	for (const [name, setupDelay, started, expected] of [
+		['shares the computer through the tunnel that connected', 0, TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'tunnel: laptop', 'after 0 ms']],
+		['stops a tunnel whose sign-in Dev Tunnels rejected', 0, TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
 			'start: octocat',
-			'stop secondary',
+			'stop secondary unless connected',
 			'signInRejected: Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again.',
+			'after 0 ms',
 		]],
-		['stops a tunnel that did not start', TunnelStates.disconnected(), [
+		['stops a tunnel that did not start', 0, TunnelStates.disconnected(), [
 			'start: octocat',
-			'stop secondary',
+			'stop secondary unless connected',
 			`failed: The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details.`,
+			'after 0 ms',
+		]],
+		// The agent host gives the request two minutes from sending it, and then serves a retry.
+		['gives up on a tunnel that did not connect before the agent host does, also after a slow setup', 100 * 1000, TunnelStates.connecting(), [
+			'start: octocat',
+			'stop secondary unless connected',
+			`timedOut: The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details.`,
+			'after 110000 ms',
 		]],
 	] as const) {
-		test(`shares the computer through a Dev Tunnel for a client of its GitHub environment: ${name}`, async () => {
+		test(`shares the computer through a Dev Tunnel for a client of its GitHub environment: ${name}`, () => runWithFakedTimers({}, async () => {
 			const calls: string[] = [];
 			let handler: IAgentHostDevTunnelSharingHandler | undefined;
 			store.add(new GitHubEnvironmentDevTunnelContribution(
@@ -52,12 +63,15 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 						calls.push(`start: ${session.accountLabel}`);
 						return started;
 					},
-					stopSecondaryTunnel: async () => {
-						calls.push('stop secondary');
+					stopSecondaryTunnel: async options => {
+						calls.push(options?.unlessConnected ? 'stop secondary unless connected' : 'stop secondary');
 					},
 				}),
 				upcastPartial<IAuthenticationService>({
-					getSessions: async () => [{ id: 'session', accessToken: 'token', account: { id: 'account', label: 'octocat' }, scopes: ['read:user'] }],
+					getSessions: async () => {
+						await timeout(setupDelay);
+						return [{ id: 'session', accessToken: 'token', account: { id: 'account', label: 'octocat' }, scopes: ['read:user'] }];
+					},
 				}),
 				upcastPartial<IProductService>({
 					tunnelApplicationConfig: upcastPartial<NonNullable<IProductService['tunnelApplicationConfig']>>({ authenticationProviders: { github: { scopes: ['read:user'] } } }),
@@ -65,13 +79,15 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 				new NullLogService(),
 			));
 
+			const start = Date.now();
 			try {
 				calls.push(`tunnel: ${(await handler!.share('account')).name}`);
 			} catch (error) {
 				calls.push(error instanceof AgentHostDevTunnelError ? `${error.reason}: ${error.message}` : String(error));
 			}
+			calls.push(`after ${Date.now() - start} ms`);
 
 			assert.deepStrictEqual(calls, expected);
-		});
+		}));
 	}
 });

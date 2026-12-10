@@ -17,7 +17,7 @@ import { IAuthenticationService } from '../../../services/authentication/common/
 
 /** Dev Tunnels use the GitHub account of the GitHub environment, which a client can't sign in to on this computer. */
 const GITHUB_PROVIDER_ID = 'github';
-/** How long to wait for the tunnel to connect; the agent host gives the request two minutes. */
+/** How long a request may take until the tunnel connects; the agent host gives the request two minutes from sending it. */
 const START_TIMEOUT = 110 * 1000;
 
 function toDevTunnel(info: ConnectionInfo): IAgentHostDevTunnel | undefined {
@@ -93,13 +93,16 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 	}
 
 	private async _share(accountId: string): Promise<IAgentHostDevTunnel> {
+		// Measured from the start, so that the request ends before the agent host gives up on it and serves a retry.
+		const deadline = Date.now() + START_TIMEOUT;
 		const store = new DisposableStore();
 		try {
 			const started = Event.toPromise(Event.filter(this._remoteTunnelService.onDidChangeTunnelStatus, status => status.type === 'connected' || status.type === 'disconnected'), store);
+			const waitForStarted = () => raceTimeout(started, Math.max(0, deadline - Date.now()));
 			const [mode, status] = await Promise.all([this._remoteTunnelService.getMode(), this._remoteTunnelService.getTunnelStatus()]);
 			if (mode.active && status.type !== 'disconnected') {
 				// Already shared, e.g. for another client of the GitHub environment.
-				return this._toDevTunnel(status.type === 'connected' ? status : await raceTimeout(started, START_TIMEOUT));
+				return this._toDevTunnel(status.type === 'connected' ? status : await waitForStarted());
 			}
 			const scopes = this._productService.tunnelApplicationConfig?.authenticationProviders[GITHUB_PROVIDER_ID]?.scopes;
 			if (!scopes) {
@@ -112,14 +115,14 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			}
 			// An active tunnel that disconnected, e.g. after its sign-in expired, starts again with a current sign-in.
 			const result = await this._remoteTunnelService.startSecondaryTunnel({ providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken });
-			const final = result.type === 'connected' || result.type === 'disconnected' ? result : await raceTimeout(started, START_TIMEOUT);
+			const final = result.type === 'connected' || result.type === 'disconnected' ? result : await waitForStarted();
 			try {
 				return this._toDevTunnel(final);
 			} catch (error) {
 				// Don't leave the computer shared through a tunnel the client didn't get, unless the user shares it through
-				// that tunnel by now.
+				// that tunnel by now, or it connected in the meantime, e.g. for a retry of this request.
 				try {
-					await this._remoteTunnelService.stopSecondaryTunnel();
+					await this._remoteTunnelService.stopSecondaryTunnel({ unlessConnected: true });
 				} catch (stopError) {
 					this._logService.error('Failed to stop the Dev Tunnel that did not start', stopError);
 				}

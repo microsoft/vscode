@@ -165,9 +165,9 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		return this._mode;
 	}
 
-	async stopSecondaryTunnel(): Promise<void> {
-		// Decided on the current mode, so a promotion that arrived before keeps the tunnel running.
-		if (this._mode.active && this._mode.secondary) {
+	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean }): Promise<void> {
+		// Decided on the current mode and status, so a tunnel that was promoted, or that a client got, keeps running.
+		if (this._mode.active && this._mode.secondary && !(options?.unlessConnected && this._tunnelStatus.type === 'connected')) {
 			await this.stopTunnel();
 		}
 	}

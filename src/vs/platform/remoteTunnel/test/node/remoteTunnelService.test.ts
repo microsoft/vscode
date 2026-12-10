@@ -362,7 +362,7 @@ suite('Remote tunnel', () => {
 		});
 	});
 
-	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then', async () => {
+	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then, and stops it unless it connected when asked to', async () => {
 		const loggerService = new NullLoggerService();
 		const storageService = new InMemoryStorageService();
 		const coordinator = new TestTunnelProcessCoordinator();
@@ -392,11 +392,21 @@ suite('Remote tunnel', () => {
 		const restartedAfterPromotion = await service.getMode();
 		coordinator.setRemoteAccessStatus(TunnelStates.connecting());
 		const keptRunning = { status: await service.startSecondaryTunnel(session('third')), mode: await service.getMode() };
+		// A request that gave up on the tunnel keeps it running when it connected in the meantime, e.g. for a retry,
+		// but the client can still stop it.
+		await service.stopTunnel();
+		await service.startSecondaryTunnel(session('fourth'));
+		coordinator.fireMachineStatus('remoteAccess', { type: 'connected', tunnelName: 'test_host', tunnelId: 'tunnel-id', isAttached: true });
+		await service.stopSecondaryTunnel({ unlessConnected: true });
+		const keptConnected = await service.getMode();
+		await service.stopSecondaryTunnel();
 
-		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning }, {
+		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected: await service.getMode() }, {
 			started: { active: true, asService: false, secondary: true, session: session('first') },
 			restartedAfterPromotion: { active: true, asService: false, secondary: false, session: session('second') },
 			keptRunning: { status: TunnelStates.connecting(), mode: { active: true, asService: false, secondary: false, session: session('second') } },
+			keptConnected: { active: true, asService: false, secondary: true, session: session('fourth') },
+			stoppedConnected: { active: false },
 		});
 	});
 });
