@@ -3,8 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { chmodSync, existsSync, readFileSync, statSync, truncateSync } from 'fs';
-import { isAbsolute } from '../../base/common/path.js';
+import { chmodSync, copyFileSync, existsSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
+import { randomPath } from '../../base/common/extpath.js';
+import { dirname, isAbsolute } from '../../base/common/path.js';
 import { isWindows } from '../../base/common/platform.js';
 import { writeFileSync } from '../../base/node/pfs.js';
 
@@ -26,15 +27,18 @@ export interface IFileWriteStats {
 
 export interface IFileWriteOperations {
 	readonly chmod: (path: string, mode: number) => void;
+	readonly copyFile: (source: string, target: string) => void;
 	readonly exists: (path: string) => boolean;
 	readonly readFile: (path: string) => Buffer;
 	readonly stat: (path: string) => IFileWriteStats;
 	readonly truncate: (path: string, length: number) => void;
+	readonly unlink: (path: string) => void;
 	readonly writeFile: (path: string, data: Buffer, options?: { readonly flag?: string }) => void;
 }
 
 export const nodeFileWriteOperations: IFileWriteOperations = {
 	chmod: (path, mode) => chmodSync(path, mode),
+	copyFile: (source, target) => copyFileSync(source, target),
 	exists: path => existsSync(path),
 	readFile: path => readFileSync(path),
 	stat: path => statSync(path),
@@ -103,14 +107,7 @@ export function writeFileElevated(args: IFileWriteArguments, options: IFileWrite
 	let writeError: Error | undefined;
 	try {
 		if (isWindows) {
-			// On Windows we use a different strategy of saving the file
-			// by first truncating the file and then writing with r+ mode.
-			// This helps to save hidden files on Windows
-			// (see https://github.com/microsoft/vscode/issues/931) and
-			// prevent removing alternate data streams
-			// (see https://github.com/microsoft/vscode/issues/6363)
-			ops.truncate(args.target, 0);
-			ops.writeFile(args.target, data, { flag: 'r+' });
+			writeFileOnWindows(args.target, data, ops);
 		} else {
 			ops.writeFile(args.target, data);
 		}
@@ -135,5 +132,43 @@ export function writeFileElevated(args: IFileWriteArguments, options: IFileWrite
 	}
 	if (restoreError) {
 		throw restoreError;
+	}
+}
+
+/**
+ * Writes `data` to `target` on Windows without losing the original contents
+ * if the write fails. The target is written in place with `truncate` + `r+`
+ * so that its file attributes (https://github.com/microsoft/vscode/issues/931)
+ * and alternate data streams (https://github.com/microsoft/vscode/issues/6363)
+ * are preserved; the original contents are backed up first and restored when
+ * the write fails.
+ */
+function writeFileOnWindows(target: string, data: Buffer, ops: IFileWriteOperations): void {
+	const backupFile = randomPath(dirname(target), '.vscode-elevated-write');
+	ops.copyFile(target, backupFile);
+	try {
+		// The copy can be read-only when the target is read-only; make it
+		// writable so that it can always be cleaned up.
+		try {
+			ops.chmod(backupFile, 0o666);
+		} catch {
+			// ignore: the backup file may not exist
+		}
+
+		ops.truncate(target, 0);
+		ops.writeFile(target, data, { flag: 'r+' });
+	} catch (error) {
+		try {
+			ops.copyFile(backupFile, target);
+		} catch {
+			// ignore: the original contents are best-effort restored
+		}
+		throw error;
+	} finally {
+		try {
+			ops.unlink(backupFile);
+		} catch {
+			// ignore: the backup file may not exist
+		}
 	}
 }
