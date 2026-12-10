@@ -8376,10 +8376,18 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		return sessionState?.customizations ?? [];
 	}
 
-	observeCustomizationSnapshot(sessionId: string): IObservable<boolean> {
+	observeCustomizationSnapshot(sessionId: string): IObservable<boolean | undefined> {
+		const backendSession = this.getBackendSessionResource(sessionId);
+		const subscription = backendSession && this.connection?.getSubscriptionUnmanaged(StateComponents.Session, backendSession);
+		const onDidError = subscription?.onDidError;
+		const failed = onDidError && observableFromEvent(this, onDidError, () => subscription.value instanceof Error);
 		return derived(this, reader => {
 			this._backendSessionsChanged.read(reader);
-			return this._lastSessionStates.has(sessionId);
+			this._connectionChanged.read(reader);
+			if (this._lastSessionStates.has(sessionId)) {
+				return true;
+			}
+			return !this.connection || (failed ? failed.read(reader) : subscription?.value instanceof Error) ? false : undefined;
 		});
 	}
 

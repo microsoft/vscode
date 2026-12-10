@@ -24,6 +24,7 @@ import { autorun, IReader } from '../../../../base/common/observable.js';
 import { onUnexpectedError } from '../../../../base/common/errors.js';
 import { IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { AICustomizationManagementSection } from '../../chat/common/aiCustomizationWorkspaceService.js';
 import { ICustomizationHarnessService } from '../../chat/common/customizationHarnessService.js';
 import { CanvasesEnabledSettingId } from '../../../../platform/agentHost/common/agentService.js';
@@ -107,7 +108,7 @@ export function readVisibleCustomizationConfigs(harnessService: ICustomizationHa
 export function observeCustomizationCount(
 	harnessService: ICustomizationHarnessService,
 	itemsModel: IAICustomizationItemsModel,
-	mcpServerCountService: IAICustomizationMcpServerCountService,
+	agentHostCustomizationService: IAgentHostCustomizationService,
 	readConfigs: (reader: IReader) => readonly ICustomizationItemConfig[],
 	readCount: (config: ICustomizationItemConfig, reader: IReader) => number,
 	render: (count: number, animate: boolean) => void,
@@ -131,7 +132,7 @@ export function observeCustomizationCount(
 				if (token.isCancellationRequested) {
 					return;
 				}
-				await mcpServerCountService.whenSessionLoaded(session, token);
+				await agentHostCustomizationService.whenCustomizationsReady(session, token);
 				if (token.isCancellationRequested) {
 					return;
 				}

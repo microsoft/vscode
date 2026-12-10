@@ -25,6 +25,7 @@ import { ILanguageModelToolsService, IToolSet } from '../../../chat/common/tools
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { AICustomizationShortcutsWidget } from '../../browser/aiCustomizationShortcutsWidget.js';
 import { IAICustomizationMcpServerCountService } from '../../browser/customizationMcpServerCount.js';
+import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 
 function createInstantiationService(disposables: Pick<DisposableStore, 'add'>): TestInstantiationService {
 	const instantiationService = workbenchInstantiationService({}, disposables);
@@ -34,7 +35,8 @@ function createInstantiationService(disposables: Pick<DisposableStore, 'add'>): 
 		getPluginCount: () => constObservable(1),
 		whenSectionLoaded: async () => { },
 	});
-	instantiationService.stub(IAICustomizationMcpServerCountService, { count: constObservable(1), whenSessionLoaded: async () => { } });
+	instantiationService.stub(IAICustomizationMcpServerCountService, { count: constObservable(1) });
+	instantiationService.stub(IAgentHostCustomizationService, new NullAgentHostCustomizationService());
 	instantiationService.stub(ILanguageModelToolsService, { toolSets: constObservable<readonly IToolSet[]>([]) });
 	instantiationService.stub(IAgentHostToolSetEnablementService, {
 		observe: () => constObservable({ toolSets: new Map<string, boolean>(), tools: new Map<string, boolean>() }),

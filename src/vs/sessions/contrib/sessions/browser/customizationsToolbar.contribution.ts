@@ -54,6 +54,7 @@ import { getChatSessionType } from '../../../../workbench/contrib/chat/common/mo
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CustomizationCountWidget } from '../../../../workbench/contrib/sessions/browser/customizationCountWidget.js';
+import { IAgentHostCustomizationService } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 
 /**
  * Per-section context key indicating whether the active harness exposes
@@ -161,6 +162,7 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		@IHoverService private readonly _hoverService: IHoverService,
 		@IInstantiationService protected readonly instantiationService: IInstantiationService,
 		@ICustomizationHarnessService private readonly _harnessService: ICustomizationHarnessService,
+		@IAgentHostCustomizationService private readonly _agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
 		super(undefined, action, options);
 		this._viewItemDisposables = this._register(new DisposableStore());
@@ -226,7 +228,7 @@ export class CustomizationLinkViewItem extends BaseActionViewItem {
 		this._viewItemDisposables.add(observeCustomizationCount(
 			this._harnessService,
 			this._itemsModel,
-			this._mcpServerCountService,
+			this._agentHostCustomizationService,
 			() => countedConfigs,
 			(config, reader) => readCustomizationCount(config, reader, this._itemsModel, this._mcpServerCountService, this._toolsService, this._toolEnablementService),
 			(count, animate) => counter.setCount(count, animate),
@@ -307,8 +309,9 @@ export class CustomizationsMoreViewItem extends CustomizationLinkViewItem {
 		@IHoverService hoverService: IHoverService,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@ICustomizationHarnessService harnessService: ICustomizationHarnessService,
+		@IAgentHostCustomizationService agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
-		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, hoverService, instantiationService, harnessService);
+		super(action, options, { id: action.id, label: action.label, icon: _expanded ? Codicon.chevronUp : Codicon.ellipsis }, itemsModel, mcpServerCountService, toolsService, toolEnablementService, hoverService, instantiationService, harnessService, agentHostCustomizationService);
 	}
 
 	protected override getCountedConfigs(): readonly ICustomizationItemConfig[] {

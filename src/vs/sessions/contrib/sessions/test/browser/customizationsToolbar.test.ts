@@ -54,6 +54,7 @@ import { CUSTOMIZATION_ITEMS, readCustomizationCount } from '../../../../../work
 import { VIEWLET_ID as EXTENSIONS_VIEWLET_ID } from '../../../../../workbench/contrib/extensions/common/extensions.js';
 import { CustomizationsNavigationState } from '../../../../../workbench/contrib/sessions/browser/customizationsNavigationState.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -596,6 +597,7 @@ suite('Customizations toolbar', () => {
 			NullHoverService,
 			telemetryInstantiationService(() => activationCount++),
 			countHarness,
+			new NullAgentHostCustomizationService(),
 		));
 		const container = mainWindow.document.createElement('div');
 		item.render(container);
@@ -659,6 +661,7 @@ suite('Customizations toolbar', () => {
 			hoverService,
 			instantiationService,
 			countHarness,
+			new NullAgentHostCustomizationService(),
 		));
 		const container = mainWindow.document.createElement('div');
 		item.render(container);
@@ -780,9 +783,8 @@ suite('Customizations toolbar', () => {
 			}
 			override async whenSectionLoaded(): Promise<void> { }
 		});
-		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() {
-			override async whenSessionLoaded(): Promise<void> { }
-		});
+		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() { });
+		instantiationService.stub(IAgentHostCustomizationService, new NullAgentHostCustomizationService());
 		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { });
 		instantiationService.stub(IAgentHostToolSetEnablementService, new class extends mock<IAgentHostToolSetEnablementService>() { });
 		instantiationService.stub(IHoverService, NullHoverService);
@@ -836,6 +838,7 @@ suite('Customizations toolbar', () => {
 			NullHoverService,
 			telemetryInstantiationService(),
 			countHarness,
+			new NullAgentHostCustomizationService(),
 		);
 		const actionBar = disposables.add(new ActionBar(container, {
 			actionViewItemProvider: action => createViewItem(action),

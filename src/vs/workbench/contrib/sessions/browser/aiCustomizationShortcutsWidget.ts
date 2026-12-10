@@ -29,6 +29,7 @@ import { IAgentHostToolSetEnablementService } from '../../chat/browser/agentSess
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { observeVisibleSectionsBadge } from '../../chat/browser/aiCustomization/aiCustomizationSectionBadges.js';
 import { CustomizationCountWidget } from './customizationCountWidget.js';
+import { IAgentHostCustomizationService } from '../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 const $ = DOM.$;
 const CUSTOMIZATIONS_VERTICAL_PADDING = 6;
 const CUSTOMIZATIONS_COLLAPSED_STORAGE_KEY = 'agentSessions.customizationsShortcuts.collapsed';
@@ -89,6 +90,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		@ILanguageModelToolsService private readonly toolsService: ILanguageModelToolsService,
 		@IAgentHostToolSetEnablementService private readonly toolEnablementService: IAgentHostToolSetEnablementService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@IAgentHostCustomizationService private readonly agentHostCustomizationService: IAgentHostCustomizationService,
 	) {
 		super();
 
@@ -162,7 +164,7 @@ export class AICustomizationShortcutsWidget extends Disposable {
 		this._renderDisposables.add(observeCustomizationCount(
 			this.harnessService,
 			this.itemsModel,
-			this.mcpServerCountService,
+			this.agentHostCustomizationService,
 			reader => readVisibleCustomizationConfigs(this.harnessService, reader),
 			(config, reader) => readCustomizationCount(config, reader, this.itemsModel, this.mcpServerCountService, this.toolsService, this.toolEnablementService),
 			(count, animate) => {

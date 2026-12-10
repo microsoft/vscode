@@ -28,9 +28,6 @@ import { ISessionsProvidersService } from '../../browser/sessionsProvidersServic
 import { focusedSessionHostServiceOf, TestShown } from './sessionHostTestUtils.js';
 import { ISessionsProvider } from '../../common/sessionsProvider.js';
 import { assertCodexSkillItems, createCodexSkillCustomizations } from '../../../chat/test/browser/agentSessions/agentHostSkillDiscoveryTestUtils.js';
-import { ICustomizationHarnessService } from '../../../chat/common/customizationHarnessService.js';
-import { IMcpService } from '../../../mcp/common/mcpTypes.js';
-import { AICustomizationMcpServerCountService } from '../../browser/customizationMcpServerCount.js';
 
 suite('AgentHostCustomizationService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -125,8 +122,8 @@ suite('AgentHostCustomizationService', () => {
 		return { service, sessionResource, session, shown };
 	}
 
-	test('sidebar MCP readiness waits for the Agents provider snapshot and honors cancellation', async () => {
-		const snapshot = observableValue('snapshot', false);
+	test('customization readiness waits for the Agents provider snapshot and honors cancellation and failure', async () => {
+		const snapshot = observableValue<boolean | undefined>('snapshot', undefined);
 		const provider = new class extends mock<IAgentHostSessionsProvider>() {
 			override readonly id = 'agenthost-test';
 			override readonly onDidChangeCustomAgents = Event.None;
@@ -134,18 +131,21 @@ suite('AgentHostCustomizationService', () => {
 			override observeCustomizationSnapshot() { return snapshot; }
 		}();
 		const { service, sessionResource } = createSut(provider);
-		const counts = store.add(new AICustomizationMcpServerCountService(new class extends mock<IMcpService>() { }(), service, new class extends mock<ICustomizationHarnessService>() { }()));
 		const abandoned = store.add(new CancellationTokenSource());
-		const active = store.add(new CancellationTokenSource());
-		const abandonedWait = assert.rejects(counts.whenSessionLoaded(sessionResource, abandoned.token), /Canceled/);
-		let loaded = false;
-		const activeWait = counts.whenSessionLoaded(sessionResource, active.token).then(() => { loaded = true; });
+		const abandonedWait = service.whenCustomizationsReady(sessionResource, abandoned.token);
+		let loaded: boolean | undefined;
+		const activeWait = service.whenCustomizationsReady(sessionResource).then(ready => { loaded = ready; });
 		abandoned.cancel();
-		await abandonedWait;
+		const canceled = await abandonedWait;
 		const beforeSnapshot = loaded;
 		snapshot.set(true, undefined);
 		await activeWait;
-		assert.deepStrictEqual([beforeSnapshot, loaded], [false, true]);
+		snapshot.set(undefined, undefined);
+		const failedWait = service.whenCustomizationsReady(sessionResource);
+		snapshot.set(false, undefined);
+		assert.deepStrictEqual({ canceled, beforeSnapshot, loaded, failed: await failedWait }, {
+			canceled: false, beforeSnapshot: undefined, loaded: true, failed: false,
+		});
 	});
 
 	test('resolves custom agents from a hidden Automation draft', () => {

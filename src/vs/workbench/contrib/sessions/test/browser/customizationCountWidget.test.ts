@@ -19,7 +19,7 @@ import { AICustomizationManagementSection } from '../../../chat/common/aiCustomi
 import { ICustomizationHarnessService } from '../../../chat/common/customizationHarnessService.js';
 import { CustomizationCountWidget } from '../../browser/customizationCountWidget.js';
 import { CUSTOMIZATION_ITEMS, observeCustomizationCount } from '../../browser/customizationItems.js';
-import { IAICustomizationMcpServerCountService } from '../../browser/customizationMcpServerCount.js';
+import { IAgentHostCustomizationService } from '../../../chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 
 suite('CustomizationCountWidget', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -270,7 +270,7 @@ suite('CustomizationCountWidget', () => {
 		store.add(observeCustomizationCount(
 			upcastPartial<ICustomizationHarnessService>({ activeSessionResource: session, activeHarness: constObservable('test') }),
 			upcastPartial<IAICustomizationItemsModel>({ whenSectionLoaded: section => (section === AICustomizationManagementSection.Skills ? skillsPending : instructionsPending).p }),
-			upcastPartial<IAICustomizationMcpServerCountService>({ whenSessionLoaded: () => mcpPending.p }),
+			upcastPartial<IAgentHostCustomizationService>({ whenCustomizationsReady: async () => { await mcpPending.p; return true; } }),
 			() => [...configs, ...mcpConfigs],
 			(config, reader) => (config.isMcp ? mcpCount : config.modelSection === AICustomizationManagementSection.Skills ? skills : instructions).read(reader),
 			(count, animate) => counter.setCount(count, animate),
@@ -317,12 +317,12 @@ suite('CustomizationCountWidget', () => {
 		let sectionLoad = Promise.resolve();
 		const harness = upcastPartial<ICustomizationHarnessService>({ activeSessionResource: session, activeHarness: constObservable('test') });
 		const items = upcastPartial<IAICustomizationItemsModel>({ whenSectionLoaded: () => sectionLoad });
-		const mcp = upcastPartial<IAICustomizationMcpServerCountService>({ whenSessionLoaded: () => snapshot.p });
+		const host = upcastPartial<IAgentHostCustomizationService>({ whenCustomizationsReady: async () => { await snapshot.p; return true; } });
 		const sectionConfigs = CUSTOMIZATION_ITEMS.filter(config => config.modelSection === AICustomizationManagementSection.Skills);
 		const totalConfigs = [...sectionConfigs, ...CUSTOMIZATION_ITEMS.filter(config => config.isMcp)];
 		const observe = (configs: typeof sectionConfigs) => {
 			const updates: [number, boolean][] = [];
-			store.add(observeCustomizationCount(harness, items, mcp, () => configs, (config, reader) => (config.isMcp ? mcpCount : skills).read(reader),
+			store.add(observeCustomizationCount(harness, items, host, () => configs, (config, reader) => (config.isMcp ? mcpCount : skills).read(reader),
 				(count, animate) => updates.push([count, animate])));
 			return updates;
 		};
