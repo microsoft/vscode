@@ -368,6 +368,8 @@ export class UnwrappedLoop extends Disposable {
 	private last = 0;
 	private visible = true;
 	private wanted = false;
+	/** True while the tick runs, so a start() from inside it never adds a second chain of frames. */
+	private inFrame = false;
 
 	constructor(private readonly element: HTMLElement, private readonly tick: (time: number, delta: number) => boolean | void) {
 		super();
@@ -398,7 +400,7 @@ export class UnwrappedLoop extends Disposable {
 	}
 
 	private schedule(): void {
-		if (this.handle || !this.wanted || !this.visible) {
+		if (this.handle || this.inFrame || !this.wanted || !this.visible) {
 			return;
 		}
 		this.last = 0;
@@ -409,11 +411,20 @@ export class UnwrappedLoop extends Disposable {
 			}
 			const delta = this.last ? Math.min(64, time - this.last) : 16;
 			this.last = time;
-			if (this.tick(time, delta) === false) {
+			this.inFrame = true;
+			let keep: boolean | void;
+			try {
+				keep = this.tick(time, delta);
+			} finally {
+				this.inFrame = false;
+			}
+			if (keep === false) {
 				this.wanted = false;
 				return;
 			}
-			this.requestFrame(frame);
+			if (!this.handle && this.wanted && this.visible) {
+				this.requestFrame(frame);
+			}
 		};
 		this.requestFrame(frame);
 	}
