@@ -65,11 +65,15 @@ function createControl(spec: IControlSpec, store: ReturnType<typeof ensureNoDisp
 		override readonly chats = chats;
 	}();
 
+	const ownerIds = {
+		main: mainChat.resource.toString(),
+		subagent: subagent.resource.toString(),
+		nestedSubagent: nestedSubagent.resource.toString(),
+		other: 'chat:other',
+		unowned: undefined,
+	};
 	const inputs = (spec.browsers ?? []).map((browser, index) => {
-		const ownerId = browser.owner === 'subagent'
-			? subagent.resource.toString()
-			: browser.owner === 'nestedSubagent' ? nestedSubagent.resource.toString()
-			: browser.owner === 'other' ? 'chat:other' : browser.owner === 'unowned' ? undefined : mainChat.resource.toString();
+		const ownerId = ownerIds[browser.owner ?? 'main'];
 		const model = new class extends mock<IBrowserViewModel>() {
 			override readonly owner = ownerId ? { type: 'agent' as const, sessionId: ownerId } : { type: 'user' as const };
 			override readonly sharingState = browser.sharingState ?? BrowserViewSharingState.Available;
