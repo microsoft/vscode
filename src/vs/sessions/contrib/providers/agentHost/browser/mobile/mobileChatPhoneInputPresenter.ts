@@ -15,7 +15,7 @@ import { localize } from '../../../../../../nls.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { ClaudeSessionConfigKey } from '../../../../../../platform/agentHost/common/claudeSessionConfigKeys.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
-import { getSessionApprovalProperty, isHiddenSessionConfigProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { getSessionApprovalProperty, getSessionIsolationProperty, isSessionConfigWritable, validateSessionConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ActionListItemKind } from '../../../../../../platform/actionWidget/browser/actionList.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IContextKeyService } from '../../../../../../platform/contextkey/common/contextkey.js';
@@ -37,14 +37,13 @@ import { IChatMode } from '../../../../../../workbench/contrib/chat/common/chatM
 import { ILanguageModelChatMetadataAndIdentifier, ILanguageModelsService, IModelConfigurationAccess } from '../../../../../../workbench/contrib/chat/common/languageModels.js';
 import { getModelConfigChoices, getModelConfigProperty, IModelConfigProperty, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, setModelConfigValues } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { buildSpeedVariants } from '../../../../../../workbench/contrib/chat/browser/widget/input/modelPicker/modelPickerVariants.js';
-import type { SessionConfigPropertySchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { IWorkbenchLayoutService } from '../../../../../../workbench/services/layout/browser/layoutService.js';
 import { getSessionConfigProvider, isAgentHostProvider } from '../../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { ISessionsProvidersService } from '../../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { showMobilePickerSheet, IMobilePickerSheetItem, MOBILE_PICKER_SHEET_CONFIRM } from '../../../../../../workbench/contrib/sessions/browser/mobile/mobilePickerSheet.js';
 import { getAgentHostModeIcon } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostModeIcon.js';
-import { AgentHostPermissionPickerDelegate, isWellKnownAutoApproveSchema, isWellKnownClaudePermissionModeSchema, isWellKnownCodexApprovalsSchema, isWellKnownModeSchema, isWellKnownModeValue } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostPermissionPickerDelegate.js';
+import { AgentHostPermissionPickerDelegate, isWellKnownClaudePermissionModeSchema, isWellKnownCodexApprovalsSchema, isWellKnownModeSchema, isWellKnownModeValue } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostPermissionPickerDelegate.js';
 import { normalizeModelPickerOptions } from '../../../../../../workbench/contrib/sessions/browser/chat/sessionModelPickerState.js';
 import { ISessionsProvider } from '../../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
 import { createChatPhoneInputSessionContext, createChatPhoneInputTarget, IChatPhoneInputTarget, matchesChatPhoneInputTarget } from '../../../../../../workbench/contrib/sessions/browser/chatPhoneInputContext.js';
@@ -82,31 +81,6 @@ interface IChatPhoneSheet {
 
 /** Rows stay a comfortable thumb-list; above this the model sheet gets a search field. */
 const MODEL_SHEET_SEARCH_THRESHOLD = 8;
-
-/**
- * Session-config properties that already have a dedicated phone presentation
- * (mode row, permission sheet) or that the phone cannot act on, and so are not
- * rendered as generic rows in the combined sheet.
- */
-function isGenericPhoneSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, isNewSession: boolean): boolean {
-	if (isHiddenSessionConfigProperty(property) || !isSessionConfigWritable(schema, isNewSession)) {
-		return false;
-	}
-	if (schema.type === 'boolean') {
-		return true;
-	}
-	if (schema.type !== 'string' || !schema.enum?.length) {
-		return false;
-	}
-	if (property === SessionConfigKey.Mode && isWellKnownModeSchema(schema)) {
-		return false;
-	}
-	if ((property === SessionConfigKey.AutoApprove && isWellKnownAutoApproveSchema(schema))
-		|| property === SessionConfigKey.Permissions) {
-		return false;
-	}
-	return true;
-}
 
 type RegisterChatPhonePickerAction = (action: ChatPhonePickerAction) => string;
 
@@ -416,29 +390,15 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 			this._pushSpeedItems(items, models, currentModel, registerAction);
 		}
 
-		// Remaining session settings the agent exposes (e.g. isolation, sandbox,
-		// network access). Each enum becomes a radio section; a boolean becomes
-		// an On/Off radio section, so the row the user taps carries the value it
-		// sets and the check always reflects the current state.
 		if (config) {
+			const isolation = getSessionIsolationProperty(config.schema);
 			for (const [property, schema] of Object.entries(config.schema.properties)) {
-				if (!isGenericPhoneSessionConfigProperty(property, schema, isNewSession) || property === getSessionApprovalProperty(config.schema)?.key || property === SessionConfigKey.SandboxEnabled) {
+				const permissions = property === ClaudeSessionConfigKey.PermissionMode && isWellKnownClaudePermissionModeSchema(schema)
+					|| property === CodexSessionConfigKey.PermissionsPreset && isWellKnownCodexApprovalsSchema(schema);
+				if ((property !== isolation?.key && !permissions) || !isSessionConfigWritable(schema, isNewSession)) {
 					continue;
 				}
 				const current = config.values[property] ?? schema.default;
-				if (schema.type === 'boolean') {
-					[true, false].forEach((value, index) => items.push({
-						id: registerAction({ kind: 'sessionConfig', property, value }),
-						label: value ? localize('chatPhoneInput.on', "On") : localize('chatPhoneInput.off', "Off"),
-						description: index === 0 ? schema.description : undefined,
-						checked: current === value,
-						disabled: resolving,
-						sectionTitle: index === 0 ? schema.title : undefined,
-					}));
-					continue;
-				}
-				const permissions = property === ClaudeSessionConfigKey.PermissionMode && isWellKnownClaudePermissionModeSchema(schema)
-					|| property === CodexSessionConfigKey.PermissionsPreset && isWellKnownCodexApprovalsSchema(schema);
 				(schema.enum ?? []).forEach((value, index) => items.push({
 					id: registerAction({ kind: permissions ? 'providerPermissions' : 'sessionConfig', property, value }),
 					label: schema.enumLabels?.[index] ?? String(value),

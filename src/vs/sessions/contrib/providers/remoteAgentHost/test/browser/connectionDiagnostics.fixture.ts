@@ -8,7 +8,8 @@ import { Action } from '../../../../../../base/common/actions.js';
 import { Event } from '../../../../../../base/common/event.js';
 import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
-import { IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { NullGitHubEnvironmentDevTunnelService } from '../../../../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ILayoutService } from '../../../../../../platform/layout/browser/layoutService.js';
 import { IChatEntitlementService } from '../../../../../../workbench/services/chat/common/chatEntitlementService.js';
@@ -220,6 +221,7 @@ function renderEmptyPicker(context: ComponentFixtureContext, experimentalMobile 
 				override readonly sentiment = { hidden: false };
 			}());
 			reg.defineInstance(IRemoteGitHubEnvironmentSharingService, new class extends mock<IRemoteGitHubEnvironmentSharingService>() { }());
+			reg.defineInstance(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 			reg.defineInstance(ICommandService, new class extends mock<ICommandService>() {
 				override async executeCommand<T>(id: string): Promise<T> {
 					if (id === ShowConnectionDiagnosticsCommandId) {

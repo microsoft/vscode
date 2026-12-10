@@ -35,7 +35,7 @@ import { observableConfigValue } from '../../../../platform/observable/common/pl
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { ActiveEditorContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, ChordRepeatContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { getQuickNavigateHandler, inQuickPickContext } from '../../../../workbench/browser/quickaccess.js';
@@ -2561,11 +2561,13 @@ for (const item of sessionGridActions) {
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: SessionsFocusContext,
+						repeat: ChordRepeatContext,
 					} : operation !== 'resize' ? {
 						// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, (operation === 'dock' ? KeyMod.Shift : 0) | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+						repeat: ChordRepeatContext,
 					} : undefined,
 				});
 			}

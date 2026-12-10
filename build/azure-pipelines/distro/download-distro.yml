@@ -33,10 +33,9 @@ steps:
     retryCountOnTaskFailure: 3
     displayName: Checkout distro commit
 
-  - script: git -C .build/distro lfs install --local
-    displayName: Initialize Git LFS
-
-  - script: git -C .build/distro lfs pull
+  # One step rather than two: most jobs of the product build run these steps, and the product build is
+  # close to the limit of events that Azure DevOps evaluates when it expands the pipeline's templates.
+  - script: git -C .build/distro lfs install --local && git -C .build/distro lfs pull
     displayName: Pull Git LFS objects
 
   - ${{ if eq(parameters.captureBranchHead, true) }}:

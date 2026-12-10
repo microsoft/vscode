@@ -153,12 +153,18 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 			pixelRatio: PixelRatio.getInstance(getWindowById(this._targetWindowId, true).window).value,
 			// eslint-disable-next-line local/code-no-any-casts, @typescript-eslint/no-explicit-any
 			editContextSupported: typeof (globalThis as any).EditContext === 'function',
-			accessibilitySupport: (
-				this._accessibilityService.isScreenReaderOptimized()
-					? AccessibilitySupport.Enabled
-					: this._accessibilityService.getAccessibilitySupport()
-			)
+			accessibilitySupport: this._readAccessibilitySupport()
 		};
+	}
+
+	private _readAccessibilitySupport(): AccessibilitySupport {
+		if (this._accessibilityService.isScreenReaderOptimized()) {
+			return AccessibilitySupport.Enabled;
+		}
+		// A screen reader can be detected while `editor.accessibilitySupport` is `off`.
+		// Report it as disabled so editors that leave the option on `auto` honor that setting.
+		const platformSupport = this._accessibilityService.getAccessibilitySupport();
+		return platformSupport === AccessibilitySupport.Enabled ? AccessibilitySupport.Disabled : platformSupport;
 	}
 
 	protected _readFontInfo(bareFontInfo: BareFontInfo): FontInfo {

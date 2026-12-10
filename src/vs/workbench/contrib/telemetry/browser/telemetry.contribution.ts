@@ -410,6 +410,15 @@ export class ConfigurationTelemetryContribution extends Disposable implements IW
 				}>('editor.stickyScroll.enabled', { settingValue: this.getValueToReport(key, target), source });
 				return;
 
+			case 'editor.experimentalGpuAcceleration':
+				this.telemetryService.publicLog2<UpdatedSettingEvent, {
+					owner: 'alexdima';
+					comment: 'This is used to know how many users explicitly turn the experimental GPU rendering of the editor on or off.';
+					settingValue: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The explicitly configured renderer: off, on or editorView.' };
+					source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The configuration scope containing the explicit setting.' };
+				}>('editor.experimentalGpuAcceleration', { settingValue: this.getValueToReport(key, target), source });
+				return;
+
 			case 'typescript.experimental.expandableHover':
 				this.telemetryService.publicLog2<UpdatedSettingEvent, {
 					owner: 'aiday-mar';
@@ -495,6 +504,14 @@ export class ConfigurationTelemetryContribution extends Disposable implements IW
 					settingValue: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'value of the setting' };
 					source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'source of the setting' };
 				}>('chat.agent.sandbox', { settingValue: this.getValueToReport(key, target), source });
+				return;
+			case 'sessions.list.nestedStatus.enabled':
+				this.telemetryService.publicLog2<UpdatedSettingEvent, {
+					owner: 'chryw';
+					comment: 'This is used to know if users explicitly opt in to or out of nested session status in the Agents window sessions list.';
+					settingValue: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'value of the setting' };
+					source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'source of the setting' };
+				}>('sessions.list.nestedStatus.enabled', { settingValue: this.getValueToReport(key, target), source });
 				return;
 		}
 	}

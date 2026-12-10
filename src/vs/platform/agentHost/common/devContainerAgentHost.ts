@@ -12,10 +12,14 @@ import { IDevContainerEnvironmentReference, IDevContainerEnvironmentSource } fro
 export const DEV_CONTAINER_AGENT_HOST_CHANNEL = 'devContainerAgentHost';
 export const VSCODE_REMOTE_CONTAINERS_SESSION_ENV = 'VSCODE_REMOTE_CONTAINERS_SESSION';
 
-/** Container engine that runs a Dev Container: Docker, or WSL containers (`wslc.exe`) on Windows. */
-export type DevContainerEngine = 'docker' | 'wslc';
+/**
+ * Container engine that runs a Dev Container: Docker, WSL containers (`wslc.exe`) on Windows, or Apple's containerization
+ * (Apple's `container` CLI) on macOS, which runs through the Docker CLI wrapper in `node/containerWrapper`.
+ */
+export type DevContainerEngine = 'docker' | 'wslc' | 'appleContainer';
 
-export const devContainerEngines: readonly DevContainerEngine[] = ['docker', 'wslc'];
+/** The engines in the order in which they are preferred, e.g. when several have a source's container. */
+export const devContainerEngines: readonly DevContainerEngine[] = ['docker', 'wslc', 'appleContainer'];
 
 export function isDevContainerEngine(value: unknown): value is DevContainerEngine {
 	return devContainerEngines.includes(value as DevContainerEngine);
@@ -61,7 +65,8 @@ export interface IDevContainerHostFolderContainer {
 	/** Whether a container of the folder is running, rather than created, paused, or stopped. */
 	readonly running: boolean;
 	/**
-	 * The engine of the folder's running container, or else of its other container, Docker's when both engines have one.
+	 * The engine of the folder's running container, or else of its other container, the first of {@link devContainerEngines}
+	 * when several engines have one.
 	 * Docker when omitted, as by older hosts, which list only Docker's containers.
 	 */
 	readonly engine?: DevContainerEngine;
@@ -103,10 +108,10 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly stage: 'mount' | 'up' | 'link' | 'userCommands';
 	/**
 	 * `mount`: added, existingContainer, skipped, failed. `link`: linked, noMount, homeNotFound, missingCapabilities, readOnlyRootfs,
-	 * homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
+	 * readOnlyVolume, homeInaccessible, stateNotRootOwned, untrustedState, failed. `up`, `userCommands`: succeeded, failed.
 	 */
 	readonly outcome: string;
-	/** Fixed identifier of what failed or why the stage was skipped. */
+	/** Fixed identifier of what failed or why the stage was skipped. `mount` with outcome added: `composeContainer` when looking up an existing Compose container failed. */
 	readonly reason?: string;
 	/** Cause of a failed `up` or `userCommands` that its failed command doesn't identify, see `getDevContainerUpErrorCause`. */
 	readonly errorCause?: string;
@@ -140,7 +145,7 @@ export interface IDevContainerAgentHostUserStateReport {
 	readonly usernsMode?: boolean;
 	readonly readonlyRootfs?: boolean;
 	readonly runtime?: string;
-	/** Sanitized error message of a failed stage, see `sanitizeDevContainerStateErrorMessage`. */
+	/** Sanitized error message of a failed stage or of the failed operation that `reason` names, see `sanitizeDevContainerStateErrorMessage`. */
 	readonly errorMessage?: string;
 }
 
@@ -153,10 +158,12 @@ export type DevContainerConnectStage = 'readConfig' | 'prepare' | 'mount' | 'up'
 const devContainerConnectFailureCauses = [
 	// Recognized in the Dev Container CLI's error result or the container engine's output, see `getDevContainerUpErrorCause`.
 	// `daemon` is also a WSLc that a check after an otherwise unknown failure finds not working, see `engineErrorCode`.
-	'duplicateMount', 'volume', 'mount', 'daemon', 'config', 'lifecycle', 'feature',
+	// `noResult` is a Dev Container CLI that exited without an error result.
+	'duplicateMount', 'volume', 'mount', 'daemon', 'config', 'lifecycle', 'feature', 'disk', 'memory', 'credentials', 'network',
+	'registry', 'platform', 'gpu', 'port', 'nameConflict', 'runtime', 'noContainer', 'build', 'compose', 'noResult',
 	// The container was stopped or deleted, or a connection that must not start it found it not running.
 	'stopped', 'removed', 'notRunning',
-	// Docker or WSLc could not be found, a process could not be spawned, or another system call failed.
+	// The container engine's CLI could not be found, a process could not be spawned, or another system call failed.
 	'engineUnavailable', 'spawn', 'system',
 	// A command in the container failed, or the shell running them exited.
 	'containerCommand', 'shellExited',
@@ -179,6 +186,62 @@ export function isDevContainerConnectFailureCause(value: unknown): value is DevC
 	return devContainerConnectFailureCauses.includes(value as DevContainerConnectFailureCause);
 }
 
+const devContainerFolderContainersFailureCauses = [
+	// Classified on the host as for connection attempts, see `DevContainerConnectFailureCause`: recognized in the container
+	// engine's output, the engine could not be found, a process could not be spawned, another system call failed, or every
+	// engine stalled. `daemon` is also a WSLc whose `ps` fails. Other causes are `other`.
+	'daemon', 'network', 'engineUnavailable', 'spawn', 'system', 'timeout',
+	// Only the client reports these: the request to the SSH, Tunnel or WSL host failed, or the host predates failure causes.
+	'hostConnection', 'hostOutdated',
+	'other',
+] as const satisfies readonly (DevContainerConnectFailureCause | 'hostOutdated')[];
+
+/**
+ * Why listing the folder Dev Containers failed, a fixed identifier rather than the error message, for telemetry. A subset
+ * of {@link DevContainerConnectFailureCause}, since most connection causes are specific to the stages of connecting.
+ */
+export type DevContainerFolderContainersFailureCause = typeof devContainerFolderContainersFailureCauses[number];
+
+export function isDevContainerFolderContainersFailureCause(value: unknown): value is DevContainerFolderContainersFailureCause {
+	return devContainerFolderContainersFailureCauses.includes(value as DevContainerFolderContainersFailureCause);
+}
+
+/** Marks errors with their cause in their name, which shared-process IPC keeps, unlike their type and other properties. */
+const folderContainersErrorNamePattern = /^(?<cause>\w+) \(DevContainerFolderContainersError\)$/;
+
+/** {@link IDevContainerAgentHostMainService.listFolderContainers} failed, see {@link getDevContainerFolderContainersFailureCause}. */
+export class DevContainerFolderContainersError extends Error {
+	constructor(readonly failureCause: DevContainerFolderContainersFailureCause, message: string) {
+		super(message);
+		this.name = `${failureCause} (DevContainerFolderContainersError)`;
+	}
+}
+
+/**
+ * The cause of a {@link DevContainerFolderContainersError}, also after shared-process IPC rebuilt it as a plain error,
+ * `other` for causes this client doesn't know, and undefined for other errors.
+ */
+export function getDevContainerFolderContainersFailureCause(error: unknown): DevContainerFolderContainersFailureCause | undefined {
+	if (error instanceof DevContainerFolderContainersError) {
+		return error.failureCause;
+	}
+	const cause = error instanceof Error ? folderContainersErrorNamePattern.exec(error.name)?.groups?.cause : undefined;
+	return cause === undefined ? undefined : isDevContainerFolderContainersFailureCause(cause) ? cause : 'other';
+}
+
+/** Recognized in the Dev Container CLI's error result, see `getDevContainerUpConfigErrorCause`. */
+const devContainerConnectConfigFailureCauses = [
+	'configNotFound', 'configInvalid', 'noConfig', 'composeNoWorkspace', 'dockerfileNotFound', 'serviceNotFound', 'composeConfig',
+	'noImage', 'buildKit', 'secrets', 'envVarName',
+] as const;
+
+/** Which configuration error a connection attempt with the cause `config` failed with, a fixed identifier, for telemetry. */
+export type DevContainerConnectConfigFailureCause = typeof devContainerConnectConfigFailureCauses[number];
+
+export function isDevContainerConnectConfigFailureCause(value: unknown): value is DevContainerConnectConfigFailureCause {
+	return devContainerConnectConfigFailureCauses.includes(value as DevContainerConnectConfigFailureCause);
+}
+
 /**
  * A container engine's error code, a fixed identifier: a symbol of a Windows or WSL error namespace, such as WSLc's
  * `WSLC_E_SESSION_NOT_FOUND`, `E_UNEXPECTED`, `ERROR_TIMEOUT` or `WSAECONNREFUSED`, or an HRESULT such as `0x80070005`,
@@ -199,6 +262,8 @@ export interface IDevContainerAgentHostConnectFailure {
 	readonly stage: DevContainerConnectStage;
 	/** Optional for older hosts. */
 	readonly cause?: DevContainerConnectFailureCause;
+	/** Which configuration error it was if the cause is `config`; optional for older hosts. */
+	readonly configCause?: DevContainerConnectConfigFailureCause;
 	/**
 	 * The error code of a WSLc that a check after a failure with an otherwise unknown cause found not working, which
 	 * makes the cause `daemon`: see {@link devContainerEngineErrorCodePattern}, `unknown` if WSLc printed none, or
@@ -241,8 +306,9 @@ export interface IDevContainerAgentHostMainService extends IRelayChannel {
 	hasEnvironmentVolume?(environmentId: string): Promise<boolean>;
 	/**
 	 * The folder Dev Containers on this service's container engines, running or not, empty without an engine. An engine
-	 * that fails or stalls is left out; rejects only when every engine does. Optional for the services of remote hosts that
-	 * predate it, see `supportsAgentHostDevContainerFolderContainers`.
+	 * that fails or stalls is left out; rejects only when every engine does, with a {@link DevContainerFolderContainersError}
+	 * or, when every engine stalled, a cancellation, which clients of remote hosts receive as the cause `timeout`. Optional
+	 * for the services of remote hosts that predate it, see `supportsAgentHostDevContainerFolderContainers`.
 	 */
 	listFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
 }

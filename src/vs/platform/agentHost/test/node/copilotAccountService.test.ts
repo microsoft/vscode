@@ -5,12 +5,13 @@
 
 import assert from 'assert';
 import type { CopilotClient, CopilotSession, EntraTokenProvider } from '@microsoft/copilot-sdk';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, raceTimeout, timeout } from '../../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../base/common/errors.js';
 import { URI } from '../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { runWithFakedTimers } from '../../../../base/test/common/virtualScheduling/index.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { InstantiationService } from '../../../instantiation/common/instantiationService.js';
 import { ServiceCollection } from '../../../instantiation/common/serviceCollection.js';
@@ -68,10 +69,9 @@ suite('Copilot account resource authentication', () => {
 							cancel: async () => { },
 						},
 						getActive: async () => ({
-							account: { ...state.accounts.find(choice => choice.accountId === state.selected)!, active: true, supportsInference: true, derivedFrom: 'runtime-base' },
+							...state.accounts.find(choice => choice.accountId === state.selected)!, supportsInference: true, derivedFrom: 'runtime-base',
 						}),
-						list: async () => [],
-						switchActive: async () => { throw new Error('Verification must not change the active account'); },
+						setActive: async () => { throw new Error('Verification must not change the active account'); },
 					}),
 				});
 			}
@@ -150,16 +150,13 @@ suite('Copilot account resource authentication', () => {
 							},
 							cancel: async () => { calls.push('cancel'); },
 						},
-						getActive: async () => ({
-							account: scenario === 'missing-active' ? null : {
-								...(scenario === 'wrong-active-service' ? offered[1] : selected),
-								...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
-								...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
-								active: true, supportsInference: true, derivedFrom: 'conversation-specific-lineage',
-							},
+						getActive: async () => scenario === 'missing-active' ? null : ({
+							...(scenario === 'wrong-active-service' ? offered[1] : selected),
+							...(scenario === 'wrong-active-handle' ? { accountId: 'other-flow-selection' } : {}),
+							...(scenario === 'wrong-active-login' ? { login: 'other-flow-login' } : {}),
+							supportsInference: true, derivedFrom: 'conversation-specific-lineage',
 						}),
-						list: async () => [],
-						switchActive: async () => { assert.fail('Restoration must never switch account'); },
+						setActive: async () => { assert.fail('Restoration must never switch account'); },
 					}),
 				});
 			}
@@ -183,6 +180,58 @@ suite('Copilot account resource authentication', () => {
 			});
 		});
 	}
+
+	test('the published resources name each offered service and leave a credential request unnamed', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', cancellation = CancellationToken.None) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken: false,
+		}, cancellation as Parameters<EntraTokenProvider>[1]);
+
+		const both = fixture();
+		await both.authenticate();
+		const offeredBoth = published(both);
+		await requestToken(both, 'github');
+		const offeredBothOneRequested = published(both);
+
+		// Discovery asks for the Microsoft 365 credential, gives up on it, and completes with GitHub Copilot alone.
+		const one = fixture();
+		one.state.selected = 'opaque-emu';
+		one.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = one.authenticate();
+		await one.state.started.p;
+		const cancellation = store.add(new CancellationTokenSource());
+		const requested = requestToken(one, 'm365', cancellation.token);
+		cancellation.cancel();
+		await requested;
+		one.state.discovery.complete({ kind: 'completed', result: { status: 'completed', host: choices[1].host, login: choices[1].login } });
+		await discovering;
+
+		const discovery = { resource: copilotEntraDiscoveryResource, name: undefined };
+		const github = { resource: both.credential('github').resource, name: 'GitHub Copilot' };
+		const m365 = { resource: both.credential('m365').resource, name: 'Microsoft 365 Copilot' };
+		assert.deepStrictEqual({ offeredBoth, offeredBothOneRequested, offeredOneOtherNotGiven: published(one) }, {
+			offeredBoth: [discovery, m365, github],
+			offeredBothOneRequested: [discovery, m365, github],
+			offeredOneOtherNotGiven: [discovery, github, { resource: m365.resource, name: undefined }],
+		});
+	});
+
+	test('the Microsoft sign-in delivered again while two services are offered keeps the offer and starts no second login', async () => {
+		const f = fixture();
+		await f.authenticate();
+		const offered = () => f.context.getProtectedResources().map(resource => resource.resource_name);
+		const before = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created };
+		const again = await f.authenticate();
+		const after = { kind: f.context.state.get().kind, offered: offered(), logins: f.state.created, released: f.state.disconnected };
+		const selection = await f.authenticate(f.credential('m365'));
+		assert.deepStrictEqual({ before, again, after, selection, selected: f.state.selected }, {
+			before: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1 },
+			again: { authenticated: true },
+			after: { kind: 'choiceRequired', offered: [undefined, 'Microsoft 365 Copilot', 'GitHub Copilot'], logins: 1, released: 0 },
+			selection: { authenticated: true }, selected: 'opaque-m365',
+		});
+	});
 
 	test('a target is not accepted before discovery or for a different Microsoft identity', async () => {
 		const f = fixture();
@@ -226,7 +275,7 @@ suite('Copilot account resource authentication', () => {
 		});
 	});
 
-	test('a ready conversation returns a credential challenge without waiting and retries after delivery', async () => {
+	test('a ready conversation returns a credential challenge for the other service without waiting and retries after delivery', async () => {
 		const f = fixture();
 		await f.authenticate();
 		await f.authenticate(f.credential('github'));
@@ -242,6 +291,70 @@ suite('Copilot account resource authentication', () => {
 		assert.deepStrictEqual({ challenged, accepted, retried, selectionUnchanged: f.context.state.get() === context }, {
 			challenged: { kind: 'unavailable' }, accepted: { authenticated: true },
 			retried: { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' }, selectionUnchanged: true,
+		});
+	});
+
+	test('a context ready on Microsoft 365 Copilot declines the GitHub Copilot credential without asking a client for it', async () => {
+		const published = (f: ReturnType<typeof fixture>) => f.context.getProtectedResources().map(resource => ({ resource: resource.resource, name: resource.resource_name }));
+		const requestToken = (f: ReturnType<typeof fixture>, service: 'github' | 'm365', skipCachedAccessToken = false) => f.context.authenticationOptions!.tokenProvider!({
+			kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+			audience: service === 'github' ? copilotEntraEmuAudience : copilotEntraM365Audience, scopes: [...f.credential(service).scopes!], skipCachedAccessToken,
+		}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+		// A client supplies the GitHub Copilot credential while both services are being discovered, so the host holds it.
+		const m365 = fixture();
+		m365.state.discovery = new DeferredPromise<LoginStep>();
+		const discovering = m365.authenticate();
+		await m365.state.started.p;
+		const discoveryToken = requestToken(m365, 'github');
+		await m365.authenticate(m365.credential('github'));
+		await discoveryToken;
+		m365.state.discovery.complete(both);
+		await discovering;
+		await m365.authenticate(m365.credential('m365'));
+		const publishedBefore = published(m365);
+		const readyOnM365 = { github: await requestToken(m365, 'github'), githubRejected: await requestToken(m365, 'github', true), m365: await requestToken(m365, 'm365') };
+
+		const github = fixture();
+		await github.authenticate();
+		await github.authenticate(github.credential('github'));
+
+		const token = { kind: 'token', accountId: 'entra-identity', accessToken: 'synthetic-only' };
+		assert.deepStrictEqual({ readyOnM365, publishedUnchanged: published(m365), readyOnGitHub: { github: await requestToken(github, 'github') } }, {
+			readyOnM365: { github: { kind: 'unavailable' }, githubRejected: { kind: 'unavailable' }, m365: token },
+			publishedUnchanged: publishedBefore,
+			readyOnGitHub: { github: token },
+		});
+	});
+
+	test('a ready conversation waits for a client to replace the expired credential of its own service', async () => {
+		await runWithFakedTimers({}, async () => {
+			const readyWithExpiredCredential = async () => {
+				const f = fixture();
+				await f.authenticate();
+				await f.authenticate({ ...f.credential('m365'), expiresIn: 1 });
+				await timeout(1_001);
+				return f;
+			};
+			const requestToken = (f: ReturnType<typeof fixture>) => f.context.authenticationOptions!.tokenProvider!({
+				kind: 'token', clientId: copilotEntraClientId, accountId: 'entra-identity', reason: 'renewal',
+				audience: copilotEntraM365Audience, scopes: [...f.credential('m365').scopes!], skipCachedAccessToken: false,
+			}, CancellationToken.None as Parameters<EntraTokenProvider>[1]);
+
+			const replaced = await readyWithExpiredCredential();
+			const requested = Promise.resolve(requestToken(replaced));
+			const answeredBeforeDelivery = await raceTimeout(requested, 3_000);
+			await replaced.authenticate({ ...replaced.credential('m365'), token: 'replacement-credential' });
+
+			const unanswered = await readyWithExpiredCredential();
+			const asked = Date.now();
+			const refused = await requestToken(unanswered);
+
+			assert.deepStrictEqual({ answeredBeforeDelivery, replaced: await requested, unanswered: { refused, waitedSeconds: (Date.now() - asked) / 1000 } }, {
+				answeredBeforeDelivery: undefined,
+				replaced: { kind: 'token', accountId: 'entra-identity', accessToken: 'replacement-credential' },
+				unanswered: { refused: { kind: 'unavailable' }, waitedSeconds: 30 },
+			});
 		});
 	});
 

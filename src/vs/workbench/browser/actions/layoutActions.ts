@@ -180,7 +180,8 @@ MenuRegistry.appendMenuItem(MenuId.LayoutControlMenu, {
 	group: '1_workbench_layout',
 	when: ContextKeyExpr.and(
 		IsAuxiliaryWindowContext.negate(),
-		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu')
+		ContextKeyExpr.equals('config.workbench.layoutControl.type', 'menu'),
+		ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 	)
 });
 
@@ -423,7 +424,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'left'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 0
 		}
@@ -442,7 +444,8 @@ MenuRegistry.appendMenuItems([
 				ContextKeyExpr.or(
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'toggles'),
 					ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both')),
-				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right')
+				ContextKeyExpr.equals('config.workbench.sideBar.location', 'right'),
+				ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 			),
 			order: 2
 		}
@@ -1501,7 +1504,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar.negate()
+						EditorActionsInTitleBar.negate(),
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: 'navigation'
 				},
@@ -1510,7 +1514,8 @@ registerAction2(class CustomizeLayoutAction extends Action2 {
 					when: ContextKeyExpr.and(
 						IsAuxiliaryWindowContext.toNegated(),
 						ContextKeyExpr.equals('config.workbench.layoutControl.type', 'both'),
-						EditorActionsInTitleBar
+						EditorActionsInTitleBar,
+						ContextKeyExpr.notEquals(`config.${LayoutSettings.NAMED_LAYOUTS}`, true)
 					),
 					group: '1_layout'
 				}

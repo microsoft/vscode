@@ -247,7 +247,16 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				}
 			}));
 
-			this.installNavigablePicks(picker, disposables, this.outlineToNavigableEntries(outline));
+			const picks = disposables.add(new DisposableStore());
+			const entries = this.outlineToNavigableEntries(outline);
+			this.installNavigablePicks(picker, picks, entries);
+			// Opened before the editor has symbols, e.g. while it loads: show them once it has some
+			if (!entries.length) {
+				disposables.add(Event.onceIf(outline.onDidChange, () => outline.config.quickPickDataSource.getQuickPickElements().length > 0)(() => {
+					picks.clear();
+					this.installNavigablePicks(picker, picks, this.outlineToNavigableEntries(outline));
+				}));
+			}
 
 		}).catch(err => {
 			onUnexpectedError(err);
@@ -321,6 +330,7 @@ export class GotoSymbolQuickAccessProvider extends AbstractGotoSymbolQuickAccess
 				picker.ariaLabel = label;
 			} else {
 				picker.items = filteredItems;
+				picker.ariaLabel = undefined;
 			}
 		};
 		updatePickerItems();

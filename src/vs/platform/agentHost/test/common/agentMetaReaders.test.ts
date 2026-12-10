@@ -23,6 +23,28 @@ import { createAgentModelSourceMeta, readAgentModelSourceId } from '../../common
 import { URI } from '../../../../base/common/uri.js';
 import { hasClientPluginMcpDefaultCwd, hasClientPluginMcpDefaultCwds, readClientPluginMcpDefaultCwd, toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { readAgentToolOrigin, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
+import {
+	DebugPausedLocationNoteDisplayKind,
+	DebugSessionAttachmentDisplayKind,
+	DebugSessionConsoleAttachmentDisplayKind,
+	DebugVariableAttachmentDisplayKind,
+	getDebugSessionAttachmentMetadata,
+	getDebugVariableAttachmentMetadata,
+	isDebugPausedLocationNoteAttachment,
+	isDebugSessionAttachment,
+	isDebugSessionConsoleAttachment,
+	isDebugVariableAttachment,
+	toDebugSessionAttachmentMeta,
+	toDebugVariableAttachmentMeta,
+} from '../../common/meta/debugAttachments.js';
+import {
+	TestResultAttachmentDisplayKind,
+	TestResultOutputAttachmentDisplayKind,
+	getTestResultAttachmentMetadata,
+	isTestResultAttachment,
+	isTestResultOutputAttachment,
+	toTestResultAttachmentMeta,
+} from '../../common/meta/testingAttachments.js';
 
 /** Wraps a `_meta` bag in a minimal {@link ToolCallState} so the reader sees the right source type. */
 function toolCall(meta: Record<string, unknown> | undefined): ToolCallState {
@@ -432,6 +454,52 @@ suite('Agent host _meta readers', () => {
 				invalidModel: undefined,
 			});
 		});
+
+		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
+			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick', matches: [{ route: 'quick', percent: 90 }, { route: 'feature', percent: 10 }] } as const;
+			const request = { model: 'decider', durationMs: 5, input: 'hi', inputKind: 'text', questions: [{ name: 'model', title: 'Which route', kind: 'choice', instructions: [{ kind: 'text', text: 'Pick.\n' }, { kind: 'guidance' }], options: [], routesAreOptions: true }, { name: 'effort', kind: 'score', instructions: [{ kind: 'routes' }], options: [{ value: 'Low', description: 'A lookup.' }] }], routes: [{ id: 'quick', description: 'Fast.' }], guidance: 'Prefer quick.', routesText: 'Haiku: Fast.' };
+			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
+			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
+			assert.deepStrictEqual({
+				keys: Object.keys(written),
+				roundTrip: read(written),
+				// Another host's metadata can have a key of the same plain name.
+				unnamespaced: read({ modelRouterDecision: decision }),
+				unknownReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, reason: 'guessed' } }),
+				noRoute: read({ 'vscode.chat.modelRouterDecision': { ...decision, route: '' } }),
+				notAnObject: read({ 'vscode.chat.modelRouterDecision': 'quick' }),
+				// Matches that are not a route with a share are left out, and only the first few are kept.
+				matches: read({ 'vscode.chat.modelRouterDecision': { ...decision, matches: [{ route: 'a', percent: 40 }, { route: '', percent: 30 }, { route: 'b', percent: '20' }, 'c', { route: 'd', percent: 101 }, { route: 'e', percent: 5 }, { route: 'f', percent: 4 }, { route: 'g', percent: 3 }] } })?.matches,
+				noMatches: read({ 'vscode.chat.modelRouterDecision': { ...decision, matches: [{ route: '', percent: 30 }] } }),
+				// A card is read with the routes that read as routes, and not at all without what it says at its top.
+				card: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', effort: 'high', reason: 'It matched.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', percent: 10 }, { route: 'x', percent: -1 }, 'y'], matchDecided: false, previousRoute: 'feature', other: 1 } } })?.card,
+				cardDefaults: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', effort: 3, reason: 'It matched.', routes: 'none', matchDecided: 'yes' } } })?.card,
+				cardWithoutReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', routes: [] } } })?.card,
+				// The request behind a card is read whole, without what a request does not have, or not at all.
+				cardRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, other: 1 } } } })?.card?.request,
+				cardBadRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, questions: [{ ...request.questions[0], instructions: [{ kind: 'other' }] }] } } } })?.card,
+				// A question that has the router's guidance, its routes or its routes as options is no request without them.
+				// All the text of a request counts together: two texts that are each short enough are too much.
+				cardRequestTooLong: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, input: 'x'.repeat(200 * 1024), guidance: 'y'.repeat(100 * 1024) } } } })?.card?.request,
+				cardRequestsWithoutWhatTheyHave: [{ guidance: '' }, { routesText: undefined }, { routes: [] }].map(missing => read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, ...missing } } } })?.card?.request),
+			}, {
+				keys: ['kind', 'vscode.chat.modelRouterDecision'],
+				roundTrip: decision,
+				unnamespaced: undefined,
+				unknownReason: undefined,
+				noRoute: undefined,
+				notAnObject: undefined,
+				matches: [{ route: 'a', percent: 40 }, { route: 'e', percent: 5 }, { route: 'f', percent: 4 }],
+				noMatches: { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick' },
+				card: { title: 'Sent to Opus', effort: 'high', reason: 'It matched.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', percent: 10 }], matchDecided: false, previousRoute: 'feature' },
+				cardDefaults: { title: 'Sent to Opus', reason: 'It matched.', routes: [], matchDecided: true },
+				cardWithoutReason: undefined,
+				cardRequest: { ...request, answered: true },
+				cardBadRequest: { title: 'Sent to Opus', reason: 'It matched.', routes: [], matchDecided: true },
+				cardRequestTooLong: undefined,
+				cardRequestsWithoutWhatTheyHave: [undefined, undefined, undefined],
+			});
+		});
 	});
 
 	suite('readEphemeralSessionMeta', () => {
@@ -805,6 +873,114 @@ suite('Agent host _meta readers', () => {
 			assert.strictEqual(readClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server', URI.file('/workspace')), undefined);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 42 } }), 'server'), false);
 			assert.strictEqual(hasClientPluginMcpDefaultCwd(plugin({ mcpDefaultCwds: { server: 'relative/path' } }), 'server'), false);
+		});
+	});
+
+	suite('debug attachment metadata', () => {
+		test('round-trips debug session metadata and rejects malformed or absent values', () => {
+			const meta = { debugSessionId: 'sess-1', sessionType: 'node', sessionState: 'stopped', requestType: 'launch', hasConsoleOutput: true };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'Launch Program',
+				displayKind: DebugSessionAttachmentDisplayKind,
+				modelRepresentation: 'Debug session "Launch Program"',
+				_meta: toDebugSessionAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isSession: isDebugSessionAttachment(validAttachment),
+				isConsole: isDebugSessionConsoleAttachment({ displayKind: DebugSessionConsoleAttachmentDisplayKind }),
+				isNote: isDebugPausedLocationNoteAttachment({ displayKind: DebugPausedLocationNoteDisplayKind }),
+				readValid: getDebugSessionAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ debugSessionId: 's', sessionType: 'node' },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', requestType: 42 },
+					{ debugSessionId: 's', sessionType: 'node', sessionState: 'running', hasConsoleOutput: 'yes' },
+				].map(value => getDebugSessionAttachmentMetadata(attachment({ 'vscode.agentHost.debugSession': value }))),
+			}, {
+				isSession: true,
+				isConsole: true,
+				isNote: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+
+		test('round-trips debug variable metadata and rejects malformed or absent values', () => {
+			const meta = { expression: 'user.id', value: '42', type: 'number' };
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'user.id',
+				displayKind: DebugVariableAttachmentDisplayKind,
+				modelRepresentation: 'Debug variable "user.id" of type number with value: 42',
+				_meta: toDebugVariableAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isVariable: isDebugVariableAttachment(validAttachment),
+				readValid: getDebugVariableAttachmentMetadata(validAttachment),
+				readInvalid: [
+					undefined,
+					null,
+					{ expression: 'x' },
+					{ expression: 'x', value: '1', type: 123 },
+					{ expression: 'x', value: '1', id: 123 },
+				].map(value => getDebugVariableAttachmentMetadata(attachment({ 'vscode.agentHost.debugVariable': value }))),
+			}, {
+				isVariable: true,
+				readValid: meta,
+				readInvalid: [undefined, undefined, undefined, undefined, undefined],
+			});
+		});
+	});
+
+	suite('testing attachment metadata', () => {
+		test('round-trips test result metadata and rejects malformed or absent values', () => {
+			const meta = {
+				id: 'test-result:run-1:ctrl\0suite\0test',
+				resultId: 'run-1',
+				testExtId: 'ctrl\0suite\0test',
+				testLabel: 'validateUsername',
+				passedCount: 14,
+				failedCount: 2,
+				skippedCount: 1,
+				state: 'failed',
+				hasOutput: true,
+			};
+			const validAttachment: SimpleMessageAttachment = {
+				type: MessageAttachmentKind.Simple,
+				label: 'validateUsername (failed)',
+				displayKind: TestResultAttachmentDisplayKind,
+				modelRepresentation: 'Test result "validateUsername"',
+				_meta: toTestResultAttachmentMeta(meta),
+			};
+			assert.deepStrictEqual({
+				isResult: isTestResultAttachment(validAttachment),
+				isOutput: isTestResultOutputAttachment({ displayKind: TestResultOutputAttachmentDisplayKind }),
+				readValid: getTestResultAttachmentMetadata(validAttachment),
+				readMinimal: getTestResultAttachmentMetadata(attachment(toTestResultAttachmentMeta({ resultId: 'run-2', testLabel: 'Test Run' }))),
+				readInvalid: [
+					undefined,
+					null,
+					'bad',
+					{ resultId: 'run-1' },
+					{ testLabel: 'only-label' },
+					{ resultId: 'run-1', testLabel: 't', id: 123 },
+					{ resultId: 'run-1', testLabel: 't', testExtId: 123 },
+					{ resultId: 'run-1', testLabel: 't', passedCount: '1' },
+					{ resultId: 'run-1', testLabel: 't', failedCount: Number.NaN },
+					{ resultId: 'run-1', testLabel: 't', skippedCount: Number.POSITIVE_INFINITY },
+					{ resultId: 'run-1', testLabel: 't', state: true },
+					{ resultId: 'run-1', testLabel: 't', hasOutput: 'yes' },
+				].map(value => getTestResultAttachmentMetadata(attachment({ 'vscode.agentHost.testResult': value }))),
+			}, {
+				isResult: true,
+				isOutput: true,
+				readValid: meta,
+				readMinimal: { resultId: 'run-2', testLabel: 'Test Run' },
+				readInvalid: [undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined],
+			});
 		});
 	});
 });

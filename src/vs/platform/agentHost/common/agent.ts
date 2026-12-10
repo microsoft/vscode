@@ -52,6 +52,11 @@ export interface IAgentPermissionResponseContext {
 	readonly userFeedback?: string;
 }
 
+/** Whether a permission response is a person's answer: a response without a source is the user's, as provider runtimes read it. */
+export function isUserPermissionDecision(context: IAgentPermissionResponseContext | undefined): boolean {
+	return !context?.userNotAvailable && (context?.decisionSource === undefined || context.decisionSource === 'human_response');
+}
+
 /** Error returned when the Agent Host process cannot be started. */
 export class AgentHostStartError extends Error {
 	constructor(message: string, readonly fatal = false) {
@@ -774,11 +779,54 @@ export interface IAgentPluginMarketplace {
 	readonly available: boolean;
 	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
 	readonly team?: boolean;
+	/**
+	 * Whether installed plugins from this marketplace auto-update. Absent when unknown or owned elsewhere (built-in
+	 * marketplaces unless policy turns auto-update off, and Team marketplaces).
+	 */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
+}
+
+/**
+ * Update availability for one installed marketplace plugin, compared against the cached catalog.
+ * When `error` is set, availability is unknown and must not be presented as up to date.
+ */
+export interface IAgentPluginUpdateCheck {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly updateAvailable: boolean;
+	readonly installedVersion?: string;
+	readonly latestVersion?: string;
+	readonly error?: string;
+}
+
+export interface IAgentPluginUpdateResult {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly success: boolean;
+	readonly previousVersion?: string;
+	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
+	readonly error?: string;
 }
 
 export interface IAgentPluginMarketplaceItem {
 	readonly name: string;
 	readonly description?: string;
+	/** The enabled state the organization's managed settings require for this plugin. `false` means it can't be installed or enabled. */
+	readonly managedDesiredEnabled?: boolean;
+	/** A soft assignment from the organization's managed settings, such as `defaultEnabled`. */
+	readonly assignment?: IAgentPluginAssignment;
+}
+
+/** A soft assignment of a plugin by the organization's managed settings. */
+export interface IAgentPluginAssignment {
+	/** The assignment, such as `defaultEnabled`. Other values may be added. */
+	readonly state: string;
+	/** The administrator's explanation. */
+	readonly reason?: string;
 }
 
 export interface IAgentPluginMarketplaceRemoveResult {
@@ -972,6 +1020,10 @@ export function protectedResourcesRequireGitHubCopilotSignIn(resources: readonly
 		resource.resource === GITHUB_COPILOT_PROTECTED_RESOURCE.resource && resource.required !== false);
 }
 
+export type IAgentSessionSyncWorkspace =
+	| { readonly kind: 'folder' | 'workspace'; readonly uri: URI }
+	| { readonly kind: 'workspaceless' };
+
 export interface IAgentCreateSessionConfig {
 	readonly credentials?: IAgentHostCredentialSource;
 	readonly provider?: AgentProvider;
@@ -998,6 +1050,8 @@ export interface IAgentCreateSessionConfig {
 	 */
 	readonly workingDirectories?: readonly URI[];
 	readonly config?: Record<string, unknown>;
+	/** Settings scope for local session sync; sent over the desktop management channel only. */
+	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace;
 	/**
 	 * Eagerly claim the active client role for the new session. When provided,
 	 * the server initializes the session with this client as the active
@@ -1274,6 +1328,8 @@ export function resolveAgentHostInstructions(context?: URI | IAgentChatContext):
 
 /** Fully resolved options for creating one chat. */
 export interface IAgentCreateChatOptions {
+	/** `null` means a desktop session without a known owning workspace; don't export it. */
+	readonly sessionSyncWorkspace?: IAgentSessionSyncWorkspace | null;
 	/** Whether the owning session is transient and should skip durable-only provider work. */
 	readonly isEphemeral?: boolean;
 	/**
@@ -1758,6 +1814,59 @@ export interface IAgentModelSource {
 	 * {@link IAgent.whenModelSourceIdle} settles.
 	 */
 	readonly draining?: boolean;
+}
+
+/** A tool-free completion outside any chat. */
+export interface IAgentCompletionRequest {
+	/** Replaces the agent's system prompt. */
+	readonly system: string;
+	/** The user message the completion answers. */
+	readonly prompt: string;
+	readonly maxOutputTokens?: number;
+}
+
+export interface IAgentCompletionResult {
+	readonly text: string;
+	readonly usage?: {
+		readonly inputTokens?: number;
+		readonly outputTokens?: number;
+		readonly reasoningTokens?: number;
+		readonly cacheReadTokens?: number;
+	};
+}
+
+/** A completion on a Copilot utility model, with what the Copilot API reported about it. */
+export interface IAgentUtilityModelCompletionResult extends IAgentCompletionResult {
+	/** The utility model the completion ran on. */
+	readonly model: string;
+	/** The model the Copilot API reported serving. */
+	readonly modelInvoked?: string;
+	readonly finishReason?: string;
+	/** The `x-copilot-service-request-id` of the model request. */
+	readonly serviceRequestId?: string;
+	/** The `x-github-request-id` of the model request. */
+	readonly gitHubRequestId?: string;
+}
+
+/** The account lists no Copilot utility model an agent can run a completion on. */
+export class AgentUtilityModelUnavailableError extends Error {
+	readonly code = 'utilityModelUnavailable';
+}
+
+/** A completion's model request failed, with what the Copilot API reported about it. */
+export class AgentCompletionRequestError extends Error {
+	constructor(
+		message: string,
+		/** The utility model the completion ran on. */
+		readonly model: string,
+		/** The HTTP status of the failed model request, when it got a response. */
+		readonly statusCode: number | undefined,
+		readonly serviceRequestId: string | undefined,
+		readonly gitHubRequestId: string | undefined,
+	) {
+		super(message);
+		this.name = 'AgentCompletionRequestError';
+	}
 }
 
 /** What an agent read from a model source's definition. */
@@ -2283,6 +2392,9 @@ export interface IAgent {
 	/** Optional refresh for providers whose model catalog can change at runtime. */
 	refreshModels?(): Promise<void>;
 
+	/** Waits for any provider-owned history registration before the host mirrors the session. */
+	prepareSessionForEnvironmentPublication?(session: URI, token: CancellationToken): Promise<void>;
+
 	/** Discovers models using only the requesting connection's credentials, without changing the shared catalog. */
 	getModelsForCredentials?(credentials: IAgentHostCredentialSource, token?: CancellationToken): Promise<readonly IAgentModelInfo[]>;
 
@@ -2311,23 +2423,48 @@ export interface IAgent {
 	/**
 	 * Settles once no running turn uses a model of the model source `id`, so the
 	 * host can remove a {@link IAgentModelSource.draining draining} source
-	 * without ending those turns. Required with {@link setModelSources}.
+	 * without ending those turns. A source that is a model router settles at
+	 * once: a turn it routed runs on one of the agent's own models. Required
+	 * with {@link setModelSources}.
 	 */
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
 
 	/**
+	 * Runs one tool-free completion on `model`, a model of a registered model
+	 * source, outside any chat, with the source's endpoint and credential. Used for
+	 * the host's utility requests on the user's own models.
+	 *
+	 * @throws {@link AgentModelSourceUnavailableError} when the source can't serve
+	 * the model now, for example because it has no credential or is draining.
+	 */
+	completeWithModelSource?(model: string, request: IAgentCompletionRequest, token: CancellationToken): Promise<IAgentCompletionResult>;
+
+	/**
+	 * Runs one tool-free completion outside any chat on the first utility model
+	 * the Copilot account of `githubToken` lists, as background work. Used for
+	 * the host's utility requests on Copilot.
+	 *
+	 * @throws {@link AgentUtilityModelUnavailableError} when the account lists no utility model.
+	 * @throws {@link AgentCompletionRequestError} when the utility model's request fails.
+	 */
+	completeWithUtilityModel?(request: IAgentCompletionRequest, githubToken: string, token: CancellationToken): Promise<IAgentUtilityModelCompletionResult>;
+
+	/**
 	 * Chooses the model for a main-agent turn that selected a model router
-	 * (`model-router:<name>`). The host never passes a router id to `changeModel`, and removes
-	 * it from turns of agents without this method.
+	 * (`model-router:<key>`). The host never passes a router id to `changeModel`, and removes
+	 * it from turns of agents without this method. Throws an
+	 * {@link AgentModelSourceUnavailableError} when the router is one a client registered as a
+	 * model source and it can't route the turn: the turn then fails instead of running on the
+	 * chat's current model.
 	 */
 	resolveTurnModel?(chat: URI, request: IAgentTurnModelRequest, context: IAgentChatContext, token: CancellationToken): Promise<IAgentTurnModelResolution>;
 
 	/**
-	 * Asks a decision model one-off yes/no, choice or score questions, as the given account (the
-	 * host's own when omitted). Calls are deduplicated and paused after failures, per account.
-	 * Rejects with typed error data (`agentDecisionErrorData`) when decisions are unavailable.
+	 * Asks a decision model one-off yes/no, choice or score questions as the given account (the
+	 * host's own when omitted), rejecting with typed error data (`agentDecisionErrorData`) when unavailable.
+	 * Gates are kept per account and origin so a background client's failures never pause model routing.
 	 */
-	askDecisions?(request: IAgentDecisionsRequest, credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
+	askDecisions?(request: IAgentDecisionsRequest, origin: 'modelRouter' | 'client', credentials: IAgentHostCredentialSource | undefined, token: CancellationToken): Promise<IAgentDecisionsResult>;
 
 	/** Refresh live Connector state, optionally reinitializing only the named Connector. */
 	refreshConnectorSessions?(forceConnectorName?: string): Promise<void>;
@@ -2377,6 +2514,15 @@ export interface IAgent {
 
 	/** Refresh one or all plugin marketplaces through the provider that owns marketplace state. */
 	refreshPluginMarketplaces?(session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+
+	/** Compare installed marketplace plugins with their cached catalogs in a live chat, without fetching. */
+	checkPluginUpdates?(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+
+	/** Update the given plugin specs, or every installed plugin when `plugins` is omitted, then reload live chats. */
+	updatePlugins?(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+
+	/** Persist the user's auto-update preference for a marketplace registered in their settings. */
+	setPluginMarketplaceAutoUpdate?(name: string, enabled: boolean): Promise<void>;
 
 	/** Search the provider-native customization catalog for an exact session. */
 	searchCustomizationMarketplace?(session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
@@ -2525,8 +2671,8 @@ export interface IAgent {
 	/** Capture bounded provider interaction and steering lineage from cached state. */
 	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
-	/** Record the host-remapped turn for a completed provider model call. */
-	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;
+	/** Record the host-remapped turn and executing chat for a completed provider model call. */
+	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void;
 
 	// ---- Active clients and interaction ------------------------------------
 
@@ -2703,8 +2849,11 @@ export interface IAgent {
 
 	/** Optional managed-settings snapshot for providers with an enterprise policy surface. */
 	getManagedSettingsDiagnostics?(): Promise<IAgentHostManagedSettingsSnapshot>;
-	/** Canonical device remote-control policy; absence is distinct from a failed read. */
-	getRemoteControlManagedSettings?(): Promise<Record<string, unknown> | undefined>;
+	/**
+	 * Effective device and account remote-control policy for the GitHub credential that registers a Mission Control
+	 * environment. Absence is distinct from a failed or undetermined read, which rejects.
+	 */
+	getRemoteControlManagedSettings?(gitHubToken: string): Promise<Record<string, unknown> | undefined>;
 
 	/** Return the provider-owned state file for a session, when one exists. */
 	getSessionStateFile?(session: URI, chat?: URI): Promise<URI | undefined>;

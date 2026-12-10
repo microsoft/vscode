@@ -63,7 +63,7 @@ import { copilotConnectorsScope } from '../../../github/common/connectors/connec
 import { createUnknownAgentHostClientTelemetryContext, type IAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { measureAgentProviderOperation } from '../../common/agentHostProviderTiming.js';
 import type { AgentMessageProvenance } from '../../common/agentMessageProvenance.js';
-import { type AgentCanvasDefinitionSnapshot, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
+import { type AgentCanvasDefinitionSnapshot, isUserPermissionDecision, AgentModelSourceUnavailableError, AgentSession, type IAgentChatOwnerRef, type IAgentExtensionInfo, type IAgentManagedPluginRetryEntry, COPILOT_CLI_AGENT_PROVIDER_ID, AgentSignal, AgentWorkingDirectoryChangedError, AuthenticateParams, IMcpNotification, subagentChatTitle, type AgentCanvasExtensionSource, type AgentCanvasOpenFailure, type AgentExtensionStatus, type AgentSubagentTaskModelSource, type AgentTurnProviderCallState, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, AgentExtensionConsentOption, type IAgentExtensionConsentRequest, type IAgentPendingMessageSender, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal, type IAgentTurnDiagnosticSnapshot, type IAgentTurnTokenUsage } from '../../common/agent.js';
 import { isReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import { CopilotReasoningTiming } from './copilotReasoningTiming.js';
 import { agentModelConfigurationMetaKey, IAgentRuntimeModelConfiguration, readAgentRuntimeModelConfiguration } from '../../common/meta/agentModelConfigurationMeta.js';
@@ -79,6 +79,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { CopilotSessionApprovalPolicy, fromCopilotPermissionMode, isWithheldClientTool } from './copilotApprovalPolicy.js';
 import { isShellInitScriptList, type IShellInitScript } from '../../common/shellInitScript.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
+import { CopilotConnectorToolName } from '../../common/copilotConnectorToolNames.js';
 import { resolveCopilotConfigSlashCommandOnSend } from '../../common/copilotConfigSlashCommands.js';
 import { STREAMING_TOOL_DISPLAY_INTERVAL_MS, streamingToolDisplayText } from '../../common/streamingToolCallDisplay.js';
 import { isAgentFeedbackAnnotationsAttachment, renderAgentFeedbackAnnotationsAttachment } from '../../common/meta/agentFeedbackAttachments.js';
@@ -94,7 +95,7 @@ import { IAgentConfigurationService, type IAgentChatConfigurationChangeEvent, ty
 import { CopilotSessionWrapper, type CopilotProvisionalFusionStreamEvent, type ICopilotByokSessionConfig, type ICopilotModelCallFinishedEvent } from './copilotSessionWrapper.js';
 import { allowCopilotSdkExecution, restoreDeferredCopilotSdkExecution } from './copilotSessionExecutionMarker.js';
 import { getCopilotSdkToolResourceUri } from './copilotSdkMeta.js';
-import { isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
+import { getModelSourceDefaultReasoningEffort, isModelSourceModelId, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { isAutoModel } from './modelIdentifiers.js';
 import { readAgentCustomizationMeta } from '../../common/meta/agentCustomizationMeta.js';
 import { areCopilotCustomAgentHooksTrusted, clientToolNamesFromSnapshot, composeByokSessionConfig, findLocalModelDirectFamily, getCopilotAgentCustomization, getCopilotWorkingDirectoryTrust, isCopilotSessionTelemetryEnabled, isMcpServerExplicitlyProjected, resolveCopilotSessionManagedSettings, toSessionConfigMcpServers, type CopilotChatSurface, type CopilotSessionLaunchPlan, type IActiveClientSnapshot, type ICopilotClientToolConfiguration, type ICopilotSessionLauncher, type ICopilotSessionRuntime } from './copilotSessionLauncher.js';
@@ -167,6 +168,7 @@ import { readMcpRoutingServers, readMcpServerSource, withMcpRoutingServers } fro
 import { readRuntimePluginEnablement } from '../../common/meta/pluginEnablementMeta.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
 import { type CopilotPluginReloadReason, getCopilotCustomizationCommandHandler, installCopilotPlugin, type ICopilotMcpCommandServer, type ICopilotPluginCommandApi, removeCopilotPluginMarketplace } from './copilotCustomizationCommandDisplay.js';
+import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { toCopilotMcpServerConfiguration } from '../../../mcp/common/mcpCopilotConfiguration.js';
 import { resolveMcpServerWorkingDirectory } from '../shared/mcpServerWorkingDirectory.js';
 import { renderCopilotSlashCommandOutput, type RuntimeSlashCommandInfo } from './copilotSlashCommand.js';
@@ -179,6 +181,7 @@ import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js'
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
+import { getTelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
 import { agentModelCallMetaKey, readAgentModelCallDiagnostics } from '../../common/meta/agentModelCallMeta.js';
@@ -197,8 +200,24 @@ interface IClientToolSdkPolicy {
 }
 
 const DEFAULT_CLIENT_TOOL_SDK_POLICY: IClientToolSdkPolicy = {};
-const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map([
+
+/**
+ * Runtime tools that take precedence over a client tool of the same name (such as the GitHub Pull Requests extension's
+ * `create_pull_request`). A trusted client tool under one of these names is forwarded to the SDK, and its calls routed
+ * to a client, only once the launched runtime has initialized its tools without one of that name; until then it is
+ * withheld. An MCP App tool under one of these names is always withheld.
+ */
+const RUNTIME_OWNED_TOOL_NAMES: ReadonlySet<string> = new Set([CopilotToolName.CreatePullRequest]);
+
+const CLIENT_TOOL_SDK_POLICIES: ReadonlyMap<string, IClientToolSdkPolicy> = new Map<string, IClientToolSdkPolicy>([
 	[SEMANTIC_SEARCH_TOOL_NAME, { overridesBuiltInTool: true, skipPermission: true }],
+	// Listing connectors is read-only. A connector suggestion always asks the user on the client, and a runtime
+	// permission prompt would turn the user's decline into a generic denial instead of the tool's result.
+	[CopilotConnectorToolName.List, { skipPermission: true }],
+	[CopilotConnectorToolName.Suggest, { skipPermission: true }],
+	// Forwarded only when the runtime has no visible tool of the name. It may still have one its tool filter hides, and
+	// the runtime rejects a client tool that clashes with any built-in unless it overrides it.
+	...[...RUNTIME_OWNED_TOOL_NAMES].map(name => [name, { overridesBuiltInTool: true }] as const),
 ]);
 
 function readSubagentTaskModelSource(data: object): AgentSubagentTaskModelSource | undefined {
@@ -247,6 +266,11 @@ function getClientToolSdkPolicy(tool: ToolDefinition | undefined): IClientToolSd
 	return tool && readAgentToolOrigin(tool) !== 'mcpApp'
 		? CLIENT_TOOL_SDK_POLICIES.get(tool.name) ?? DEFAULT_CLIENT_TOOL_SDK_POLICY
 		: DEFAULT_CLIENT_TOOL_SDK_POLICY;
+}
+
+/** Whether the client tool may take a runtime-owned name once the runtime turns out to have no tool of that name. */
+function isRuntimeOwnedFallbackTool(tool: ToolDefinition): boolean {
+	return RUNTIME_OWNED_TOOL_NAMES.has(tool.name) && readAgentToolOrigin(tool) !== 'mcpApp';
 }
 
 /**
@@ -388,6 +412,8 @@ const MCP_ROUTING_PROXY_DESCRIPTION_MAX_LENGTH = 12_000;
 /** "Search again" replies a routing proxy gives per connection before reporting the server's tools as unavailable. */
 const MCP_ROUTING_MAX_CALLS_PER_CONNECTION = 2;
 const USER_DENIED_PERMISSION_RESULT = { kind: 'reject', feedback: 'The user denied permission.' } satisfies PermissionRequestResult;
+/** A denial no person made. It keeps a feedback text because the runtime halts the turn on a rejection that has none. */
+const AUTOMATIC_PERMISSION_DENIAL_RESULT = { kind: 'reject', feedback: 'This request was denied automatically. The user did not answer a permission prompt for it.' } satisfies PermissionRequestResult;
 const ALLOW_SAMPLING_ALWAYS_OPTION_ID = 'allow-sampling-always';
 
 function isSamplingContent(value: unknown): value is { text?: unknown; content?: unknown } {
@@ -800,6 +826,8 @@ async function isPathWithinDirectory(filePath: string, directory: URI, resolveRe
  */
 export interface ICopilotAgentSessionOptions {
 	readonly onSessionEvent?: (event: SessionEvent) => void;
+	readonly startSessionSync?: (session: CopilotSession, lifetime: DisposableStore) => void;
+	readonly stopSessionSync?: (session: CopilotSession) => Promise<void>;
 	/** The chat's owner, read at each use: it can change while this runtime lives. */
 	readonly owner: IAgentChatOwnerRef;
 	readonly chatChannelUri: URI;
@@ -833,6 +861,8 @@ export interface ICopilotAgentSessionOptions {
 	readonly getUserMcpServers?: () => Promise<UserMcpServers>;
 	/** Lists globally installed plugins, including disabled entries omitted from the live session inventory. */
 	readonly getInstalledPlugins?: () => Promise<Awaited<ReturnType<ICopilotPluginCommandApi['list']>>['plugins']>;
+	/** Shared with every chat and the session-free management API on this host. */
+	readonly pluginMutations?: CopilotPluginMutationQueue;
 	/**
 	 * Live registry of every active client's tool contributions, shared by
 	 * reference with the agent's per-session {@link ActiveClient}. Read at
@@ -1202,6 +1232,8 @@ class CopilotTurn extends Disposable {
 	 * agent only), for the restricted `toolCallDetails` telemetry. `toolCounts` is keyed by tool name.
 	 */
 	readonly toolCounts = new Map<string, number>();
+	/** Counted tool names whose calls came from MCP servers bundled with the runtime. */
+	readonly bundledMcpToolNames = new Set<string>();
 	readonly mainModelCallIds = new Set<string>();
 	/** Root SDK correlations are valid only while their owning protocol turn is active. */
 	readonly sdkTurnIds = new Set<string>();
@@ -1402,11 +1434,8 @@ export class CopilotAgentSession extends Disposable {
 	get workingDirectory(): URI | undefined { return this._workingDirectory; }
 
 	/**
-	 * Whether the trust the SDK session was created with for its working
-	 * directory still matches what a create would grant under `trust` now. A
-	 * resumed session never has a grant, so it matches only while no grant
-	 * would be made. It also checks whether custom agent hooks, which need
-	 * every session folder to be trusted, would still be sent.
+	 * Whether the working-directory grant and custom agent hooks applied at
+	 * launch still match the current workspace trust.
 	 */
 	isWorkingDirectoryTrustCurrent(trust: IAgentHostWorkspaceTrust | undefined): boolean {
 		return this._wrapper?.launchWorkingDirectoryTrust === getCopilotWorkingDirectoryTrust(this._launchPlan, trust)
@@ -1418,7 +1447,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async installPlugin(source: string): Promise<void> {
-		await installCopilotPlugin(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), source);
+		await installCopilotPlugin(this._pluginCommandApi, reason => this.reloadPlugins(reason), source);
 	}
 
 	/**
@@ -1432,7 +1461,7 @@ export class CopilotAgentSession extends Disposable {
 	async retryManagedPlugins(): Promise<readonly IAgentManagedPluginRetryEntry[]> {
 		this._logService.info(`[Copilot:${this.sessionId}] Retrying managed plugins`);
 		this._recordRuntimeMutation('customizationsChanged');
-		const { plugins } = await this._wrapper.session.rpc.plugins.retryManaged();
+		const { plugins } = await this._pluginMutations.run('retry managed plugins', () => this._wrapper.session.rpc.plugins.retryManaged());
 		if (!plugins.some(plugin => plugin.status === 'failed')) {
 			this._unshownManagedPluginFailure = undefined;
 		}
@@ -1441,11 +1470,11 @@ export class CopilotAgentSession extends Disposable {
 
 	async uninstallPlugin(name: string, directSourceId?: string): Promise<void> {
 		// The agent reloads every live chat after removal, even if one reload fails.
-		await this._wrapper.session.rpc.plugins.uninstall({ name, directSourceId });
+		await this._pluginCommandApi.uninstall({ name, directSourceId });
 	}
 
 	addPluginMarketplace(source: string) {
-		return this._wrapper.session.rpc.plugins.marketplaces.add({ source });
+		return this._pluginCommandApi.marketplaces.add({ source });
 	}
 
 	async browsePluginMarketplace(name: string) {
@@ -1453,7 +1482,7 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async removePluginMarketplace(name: string, force?: boolean) {
-		return removeCopilotPluginMarketplace(this._wrapper.session.rpc.plugins, reason => this.reloadPlugins(reason), name, force);
+		return removeCopilotPluginMarketplace(this._pluginCommandApi, reason => this.reloadPlugins(reason), name, force);
 	}
 
 	/** Reloads installed plugins into the live SDK session, which can restart its MCP servers. */
@@ -1461,7 +1490,7 @@ export class CopilotAgentSession extends Disposable {
 		this._logService.info(`[Copilot:${this.sessionId}] Reloading plugins: reason=${reason}`);
 		this._recordRuntimeMutation('customizationsChanged');
 		// The SDK declares void, but runtimes can return partial reload failures.
-		const result: unknown = await this._wrapper.session.rpc.plugins.reload();
+		const result: unknown = await this._pluginMutations.run(`reload plugins for ${this.sessionId}: ${reason}`, () => this._wrapper.session.rpc.plugins.reload());
 		if (isPluginReloadResult(result) && result.errors !== undefined) {
 			if (!Array.isArray(result.errors) || !result.errors.every(isString)) {
 				throw new Error(localize('copilot.pluginReloadInvalid', "The runtime returned an invalid plugin reload result."));
@@ -1473,7 +1502,16 @@ export class CopilotAgentSession extends Disposable {
 	}
 
 	async refreshPluginMarketplaces(name?: string) {
-		return (await this._wrapper.session.rpc.plugins.marketplaces.refresh(name ? { name } : {})).results;
+		return (await this._pluginCommandApi.marketplaces.refresh(name ? { name } : {})).results;
+	}
+
+	private get _pluginCommandApi(): ICopilotPluginCommandApi {
+		return this._pluginMutations.wrap(this._wrapper.session.rpc.plugins);
+	}
+
+	/** Compares one installed plugin with its cached catalog; the runtime never fetches here. */
+	checkPluginUpdate(name: string, marketplace: string) {
+		return this._wrapper.session.rpc.plugins.checkUpdate({ name, marketplace });
 	}
 
 	/** Session-effective inventory is unavailable until the SDK backing is active. */
@@ -1578,7 +1616,11 @@ export class CopilotAgentSession extends Disposable {
 		/** The prompt offered optional feedback about the Assisted permissions review. */
 		readonly acceptsFeedback?: true;
 		readonly isPlaywrightClientTool?: true;
+		/** The server tool's result when a person skips its confirmation; see {@link IAgentServerToolHost.getSkippedResult}. */
+		readonly skippedResult?: string;
 	}>();
+	/** Server tool calls a person skipped: their handler returns this result instead of executing the tool. */
+	private readonly _skippedServerToolResults = new Map<string, string>();
 	private readonly _extensionSessionApprovals: Set<string>;
 	/** Extension consent requests waiting for the user's decision, by consent ID. */
 	private readonly _extensionConsentGates = new Map<string, IExtensionConsentGate>();
@@ -1836,6 +1878,12 @@ export class CopilotAgentSession extends Disposable {
 			return false;
 		}
 		await wrapper.session.rpc.tools.initializeAndValidate();
+		if (!this.isDisposed && this._wrapper === wrapper) {
+			this._runtimeToolsInitialized = true;
+			this._checkRuntimeOwnedTools();
+			// A claimed session then already offers the client tools the runtime does not have.
+			await raceCancellation(this._runtimeOwnedToolCheck ?? Promise.resolve(), token);
+		}
 		return true;
 	}
 
@@ -2308,7 +2356,20 @@ export class CopilotAgentSession extends Disposable {
 	private readonly _clientReachesChat: (clientId: string, chat: URI) => boolean;
 	/** Tool names that are client-provided, derived from snapshot. */
 	private _clientToolNames: ReadonlySet<string>;
-	/** Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles. */
+	/**
+	 * Whether the launched runtime has its own tool under each of {@link RUNTIME_OWNED_TOOL_NAMES}. Read once per launch,
+	 * while every client tool under those names is still withheld: once one is offered, the runtime lists it too.
+	 * A name without an entry is still unknown.
+	 */
+	private readonly _runtimeOwnedToolPresence = new Map<string, boolean>();
+	private _runtimeOwnedToolRead: Promise<void> | undefined;
+	private _runtimeOwnedToolCheck: Promise<void> | undefined;
+	/** Whether the launched runtime has initialized its tools; before that it lists only the host's. */
+	private _runtimeToolsInitialized = false;
+	/**
+	 * Definitions offered by an in-flight {@link updateClientTools}; the runtime may call them before the replacement settles.
+	 * Excludes withheld definitions, which must not take over calls to a same-named tool the runtime still runs.
+	 */
 	private _offeredClientTools: readonly ToolDefinition[] | undefined;
 	/** Tool-search decision supplied by the launcher that built this SDK session. */
 	private _toolSearchActive = false;
@@ -2414,6 +2475,8 @@ export class CopilotAgentSession extends Disposable {
 	 */
 	private _reasoningSummaryOmitted = false;
 	private readonly _onSessionEvent: ((event: SessionEvent) => void) | undefined;
+	private readonly _startSessionSync: ICopilotAgentSessionOptions['startSessionSync'];
+	private readonly _stopSessionSync: ICopilotAgentSessionOptions['stopSessionSync'];
 	private readonly _canvasByInstanceId = new Map<string, ICanvasProjectionEntry>();
 	/** In-flight user closes by canvas channel, so concurrent requests from several clients share one RPC. */
 	private readonly _canvasCloses = new Map<string, Promise<void>>();
@@ -2582,6 +2645,7 @@ export class CopilotAgentSession extends Disposable {
 
 	private readonly _realpath: (path: string) => Promise<string>;
 	private readonly _getSessionPathRoots: () => readonly ISessionPathRoot[];
+	private readonly _pluginMutations: CopilotPluginMutationQueue;
 
 	get mcpServerStates() {
 		return this._mcpCustomizations.runtimeStates;
@@ -2621,6 +2685,7 @@ export class CopilotAgentSession extends Disposable {
 		@IAgentHostClientConnectionService private readonly _clientConnections: IAgentHostClientConnectionService,
 	) {
 		super();
+		this._pluginMutations = options.pluginMutations ?? this._register(new CopilotPluginMutationQueue(this._logService));
 		this._register(toDisposable(() => {
 			this._completedTokenUsage.clear();
 			this._subagentObservedTokenUsage.clear();
@@ -2650,7 +2715,7 @@ export class CopilotAgentSession extends Disposable {
 		this._grepSearchNudge = this._register(this._instantiationService.createInstance(CopilotGrepSearchNudge, options.launchPlan.kind === 'create'));
 		this._slashCommandProvider = new CopilotSlashCommandProvider(
 			() => this._wrapper.session.rpc.commands.list({ includeBuiltins: true, includeSkills: true, includeClientCommands: true }).then(c => c.commands),
-			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._wrapper.session.rpc.plugins, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
+			{ getCommandHandler: command => sandboxPolicyDisplay.getHandler(command) ?? getCopilotCustomizationCommandHandler(command, { api: this._pluginCommandApi, reload: reason => this.reloadPlugins(reason) }, options.getInstalledPlugins, name => this._getMcpCommandServer(name)) },
 			this._logService,
 		);
 		this._onDidSessionProgress = options.onDidSessionProgress;
@@ -2676,6 +2741,8 @@ export class CopilotAgentSession extends Disposable {
 			this._register(directRequestWaits(event => this._showLocalModelDirectRequestWait(event)));
 		}
 		this._onSessionEvent = options.onSessionEvent;
+		this._startSessionSync = options.startSessionSync;
+		this._stopSessionSync = options.stopSessionSync;
 		this._sandbox = this._register(this._instantiationService.createInstance(CopilotSessionSandbox, {
 			sessionId: this.sessionId,
 			ownerSession: this.launchOwner,
@@ -2721,7 +2788,7 @@ export class CopilotAgentSession extends Disposable {
 		this._computerUseActivation = new CopilotComputerUseActivation({
 			// Only VS Code's setting registers the built-in plugin, and only in the shared runtime. Chats with their own GitHub credentials run without it.
 			listPlugins: async () => getInstalledPlugins && !this.usesScopedGitHubCredentials && this._configurationService.getRootValue(platformRootSchema, AgentHostComputerUseEnabledConfigKey) === true ? await getInstalledPlugins() : undefined,
-			enablePlugin: async () => { await this._wrapper.session.rpc.plugins.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
+			enablePlugin: async () => { await this._pluginCommandApi.enable({ names: [COMPUTER_USE_PLUGIN_NAME] }); },
 			// A card shows only in a running turn. A background subagent can call after the turn ended, or the turn can stop while the plugin is checked.
 			canAskUser: () => this.hasActiveTurn && !this._abortToken.isCancellationRequested && !this._isAutopilotMode() && !this._isAutoReplyEnabled(),
 			requestInput: request => this._emitAction({ type: ActionType.ChatInputRequested, request }),
@@ -2740,7 +2807,7 @@ export class CopilotAgentSession extends Disposable {
 		this._customizationDirectory = options.customizationDirectory;
 		this._serverToolHost = options.serverToolHost;
 		this._mcpToolRoutingCache = new CopilotMcpToolRoutingCache(storageService, this._logService);
-		this._mcpToolRoutingEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey) === true;
+		this._mcpToolRoutingEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpToolRoutingEnabledConfigKey) !== false;
 		this._hostCustomizations = options.hostCustomizations ?? (() => []);
 		this._getUserMcpServers = options.getUserMcpServers;
 		this._realpath = options.realpath ?? realpath;
@@ -2780,7 +2847,8 @@ export class CopilotAgentSession extends Disposable {
 		// Routing keeps the unfiltered set — the runtime is the enforcement point.
 		const serverToolNames = new Set(this._getServerToolDefinitions().map(tool => tool.name));
 		this._clientToolNames = new Set([...clientToolNamesFromSnapshot(this._appliedSnapshot)]
-			.filter(name => !serverToolNames.has(name)));
+			// Nothing is known yet about the runtime's own tools.
+			.filter(name => !serverToolNames.has(name) && !RUNTIME_OWNED_TOOL_NAMES.has(name)));
 		// Share the agent's live ActiveClientToolSet when provided so client
 		// contributions (and owner identity) are observed at stamp time.
 		// Standalone / test construction uses a fresh empty registry, which
@@ -3848,7 +3916,10 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 		const turn = e.agentId && !parentToolCallId ? undefined : this._owningRootTurn(parentToolCallId);
-		this.compactionTurnCorrelation.record(attemptId, turn?.id);
+		// Subagent compaction currently carries the owning root turnId (not the subagent's remapped turnId),
+		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
+		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
+		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {
@@ -4328,6 +4399,7 @@ export class CopilotAgentSession extends Disposable {
 			model: turn.lastModel,
 			responseType,
 			toolCounts: Object.fromEntries(turn.toolCounts),
+			bundledMcpToolNames: [...turn.bundledMcpToolNames],
 			availableTools: this._appliedSnapshot.tools.map(tool => tool.name),
 			numRequests: turn.toolCallRounds,
 			turnIndex: turn.ordinal,
@@ -4354,6 +4426,7 @@ export class CopilotAgentSession extends Disposable {
 			turnId: this._turnId,
 			toolId: toolName,
 			toolSourceKind: this._toolSourceKindFor(toolName, mcpServerName),
+			mcpSourceKind: this._isBundledMcpServer(mcpServerName) ? 'builtin' : undefined,
 			confirmKind,
 			decisionSource: record?.decisionSource,
 			permissionResult: record?.resultKind,
@@ -4404,6 +4477,11 @@ export class CopilotAgentSession extends Disposable {
 			telemetryContext: this._subagents.getAccountContext(childToolCallId),
 		});
 	}
+	/** Whether the runtime reports `mcpServerName` as bundled with it, as it does for Computer Use and GitHub. */
+	private _isBundledMcpServer(mcpServerName: string | undefined): boolean {
+		return mcpServerName !== undefined && this._mcpInventoryProvenance.get(mcpServerName)?.source === 'builtin';
+	}
+
 	private _toolSourceKindFor(toolName: string, mcpServerName: string | undefined): string {
 		if (mcpServerName) {
 			return 'mcp';
@@ -4555,6 +4633,17 @@ export class CopilotAgentSession extends Disposable {
 		if (tools.length === appliedByName.size && tools.every(tool => equals(tool, appliedByName.get(tool.name)))) {
 			return;
 		}
+		if (this._hasUncheckedRuntimeOwnedTool(tools)) {
+			// Learn whether the runtime has its own tool first, so a newly added client tool it lacks is offered with this replacement.
+			try {
+				await raceCancellationError(this._readRuntimeOwnedTools(), token);
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.warn(`[Copilot:${this.sessionId}] Failed to read the runtime's tools; withholding client tools it may own until the next check: ${getErrorMessage(error)}`);
+			}
+		}
 		await this._replaceClientTools(tools, token);
 	}
 
@@ -4590,7 +4679,8 @@ export class CopilotAgentSession extends Disposable {
 		const appliedByName = new Map(this._appliedSnapshot.tools.map(tool => [tool.name, tool]));
 		for (const tool of tools) {
 			const applied = appliedByName.get(tool.name);
-			if (replacement.clientToolNames.has(tool.name) && (!applied || !structuralToolsEqual([tool], [applied]))) {
+			// A tool that was applied but not routed to a client, such as one the runtime owned until now, also waits for acceptance.
+			if (replacement.clientToolNames.has(tool.name) && (!applied || !this._clientToolNames.has(tool.name) || !structuralToolsEqual([tool], [applied]))) {
 				pending.toolNames.add(tool.name);
 			}
 		}
@@ -4605,7 +4695,7 @@ export class CopilotAgentSession extends Disposable {
 		for (const [name, proxy] of replacement.mcpRoutingProxies) {
 			this._mcpRoutingProxies.set(name, proxy);
 		}
-		this._offeredClientTools = tools;
+		this._offeredClientTools = tools.filter(tool => !this._isClientToolShadowedByRuntime(tool));
 		this._pendingClientToolReplacement = pending;
 		try {
 			await configuration.replaceTools(this._wrapper.session, resolved.tools);
@@ -4834,7 +4924,7 @@ export class CopilotAgentSession extends Disposable {
 		const mcpRoutingProxies = new Map<string, IMcpRoutingProxy>();
 		const proxyTools = toolSearchActive ? this._createMcpRoutingProxyTools(mcpRoutingProxies) : [];
 		const tools = definitions.filter(tool =>
-			!reservedHostToolNames.has(tool.name) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
+			!reservedHostToolNames.has(tool.name) && !this._isClientToolShadowedByRuntime(tool) && !isWithheldClientTool(tool, withheldToolNames) && !mcpRoutingProxies.has(tool.name) && !(toolSearchActive && tool.name === RUNTIME_TOOL_SEARCH_TOOL_NAME));
 		const sessionTools = toolSearchActive
 			? tools
 			: tools.filter(def => def.name !== CLIENT_TOOL_SEARCH_REFERENCE_NAME || readAgentToolOrigin(def) === 'mcpApp');
@@ -4946,6 +5036,90 @@ export class CopilotAgentSession extends Disposable {
 				_meta: withMcpRoutingServers(state?._meta, chat, routingServers),
 			});
 		}
+	}
+
+	/** Whether a client tool is withheld because the runtime owns its name: an MCP App tool always, otherwise while the runtime has, or may have, its own. */
+	private _isClientToolShadowedByRuntime(tool: ToolDefinition): boolean {
+		return RUNTIME_OWNED_TOOL_NAMES.has(tool.name)
+			&& (!isRuntimeOwnedFallbackTool(tool) || this._runtimeOwnedToolPresence.get(tool.name) !== false);
+	}
+
+	/** Whether any of the tools could take a runtime-owned name whose runtime tool is not known yet. */
+	private _hasUncheckedRuntimeOwnedTool(tools: readonly ToolDefinition[]): boolean {
+		return tools.some(tool => isRuntimeOwnedFallbackTool(tool) && !this._runtimeOwnedToolPresence.has(tool.name));
+	}
+
+	/** Once the runtime has initialized its tools, records whether it has its own under each runtime-owned name not known yet. */
+	private _readRuntimeOwnedTools(): Promise<void> {
+		if (!this._runtimeToolsInitialized || [...RUNTIME_OWNED_TOOL_NAMES].every(name => this._runtimeOwnedToolPresence.has(name))) {
+			return Promise.resolve();
+		}
+		if (!this._runtimeOwnedToolRead) {
+			const wrapper = this._wrapper;
+			const read: Promise<void> = wrapper.session.rpc.tools.getCurrentMetadata().then(({ tools }) => {
+				if (this._store.isDisposed || this._wrapper !== wrapper) {
+					return;
+				}
+				for (const name of RUNTIME_OWNED_TOOL_NAMES) {
+					if (!this._runtimeOwnedToolPresence.has(name)) {
+						this._runtimeOwnedToolPresence.set(name, !!tools?.some(tool => tool.name === name));
+					}
+				}
+			}).finally(() => {
+				if (this._runtimeOwnedToolRead === read) {
+					this._runtimeOwnedToolRead = undefined;
+				}
+			});
+			this._runtimeOwnedToolRead = read;
+		}
+		return this._runtimeOwnedToolRead;
+	}
+
+	/**
+	 * Whether an applied client tool under a runtime-owned name still awaits the read of the runtime's tools, or, the
+	 * runtime having none, is not offered yet, such as after the replacement that offered it failed.
+	 */
+	private _hasRuntimeOwnedToolWork(): boolean {
+		return this._hasUncheckedRuntimeOwnedTool(this._appliedSnapshot.tools) || this._unofferedRuntimeOwnedFallbacks().length > 0;
+	}
+
+	/** The applied client tools under a runtime-owned name that the runtime does not have, but that are not offered yet. */
+	private _unofferedRuntimeOwnedFallbacks(): string[] {
+		const configuration = this._clientToolConfiguration;
+		return configuration ? this._appliedSnapshot.tools
+			.filter(tool => isRuntimeOwnedFallbackTool(tool) && this._runtimeOwnedToolPresence.get(tool.name) === false && !this._clientToolNames.has(tool.name)
+				// Never offered for another reason, so a replacement would not offer it either.
+				&& !configuration.hostToolNames.has(tool.name) && !isWithheldClientTool(tool, configuration.withheldToolNames))
+			.map(tool => tool.name) : [];
+	}
+
+	/**
+	 * Once the runtime has initialized its tools, forwards the applied client tools under a runtime-owned name that
+	 * the runtime does not have. A failed replacement is retried by the next check.
+	 */
+	private _checkRuntimeOwnedTools(): void {
+		if (this._runtimeOwnedToolCheck || !this._runtimeToolsInitialized || !this._clientToolConfiguration || !this._hasRuntimeOwnedToolWork()) {
+			return;
+		}
+		const check: Promise<void> = this._doCheckRuntimeOwnedTools().catch(error => {
+			this._logService.warn(`[Copilot:${this.sessionId}] Failed to offer client tools the runtime does not have: ${getErrorMessage(error)}`);
+		}).finally(() => {
+			if (this._runtimeOwnedToolCheck === check) {
+				this._runtimeOwnedToolCheck = undefined;
+			}
+		});
+		this._runtimeOwnedToolCheck = check;
+	}
+
+	private async _doCheckRuntimeOwnedTools(): Promise<void> {
+		const wrapper = this._wrapper;
+		await this._readRuntimeOwnedTools();
+		const offered = this._unofferedRuntimeOwnedFallbacks();
+		if (!offered.length || this._store.isDisposed || this._wrapper !== wrapper) {
+			return;
+		}
+		this._logService.info(`[Copilot:${this.sessionId}] The runtime has no tool named ${offered.join(', ')}; offering the client's`);
+		await this._replaceClientTools(undefined, this._lifetimeCts.token);
 	}
 
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -5308,8 +5482,12 @@ export class CopilotAgentSession extends Disposable {
 			description: def.description ?? '',
 			...getServerSdkToolLoading(def, toolSearchActive),
 			handler: async (args: Record<string, unknown>, invocation: ToolInvocation): Promise<ToolResultObject> => {
+				const skipped = this._skippedServerToolResults.get(invocation.toolCallId);
+				if (skipped !== undefined) {
+					this._skippedServerToolResults.delete(invocation.toolCallId);
+					return { textResultForLlm: skipped, resultType: 'success' };
+				}
 				try {
-					// Native SDK workers inherit tools but invocation payloads omit their agent identity.
 					const toolCall = this._activeToolCalls.get(invocation.toolCallId);
 					if (def.topLevelChatOnly && (!toolCall || toolCall.parentToolCallId || this._unroutableSubagentToolCallIds.has(invocation.toolCallId))) {
 						throw new Error('This tool can only be called from a top-level chat with a known root tool-call origin.');
@@ -5438,6 +5616,11 @@ export class CopilotAgentSession extends Disposable {
 			this._requiresRestartAfterTelemetryRevocation = false;
 			this._runtimeMutation = undefined;
 			this._mcpRestartStates.clear();
+			this._runtimeOwnedToolPresence.clear();
+			this._runtimeToolsInitialized = false;
+			// Work for the previous runtime must not hold up this one's.
+			this._runtimeOwnedToolRead = undefined;
+			this._runtimeOwnedToolCheck = undefined;
 			const launchCancellation = new CancellationTokenSource(this._lifetimeCts.token);
 			const cancellation = token.onCancellationRequested(() => launchCancellation.cancel());
 			let wrapper: CopilotSessionWrapper;
@@ -7444,6 +7627,7 @@ export class CopilotAgentSession extends Disposable {
 
 			let result: Awaited<ReturnType<CopilotSession['rpc']['metadata']['setWorkingDirectory']>>;
 			try {
+				await this._stopSessionSync?.(this._wrapper.session);
 				result = await this._wrapper.session.rpc.metadata.setWorkingDirectory({ workingDirectory: workingDirectory.fsPath });
 			} catch (sdkError) {
 				try {
@@ -8143,6 +8327,7 @@ export class CopilotAgentSession extends Disposable {
 		const execution = await this._executeSdkOperation(() => this._otelService.withTraceContext(traceContext, () => {
 			stageRecorder?.mark('modelResponse');
 			return this._measureSdkSend(sendingTurn, stageRecorder, async () => {
+				this._startSessionSync?.(this._wrapper.session, this._wrapperDisposables);
 				if (!this._environmentService.isBuilt && prompt === '$error') {
 					await this._wrapper.session.rpc.sendMessages({
 						messages: [{ prompt }],
@@ -8442,7 +8627,10 @@ export class CopilotAgentSession extends Disposable {
 		let result: { started: boolean };
 		try {
 			const execution = await this._executeSdkOperation(
-				() => this._otelService.withTraceContext(traceContext, () => this._measureSdkSend(startingTurn, recorder, () => this._wrapper.session.rpc.fleet.start(rest ? { prompt: this._withPromptContextFallback(rest) } : {}))),
+				() => this._otelService.withTraceContext(traceContext, () => this._measureSdkSend(startingTurn, recorder, () => {
+					this._startSessionSync?.(this._wrapper.session, this._wrapperDisposables);
+					return this._wrapper.session.rpc.fleet.start(rest ? { prompt: this._withPromptContextFallback(rest) } : {});
+				})),
 				startingTurn, abortToken, startingTurn,
 			);
 			if (execution.kind === 'skipped') {
@@ -9080,7 +9268,7 @@ export class CopilotAgentSession extends Disposable {
 				}
 			}
 			await this._awaitControlPlaneRpc('session.setModel', this._wrapper.session.setModel(model, {
-				reasoningEffort,
+				reasoningEffort: reasoningEffort ?? getModelSourceDefaultReasoningEffort(model, this._registeredByokConfig),
 				contextTier,
 				...(autoTier !== undefined ? { autoTier } : {}),
 				...(reasoningSummary ? { reasoningSummary } : {}),
@@ -9986,11 +10174,13 @@ export class CopilotAgentSession extends Disposable {
 			const acceptsFeedback = this._lastAppliedPermissionMode === 'assisted' && !!promptRequest?.assistedApproval
 				&& !this._isUnattendedAssistedAutopilot() && this._canRecordAssistedApprovalFeedback();
 			const isPlaywrightClientTool = request.kind === 'custom-tool' && this._sandbox.playwright.tracksPermission(request.toolName);
+			const skippedResult = serverToolName && request.kind === 'custom-tool' ? serverToolHost?.getSkippedResult?.(serverToolName, request.args) : undefined;
 			const permissionMetadata = {
 				managedApprovalRequired,
 				sandboxPathGrant,
 				...(acceptsFeedback ? { acceptsFeedback } : {}),
 				...(isPlaywrightClientTool ? { isPlaywrightClientTool } : {}),
+				...(skippedResult !== undefined ? { skippedResult } : {}),
 			};
 			const pendingPermission = this._pendingPermissions.register(toolCallId, permissionMetadata);
 
@@ -10889,7 +11079,19 @@ export class CopilotAgentSession extends Disposable {
 			this._deletePendingEditContent(requestId);
 			return responded;
 		}
-		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : USER_DENIED_PERMISSION_RESULT, source: context?.decisionSource, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
+		const source = context?.decisionSource;
+		// A person skipping a server tool that keeps working without it: the call succeeds with the tool's skip result,
+		// so the agent continues the task instead of reading the skip as a denial
+		if (!approved && metadata?.skippedResult !== undefined && isUserPermissionDecision(context)) {
+			if (!this._pendingPermissions.respond(requestId, { kind: 'decision', result: { kind: 'approve-once' }, source, selectedOptionId: context?.selectedOptionId })) {
+				return false;
+			}
+			this._skippedServerToolResults.set(requestId, metadata.skippedResult);
+			return true;
+		}
+		// The runtime reads a denial without a source as the user's.
+		const denial = source === undefined || source === 'human_response' ? USER_DENIED_PERMISSION_RESULT : AUTOMATIC_PERMISSION_DENIAL_RESULT;
+		const result = { kind: 'decision', result: approved ? { kind: 'approve-once' } as const : context?.userNotAvailable ? { kind: 'user-not-available' } as const : denial, source, userFeedback, selectedOptionId: context?.selectedOptionId } as const;
 		if (this._pendingPermissions.respond(requestId, result)) {
 			if (approved && metadata?.samplingServerIdentity && context?.selectedOptionId === ALLOW_SAMPLING_ALWAYS_OPTION_ID) {
 				const servers = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSamplingAllowedServersConfigKey) ?? [];
@@ -12179,9 +12381,9 @@ export class CopilotAgentSession extends Disposable {
 			}
 			const isInlinePhase = this._fusionPhases.get(phaseToolCallId)?.presentation === 'inline';
 			for (const chunk of call.messages) {
-				if ((call.hasToolRequests || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
+				if ((call.hasToolWork || isInlinePhase) && this._shownProvisionalFusionMessageIds.has(chunk.data.messageId)) {
 					this._logService.trace(`[Copilot:${sessionId}] Ignoring committed Fusion message already shown: ${chunk.data.messageId}`);
-				} else if (!call.hasToolRequests) {
+				} else if (!call.hasToolWork) {
 					renderMessage(chunk, undefined, isLastAssistantMessageChunk(chunk), true);
 				} else {
 					renderMessage(chunk, this._fusionPhaseContentParentToolCallId(phaseToolCallId), isLastAssistantMessageChunk(chunk), true);
@@ -12244,6 +12446,9 @@ export class CopilotAgentSession extends Disposable {
 						}
 						for (const req of toolRequests) {
 							turn.toolCounts.set(req.name, (turn.toolCounts.get(req.name) ?? 0) + 1);
+							if (this._isBundledMcpServer(req.mcpServerName)) {
+								turn.bundledMcpToolNames.add(req.name);
+							}
 						}
 					}
 				}
@@ -14009,6 +14214,14 @@ export class CopilotAgentSession extends Disposable {
 			this._slashCommandProvider.clearCache();
 			this._refreshReadyMcpToolRoutingCaches();
 			this._fireMcpToolsListChanged();
+			this._checkRuntimeOwnedTools();
+		}));
+		// A turn runs on initialized tools; their first initialization fires no `session.tools_updated`.
+		store.add(wrapper.onTurnStart(e => {
+			if (!e.agentId) {
+				this._runtimeToolsInitialized = true;
+				this._checkRuntimeOwnedTools();
+			}
 		}));
 		store.add(wrapper.onCommandsChanged(() => {
 			this._slashCommandProvider.clearCache();
@@ -16025,6 +16238,7 @@ export class CopilotAgentSession extends Disposable {
 			this._deletePendingEditContent(toolCallId);
 		}
 		this._pendingPermissions.denyAll({ kind: 'decision', result: { kind: 'reject' }, source: 'unattended_fallback' });
+		this._skippedServerToolResults.clear();
 		this._sandbox.clearPendingRequests();
 		this._permissionRequestAgentIds.clear();
 		this._approvedDuplicablePermissionSignatures.clear();

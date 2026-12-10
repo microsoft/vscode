@@ -36,6 +36,7 @@ import { readAgentMessageDelegationMeta, toAgentMessageDelegationMeta } from '..
 import { readSessionSandboxState, withSessionSandboxState } from '../../common/meta/agentSandboxStateMeta.js';
 import { SendRemoteMessageToolReferenceName, withRemoteSessionOrigin } from '../../common/meta/agentRemoteSessionMeta.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
+import { SessionServerToolName } from '../../common/serverToolNames.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AH_CHAT_CONFIG_VALUES_DB_KEY, AH_CHAT_MODIFIED_TIME_DB_KEY } from '../../node/agentHostChatRowStore.js';
@@ -3008,10 +3009,15 @@ suite('AgentHostChatContributions', () => {
 			title: 'Side Chat',
 			origin: { kind: ChatOriginKind.SideChat, chat: buildDefaultChatUri(contributions.session), turnId: 'source-turn' },
 		});
+		contributions.stateManager.dispatchServerAction(contributions.session, {
+			type: ActionType.SessionServerToolsChanged,
+			tools: [{ name: SessionServerToolName.CheckoutPullRequestSession, description: 'Check out', inputSchema: { type: 'object' } }],
+		});
+		const text = 'built-in-send-order https://github.com/owner/repo/pull/1';
 		const result = await contributions.service.outgoingTurn({
 			session: contributions.session,
 			chat: sideChat,
-			message: { text: 'built-in-send-order', origin: { kind: MessageKind.User } },
+			message: { text, origin: { kind: MessageKind.User } },
 			turnId: 'built-in-send-order',
 		});
 
@@ -3028,9 +3034,12 @@ suite('AgentHostChatContributions', () => {
 			if (instruction === 'rename instruction') {
 				return 'sessionTitle';
 			}
+			if (instruction.includes('<pull_request_references>')) {
+				return 'pullRequestCheckoutHint';
+			}
 			return undefined;
-		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle']);
-		assert.deepStrictEqual(result.message, { text: injectSideChatContext('built-in-send-order'), origin: { kind: MessageKind.User } });
+		}), ['markdownPlanRichLinks', 'chatSurface', 'remoteSessionOrigin', 'sessionTitle', 'pullRequestCheckoutHint']);
+		assert.deepStrictEqual(result.message, { text: injectSideChatContext(text), origin: { kind: MessageKind.User } });
 	});
 
 	test('supplies stable remote reply instructions on every turn without changing the task text', async () => {

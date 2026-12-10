@@ -37,7 +37,8 @@ import { AGENT_SESSIONS_APPEARANCE_TOOLS_ENABLED_SETTING, AGENT_SESSIONS_RESPONS
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { SessionComparisonAccessibleView, SessionsChatAccessibilityHelp } from '../../browser/sessionsChatAccessibilityHelp.js';
-import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SESSION_ACTIVITY_BAR_SETTING, SESSIONS_CHAT_TABS_SETTING, SESSIONS_LIST_INBOX_WORKSPACES_FILTER_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { EVEN_SESSION_SIZES_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_MOVE_COMMANDS, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
@@ -52,11 +53,11 @@ import { ITestSessionWithChat, testGridPane } from '../../../../../workbench/con
 suite('SessionsChatAccessibilityHelp', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false): string {
+	function getHelp(configuration = new TestConfigurationService(), screenReaderOptimized = false, hidden = false, contextKeys: Readonly<Record<string, boolean>> = {}): string {
 		const instantiation = store.add(new TestInstantiationService());
 		store.add(configuration.onDidChangeConfigurationEmitter);
 		instantiation.stub(IConfigurationService, configuration);
-		stubContextKeyService(instantiation, configuration);
+		stubContextKeyService(instantiation, configuration, undefined, undefined, contextKeys);
 		instantiation.stub(IChatEntitlementService, { sentiment: { hidden } });
 		instantiation.stub(IAccessibilityService, { isScreenReaderOptimized: () => screenReaderOptimized });
 		instantiation.stub(ISessionsPartService, new class extends mock<ISessionsPartService>() { }());
@@ -315,7 +316,7 @@ suite('SessionsChatAccessibilityHelp', () => {
 		}, { environmentPicker: true, harnessPicker: true });
 	});
 
-	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false): void {
+	function stubContextKeyService(instantiationService: TestInstantiationService, configuration: TestConfigurationService, promoteNewChatAction = SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, sideChatsInSidePane = false, contextKeys: Readonly<Record<string, boolean>> = {}): void {
 		instantiationService.stub(IChatViewFactory, { newSessionInput: worktreeSuggestionInputPresentation, newSessionPresentation: defaultNewSessionPresentation });
 		instantiationService.stub(ITelemetryService, new TestExperimentTriggerTelemetryService());
 		instantiationService.stub(IAccessibilityService, { isScreenReaderOptimized: () => false });
@@ -324,6 +325,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 		const contextKeyService = store.add(new ContextKeyService(configuration));
 		SessionsListPromoteNewChatActionContext.bindTo(contextKeyService).set(promoteNewChatAction);
 		ChatContextKeys.sideChatsInSidePane.bindTo(contextKeyService).set(sideChatsInSidePane);
+		const keys = { [ChatContextKeys.enabled.key]: true, [SessionWorkspaceEditorAvailableContext.key]: true, ...contextKeys };
+		for (const [key, value] of Object.entries(keys)) {
+			contextKeyService.createKey(key, value);
+		}
 		instantiationService.stub(IContextKeyService, contextKeyService);
 	}
 
@@ -474,6 +479,29 @@ suite('SessionsChatAccessibilityHelp', () => {
 			hasOptOutHelp,
 			triggers: [`config.${WORKSPACE_OPT_OUT_SETTING}`],
 		})));
+	});
+
+	test('describes adding folders, and workspaces only while they are available', () => {
+		const workspaces = { [SessionWorkspacesEnabledContext.key]: true };
+		assert.deepStrictEqual([
+			{},
+			workspaces,
+			{ ...workspaces, [SessionWorkspaceEditorAvailableContext.key]: false },
+			{ ...workspaces, [ChatContextKeys.enabled.key]: false },
+		].map(contextKeys => {
+			const help = getHelp(undefined, undefined, undefined, contextKeys);
+			return {
+				addFolders: help.includes('choose Folder... to add folders'),
+				workspaces: help.includes('the workspace picker lists your workspaces, named sets of folders, with the recent folders, most recently used first'),
+				worktreeForAllFolders: help.includes('the isolation picker also offers New Worktree for All Folders'),
+				newWorkspace: help.includes('run New Workspace... from the Command Palette'),
+			};
+		}), [
+			{ addFolders: !isWeb, workspaces: false, worktreeForAllFolders: false, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: true },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+			{ addFolders: !isWeb, workspaces: !isWeb, worktreeForAllFolders: !isWeb, newWorkspace: false },
+		]);
 	});
 
 	test('describes controls according to the effective new-session layout', () => {
@@ -677,9 +705,10 @@ suite('SessionsChatAccessibilityHelp', () => {
 				TOGGLE_MAXIMIZE_SESSION_COMMAND_ID,
 			].filter(commandId => !sessionGridHelp?.includes(`<keybinding:${commandId}>`)),
 			openInGrid: content.includes('Open in Grid'),
+			repeat: content.split('\n').includes('For a second after the default shortcut of Focus, Move, or Dock Session runs it, Ctrl+arrow (Cmd+arrow on macOS) alone repeats Focus, an arrow alone Move, and Shift+arrow alone Dock, in that arrow\'s direction; each repeat restarts the second.'),
 			splitView: content.includes('choose Split View from the Open in submenu of the session row\'s context menu'),
 			editorWindow: content.includes('choose Editor Window from the Open in submenu of its context menu in the Sessions list'),
-		}, { missingKeybindings: [], openInGrid: false, splitView: true, editorWindow: true });
+		}, { missingKeybindings: [], openInGrid: false, repeat: true, splitView: true, editorWindow: true });
 	});
 
 	test('provides the focused Judge result as plain text and restores focus', () => {
