@@ -800,6 +800,25 @@ suite('AbstractAgentHostCustomizationService', () => {
 		}]);
 	});
 
+	test('clears only the workspace decision so the customization inherits the user decision', () => {
+		const sut = createSut();
+		const session = URI.parse('vscode-agent-session:///session-1');
+		const enablement: CustomizationEnablement[] = [
+			{ kind: CustomizationEnablementKind.Workspace, uri: 'file:///workspace', enabled: false },
+			{ kind: CustomizationEnablementKind.Global, enabled: true },
+		];
+		const server = { ...mcpServer('server-1', 'Server One'), enablement };
+		const target = new FakeTarget([server]);
+		sut.setTarget(session, target);
+
+		sut.setCustomizationEnablement(session, server.id, server.enablement, CustomizationEnablementKind.Workspace, undefined);
+
+		assert.deepStrictEqual(target.enablementChanges, [{
+			rawId: 'server-1',
+			enablement: [{ kind: CustomizationEnablementKind.Global, enabled: true }],
+		}]);
+	});
+
 	test('provides a stable diagnostics output channel id without creating a logger', () => {
 		const sut = createSut();
 		const session = URI.parse('vscode-agent-session:///session-1');

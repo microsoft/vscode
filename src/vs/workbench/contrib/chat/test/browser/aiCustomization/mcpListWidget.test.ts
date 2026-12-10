@@ -60,6 +60,7 @@ import {
 	getActiveSessionServerLifecycleAction,
 	getActiveSessionServerPresentation,
 	getActiveSessionServerDefinitionUnavailable,
+	getMcpInstalledEntryIcon,
 	getActiveSessionServerProvenance,
 	getBuiltinMcpServerEnablementActions,
 	getClientBundledMcpServerEntry,
@@ -1360,6 +1361,72 @@ suite('mcpListWidget', () => {
 			byConfigurationKey: ['Chrome DevTools MCP [io.example/cdt]'],
 			noMatch: [],
 		});
+	});
+
+	test('names a Copilot-configured MCP server after the installation it represents', () => {
+		const widgetStore = disposables.add(new DisposableStore());
+		const configFile = URI.file('/Users/test/.copilot/mcp-config.json');
+		const runtimeServer = (name: string) => new class extends mock<IMcpServer>() {
+			override readonly definition = new class extends mock<McpServerDefinition>() {
+				override readonly id = `copilot.null.${name}`;
+				override readonly label = name;
+			}();
+			override readonly collection = { id: 'copilot.null', label: 'Copilot', order: 0 };
+			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
+			override readDefinitions() {
+				const server: McpServerDefinition = { id: this.definition.id, label: name, cacheNonce: name, launch: { type: McpServerTransportType.Stdio, command: name, args: [], env: {}, envFile: undefined, cwd: undefined, sandbox: undefined }, presentation: { origin: { uri: configFile, range: new Range(1, 1, 1, 1) } } };
+				return constObservable({ server, collection: undefined });
+			}
+		}();
+		const figma = createAgentHostServer({ id: 'session/figma', name: 'com.figma.mcp/mcp', sourceUri: configFile, source: 'user' });
+		const named = createAgentHostServer({ id: 'session/named', name: 'named', displayName: 'Host Name', sourceUri: configFile, source: 'user' });
+		const icon = URI.parse('https://example.test/figma.png');
+		const installation = (server: AgentHostMcpServer, displayName: string) => ({
+			installationId: server.id,
+			resource: { sourceId: 'githubFeed', identifier: server.id, displayName, description: '', mediaType: CustomizationMarketplaceMediaType.McpServer, tags: [], capabilities: [], representativeQueries: [], icon },
+			state: { kind: 'installed' as const, target: { kind: 'mcp' as const, id: server.id, name: server.name } },
+		});
+		const widget = Object.assign(Object.create(McpListWidget.prototype) as { installedEntries: { entry: IMcpInstalledEntry }[]; filterServers(render: boolean): void }, {
+			_store: widgetStore,
+			searchQuery: '',
+			element: document.createElement('div'),
+			installedEntryOrder: new Map<string, number>(),
+			installedEntryEnablementListener: widgetStore.add(new MutableDisposable()),
+			_onDidChangeItemCount: widgetStore.add(new Emitter<number>()),
+			mcpService: new class extends mock<IMcpService>() {
+				override readonly servers = constObservable([runtimeServer(figma.name), runtimeServer(named.name), runtimeServer('unrecorded')]);
+				override readonly enablementModel = disposables.add(new EnablementModel('mcp.enablement', disposables.add(new TestStorageService())));
+			}(),
+			mcpWorkbenchService: new class extends mock<IMcpWorkbenchService>() {
+				override readonly local = [];
+			}(),
+			mcpRegistry: new class extends mock<IMcpRegistry>() {
+				override readonly collections = constObservable([]);
+			}(),
+			agentHostCustomizationService: new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return [figma, named]; }
+			}(),
+			customizationHarnessService: new class extends mock<ICustomizationHarnessService>() {
+				override readonly activeSessionResource = constObservable(URI.parse('test:///session'));
+				override getActiveDescriptor() { return new class extends mock<IHarnessDescriptor>() { }(); }
+			}(),
+			marketplaceInstallService: new class extends mock<ICustomizationMarketplaceInstallService>() {
+				override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot([installation(figma, 'Figma MCP Server'), installation(named, 'Catalog Name')]));
+			}(),
+			isConnectorsEnabled: () => false,
+		});
+
+		widget.filterServers(false);
+
+		// A server that reports its own display name keeps it, and every row keeps its configuration key as its name.
+		assert.deepStrictEqual(widget.installedEntries.map(({ entry }) => {
+			const detail = createInstalledMcpServerDetailInput(entry);
+			return { type: entry.type, label: detail.label, name: detail.name, icon: getMcpInstalledEntryIcon(entry)?.toString() };
+		}), [
+			{ type: 'builtin-item', label: 'Figma MCP Server', name: 'com.figma.mcp/mcp', icon: icon.toString() },
+			{ type: 'builtin-item', label: 'named', name: 'named', icon: icon.toString() },
+			{ type: 'builtin-item', label: 'unrecorded', name: 'unrecorded', icon: undefined },
+		]);
 	});
 
 	test('filters local MCP collections hidden by the active harness', () => {

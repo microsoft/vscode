@@ -507,6 +507,7 @@ import './contrib/sessions/browser/sessions.contribution.js';
 import '../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution.js';
 import './contrib/canvases/browser/pinnedCanvases.contribution.js';
 import './contrib/sessions/browser/customizationsToolbar.contribution.js';
+import './contrib/customizationsPanel/browser/customizationsPanel.contribution.js';
 import './contrib/changes/browser/changes.contribution.js';
 import './contrib/changes/browser/changesRepositoryPicker.contribution.js';
 import './contrib/codeReview/browser/codeReview.contributions.js';
