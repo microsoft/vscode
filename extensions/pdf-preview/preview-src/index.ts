@@ -46,11 +46,41 @@ const viewer = new PDFViewer({
 	annotationEditorMode: AnnotationEditorType.DISABLE,
 	imageResourcesPath: new URL('images/', import.meta.url).href,
 	// Show documents in the colors of high contrast themes, like other editors
-	pageColors: document.body.className.includes('vscode-high-contrast')
-		? { background: style.getPropertyValue('--vscode-editor-background'), foreground: style.getPropertyValue('--vscode-editor-foreground') }
-		: undefined,
+	pageColors: getPageColors(),
 });
 linkService.setViewer(viewer);
+
+/** Returns the colors of the editor in high contrast themes, and none in other themes. */
+function getPageColors(): { background: string; foreground: string } | undefined {
+	return document.body.className.includes('vscode-high-contrast')
+		? { background: style.getPropertyValue('--vscode-editor-background'), foreground: style.getPropertyValue('--vscode-editor-foreground') }
+		: undefined;
+}
+
+/** Draws the pages in the colors of a new theme. Unlike setting the document again, this keeps the search, position and zoom. */
+function updatePageColors(): void {
+	const pageColors = viewer.pageColors = getPageColors() ?? null;
+	(viewer.viewer as HTMLElement).style.setProperty('--page-bg-color', pageColors?.background ?? '');
+	// Pages get the colors that the viewer had when their document was set, and would be drawn blank once a newer document destroyed theirs
+	if (!viewer.pagesCount || JSON.stringify(viewer.getPageView(0).pageColors) === JSON.stringify(pageColors) || viewer.pdfDocument?.loadingTask.destroyed) {
+		return;
+	}
+	for (let index = 0; index < viewer.pagesCount; index++) {
+		const pageView = viewer.getPageView(index);
+		pageView.pageColors = pageColors;
+		if (pageView.detailView) {
+			pageView.detailView.pageColors = pageColors;
+		}
+		// Draw the canvas again and keep the other layers, like pdf.js when annotation editing starts: `refresh` only scales the canvas of large pages
+		pageView.reset({ keepAnnotationLayer: true, keepAnnotationEditorLayer: true, keepXfaLayer: true, keepTextLayer: true, keepCanvasWrapper: true });
+	}
+	viewer.update();
+}
+eventBus.on('pagesinit', updatePageColors);
+// The webview shows a new theme with the classes of the body and the variables of the root
+const themeObserver = new MutationObserver(updatePageColors);
+themeObserver.observe(document.body, { attributeFilter: ['class'] });
+themeObserver.observe(document.documentElement, { attributeFilter: ['style'] });
 
 const toolbar = document.getElementById('toolbar')!;
 const pageInput = document.getElementById('pageInput') as HTMLInputElement;

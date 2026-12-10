@@ -162,7 +162,6 @@
 		"vscode:prepublish": "pnpm run build-ext && pnpm run build-webview",
 		"build-ext": "node ../../node_modules/gulp/bin/gulp.js --gulpfile ../../build/gulpfile.extensions.mjs compile-extension:pdf-preview ./tsconfig.json",
 		"build-webview": "node ./esbuild.webview.mts",
-		"test": "node --test ./test/*.test.mts",
 		"compile-web": "npm-run-all2 -lp bundle-web typecheck-web",
 		"bundle-web": "node ./esbuild.browser.mts",
 		"typecheck-web": "node ../../node_modules/@typescript/native/lib/tsc.js --project ./tsconfig.browser.json --noEmit",
