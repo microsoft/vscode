@@ -1263,7 +1263,13 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 					return;
 				}
 
-				const firstMarkupCell = this.viewModel.viewCells.find(cell => cell.cellKind === CellKind.Markup && !this._webview?.markupPreviewMapping.has(cell.id) && !this.cellIsHidden(cell)) as MarkupCellViewModel | undefined;
+				const firstMarkupCell = this.viewModel.viewCells.find(cell =>
+					cell.cellKind === CellKind.Markup
+					&& cell.getEditState() === CellEditState.Preview
+					&& !cell.isInputCollapsed
+					&& !this._webview?.markupPreviewMapping.has(cell.id)
+					&& !this.cellIsHidden(cell)
+				) as MarkupCellViewModel | undefined;
 				if (!firstMarkupCell) {
 					return;
 				}
@@ -1608,8 +1614,6 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			return;
 		}
 
-		perf?.mark('customMarkdownLoaded');
-
 		// model attached
 		this._localCellStateListeners = this.viewModel.viewCells.map(cell => this._bindCellListener(cell));
 		this._lastCellWithEditorFocus = this.viewModel.viewCells.find(viewCell => this.getActiveCell() === viewCell && viewCell.focusMode === CellFocusMode.Editor) ?? null;
@@ -1768,43 +1772,39 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	private _collectViewportMarkdownWarmupRequests(viewModel: NotebookViewModel, viewState: INotebookEditorViewState | undefined): { requests: IMarkupCellInitialization[]; hasCachedHeights: boolean } {
-		if (viewState && viewState.cellTotalHeights) {
-			const totalHeightCache = viewState.cellTotalHeights;
-			const scrollTop = viewState.scrollPosition?.top ?? 0;
-			const scrollBottom = scrollTop + Math.max(this._dimension?.height ?? 0, 1080);
+		const hasCachedHeights = Boolean(viewState?.cellTotalHeights);
+		const totalHeightCache = viewState?.cellTotalHeights;
+		const scrollTop = hasCachedHeights ? (viewState?.scrollPosition?.top ?? 0) : 0;
+		const scrollBottom = scrollTop + Math.max(this._dimension?.height ?? 0, 1080);
+		const lineHeight = hasCachedHeights ? 0 : this.getLayoutInfo().fontInfo.lineHeight;
 
-			let offset = 0;
-			const requests: IMarkupCellInitialization[] = [];
+		let offset = 0;
+		const requests: IMarkupCellInitialization[] = [];
 
-			for (let i = 0; i < viewModel.length; i++) {
-				const cell = viewModel.cellAt(i)!;
-				const cellHeight = totalHeightCache[i] ?? 0;
+		for (let i = 0; i < viewModel.length; i++) {
+			const cell = viewModel.cellAt(i)!;
+			const cellHeight = hasCachedHeights ? (totalHeightCache![i] ?? 0) : cell.getHeight(lineHeight);
 
-				if (offset + cellHeight < scrollTop) {
-					offset += cellHeight;
-					continue;
-				}
-
-				if (cell.cellKind === CellKind.Markup) {
-					requests.push(this.createMarkupCellInitialization(cell, offset));
-				}
-
+			if (offset + cellHeight < scrollTop) {
 				offset += cellHeight;
+				continue;
+			}
 
-				if (offset > scrollBottom) {
+			if (cell.cellKind === CellKind.Markup) {
+				requests.push(this.createMarkupCellInitialization(cell, hasCachedHeights ? offset : -10000));
+				if (!hasCachedHeights && requests.length >= 5) {
 					break;
 				}
 			}
 
-			return { requests, hasCachedHeights: true };
+			offset += cellHeight;
+
+			if (offset > scrollBottom) {
+				break;
+			}
 		}
 
-		const requests = viewModel.viewCells
-			.filter(cell => cell.cellKind === CellKind.Markup)
-			.slice(0, 5)
-			.map(cell => this.createMarkupCellInitialization(cell, -10000));
-
-		return { requests, hasCachedHeights: false };
+		return { requests, hasCachedHeights };
 	}
 
 	private async _warmupViewportMarkdownCells(viewModel: NotebookViewModel, requests: IMarkupCellInitialization[], hasCachedHeights: boolean, token: CancellationToken, perf?: NotebookPerfMarks) {
@@ -1846,6 +1846,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 				webview.updateScrollTops([], offsetUpdateRequests);
 			}
 			completed = true;
+			perf?.mark('customMarkdownLoaded');
 			this.logService.debug('NotebookEditorWidget', 'warmup - viewport warmed up');
 		} finally {
 			if (!completed && !this._isDisposed && this._webview === webview) {
@@ -2960,79 +2961,100 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 	}
 
 	async createOutput(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number, createWhenIdle: boolean): Promise<void> {
-		this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
+		return this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
 			if (this._isDisposed || !this._webview) {
 				return;
 			}
 
-			if (!this._webview.isResolved()) {
+			const webview = this._webview;
+			const viewModel = this.viewModel;
+			if (!webview.isResolved()) {
 				await this._resolveWebviewSafe('createOutput');
 			}
 
-			if (this._isDisposed || !this._webview?.isResolved()) {
+			if (this._isDisposed || !this._webview?.isResolved() || this._webview !== webview || !this.viewModel || this.viewModel !== viewModel) {
 				return;
 			}
 
-			if (!this._list.webviewElement) {
+			if (!this._list.webviewElement || !this._list.viewModel) {
 				return;
 			}
 
-			if (output.type === RenderOutputType.Extension) {
-				this.notebookRendererMessaging.prepare(output.renderer.id);
+			if (this._list.getViewIndex(cell) === undefined || !cell.outputsViewModels.includes(output.source)) {
+				return;
 			}
 
-			const webviewTop = parseInt(this._list.webviewElement.domNode.style.top, 10);
-			const top = !!webviewTop ? (0 - webviewTop) : 0;
-
-			const cellTop = this._list.getCellViewScrollTop(cell) + top;
-
-			const existingOutput = this._webview.insetMapping.get(output.source);
-			if (!existingOutput
-				|| (!existingOutput.renderer && output.type === RenderOutputType.Extension)
-			) {
-				if (createWhenIdle) {
-					this._webview.requestCreateOutputWhenWebviewIdle({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-				} else {
-					this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-				}
-			} else if (existingOutput.renderer
-				&& output.type === RenderOutputType.Extension
-				&& existingOutput.renderer.id !== output.renderer.id) {
-				// switch mimetype
-				this._webview.removeInsets([output.source]);
-				this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri }, output, cellTop, offset);
-			} else if (existingOutput.versionId !== output.source.model.versionId) {
-				this._webview.updateOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
-			} else {
-				const outputIndex = cell.outputsViewModels.indexOf(output.source);
-				const outputOffset = cell.getOutputOffset(outputIndex);
-				this._webview.updateScrollTops([{
-					cell,
-					output: output.source,
-					cellTop,
-					outputOffset,
-					forceDisplay: !cell.isOutputCollapsed,
-				}], []);
-			}
+			this._createOutputInWebview(cell, output, offset, createWhenIdle);
 		});
 	}
 
+	private _createOutputInWebview(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number, createWhenIdle: boolean): void {
+		if (!this._webview || !this._list.webviewElement) {
+			return;
+		}
+
+		if (output.type === RenderOutputType.Extension) {
+			this.notebookRendererMessaging.prepare(output.renderer.id);
+		}
+
+		const webviewTop = parseInt(this._list.webviewElement.domNode.style.top, 10);
+		const top = !!webviewTop ? (0 - webviewTop) : 0;
+
+		const cellTop = this._list.getCellViewScrollTop(cell) + top;
+
+		const existingOutput = this._webview.insetMapping.get(output.source);
+		if (!existingOutput
+			|| (!existingOutput.renderer && output.type === RenderOutputType.Extension)
+		) {
+			if (createWhenIdle) {
+				this._webview.requestCreateOutputWhenWebviewIdle({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+			} else {
+				this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+			}
+		} else if (existingOutput.renderer
+			&& output.type === RenderOutputType.Extension
+			&& existingOutput.renderer.id !== output.renderer.id) {
+			// switch mimetype
+			this._webview.removeInsets([output.source]);
+			this._webview.createOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri }, output, cellTop, offset);
+		} else if (existingOutput.versionId !== output.source.model.versionId) {
+			this._webview.updateOutput({ cellId: cell.id, cellHandle: cell.handle, cellUri: cell.uri, executionId: cell.internalMetadata.executionId }, output, cellTop, offset);
+		} else {
+			const outputIndex = cell.outputsViewModels.indexOf(output.source);
+			const outputOffset = cell.getOutputOffset(outputIndex);
+			this._webview.updateScrollTops([{
+				cell,
+				output: output.source,
+				cellTop,
+				outputOffset,
+				forceDisplay: !cell.isOutputCollapsed,
+			}], []);
+		}
+	}
+
 	async updateOutput(cell: CodeCellViewModel, output: IInsetRenderOutput, offset: number): Promise<void> {
-		this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
+		return this._insetModifyQueueByOutputId.queue(output.source.model.outputId, async () => {
 			if (this._isDisposed || !this._webview || cell.isOutputCollapsed) {
 				return;
 			}
 
-			if (!this._webview.isResolved()) {
+			const webview = this._webview;
+			const viewModel = this.viewModel;
+			if (!webview.isResolved()) {
 				await this._resolveWebviewSafe('updateOutput');
 			}
 
-			if (this._isDisposed || !this._webview?.isResolved() || !this._list.webviewElement) {
+			if (this._isDisposed || cell.isOutputCollapsed || !this._webview?.isResolved() || this._webview !== webview || !this.viewModel || this.viewModel !== viewModel || !this._list.webviewElement || !this._list.viewModel) {
+				return;
+			}
+
+			if (this._list.getViewIndex(cell) === undefined || !cell.outputsViewModels.includes(output.source)) {
 				return;
 			}
 
 			if (!this._webview.insetMapping.has(output.source)) {
-				return this.createOutput(cell, output, offset, false);
+				this._createOutputInWebview(cell, output, offset, false);
+				return;
 			}
 
 			if (output.type === RenderOutputType.Extension) {

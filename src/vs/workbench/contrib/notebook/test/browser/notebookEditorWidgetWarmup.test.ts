@@ -23,13 +23,16 @@ import { ISizeService } from '../../../../../platform/theme/common/sizeService.j
 import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 import { ICommentService } from '../../../comments/browser/commentService.js';
 import { IWebviewElement, IWebviewService, WebviewMessageReceivedEvent } from '../../../webview/browser/webview.js';
-import { ICommonCellInfo, INotebookEditorViewState } from '../../browser/notebookBrowser.js';
+import { ICommonCellInfo, IInsetRenderOutput, INotebookEditorViewState, RenderOutputType } from '../../browser/notebookBrowser.js';
 import { getDefaultNotebookCreationOptions, NotebookEditorWidget } from '../../browser/notebookEditorWidget.js';
 import { INotebookEditorService } from '../../browser/services/notebookEditorService.js';
 import { BackLayerWebView, INotebookDelegateForWebview, IResolvedBackLayerWebview } from '../../browser/view/renderers/backLayerWebView.js';
 import { IMarkupCellInitialization } from '../../browser/view/renderers/webviewMessages.js';
+import { CodeCellViewModel } from '../../browser/viewModel/codeCellViewModel.js';
 import { NotebookTextModel } from '../../common/model/notebookTextModel.js';
-import { CellKind, ICellDto2 } from '../../common/notebookCommon.js';
+import { CellEditType, CellKind, ICellDto2, IOutputDto } from '../../common/notebookCommon.js';
+import { NotebookPerfMarks } from '../../common/notebookPerformance.js';
+import { VSBuffer } from '../../../../../base/common/buffer.js';
 import { INotebookExecutionService } from '../../common/notebookExecutionService.js';
 import { INotebookExecutionStateService } from '../../common/notebookExecutionStateService.js';
 import { INotebookKernelService } from '../../common/notebookKernelService.js';
@@ -51,6 +54,8 @@ interface IRecordedWebview {
 	readonly visibilityAtInitializeMarkup: string[];
 	readonly postedKernelMessages: unknown[];
 	createWebviewCalls: number;
+	createOutputCalls: number;
+	updateOutputCalls: number;
 	disposed: boolean;
 	resolveWebview(): void;
 }
@@ -90,6 +95,8 @@ function createFakeBackLayerWebView(disposables: Pick<DisposableStore, 'add'>, a
 		visibilityAtInitializeMarkup,
 		postedKernelMessages,
 		createWebviewCalls: 0,
+		createOutputCalls: 0,
+		updateOutputCalls: 0,
 		disposed: false,
 		resolveWebview() {
 			if (!record.disposed) {
@@ -143,7 +150,12 @@ function createFakeBackLayerWebView(disposables: Pick<DisposableStore, 'add'>, a
 			updateScrollTopsCalls.push(markupPreviews);
 		}
 
+		override createOutput(): void { record.createOutputCalls++; }
+		override updateOutput(): void { record.updateOutputCalls++; }
 		override removeInsets(): void { }
+		override async deleteMarkupPreviews(): Promise<void> { }
+		override async hideMarkupPreviews(): Promise<void> { }
+		override async unhideMarkupPreviews(): Promise<void> { }
 		override async updateKernelPreloads(): Promise<void> { }
 		override postKernelMessage(message: unknown): void { postedKernelMessages.push(message); }
 		override updateOptions(): void { }
@@ -178,7 +190,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 	let widget: TestNotebookEditorWidget;
 
 	setup(() => {
-		clock = sinon.useFakeTimers();
+		clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'requestAnimationFrame', 'cancelAnimationFrame'] });
 		services = createServices();
 		widget = disposables.add(services.createInstance(TestNotebookEditorWidget, {
 			...getDefaultNotebookCreationOptions(),
@@ -218,6 +230,7 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 			override getRenderers() { return []; }
 			override getStaticPreloads() { return []; }
 			override getContributedNotebookType() { return undefined; }
+			override getOutputMimeTypeInfo() { return []; }
 		});
 		instantiationService.stub(INotebookKernelService, new class extends mock<INotebookKernelService>() {
 			override onDidAddKernel = Event.None;
@@ -244,13 +257,13 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 		return instantiationService;
 	}
 
-	function createTextModel(instantiationService: TestInstantiationService, uri: string, cells: [source: string, language: string, cellKind: CellKind][]): NotebookTextModel {
+	function createTextModel(instantiationService: TestInstantiationService, uri: string, cells: [source: string, language: string, cellKind: CellKind, outputs?: IOutputDto[]][]): NotebookTextModel {
 		return disposables.add(instantiationService.createInstance(NotebookTextModel, 'notebook', URI.parse(uri), cells.map((cell): ICellDto2 => ({
 			source: cell[0],
 			mime: undefined,
 			language: cell[1],
 			cellKind: cell[2],
-			outputs: [],
+			outputs: cell[3] ?? [],
 			metadata: undefined,
 		})), {}, { transientCellMetadata: {}, transientDocumentMetadata: {}, cellContentMetadata: {}, transientOutputs: false }));
 	}
@@ -556,6 +569,125 @@ suite('NotebookEditorWidget markdown renderer warmup', () => {
 				beforeResolve: [],
 				afterResolve: [{ type: 'ping' }],
 				failingMessages: [],
+			}
+		);
+	});
+
+	test('skips queued createOutput and updateOutput when cell is deleted while webview initializes', async () => {
+		const recorded = createFakeBackLayerWebView(disposables);
+		widget.webviewFactory = () => recorded.webview;
+		const outputDto: IOutputDto = {
+			outputId: 'out-1',
+			outputs: [{ mime: 'text/plain', data: VSBuffer.fromString('hello') }],
+		};
+		const textModel = createTextModel(services, 'test://delete-during-init', [
+			['print("hello")', 'python', CellKind.Code, [outputDto]],
+		]);
+
+		await widget.setModel(textModel, undefined);
+		const cell = widget.cellAt(0) as CodeCellViewModel;
+		const renderOutput: IInsetRenderOutput = {
+			type: RenderOutputType.Html,
+			source: cell.outputsViewModels[0],
+			htmlContent: '<div>hello</div>',
+		};
+
+		const createPromise = widget.createOutput(cell, renderOutput, 0, false);
+		const updatePromise = widget.updateOutput(cell, renderOutput, 0);
+
+		// Delete the cell before the webview finishes initializing.
+		textModel.applyEdits([{
+			editType: CellEditType.Replace,
+			index: 0,
+			count: 1,
+			cells: [],
+		}], true, undefined, () => undefined, undefined, false);
+
+		recorded.resolveWebview();
+		await Promise.all([createPromise, updatePromise]);
+
+		assert.deepStrictEqual(
+			{
+				createOutputCalls: recorded.createOutputCalls,
+				updateOutputCalls: recorded.updateOutputCalls,
+			},
+			{
+				createOutputCalls: 0,
+				updateOutputCalls: 0,
+			}
+		);
+	});
+
+	test('excludes editing and input-collapsed markdown cells from deferred background rendering', async () => {
+		const recorded = createFakeBackLayerWebView(disposables);
+		widget.webviewFactory = () => recorded.webview;
+		const textModel = createTextModel(services, 'test://bg-md-state', [
+			['# editing cell', 'markdown', CellKind.Markup],
+			['# collapsed cell', 'markdown', CellKind.Markup],
+			['# visible preview', 'markdown', CellKind.Markup],
+		]);
+
+		const viewState: INotebookEditorViewState = {
+			editingCells: { 0: true },
+			collapsedInputCells: { 1: true },
+			collapsedOutputCells: {},
+			cellLineNumberStates: {},
+			editorViewStates: {},
+			cellTotalHeights: { 0: 100, 1: 100, 2: 100 },
+		};
+
+		const setModelPromise = widget.setModel(textModel, viewState);
+		await clock.tickAsync(2000);
+		await setModelPromise;
+
+		// Webview resolves after timeout; background idle rendering should only create a preview for cell 2.
+		recorded.resolveWebview();
+		await new Promise<void>(resolve => mainWindow.requestIdleCallback(() => resolve()));
+		await new Promise<void>(resolve => mainWindow.requestIdleCallback(() => resolve()));
+
+		const renderedCellIds = recorded.showMarkupPreviewCalls.map(c => c.cellId);
+		assert.deepStrictEqual(renderedCellIds, [widget.cellAt(2)!.id]);
+	});
+
+	test('bounds cold-open warmup to initial viewport and marks customMarkdownLoaded only on completed warmup', async () => {
+		// Cold open (no cached heights): many code cells pushing the only markdown cell past the 1080px initial viewport.
+		const manyCodeCells: [string, string, CellKind][] = Array.from({ length: 20 }, (_, i) => [`x = ${i}\ny = ${i}\nz = ${i}`, 'python', CellKind.Code]);
+		manyCodeCells.push(['# far below fold', 'markdown', CellKind.Markup]);
+
+		const skippedWebview = createFakeBackLayerWebView(disposables);
+		widget.webviewFactory = () => skippedWebview.webview;
+		const codeHeavyModel = createTextModel(services, 'test://cold-below-fold', manyCodeCells);
+		const skippedPerf = new NotebookPerfMarks();
+		await widget.setModel(codeHeavyModel, undefined, skippedPerf);
+
+		// Timed-out open: markdown in initial viewport, webview never resolves within 2s.
+		const timedOutWebview = createFakeBackLayerWebView(disposables);
+		widget.webviewFactory = () => timedOutWebview.webview;
+		const mdModel = createTextModel(services, 'test://cold-timeout', [['# top', 'markdown', CellKind.Markup]]);
+		const timedOutPerf = new NotebookPerfMarks();
+		const timedOutSetModel = widget.setModel(mdModel, undefined, timedOutPerf);
+		await clock.tickAsync(2000);
+		await timedOutSetModel;
+
+		// Completed warmup: markdown in initial viewport, webview + initializeMarkup complete quickly.
+		const completedWebview = createFakeBackLayerWebView(disposables, true, true);
+		widget.webviewFactory = () => completedWebview.webview;
+		const completedModel = createTextModel(services, 'test://cold-complete', [['# top', 'markdown', CellKind.Markup]]);
+		const completedPerf = new NotebookPerfMarks();
+		await widget.setModel(completedModel, undefined, completedPerf);
+
+		assert.deepStrictEqual(
+			{
+				skippedInitializeCalls: skippedWebview.initializeMarkupCalls.length,
+				skippedCustomMarkdownMark: skippedPerf.value.customMarkdownLoaded !== undefined,
+				timedOutCustomMarkdownMark: timedOutPerf.value.customMarkdownLoaded !== undefined,
+				completedCustomMarkdownMark: completedPerf.value.customMarkdownLoaded !== undefined,
+			},
+			{
+				skippedInitializeCalls: 0,
+				skippedCustomMarkdownMark: false,
+				timedOutCustomMarkdownMark: false,
+				completedCustomMarkdownMark: true,
 			}
 		);
 	});
