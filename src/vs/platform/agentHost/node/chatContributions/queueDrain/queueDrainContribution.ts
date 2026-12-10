@@ -113,8 +113,9 @@ export class QueueDrainContribution extends Disposable implements IAgentHostChat
 		}
 		const action = dispatched.action;
 		if (action.type === ActionType.ChatPendingMessageSet) {
-			// A user-approved handoff queues a user message; agent messages must not inherit the receiving turn's client.
-			const activeTurnId = action.kind === PendingMessageKind.Queued && action.message.origin.kind === MessageKind.User
+			// Handoffs carry tool provenance but still inherit the initiating client of the calling turn.
+			const kind = action.message.origin.kind;
+			const activeTurnId = action.kind === PendingMessageKind.Queued && (kind === MessageKind.User || kind === MessageKind.Tool)
 				? this._stateManager.getActiveTurnId(dispatched.channel) : undefined;
 			if ((activeTurnId || dispatched.credentials) && (this._isAcceptedQueuedMessage(dispatched.channel, action) || this._isAcceptedSteeringMessage(dispatched.channel, action))) {
 				const clientContext = activeTurnId ? this._turnTracker.getClientTelemetryContext(dispatched.channel, activeTurnId) : undefined;

@@ -1,0 +1,87 @@
+version: 1
+dialect: anthropic
+exchanges:
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+    response:
+      content:
+        - type: text
+          text: |-
+            Plan: Greet the visitor with a brief, friendly welcome message acknowledging their presence and inviting them to share what they'd like help with.
+
+            Here's a simple greeting: "Hello! Welcome — I'm an AI assistant using Copilot SDK in VS Code. How can I help you today?"
+        - type: tool_use
+          id: toolcall_0
+          name: handoff
+          input:
+            handoffs:
+              - label: Start Implementation
+                agent: Implementer
+                prompt: Reply with the exact sentinel from your agent instructions.
+      stopReason: tool_use
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+        - role: assistant
+          content:
+            - type: thinking
+            - type: text
+              text: |-
+                Plan: Greet the visitor with a brief, friendly welcome message acknowledging their presence and inviting them to share what they'd like help with.
+
+                Here's a simple greeting: "Hello! Welcome — I'm an AI assistant using Copilot SDK in VS Code. How can I help you today?"
+            - type: tool_use
+              name: handoff
+              input:
+                handoffs:
+                  - label: Start Implementation
+                    agent: Implementer
+                    prompt: Reply with the exact sentinel from your agent instructions.
+        - role: user
+          content:
+            - type: tool_result
+              tool_use_id: toolcall_0
+              content: 'Handed off to "Implementer": this chat now uses that selection, and its prompt "Reply with the exact sentinel from your agent instructions." is queued to run when this turn ends. End this turn now without calling more tools or replying.'
+    response:
+      content: Handed off to the Implementer agent as planned.
+      stopReason: end_turn
+  - request:
+      model: claude-sonnet-5
+      system: ${system}
+      messages:
+        - role: user
+          content: Plan how to greet a visitor.
+        - role: assistant
+          content:
+            - type: thinking
+            - type: text
+              text: |-
+                Plan: Greet the visitor with a brief, friendly welcome message acknowledging their presence and inviting them to share what they'd like help with.
+
+                Here's a simple greeting: "Hello! Welcome — I'm an AI assistant using Copilot SDK in VS Code. How can I help you today?"
+            - type: tool_use
+              name: handoff
+              input:
+                handoffs:
+                  - label: Start Implementation
+                    agent: Implementer
+                    prompt: Reply with the exact sentinel from your agent instructions.
+        - role: user
+          content:
+            - type: tool_result
+              tool_use_id: toolcall_0
+              content: 'Handed off to "Implementer": this chat now uses that selection, and its prompt "Reply with the exact sentinel from your agent instructions." is queued to run when this turn ends. End this turn now without calling more tools or replying.'
+        - role: assistant
+          content: Handed off to the Implementer agent as planned.
+        - role: user
+          content: Reply with the exact sentinel from your agent instructions.
+    response:
+      content: HANDOFF_IMPLEMENTER_OK
+      stopReason: end_turn

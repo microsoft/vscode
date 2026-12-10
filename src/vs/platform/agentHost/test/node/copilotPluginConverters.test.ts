@@ -221,6 +221,86 @@ suite('copilotPluginConverters', () => {
 
 	suite('toSdkCustomAgents', () => {
 
+		test('translates handoffs into prompt instructions only when enabled without changing the source', async () => {
+			const uri = URI.from({ scheme: Schemas.inMemory, path: '/agents/planner.agent.md' });
+			const source = [
+				'---',
+				'name: Planner',
+				'tools: [read_file]',
+				'handoffs:',
+				'  - label: Implement',
+				'    agent: Implementer',
+				'    prompt: |',
+				'      Implement the plan.',
+				'      Keep the tests passing.',
+				'    model: gpt-5',
+				'    send: true',
+				'  - label: Review',
+				'    agent: Reviewer',
+				'    prompt: Review the plan.',
+				'    send: false',
+				'    showContinueOn: false',
+				'  - label: Continue',
+				'    agent: agent',
+				'    prompt: Continue with this plan.',
+				'---',
+				'Make a plan.',
+			].join('\n');
+			await fileService.writeFile(uri, VSBuffer.fromString(source));
+			const agents = [{ uri, name: 'Planner' }];
+			const [disabled] = await toSdkCustomAgents(agents, fileService);
+			const [enabled] = await toSdkCustomAgents(agents, fileService, undefined, undefined, true, true);
+			assert.deepStrictEqual({
+				disabled: { prompt: disabled.prompt, tools: disabled.tools },
+				enabled: { prompt: enabled.prompt, tools: enabled.tools },
+				source: (await fileService.readFile(uri)).value.toString(),
+			}, {
+				disabled: { prompt: 'Make a plan.', tools: ['read_file'] },
+				enabled: {
+					prompt: [
+						'Make a plan.',
+						'## Handoffs',
+						'When your task is complete in a top-level chat (not a subagent task), use the handoff tool, if available, to offer these next steps. Pass at most five relevant choices in its handoffs argument, preserving their fields. The user must choose before the selected prompt is sent as the next user message. If accepted, end your turn immediately as instructed by the tool.',
+						JSON.stringify([
+							{ label: 'Implement', agent: 'Implementer', prompt: 'Implement the plan.\nKeep the tests passing.\n', model: 'gpt-5' },
+							{ label: 'Review', agent: 'Reviewer', prompt: 'Review the plan.' },
+							{ label: 'Continue', agent: 'agent', prompt: 'Continue with this plan.' },
+						], undefined, '\t'),
+					].join('\n\n'),
+					tools: ['read_file', 'handoff'],
+				},
+				source,
+			});
+		});
+
+		test('ignores malformed handoffs without changing agent prompts or tool access', async () => {
+			const handoffs = [
+				undefined,
+				'{}',
+				'[]',
+				'[invalid, { label: Missing, agent: agent }, { label: Blank, agent: agent, prompt: " " }, { label: Nested, agent: [agent], prompt: Continue }]',
+			];
+			const results = [];
+			for (const value of handoffs) {
+				const uri = URI.from({ scheme: Schemas.inMemory, path: '/agents/planner.agent.md' });
+				await fileService.writeFile(uri, VSBuffer.fromString(`---\nname: Planner\n${value === undefined ? '' : `handoffs: ${value}\n`}---\nMake a plan.`));
+				const [agent] = await toSdkCustomAgents([{ uri, name: 'Planner' }], fileService, undefined, undefined, true, true);
+				results.push({ prompt: agent.prompt, tools: agent.tools });
+			}
+			assert.deepStrictEqual(results, handoffs.map(() => ({ prompt: 'Make a plan.', tools: null })));
+		});
+
+		test('preserves unrestricted tools and does not duplicate an explicit handoff tool', async () => {
+			const results = [];
+			for (const tools of ['', 'tools: []\n', 'tools: [read_file, handoff]\n']) {
+				const uri = URI.from({ scheme: Schemas.inMemory, path: '/agents/planner.agent.md' });
+				await fileService.writeFile(uri, VSBuffer.fromString(`---\nname: Planner\n${tools}handoffs: [{ label: Continue, agent: agent, prompt: Continue }]\n---\nPlan.`));
+				const [agent] = await toSdkCustomAgents([{ uri, name: 'Planner' }], fileService, undefined, undefined, true, true);
+				results.push(agent.tools);
+			}
+			assert.deepStrictEqual(results, [null, null, ['read_file', 'handoff']]);
+		});
+
 		test('keeps authored names visible in single-line model descriptions', async () => {
 			const uri = URI.from({ scheme: Schemas.inMemory, path: '/agents/reviewer.md' });
 			await fileService.writeFile(uri, VSBuffer.fromString('---\nname: Reviewer\ndescription: |\n  Reviews code.\n  Reports bugs.\n---\nPrompt'));
