@@ -1,0 +1,8 @@
+webview-out
+.screenshots
+
+# Legacy output folders before #349698.
+/chat-webview-out
+/markdown-preview-out
+/notebook-out
+/markdown-editor-out

@@ -319,6 +319,9 @@ class MainThreadSCMProvider implements ISCMProvider {
 	private readonly _contextValue = observableValue<string | undefined>(this, undefined);
 	get contextValue(): IObservable<string | undefined> { return this._contextValue; }
 
+	private readonly _activeRepositoryName = observableValue<string | undefined>(this, undefined);
+	get activeRepositoryName(): IObservable<string | undefined> { return this._activeRepositoryName; }
+
 	get acceptInputCommand(): Command | undefined { return this.features.acceptInputCommand; }
 
 	private readonly _count = observableValue<number | undefined>(this, undefined);
@@ -383,6 +386,10 @@ class MainThreadSCMProvider implements ISCMProvider {
 			this._contextValue.set(features.contextValue, undefined);
 		}
 
+		if (typeof features.activeRepositoryName !== 'undefined') {
+			this._activeRepositoryName.set(features.activeRepositoryName ?? undefined, undefined);
+		}
+
 		if (typeof features.count !== 'undefined') {
 			this._count.set(features.count, undefined);
 		}
@@ -435,6 +442,7 @@ class MainThreadSCMProvider implements ISCMProvider {
 			const artifactProvider = new MainThreadSCMArtifactProvider(this.proxy, this.handle);
 			this._artifactProvider.set(artifactProvider, undefined);
 		} else if (features.hasArtifactProvider === false && this.artifactProvider.get()) {
+			this._artifactProvider.get()?.dispose();
 			this._artifactProvider.set(undefined, undefined);
 		}
 
@@ -593,6 +601,9 @@ class MainThreadSCMProvider implements ISCMProvider {
 	}
 
 	dispose(): void {
+		this._onDidChangeResourceGroups.dispose();
+		this._onDidChangeResources.dispose();
+		this._artifactProvider.get()?.dispose();
 		this._stagedQuickDiff?.dispose();
 		this._quickDiff?.dispose();
 	}
@@ -604,6 +615,9 @@ export class MainThreadSCM implements MainThreadSCMShape {
 	private readonly _proxy: ExtHostSCMShape;
 	private _repositories = new Map<number, ISCMRepository>();
 	private _repositoryBarriers = new Map<number, Barrier>();
+
+	/** The registrations of source controls that are not done yet, see {@link $unregisterSourceControl}. */
+	private readonly _pendingRegistrations = new Set<Promise<void>>();
 	private _repositoryDisposables = new Map<number, IDisposable>();
 	private readonly _disposables = new DisposableStore();
 
@@ -633,7 +647,15 @@ export class MainThreadSCM implements MainThreadSCMShape {
 		this._disposables.dispose();
 	}
 
-	async $registerSourceControl(handle: number, parentHandle: number | undefined, id: string, label: string, rootUri: UriComponents | undefined, iconPath: UriComponents | { light: UriComponents; dark: UriComponents } | ThemeIcon | undefined, inputBoxDocumentUri: UriComponents): Promise<void> {
+	$registerSourceControl(handle: number, parentHandle: number | undefined, id: string, label: string, rootUri: UriComponents | undefined, iconPath: UriComponents | { light: UriComponents; dark: UriComponents } | ThemeIcon | undefined, inputBoxDocumentUri: UriComponents): Promise<void> {
+		const registration = this.registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, inputBoxDocumentUri);
+		this._pendingRegistrations.add(registration);
+		const settled = () => this._pendingRegistrations.delete(registration);
+		registration.then(settled, settled);
+		return registration;
+	}
+
+	private async registerSourceControl(handle: number, parentHandle: number | undefined, id: string, label: string, rootUri: UriComponents | undefined, iconPath: UriComponents | { light: UriComponents; dark: UriComponents } | ThemeIcon | undefined, inputBoxDocumentUri: UriComponents): Promise<void> {
 		this._repositoryBarriers.set(handle, new Barrier());
 
 		const inputBoxTextModelRef = await this.textModelService.createModelReference(URI.revive(inputBoxDocumentUri));
@@ -672,6 +694,8 @@ export class MainThreadSCM implements MainThreadSCMShape {
 	}
 
 	async $unregisterSourceControl(handle: number): Promise<void> {
+		// After the source controls registered before it, so that replacing a source control by another one never leaves none
+		await Promise.allSettled(this._pendingRegistrations);
 		await this._repositoryBarriers.get(handle)?.wait();
 		const repository = this._repositories.get(handle);
 

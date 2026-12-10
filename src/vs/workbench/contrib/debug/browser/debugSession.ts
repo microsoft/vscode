@@ -12,6 +12,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
 import { canceled } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { normalizeDriveLetter } from '../../../../base/common/labels.js';
+import { Lazy } from '../../../../base/common/lazy.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, dispose } from '../../../../base/common/lifecycle.js';
 import { mixin } from '../../../../base/common/objects.js';
 import * as platform from '../../../../base/common/platform.js';
@@ -65,7 +66,13 @@ export class DebugSession implements IDebugSession {
 	private cancellationMap = new Map<number, CancellationTokenSource[]>();
 	private readonly rawListeners = new DisposableStore();
 	private readonly globalDisposables = new DisposableStore();
-	private fetchThreadsScheduler: RunOnceScheduler | undefined;
+	private fetchThreadsScheduler = new Lazy(() => {
+		const inst = new RunOnceScheduler(() => {
+			this.fetchThreads();
+		}, 100);
+		this.rawListeners.add(inst);
+		return inst;
+	});
 	private passFocusScheduler: RunOnceScheduler;
 	private lastContinuedThreadId: number | undefined;
 	private repl: ReplModel;
@@ -538,11 +545,15 @@ export class DebugSession implements IDebugSession {
 			const args: DebugProtocol.SetExceptionBreakpointsArguments = this.capabilities.supportsExceptionFilterOptions ? {
 				filters: [],
 				filterOptions: exbpts.map(exb => {
+					const filterOptions: DebugProtocol.ExceptionFilterOptions = { filterId: exb.filter };
 					if (exb.condition) {
-						return { filterId: exb.filter, condition: exb.condition };
+						filterOptions.condition = exb.condition;
+					}
+					if (exb.mode) {
+						filterOptions.mode = exb.mode;
 					}
 
-					return { filterId: exb.filter };
+					return filterOptions;
 				})
 			} : { filters: exbpts.map(exb => exb.filter) };
 
@@ -1098,15 +1109,8 @@ export class DebugSession implements IDebugSession {
 		this.rawListeners.add(this.raw.onDidThread(event => {
 			statusQueue.cancel([event.body.threadId]);
 			if (event.body.reason === 'started') {
-				// debounce to reduce threadsRequest frequency and improve performance
-				if (!this.fetchThreadsScheduler) {
-					this.fetchThreadsScheduler = new RunOnceScheduler(() => {
-						this.fetchThreads();
-					}, 100);
-					this.rawListeners.add(this.fetchThreadsScheduler);
-				}
-				if (!this.fetchThreadsScheduler.isScheduled()) {
-					this.fetchThreadsScheduler.schedule();
+				if (!this.fetchThreadsScheduler.value.isScheduled()) {
+					this.fetchThreadsScheduler.value.schedule();
 				}
 			} else if (event.body.reason === 'exited') {
 				this.model.clearThreads(this.getId(), true, event.body.threadId);
@@ -1131,6 +1135,7 @@ export class DebugSession implements IDebugSession {
 
 		this.rawListeners.add(this.raw.onDidContinued(async event => {
 			const allThreads = event.body.allThreadsContinued !== false;
+			this.stoppedDetails = allThreads ? [] : this.stoppedDetails.filter(sd => sd.threadId !== event.body.threadId);
 
 			let affectedThreads: number[] | Promise<number[]>;
 			if (!allThreads) {
@@ -1138,11 +1143,11 @@ export class DebugSession implements IDebugSession {
 				if (this.threadIds.includes(event.body.threadId)) {
 					affectedThreads = [event.body.threadId];
 				} else {
-					this.fetchThreadsScheduler?.cancel();
+					this.fetchThreadsScheduler.rawValue?.cancel();
 					affectedThreads = this.fetchThreads().then(() => [event.body.threadId]);
 				}
-			} else if (this.fetchThreadsScheduler?.isScheduled()) {
-				this.fetchThreadsScheduler.cancel();
+			} else if (this.fetchThreadsScheduler.value.isScheduled()) {
+				this.fetchThreadsScheduler.value.cancel();
 				affectedThreads = this.fetchThreads().then(() => this.threadIds);
 			} else {
 				affectedThreads = this.threadIds;
@@ -1150,7 +1155,6 @@ export class DebugSession implements IDebugSession {
 
 			statusQueue.cancel(allThreads ? undefined : [event.body.threadId]);
 			await statusQueue.run(affectedThreads, threadId => {
-				this.stoppedDetails = this.stoppedDetails.filter(sd => sd.threadId !== threadId);
 				const tokens = this.cancellationMap.get(threadId);
 				this.cancellationMap.delete(threadId);
 				tokens?.forEach(t => t.dispose(true));
@@ -1330,9 +1334,15 @@ export class DebugSession implements IDebugSession {
 				this.cancelAllRequests();
 				this.model.clearThreads(this.getId(), true);
 
-				const details = this.stoppedDetails;
-				this.stoppedDetails.length = 1;
-				await Promise.all(details.map(d => this.handleStop(d)));
+				const details = this.stoppedDetails.slice();
+				this.stoppedDetails.length = 0;
+				if (details.length) {
+					await Promise.all(details.map(d => this.handleStop(d)));
+				} else if (!this.fetchThreadsScheduler.value.isScheduled()) {
+					// threads are fetched as a side-effect of processing the stopped
+					// event(s), but if there are none, schedule a thread update manually (#282777)
+					this.fetchThreadsScheduler.value.schedule();
+				}
 			}
 
 			const viewModel = this.debugService.getViewModel();
@@ -1489,11 +1499,13 @@ export class DebugSession implements IDebugSession {
 			this.raw.dispose();
 			this.raw = undefined;
 		}
-		this.fetchThreadsScheduler?.dispose();
-		this.fetchThreadsScheduler = undefined;
 		this.passFocusScheduler.cancel();
 		this.passFocusScheduler.dispose();
 		this.model.clearThreads(this.getId(), true);
+		this.sources.clear();
+		this.threads.clear();
+		this.threadIds = [];
+		this.stoppedDetails = [];
 		this._onDidChangeState.fire();
 	}
 
@@ -1501,6 +1513,17 @@ export class DebugSession implements IDebugSession {
 		this.cancelAllRequests();
 		this.rawListeners.dispose();
 		this.globalDisposables.dispose();
+		this._onDidChangeState.dispose();
+		this._onDidEndAdapter.dispose();
+		this._onDidLoadedSource.dispose();
+		this._onDidCustomEvent.dispose();
+		this._onDidProgressStart.dispose();
+		this._onDidProgressUpdate.dispose();
+		this._onDidProgressEnd.dispose();
+		this._onDidInvalidMemory.dispose();
+		this._onDidChangeREPLElements.dispose();
+		this._onDidChangeName.dispose();
+		this._waitToResume = undefined;
 	}
 
 	//---- sources

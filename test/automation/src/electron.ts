@@ -19,11 +19,10 @@ export interface IElectronConfiguration {
 }
 
 export async function resolveElectronConfiguration(options: LaunchOptions): Promise<IElectronConfiguration> {
-	const { codePath, workspacePath, extensionsPath, userDataDir, remote, logger, logsPath, crashesPath, extraArgs } = options;
+	const { codePath, workspacePath, extensionsPath, userDataDir, remote, remoteAuthority, logger, logsPath, crashesPath, extraArgs, extraEnv } = options;
 	const env = { ...process.env };
 
-	const args = [
-		workspacePath,
+	const args: string[] = [
 		'--skip-release-notes',
 		'--skip-welcome',
 		'--disable-telemetry',
@@ -35,6 +34,12 @@ export async function resolveElectronConfiguration(options: LaunchOptions): Prom
 		'--disable-workspace-trust',
 		`--logsPath=${logsPath}`
 	];
+
+	// Only add workspace path if provided
+	if (workspacePath) {
+		args.unshift(workspacePath);
+	}
+
 	if (options.useInMemorySecretStorage) {
 		args.push('--use-inmemory-secretstorage');
 	}
@@ -47,10 +52,19 @@ export async function resolveElectronConfiguration(options: LaunchOptions): Prom
 	if (options.verbose) {
 		args.push('--verbose');
 	}
+	if (options.extensionDevelopmentPath) {
+		args.push(`--extensionDevelopmentPath=${options.extensionDevelopmentPath}`);
+	}
 
 	if (remote) {
+		if (!workspacePath) {
+			throw new Error('Workspace path is required when running remote');
+		}
 		// Replace workspace path with URI
-		args[0] = `--${workspacePath.endsWith('.code-workspace') ? 'file' : 'folder'}-uri=vscode-remote://test+test/${URI.file(workspacePath).path}`;
+		const workspaceUri = remoteAuthority
+			? URI.from({ scheme: 'vscode-remote', authority: remoteAuthority, path: URI.file(workspacePath).path }).toString()
+			: `vscode-remote://test+test/${URI.file(workspacePath).path}`;
+		args[0] = `--${workspacePath.endsWith('.code-workspace') ? 'file' : 'folder'}-uri=${workspaceUri}`;
 
 		if (codePath) {
 			if (!extensionsPath) {
@@ -63,20 +77,37 @@ export async function resolveElectronConfiguration(options: LaunchOptions): Prom
 		if (userDataDir) {
 			const remoteDataDir = `${userDataDir}-server`;
 			fs.mkdirSync(remoteDataDir, { recursive: true });
-			env['TESTRESOLVER_DATA_FOLDER'] = remoteDataDir;
+			env.TESTRESOLVER_DATA_FOLDER = remoteDataDir;
 		}
-		env['TESTRESOLVER_LOGS_FOLDER'] = join(logsPath, 'server');
+		env.TESTRESOLVER_LOGS_FOLDER = join(logsPath, 'server');
+		// Exercise the remote server's exit diagnostics (see `installServerProcessExitDiagnostics`
+		// in server-main.ts) so unexpected server exits are explained in the captured logs,
+		// even when running smoke tests locally (where `isCI` is false).
+		env.VSCODE_SERVER_EXIT_DIAGNOSTICS = '1';
 		if (options.verbose) {
-			env['TESTRESOLVER_LOG_LEVEL'] = 'trace';
+			env.TESTRESOLVER_LOG_LEVEL = 'trace';
 		}
 	}
 
 	if (!codePath) {
-		args.unshift(root);
+		args.unshift(options.sourceAppRoot ?? root);
 	}
 
 	if (extraArgs) {
 		args.push(...extraArgs);
+	}
+
+	// Apply extraEnv last so caller-provided env truly has final precedence
+	// over anything resolveElectronConfiguration sets (e.g. TESTRESOLVER_*).
+	// Copilot review feedback #317545.
+	if (extraEnv) {
+		for (const [key, value] of Object.entries(extraEnv)) {
+			if (value === undefined) {
+				delete env[key];
+			} else {
+				env[key] = value;
+			}
+		}
 	}
 
 	const electronPath = codePath ? getBuildElectronPath(codePath) : getDevElectronPath();
@@ -110,13 +141,22 @@ function findFilePath(root: string, path: string): string {
 	throw new Error(`Could not find ${path} in any subdirectory`);
 }
 
+function parseVersion(version: string) {
+	const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
+	if (!match) {
+		throw new Error(`Invalid version string: ${version}`);
+	}
+	const [, major, minor, patch] = match;
+	return { major: parseInt(major), minor: parseInt(minor), patch: parseInt(patch) };
+}
+
 export function getDevElectronPath(): string {
 	const buildPath = join(root, '.build');
 	const product = require(join(root, 'product.json'));
 
 	switch (process.platform) {
 		case 'darwin':
-			return join(buildPath, 'electron', `${product.nameLong}.app`, 'Contents', 'MacOS', 'Electron');
+			return join(buildPath, 'electron', `${product.nameLong}.app`, 'Contents', 'MacOS', `${product.nameShort}`);
 		case 'linux':
 			return join(buildPath, 'electron', `${product.applicationName}`);
 		case 'win32':
@@ -128,8 +168,20 @@ export function getDevElectronPath(): string {
 
 export function getBuildElectronPath(root: string): string {
 	switch (process.platform) {
-		case 'darwin':
-			return join(root, 'Contents', 'MacOS', 'Electron');
+		case 'darwin': {
+			const packageJson = require(join(root, 'Contents', 'Resources', 'app', 'package.json'));
+			const product = require(join(root, 'Contents', 'Resources', 'app', 'product.json'));
+			const { major, minor } = parseVersion(packageJson.version);
+			// For macOS builds using the legacy Electron binary name, versions up to and including
+			// 1.109.x ship the executable as "Electron". From later versions onward, the executable
+			// is renamed to match product.nameShort. This check preserves compatibility with older
+			// builds; update the cutoff here only if the binary naming scheme changes again.
+			if (major === 1 && minor <= 109) {
+				return join(root, 'Contents', 'MacOS', 'Electron');
+			} else {
+				return join(root, 'Contents', 'MacOS', product.nameShort);
+			}
+		}
 		case 'linux': {
 			const product = require(join(root, 'resources', 'app', 'product.json'));
 			return join(root, product.applicationName);
@@ -141,6 +193,20 @@ export function getBuildElectronPath(root: string): string {
 		}
 		default:
 			throw new Error('Unsupported platform.');
+	}
+}
+
+export function getBuildProductPath(root: string): string {
+	switch (process.platform) {
+		case 'darwin':
+			return join(root, 'Contents', 'Resources', 'app', 'product.json');
+		case 'win32':
+			// On Windows the built app may nest the payload inside a subdirectory
+			// (e.g. VSCode-win32-x64), so search for product.json rather than
+			// assuming it lives directly under the root.
+			return findFilePath(root, join('resources', 'app', 'product.json'));
+		default:
+			return join(root, 'resources', 'app', 'product.json');
 	}
 }
 

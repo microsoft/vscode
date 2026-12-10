@@ -3,12 +3,149 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
-import { GitStatusParser, parseGitCommits, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes } from '../git';
+import { findGit, Git, GitStatusParser, parseGitCommits, parseGitFileLog, parseGitmodules, parseLsTree, parseLsFiles, parseGitRemotes, parseCoAuthors, getWorktreePathFromGitdir, stripCommitMessageComments, Repository } from '../git';
+import { RefType } from '../api/git.constants';
 import * as assert from 'assert';
-import { splitInChunks } from '../util';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { LogOutputChannel, window } from 'vscode';
+import { isDescendant, pathEquals, relativePathWithNoFallback, splitInChunks } from '../util';
 
 suite('git', () => {
+	suite('Git process input', () => {
+		let git: Git;
+		let logger: LogOutputChannel;
+
+		suiteSetup(async () => {
+			logger = window.createOutputChannel('git process input test', { log: true });
+			const foundGit = await findGit(['git'], () => true, logger);
+			git = new Git({ gitPath: foundGit.path, userAgent: 'git-process-input-test', version: foundGit.version });
+		});
+
+		suiteTeardown(() => {
+			logger?.dispose();
+		});
+
+		test('does not raise an uncaught error when git exits before reading its input', async () => {
+			// The input exceeds the pipe buffer, so the write fails with EPIPE once git exits.
+			const result = await git.exec2(['--version'], { input: 'x'.repeat(8 * 1024 * 1024) });
+			assert.match(result.stdout, /^git version /);
+		});
+
+		test('ignores an inherited GIT_INDEX_FILE but honors explicitly provided ones', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-index-file-'));
+			// Environment variable names are case-insensitive on Windows, so use a different casing there.
+			const inheritedKey = process.platform === 'win32' ? 'git_index_file' : 'GIT_INDEX_FILE';
+			const originalValue = process.env[inheritedKey];
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Index Tester']);
+				await git.exec(directory, ['config', 'user.email', 'index@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				for (const file of ['a.txt', 'b.txt', 'c.txt']) {
+					await fs.promises.writeFile(path.join(directory, file), `${file}\n`);
+				}
+				await git.exec(directory, ['add', 'a.txt']);
+				await git.exec(directory, ['commit', '-m', 'initial']);
+
+				const constructorIndex = path.join(directory, '.git', 'constructor-index');
+				const perCallIndex = path.join(directory, '.git', 'per-call-index');
+				await git.exec(directory, ['add', 'c.txt'], { env: { GIT_INDEX_FILE: constructorIndex } });
+				await git.exec(directory, ['add', 'b.txt'], { env: { GIT_INDEX_FILE: perCallIndex } });
+				const constructorGit = new Git({ gitPath: git.path, userAgent: git.userAgent, version: git.version, env: { GIT_INDEX_FILE: constructorIndex } });
+
+				// Simulate VS Code being launched by git, which exports a temporary index file.
+				const inheritedIndex = path.join(directory, '.git', 'next-index-1234.lock');
+				process.env[inheritedKey] = inheritedIndex;
+
+				const lsFiles = async (target: Git, env?: { [key: string]: string }) => (await target.exec(directory, ['ls-files'], { env })).stdout.trim().split('\n').filter(Boolean);
+				assert.deepStrictEqual({
+					inherited: await lsFiles(git),
+					constructor: await lsFiles(constructorGit),
+					perCall: await lsFiles(constructorGit, { GIT_INDEX_FILE: perCallIndex }),
+					parentEnv: process.env[inheritedKey]
+				}, {
+					inherited: ['a.txt'],
+					constructor: ['c.txt'],
+					perCall: ['b.txt'],
+					parentEnv: inheritedIndex
+				});
+			} finally {
+				if (originalValue === undefined) {
+					delete process.env[inheritedKey];
+				} else {
+					process.env[inheritedKey] = originalValue;
+				}
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('reads stash messages as UTF-8 when i18n.logOutputEncoding is set', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-stash-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Stash Tester']);
+				await git.exec(directory, ['config', 'user.email', 'stash@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
+				await fs.promises.writeFile(path.join(directory, 'file.txt'), 'sample\n');
+				await git.exec(directory, ['add', 'file.txt']);
+				await git.exec(directory, ['config', 'i18n.logOutputEncoding', 'EUC-JP']);
+				await git.exec(directory, ['stash', 'push', '-m', 'テスト stash']);
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const stashes = await repository.getStashes();
+
+				assert.deepStrictEqual(stashes.map(stash => stash.description), ['テスト stash']);
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
+		test('stages and unstages a file whose name contains glob characters without matching other files', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-pathspec-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Pathspec Tester']);
+				await git.exec(directory, ['config', 'user.email', 'pathspec@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				// As a glob, `[target].md` also matches `t.md`. Unlike `*`, brackets are valid in file names on Windows.
+				await fs.promises.writeFile(path.join(directory, 't.md'), 'one\n');
+				await fs.promises.writeFile(path.join(directory, '[target].md'), 'one\n');
+				await git.exec(directory, ['add', '--', 't.md', ':(literal)[target].md']);
+				await git.exec(directory, ['commit', '-m', 'initial']);
+				await fs.promises.writeFile(path.join(directory, 't.md'), 'two\n');
+				await fs.promises.writeFile(path.join(directory, '[target].md'), 'two\n');
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const getStaged = async () => (await git.exec(directory, ['diff', '--cached', '--name-only'])).stdout.trim().split('\n').filter(Boolean);
+				const globFile = path.join(directory, '[target].md');
+
+				await repository.add([globFile], { update: true });
+				const stagedAfterAdd = await getStaged();
+
+				await repository.add([path.join(directory, 't.md')], { update: true });
+				await repository.revert('HEAD', [globFile]);
+				const stagedAfterRevert = await getStaged();
+
+				await repository.add([globFile], { update: true });
+				await repository.restore([globFile], { staged: true });
+				const stagedAfterRestore = await getStaged();
+
+				assert.deepStrictEqual({ stagedAfterAdd, stagedAfterRevert, stagedAfterRestore }, {
+					stagedAfterAdd: ['[target].md'],
+					stagedAfterRevert: ['t.md'],
+					stagedAfterRestore: ['t.md']
+				});
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+	});
+
 	suite('GitStatusParser', () => {
 		test('empty parser', () => {
 			const parser = new GitStatusParser();
@@ -289,7 +426,8 @@ suite('git', () => {
 				authorEmail: 'john.doe@mail.com',
 				commitDate: new Date(1580811031000),
 				refNames: ['main', 'branch'],
-				shortStat: undefined
+				shortStat: undefined,
+				coAuthors: []
 			}]);
 		});
 
@@ -313,7 +451,8 @@ suite('git', () => {
 				authorEmail: 'john.doe@mail.com',
 				commitDate: new Date(1580811031000),
 				refNames: ['main'],
-				shortStat: undefined
+				shortStat: undefined,
+				coAuthors: []
 			}]);
 		});
 
@@ -337,7 +476,8 @@ suite('git', () => {
 				authorEmail: 'john.doe@mail.com',
 				commitDate: new Date(1580811031000),
 				refNames: ['main'],
-				shortStat: undefined
+				shortStat: undefined,
+				coAuthors: []
 			}]);
 		});
 
@@ -366,7 +506,8 @@ suite('git', () => {
 					deletions: 3,
 					files: 1,
 					insertions: 2
-				}
+				},
+				coAuthors: []
 			}]);
 		});
 
@@ -395,7 +536,8 @@ suite('git', () => {
 					deletions: 3,
 					files: 1,
 					insertions: 0
-				}
+				},
+				coAuthors: []
 			}]);
 		});
 
@@ -424,7 +566,8 @@ suite('git', () => {
 					deletions: 0,
 					files: 1,
 					insertions: 2
-				}
+				},
+				coAuthors: []
 			}]);
 		});
 
@@ -458,6 +601,7 @@ suite('git', () => {
 					commitDate: new Date(1580811031000),
 					refNames: ['main', 'branch'],
 					shortStat: undefined,
+					coAuthors: []
 				},
 				{
 					hash: '52c293a05038d865604c2284aa8698bd087915a2',
@@ -469,6 +613,7 @@ suite('git', () => {
 					commitDate: new Date(1580811033000),
 					refNames: ['main', 'branch'],
 					shortStat: undefined,
+					coAuthors: []
 				},
 			]);
 		});
@@ -506,7 +651,8 @@ suite('git', () => {
 					deletions: 13,
 					files: 5,
 					insertions: 12
-				}
+				},
+				coAuthors: []
 			},
 			{
 				hash: '52c293a05038d865604c2284aa8698bd087915a2',
@@ -521,8 +667,114 @@ suite('git', () => {
 					deletions: 23,
 					files: 6,
 					insertions: 22
-				}
+				},
+				coAuthors: []
 			}]);
+		});
+	});
+
+	suite('parseGitFileLog', () => {
+		const header = (hash: string, date: number, parent: string, refNames: string, message: string) =>
+			`${hash}\nJohn Doe\njohn@doe.com\n${date}\n${date}\n${parent}\n${refNames}\n${message}\n\x00\n`;
+		const commits = [
+			header('3d54fbf697580e1c5984306761039cf7e39d5e10', 1767398400, 'd0eecfaa720105f947e2d1aa2754bb2142e391bc', 'HEAD -> main', 'Make binary'),
+			header('d0eecfaa720105f947e2d1aa2754bb2142e391bc', 1767312000, '428a48b6308ea84d416f21edd625c1729df96e3b', '', 'Rename file'),
+			header('428a48b6308ea84d416f21edd625c1729df96e3b', 1767225600, '', '', 'Add file'),
+		];
+		const shortStats = [
+			' 1 file changed, 0 insertions(+), 0 deletions(-)\n',
+			' 1 file changed, 0 insertions(+), 0 deletions(-)\n',
+			' 1 file changed, 1 insertion(+)\n',
+		];
+
+		test('resolves the path of a followed file at each commit', () => {
+			// `git log --format=... -z --shortstat --numstat --follow -- new.txt` for a binary change, a rename and an add
+			const numStats = ['-\t-\tnew.txt\x00', '0\t0\t\x00old name.txt\x00new.txt\x00', '1\t0\told name.txt\x00'];
+			const output = commits.map((commit, index) => commit + numStats[index] + shortStats[index]).join('');
+			const withoutNumStats = commits.map((commit, index) => commit + shortStats[index]).join('');
+
+			assert.deepStrictEqual(
+				parseGitFileLog(output),
+				parseGitCommits(withoutNumStats).map((commit, index) => ({ ...commit, filePath: ['new.txt', 'new.txt', 'old name.txt'][index] }))
+			);
+		});
+
+		test('leaves the path unset for commits without changes to the file', () => {
+			const output = commits[0] + shortStats[0] + commits[1] + '0\t0\tnew.txt\x00' + shortStats[1];
+			assert.deepStrictEqual(parseGitFileLog(output).map(commit => commit.filePath), [undefined, 'new.txt']);
+		});
+	});
+
+	suite('SHA-256 object IDs', () => {
+		// Output of git in a SHA-256 repository with two commits, an annotated tag and a stash
+		const head = '97c133cfdfb53abc791d4c5c2186bce8b51c7b9f1b63acc2d6c1a1544589175d';
+		const root = '979d257866c87f0356f20aa79fdc44f9c1867f22dafdc59c406b039d2f4e0aa9';
+		const tagObject = '77c541ac584bfdabd8fe4fdd62df1ba822b8dfee903c33aa307fa7bce52019e1';
+		const stash = 'c8fdc398daf18798c276b85b19cacacf2b776fb6fe506076ddd9d15a3d0d824a';
+		const stashIndex = '71a02ddd04b06f248f71e0b0de22c698aba5977de67c5e55ce222056ed450ffc';
+
+		const commit = (hash: string, date: number, parents: string, refNames: string, message: string) =>
+			`${hash}\nJohn Doe\njohn@doe.com\n${date}\n${date}\n${parents}\n${refNames}\n${message}\n\x00`;
+		const headCommit = commit(head, 1767312000, root, 'HEAD -> main, tag: v1', 'Change file');
+		const rootCommit = commit(root, 1767225600, '', '', 'Add file');
+
+		let git: Git;
+		let logger: LogOutputChannel;
+
+		suiteSetup(() => {
+			logger = window.createOutputChannel('git SHA-256 object IDs test', { log: true });
+			git = new Git({ gitPath: 'git', userAgent: 'git-sha256-object-ids-test', version: '2.54.0' });
+		});
+
+		suiteTeardown(() => {
+			logger?.dispose();
+		});
+
+		function repositoryWithOutput(stdout: string): Repository {
+			const repository = new Repository(git, '', undefined, { path: '', isBare: false }, logger);
+			repository.exec = async () => ({ stdout, stderr: '', exitCode: 0 });
+			return repository;
+		}
+
+		test('parses commits', () => {
+			assert.deepStrictEqual(parseGitCommits(headCommit + rootCommit).map(c => ({ hash: c.hash, parents: c.parents })), [
+				{ hash: head, parents: [root] },
+				{ hash: root, parents: [] }
+			]);
+		});
+
+		test('parses the file log', () => {
+			const output = headCommit + '\n1\t0\tf.txt\x00' + rootCommit + '\n1\t0\tf.txt\x00';
+			assert.deepStrictEqual(parseGitFileLog(output).map(c => ({ hash: c.hash, filePath: c.filePath })), [
+				{ hash: head, filePath: 'f.txt' },
+				{ hash: root, filePath: 'f.txt' }
+			]);
+		});
+
+		test('parses refs', async () => {
+			const repository = repositoryWithOutput(`refs/heads/main\0${head}\0\nrefs/stash\0${stash}\0\nrefs/tags/v1\0${tagObject}\0${head}\n`);
+			assert.deepStrictEqual((await repository.getRefs({})).map(ref => ({ name: ref.name, commit: ref.commit, type: ref.type })), [
+				{ name: 'main', commit: head, type: RefType.Head },
+				{ name: 'v1', commit: head, type: RefType.Tag }
+			]);
+		});
+
+		test('parses stashes', async () => {
+			const repository = repositoryWithOutput(`${stash}\n${head} ${stashIndex}\nstash@{0}\nWIP on main: 97c133c Change file\n1767312000\n1767312000\x00`);
+			assert.deepStrictEqual((await repository.getStashes()).map(s => ({ hash: s.hash, parents: s.parents })), [
+				{ hash: stash, parents: [head, stashIndex] }
+			]);
+		});
+
+		test('parses blame information', async () => {
+			const repository = repositoryWithOutput([
+				`${head} 2 2 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767312000', 'summary Change file', `previous ${root} f.txt`, 'filename f.txt',
+				`${root} 1 1 1`, 'author John Doe', 'author-mail <john@doe.com>', 'author-time 1767225600', 'summary Add file', 'filename f.txt'
+			].join('\n'));
+			assert.deepStrictEqual((await repository.blame2('f.txt'))?.map(b => ({ hash: b.hash, ranges: b.ranges })), [
+				{ hash: head, ranges: [{ startLineNumber: 2, endLineNumber: 2 }] },
+				{ hash: root, ranges: [{ startLineNumber: 1, endLineNumber: 1 }] }
+			]);
 		});
 	});
 
@@ -587,6 +839,118 @@ suite('git', () => {
 				{ mode: '100644', object: 'be859e3f412fa86513cd8bebe8189d1ea1a3e46d', stage: '0', file: 'what.txt' },
 				{ mode: '100644', object: '56ec42c9dc6fcf4534788f0fe34b36e09f37d085', stage: '0', file: 'what.txt2' },
 			]);
+		});
+	});
+
+	suite('getWorktreePathFromGitdir', () => {
+		test('absolute and relative gitdir', function () {
+			const worktreeGitDirPath = path.resolve('/repo/.git/worktrees/feature');
+
+			assert.deepStrictEqual([
+				getWorktreePathFromGitdir(worktreeGitDirPath, '/worktrees/feature/.git'),
+				getWorktreePathFromGitdir(worktreeGitDirPath, '../../../../worktrees/feature/.git')
+			], [
+				'/worktrees/feature',
+				path.resolve('/worktrees/feature')
+			]);
+		});
+	});
+
+	suite('parseCoAuthors', () => {
+		test('no co-authors', function () {
+			assert.deepStrictEqual(parseCoAuthors('This is a commit message.'), []);
+		});
+
+		test('single co-author', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors('Fix bug\n\nCo-authored-by: Jane Doe <jane@example.com>'),
+				[{ name: 'Jane Doe', email: 'jane@example.com' }]
+			);
+		});
+
+		test('multiple co-authors', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors('Fix bug\n\nCo-authored-by: Jane Doe <jane@example.com>\nCo-authored-by: Bob Smith <bob@example.com>'),
+				[
+					{ name: 'Jane Doe', email: 'jane@example.com' },
+					{ name: 'Bob Smith', email: 'bob@example.com' }
+				]
+			);
+		});
+
+		test('case insensitive', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors('Fix bug\n\nco-authored-by: Jane Doe <jane@example.com>'),
+				[{ name: 'Jane Doe', email: 'jane@example.com' }]
+			);
+		});
+
+		test('AI co-author (Copilot)', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors('Fix bug\n\nCo-authored-by: Copilot <copilot@github.com>'),
+				[{ name: 'Copilot', email: 'copilot@github.com' }]
+			);
+		});
+
+		test('mixed with other trailers', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors('Fix bug\n\nSigned-off-by: Admin <admin@corp.com>\nCo-authored-by: Jane Doe <jane@example.com>'),
+				[{ name: 'Jane Doe', email: 'jane@example.com' }]
+			);
+		});
+
+		test('duplicate co-authors (squash merge)', function () {
+			assert.deepStrictEqual(
+				parseCoAuthors([
+					'Fix bug (#123)',
+					'',
+					'* First change',
+					'',
+					'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>',
+					'',
+					'* Second change',
+					'',
+					'Co-authored-by: Jane Doe <jane@example.com>',
+					'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>',
+					'',
+					'---------',
+					'',
+					'Co-authored-by: Copilot <223556219+copilot@users.noreply.github.com>',
+					'Co-authored-by: Jane <JANE@example.com>'
+				].join('\n')),
+				[
+					{ name: 'Copilot', email: '223556219+Copilot@users.noreply.github.com' },
+					{ name: 'Jane Doe', email: 'jane@example.com' }
+				]
+			);
+		});
+	});
+
+	suite('stripCommitMessageComments', () => {
+		test('keeps the blank lines of a commit template', () => {
+			const template = [
+				'# Instruction for summary format',
+				'<summary>',
+				'# Leave the next line blank',
+				'',
+				'# Optional, additional stuff to add instructions..',
+				'',
+				'# Instructions for issue link',
+				'Issue-Link:',
+				''
+			].join('\n');
+
+			assert.deepStrictEqual(
+				[stripCommitMessageComments(template), stripCommitMessageComments(template.replace(/\n/g, '\r\n'))],
+				['<summary>\n\nIssue-Link:', '<summary>\n\nIssue-Link:']
+			);
+		});
+
+		test('removes comments of a merge message and keeps indented lines', () => {
+			assert.deepStrictEqual(
+				stripCommitMessageComments('Merge branch \'x\'\n\n  - indented\n \n\n# Conflicts:\n#\ta.txt\n'),
+				'Merge branch \'x\'\n\n  - indented'
+			);
 		});
 	});
 
@@ -660,6 +1024,20 @@ suite('git', () => {
 			assert.deepStrictEqual(
 				[...splitInChunks(['0', '01', '012', '0', '01', '012', '0', '01', '012'], 9)],
 				[['0', '01', '012', '0', '01'], ['012', '0', '01', '012']]
+			);
+		});
+	});
+
+	suite('path helpers', () => {
+		test('file system root contains its descendants', () => {
+			// "C:\" on Windows, "/" on macOS and Linux
+			const root = path.parse(os.tmpdir()).root;
+			const folder = path.join(root, 'repo');
+			const file = path.join(folder, 'file.txt');
+
+			assert.deepStrictEqual(
+				[isDescendant(root, file), relativePathWithNoFallback(root, file), pathEquals(`${folder}/`, folder)],
+				[true, path.join('repo', 'file.txt'), true]
 			);
 		});
 	});

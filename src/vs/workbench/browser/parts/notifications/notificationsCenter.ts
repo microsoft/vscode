@@ -7,20 +7,21 @@ import './media/notificationsCenter.css';
 import './media/notificationsActions.css';
 import { NOTIFICATIONS_CENTER_HEADER_FOREGROUND, NOTIFICATIONS_CENTER_HEADER_BACKGROUND, NOTIFICATIONS_CENTER_BORDER } from '../../../common/theme.js';
 import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
-import { INotificationsModel, INotificationChangeEvent, NotificationChangeType, NotificationViewItemContentChangeKind } from '../../../common/notifications.js';
+import { INotificationsModel, INotificationChangeEvent, NotificationChangeType, NotificationViewItemContentChangeKind, NotificationsSettings, NotificationsPosition, getNotificationsPosition } from '../../../common/notifications.js';
 import { IWorkbenchLayoutService, Parts } from '../../../services/layout/browser/layoutService.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { INotificationsCenterController, NotificationActionRunner } from './notificationsCommands.js';
 import { NotificationsList } from './notificationsList.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-import { $, Dimension, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
-import { widgetShadow } from '../../../../platform/theme/common/colorRegistry.js';
+import { $, Dimension, getActiveElement, isAncestorOfActiveElement, isHTMLElement } from '../../../../base/browser/dom.js';
 import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { localize } from '../../../../nls.js';
 import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
-import { ClearAllNotificationsAction, ConfigureDoNotDisturbAction, ToggleDoNotDisturbBySourceAction, HideNotificationsCenterAction, ToggleDoNotDisturbAction } from './notificationsActions.js';
+import { ClearAllNotificationsAction, ConfigureDoNotDisturbAction, ConfigureNotificationsPositionAction, ToggleDoNotDisturbBySourceAction, HideNotificationsCenterAction, ToggleDoNotDisturbAction, hideIcon, hideUpIcon } from './notificationsActions.js';
 import { IAction, Separator, toAction } from '../../../../base/common/actions.js';
+import { IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
+import { createActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { assertReturnsAllDefined, assertReturnsDefined } from '../../../../base/common/types.js';
 import { NotificationsCenterVisibleContext } from '../../../common/contextkeys.js';
@@ -29,6 +30,15 @@ import { mainWindow } from '../../../../base/browser/window.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { DropdownMenuActionViewItem } from '../../../../base/browser/ui/dropdown/dropdownActionViewItem.js';
 import { AccessibilitySignal, IAccessibilitySignalService } from '../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { DEFAULT_CUSTOM_TITLEBAR_HEIGHT } from '../../../../platform/window/common/window.js';
+import { ThemeIcon } from '../../../../base/common/themables.js';
+import { onDidChangeNotificationRowHeight } from './notificationsViewer.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logNotificationInteraction } from '../../../common/notificationTelemetry.js';
+import { disposableTimeout } from '../../../../base/common/async.js';
+import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { getNotificationActivityBarColumnWidth, observeNotificationActivityBarColumn } from './notificationsLayout.js';
 
 export class NotificationsCenter extends Themable implements INotificationsCenterController {
 
@@ -43,11 +53,16 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 	private notificationsCenterHeader: HTMLElement | undefined;
 	private notificationsCenterTitle: HTMLSpanElement | undefined;
 	private notificationsList: NotificationsList | undefined;
+	private readonly pendingListHide = this._register(new MutableDisposable<DisposableStore>());
+	private previousFocus: HTMLElement | undefined;
+	private previousFocusRestorer: (() => boolean) | undefined;
+	private focusRestorerProvider: ((element: HTMLElement) => (() => boolean) | undefined) | undefined;
 	private _isVisible: boolean | undefined;
 	private workbenchDimensions: Dimension | undefined;
 	private readonly notificationsCenterVisibleContextKey;
 	private clearAllAction: ClearAllNotificationsAction | undefined;
 	private configureDoNotDisturbAction: ConfigureDoNotDisturbAction | undefined;
+	private hideAction: HideNotificationsCenterAction | undefined;
 
 	constructor(
 		private readonly container: HTMLElement,
@@ -55,12 +70,15 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		@IThemeService themeService: IThemeService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
-		@IContextKeyService contextKeyService: IContextKeyService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IEditorGroupsService private readonly editorGroupService: IEditorGroupsService,
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@INotificationService private readonly notificationService: INotificationService,
 		@IAccessibilitySignalService private readonly accessibilitySignalService: IAccessibilitySignalService,
-		@IContextMenuService private readonly contextMenuService: IContextMenuService
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@IConfigurationService private readonly configurationService: IConfigurationService,
+		@IMenuService private readonly menuService: IMenuService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super(themeService);
 
@@ -73,6 +91,52 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		this._register(this.model.onDidChangeNotification(e => this.onDidChangeNotification(e)));
 		this._register(this.layoutService.onDidLayoutMainContainer(dimension => this.layout(Dimension.lift(dimension))));
 		this._register(this.notificationService.onDidChangeFilter(() => this.onDidChangeFilter()));
+		this._register(this.configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(NotificationsSettings.NOTIFICATIONS_POSITION)) {
+				this.updatePositionClass();
+				this.layout(this.workbenchDimensions);
+			}
+		}));
+		this._register(observeNotificationActivityBarColumn(this.container, () => this.layout(this.workbenchDimensions)));
+	}
+
+	private updatePositionClass(): void {
+		if (!this.notificationsCenterContainer) {
+			return;
+		}
+
+		const position = getNotificationsPosition(this.configurationService);
+		this.notificationsCenterContainer.classList.remove('bottom-right', 'bottom-left', 'top-right');
+		this.notificationsCenterContainer.classList.add(position);
+
+		this.updateHideActionIcon();
+		this.updateTopOffset();
+	}
+
+	private updateHideActionIcon(): void {
+		if (!this.hideAction) {
+			return;
+		}
+
+		const position = getNotificationsPosition(this.configurationService);
+		this.hideAction.class = ThemeIcon.asClassName(position === NotificationsPosition.TOP_RIGHT ? hideUpIcon : hideIcon);
+	}
+
+	private updateTopOffset(): void {
+		if (!this.notificationsCenterContainer) {
+			return;
+		}
+
+		const position = getNotificationsPosition(this.configurationService);
+		if (position === NotificationsPosition.TOP_RIGHT) {
+			let topOffset = 7;
+			if (this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
+				topOffset += DEFAULT_CUSTOM_TITLEBAR_HEIGHT;
+			}
+			this.notificationsCenterContainer.style.top = `${topOffset}px`;
+		} else {
+			this.notificationsCenterContainer.style.top = '';
+		}
 	}
 
 	private onDidChangeFilter(): void {
@@ -83,6 +147,10 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 	get isVisible(): boolean {
 		return !!this._isVisible;
+	}
+
+	setFocusRestorerProvider(provider: (element: HTMLElement) => (() => boolean) | undefined): void {
+		this.focusRestorerProvider = provider;
 	}
 
 	show(): void {
@@ -98,6 +166,10 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 			return; // already visible
 		}
 
+		const focused = getActiveElement();
+		this.previousFocus = this.container.classList.contains('agent-sessions-workbench') && isHTMLElement(focused) && this.container.contains(focused) ? focused : undefined;
+		this.previousFocusRestorer = this.previousFocus && this.focusRestorerProvider?.(this.previousFocus);
+
 		// Lazily create if showing for the first time
 		if (!this.notificationsCenterContainer) {
 			this.create();
@@ -108,7 +180,12 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		// Make visible
 		const [notificationsList, notificationsCenterContainer] = assertReturnsAllDefined(this.notificationsList, this.notificationsCenterContainer);
+		if (this.pendingListHide.value) {
+			this.pendingListHide.clear();
+			notificationsList.hide();
+		}
 		this._isVisible = true;
+		notificationsCenterContainer.inert = false;
 		notificationsCenterContainer.classList.add('visible');
 		notificationsList.show();
 
@@ -126,6 +203,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		// Mark as visible
 		this.model.notifications.forEach(notification => notification.updateVisibility(true));
+		notificationsList.setTelemetryVisibility(true);
 
 		// Context Key
 		this.notificationsCenterVisibleContextKey.set(true);
@@ -142,7 +220,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 			clearAllAction.enabled = false;
 		} else {
 			notificationsCenterTitle.textContent = localize('notifications', "Notifications");
-			clearAllAction.enabled = this.model.notifications.some(notification => !notification.hasProgress);
+			clearAllAction.enabled = this.model.notifications.some(notification => !notification.hasActiveProgress);
 		}
 	}
 
@@ -150,6 +228,9 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		// Container
 		this.notificationsCenterContainer = $('.notifications-center');
+
+		// Apply position class
+		this.updatePositionClass();
 
 		// Header
 		this.notificationsCenterHeader = $('.notifications-center-header');
@@ -163,13 +244,24 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		const toolbarContainer = $('.notifications-center-header-toolbar');
 		this.notificationsCenterHeader.appendChild(toolbarContainer);
 
-		const actionRunner = this._register(this.instantiationService.createInstance(NotificationActionRunner));
+		const actionRunner = this._register(this.instantiationService.createInstance(NotificationActionRunner, 'center'));
 
 		const that = this;
 		const notificationsToolBar = this._register(new ActionBar(toolbarContainer, {
 			ariaLabel: localize('notificationsToolbar', "Notification Center Actions"),
 			actionRunner,
 			actionViewItemProvider: (action, options) => {
+				if (action.id === ConfigureNotificationsPositionAction.ID) {
+					return this._register(this.instantiationService.createInstance(DropdownMenuActionViewItem, action, {
+						getActions: () => Separator.join(...this.menuService.getMenuActions(MenuId.NotificationsCenterPositionMenu, this.contextKeyService).map(([, actions]) => actions)),
+					}, this.contextMenuService, {
+						...options,
+						actionRunner,
+						classNames: action.class,
+						keybindingProvider: action => this.keybindingService.lookupKeybinding(action.id)
+					}));
+				}
+
 				if (action.id === ConfigureDoNotDisturbAction.ID) {
 					return this._register(this.instantiationService.createInstance(DropdownMenuActionViewItem, action, {
 						getActions() {
@@ -211,7 +303,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 					}));
 				}
 
-				return undefined;
+				return createActionViewItem(this.instantiationService, action, options);
 			}
 		}));
 
@@ -221,13 +313,19 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		this.configureDoNotDisturbAction = this._register(this.instantiationService.createInstance(ConfigureDoNotDisturbAction, ConfigureDoNotDisturbAction.ID, ConfigureDoNotDisturbAction.LABEL));
 		notificationsToolBar.push(this.configureDoNotDisturbAction, { icon: true, label: false });
 
-		const hideAllAction = this._register(this.instantiationService.createInstance(HideNotificationsCenterAction, HideNotificationsCenterAction.ID, HideNotificationsCenterAction.LABEL));
-		notificationsToolBar.push(hideAllAction, { icon: true, label: false, keybinding: this.getKeybindingLabel(hideAllAction) });
+		const configureNotificationsPositionAction = this._register(this.instantiationService.createInstance(ConfigureNotificationsPositionAction, ConfigureNotificationsPositionAction.ID, ConfigureNotificationsPositionAction.LABEL));
+		notificationsToolBar.push(configureNotificationsPositionAction, { icon: true, label: false });
+
+		this.hideAction = this._register(this.instantiationService.createInstance(HideNotificationsCenterAction, HideNotificationsCenterAction.ID, HideNotificationsCenterAction.LABEL));
+		this.updateHideActionIcon();
+		notificationsToolBar.push(this.hideAction, { icon: true, label: false, keybinding: this.getKeybindingLabel(this.hideAction) });
 
 		// Notifications List
-		this.notificationsList = this.instantiationService.createInstance(NotificationsList, this.notificationsCenterContainer, {
+		this.notificationsList = this._register(this.instantiationService.createInstance(NotificationsList, this.notificationsCenterContainer, {
+			telemetrySurface: 'center',
 			widgetAriaLabel: localize('notificationsCenterWidgetAriaLabel', "Notifications Center")
-		});
+		}));
+		this._register(onDidChangeNotificationRowHeight(() => this.notificationsList?.updateNotificationHeights()));
 		this.container.appendChild(this.notificationsCenterContainer);
 	}
 
@@ -264,6 +362,11 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 							notificationsList.updateNotificationHeight(e.item);
 						}
 						break;
+					case NotificationViewItemContentChangeKind.PROGRESS:
+						if (e.activeProgressChanged) {
+							notificationsList.updateNotificationsList(e.index, 1, [e.item]);
+						}
+						break;
 				}
 				break;
 			case NotificationChangeType.EXPAND_COLLAPSE:
@@ -282,26 +385,39 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 
 		// Hide if no more notifications to show
 		if (this.model.notifications.length === 0) {
-			this.hide();
-
-			// Restore focus to editor group if we had focus
-			if (focusEditor) {
-				this.editorGroupService.activeGroup.focus();
-			}
+			this.hide(focusEditor);
 		}
 	}
 
-	hide(): void {
+	hide(restoreFocus = false): void {
 		if (!this._isVisible || !this.notificationsCenterContainer || !this.notificationsList) {
 			return; // already hidden
 		}
 
-		const focusEditor = isAncestorOfActiveElement(this.notificationsCenterContainer);
+		const focusEditor = restoreFocus || isAncestorOfActiveElement(this.notificationsCenterContainer);
 
 		// Hide
 		this._isVisible = false;
+		this.notificationsCenterContainer.inert = true;
 		this.notificationsCenterContainer.classList.remove('visible');
-		this.notificationsList.hide();
+		this.notificationsList.setTelemetryVisibility(false);
+
+		// Keep the rendered rows until the exit transition finishes or is cancelled.
+		const animations = this.notificationsCenterContainer.getAnimations();
+		if (animations.length) {
+			const pending = new DisposableStore();
+			this.pendingListHide.value = pending;
+			const finish = () => {
+				if (this.pendingListHide.value === pending) {
+					this.pendingListHide.clear();
+					this.notificationsList?.hide();
+				}
+			};
+			pending.add(disposableTimeout(finish, 250));
+			void Promise.allSettled(animations.map(animation => animation.finished)).then(finish);
+		} else {
+			this.notificationsList.hide();
+		}
 
 		// Mark as hidden
 		this.model.notifications.forEach(notification => notification.updateVisibility(false));
@@ -312,16 +428,21 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		// Event
 		this._onDidChangeVisibility.fire();
 
-		// Restore focus to editor group if we had focus
+		// Restore focus only when the center owned it.
 		if (focusEditor) {
-			this.editorGroupService.activeGroup.focus();
+			if (this.previousFocus?.isConnected && this.previousFocus.getClientRects().length) {
+				this.previousFocus.focus();
+			}
+			if (getActiveElement() !== this.previousFocus && !this.previousFocusRestorer?.()) {
+				this.editorGroupService.activeGroup.focus();
+			}
 		}
+		this.previousFocus = undefined;
+		this.previousFocusRestorer = undefined;
 	}
 
 	override updateStyles(): void {
 		if (this.notificationsCenterContainer && this.notificationsCenterHeader) {
-			const widgetShadowColor = this.getColor(widgetShadow);
-			this.notificationsCenterContainer.style.boxShadow = widgetShadowColor ? `0 0 8px 2px ${widgetShadowColor}` : '';
 
 			const borderColor = this.getColor(NOTIFICATIONS_CENTER_BORDER);
 			this.notificationsCenterContainer.style.border = borderColor ? `1px solid ${borderColor}` : '';
@@ -350,6 +471,9 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 				// Make sure notifications are not exceding available width
 				availableWidth = this.workbenchDimensions.width;
 				availableWidth -= (2 * 8); // adjust for paddings left and right
+				if (getNotificationsPosition(this.configurationService) !== NotificationsPosition.BOTTOM_LEFT) {
+					availableWidth -= getNotificationActivityBarColumnWidth(this.container);
+				}
 
 				// Make sure notifications are not exceeding available height
 				availableHeight = this.workbenchDimensions.height - 35 /* header */;
@@ -364,24 +488,28 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 				availableHeight -= (2 * 12); // adjust for paddings top and bottom
 			}
 
+			// Update position offset
+			this.updateTopOffset();
+
 			// Apply to list
 			const notificationsList = assertReturnsDefined(this.notificationsList);
-			notificationsList.layout(Math.min(maxWidth, availableWidth), Math.min(maxHeight, availableHeight));
+			notificationsList.layout(Math.max(0, Math.min(maxWidth, availableWidth)), Math.min(maxHeight, availableHeight));
 		}
 	}
 
 	clearAll(): void {
+		const surface = this.isVisible ? 'center' : undefined;
 
 		// Hide notifications center first
 		this.hide();
 
 		// Close all
 		for (const notification of [...this.model.notifications] /* copy array since we modify it from closing */) {
-			if (!notification.hasProgress) {
+			if (!notification.hasActiveProgress) {
+				logNotificationInteraction(this.telemetryService, notification, 'clearAll', surface);
 				notification.close();
 			}
 			this.accessibilitySignalService.playSignal(AccessibilitySignal.clear);
 		}
 	}
 }
-

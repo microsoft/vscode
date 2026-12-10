@@ -4,14 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { CancellationToken } from '../../../base/common/cancellation.js';
-import { Emitter } from '../../../base/common/event.js';
-import { dispose, IDisposable } from '../../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../../base/common/event.js';
+import { Disposable, DisposableMap, IDisposable } from '../../../base/common/lifecycle.js';
 import { ExtHostCommands } from './extHostCommands.js';
 import { IExtHostWorkspaceProvider } from './extHostWorkspace.js';
 import { InputBox, InputBoxOptions, InputBoxValidationMessage, QuickInput, QuickInputButton, QuickPick, QuickPickItem, QuickPickItemButtonEvent, QuickPickOptions, WorkspaceFolder, WorkspaceFolderPickOptions } from 'vscode';
 import { ExtHostQuickOpenShape, IMainContext, MainContext, TransferQuickInput, TransferQuickInputButton, TransferQuickPickItemOrSeparator } from './extHost.protocol.js';
-import { QuickInputButtons, QuickPickItemKind, InputBoxValidationSeverity, QuickInputButtonLocation } from './extHostTypes.js';
-import { isCancellationError } from '../../../base/common/errors.js';
+import { QuickInputButtons, QuickPickItemKind, InputBoxValidationSeverity } from './extHostTypes.js';
+import { BugIndicatingError, isCancellationError } from '../../../base/common/errors.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { coalesce } from '../../../base/common/arrays.js';
 import Severity from '../../../base/common/severity.js';
@@ -20,7 +20,7 @@ import { IconPath, MarkdownString } from './extHostTypeConverters.js';
 
 export type Item = string | QuickPickItem;
 
-export interface ExtHostQuickOpen {
+export interface ExtHostQuickOpen extends IDisposable {
 	showQuickPick(extension: IExtensionDescription, itemsOrItemsPromise: QuickPickItem[] | Promise<QuickPickItem[]>, options: QuickPickOptions & { canPickMany: true }, token?: CancellationToken): Promise<QuickPickItem[] | undefined>;
 	showQuickPick(extension: IExtensionDescription, itemsOrItemsPromise: string[] | Promise<string[]>, options?: QuickPickOptions, token?: CancellationToken): Promise<string | undefined>;
 	showQuickPick(extension: IExtensionDescription, itemsOrItemsPromise: QuickPickItem[] | Promise<QuickPickItem[]>, options?: QuickPickOptions, token?: CancellationToken): Promise<QuickPickItem | undefined>;
@@ -38,7 +38,7 @@ export interface ExtHostQuickOpen {
 export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IExtHostWorkspaceProvider, commands: ExtHostCommands): ExtHostQuickOpenShape & ExtHostQuickOpen {
 	const proxy = mainContext.getProxy(MainContext.MainThreadQuickOpen);
 
-	class ExtHostQuickOpenImpl implements ExtHostQuickOpenShape {
+	class ExtHostQuickOpenImpl extends Disposable implements ExtHostQuickOpenShape {
 
 		private _workspace: IExtHostWorkspaceProvider;
 		private _commands: ExtHostCommands;
@@ -46,11 +46,12 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		private _onDidSelectItem?: (handle: number) => void;
 		private _validateInput?: (input: string) => string | InputBoxValidationMessage | undefined | null | Thenable<string | InputBoxValidationMessage | undefined | null>;
 
-		private _sessions = new Map<number, ExtHostQuickInput>();
+		private readonly _sessions = this._register(new DisposableMap<number, ExtHostQuickInput>());
 
 		private _instances = 0;
 
 		constructor(workspace: IExtHostWorkspaceProvider, commands: ExtHostCommands) {
+			super();
 			this._workspace = workspace;
 			this._commands = commands;
 		}
@@ -65,10 +66,6 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 			const itemsPromise = Promise.resolve(itemsOrItemsPromise);
 
 			const instance = ++this._instances;
-
-			if (options?.prompt) {
-				checkProposedApiEnabled(extension, 'quickPickPrompt');
-			}
 
 			const quickPickWidget = proxy.$show(instance, {
 				title: options?.title,
@@ -100,10 +97,6 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 						} else {
 							if (item.tooltip) {
 								checkProposedApiEnabled(extension, 'quickPickItemTooltip');
-							}
-
-							if (item.resourceUri) {
-								checkProposedApiEnabled(extension, 'quickPickItemResource');
 							}
 
 							pickItems.push({
@@ -220,14 +213,25 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		// ---- QuickInput
 
 		createQuickPick<T extends QuickPickItem>(extension: IExtensionDescription): QuickPick<T> {
-			const session: ExtHostQuickPick<T> = new ExtHostQuickPick(extension, () => this._sessions.delete(session._id));
-			this._sessions.set(session._id, session);
-			return session;
+			if (this._store.isDisposed) {
+				throw new BugIndicatingError('Cannot create quick input after its owner is disposed');
+			}
+			return this.registerSession(new ExtHostQuickPick<T>(extension));
 		}
 
 		createInputBox(extension: IExtensionDescription): InputBox {
-			const session: ExtHostInputBox = new ExtHostInputBox(extension, () => this._sessions.delete(session._id));
+			if (this._store.isDisposed) {
+				throw new BugIndicatingError('Cannot create quick input after its owner is disposed');
+			}
+			return this.registerSession(new ExtHostInputBox(extension));
+		}
+
+		private registerSession<T extends ExtHostQuickInput>(session: T): T {
 			this._sessions.set(session._id, session);
+			const listener = this._register(Event.once(session.onDidDispose)(() => {
+				this._sessions.deleteAndDispose(session._id);
+				this._store.delete(listener);
+			}));
 			return session;
 		}
 
@@ -260,10 +264,10 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 			session?._fireDidTriggerButton(handle, checked);
 		}
 
-		$onDidTriggerItemButton(sessionId: number, itemHandle: number, buttonHandle: number): void {
+		$onDidTriggerItemButton(sessionId: number, itemHandle: number, buttonHandle: number, checked?: boolean): void {
 			const session = this._sessions.get(sessionId);
 			if (session instanceof ExtHostQuickPick) {
-				session._fireDidTriggerItemButton(itemHandle, buttonHandle);
+				session._fireDidTriggerItemButton(itemHandle, buttonHandle, checked);
 			}
 		}
 
@@ -273,7 +277,7 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		}
 	}
 
-	class ExtHostQuickInput implements QuickInput {
+	class ExtHostQuickInput extends Disposable implements QuickInput {
 
 		private static _nextId = 1;
 		_id = ExtHostQuickPick._nextId++;
@@ -291,23 +295,21 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		private _placeholder: string | undefined;
 		private _buttons: QuickInputButton[] = [];
 		private _handlesToButtons = new Map<number, QuickInputButton>();
-		private readonly _onDidAcceptEmitter = new Emitter<void>();
-		private readonly _onDidChangeValueEmitter = new Emitter<string>();
-		private readonly _onDidTriggerButtonEmitter = new Emitter<QuickInputButton>();
-		private readonly _onDidHideEmitter = new Emitter<void>();
+		private readonly _onDidAcceptEmitter = this._register(new Emitter<void>());
+		private readonly _onDidChangeValueEmitter = this._register(new Emitter<string>());
+		private readonly _onDidTriggerButtonEmitter = this._register(new Emitter<QuickInputButton>());
+		private readonly _onDidHideEmitter = this._register(new Emitter<void>());
+		private readonly _onDidDisposeEmitter = this._register(new Emitter<void>());
 		private _updateTimeout: Timeout | undefined;
 		private _pendingUpdate: TransferQuickInput = { id: this._id };
 
 		private _disposed = false;
-		protected _disposables: IDisposable[] = [
-			this._onDidTriggerButtonEmitter,
-			this._onDidHideEmitter,
-			this._onDidAcceptEmitter,
-			this._onDidChangeValueEmitter
-		];
 
-		constructor(protected _extension: IExtensionDescription, private _onDidDispose: () => void) {
+		constructor(protected _extension: IExtensionDescription) {
+			super();
 		}
+
+		readonly onDidDispose = this._onDidDisposeEmitter.event;
 
 		get title() {
 			return this._title;
@@ -399,20 +401,6 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		}
 
 		set buttons(buttons: QuickInputButton[]) {
-			if (buttons.some(button =>
-				typeof button.location === 'number' ||
-				typeof button.toggle === 'object' && typeof button.toggle.checked === 'boolean')) {
-				checkProposedApiEnabled(this._extension, 'quickInputButtonLocation');
-			}
-
-			if (buttons.some(button =>
-				typeof button.location === 'number' &&
-				button.location !== QuickInputButtonLocation.Input &&
-				typeof button.toggle === 'object' &&
-				typeof button.toggle.checked === 'boolean')) {
-				throw new Error('QuickInputButtons with toggle set are only supported in the Input location.');
-			}
-
 			this._buttons = buttons.slice();
 			this._handlesToButtons.clear();
 			buttons.forEach((button, i) => {
@@ -426,7 +414,7 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 						tooltip: button.tooltip,
 						handle: button === QuickInputButtons.Back ? -1 : i,
 						location: typeof button.location === 'number' ? button.location : undefined,
-						checked: typeof button.toggle === 'object' && typeof button.toggle.checked === 'boolean' ? button.toggle.checked : undefined
+						toggle: typeof button.toggle === 'object' && typeof button.toggle.checked === 'boolean' ? { checked: button.toggle.checked } : undefined,
 					};
 				})
 			});
@@ -481,18 +469,24 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 			}
 		}
 
-		dispose(): void {
+		override dispose(): void {
 			if (this._disposed) {
 				return;
 			}
 			this._disposed = true;
 			this._fireDidHide();
-			this._disposables = dispose(this._disposables);
-			if (this._updateTimeout) {
-				clearTimeout(this._updateTimeout);
-				this._updateTimeout = undefined;
+			// Keep the disposal notification alive until the other resources have been released.
+			this._store.deleteAndLeak(this._onDidDisposeEmitter);
+			try {
+				super.dispose();
+				if (this._updateTimeout) {
+					clearTimeout(this._updateTimeout);
+					this._updateTimeout = undefined;
+				}
+				this._onDidDisposeEmitter.fire();
+			} finally {
+				this._onDidDisposeEmitter.dispose();
 			}
-			this._onDidDispose();
 			proxy.$dispose(this._id);
 		}
 
@@ -538,18 +532,13 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		private _keepScrollPosition = false;
 		private _activeItems: T[] = [];
 		private _prompt: string | undefined;
-		private readonly _onDidChangeActiveEmitter = new Emitter<T[]>();
+		private readonly _onDidChangeActiveEmitter = this._register(new Emitter<T[]>());
 		private _selectedItems: T[] = [];
-		private readonly _onDidChangeSelectionEmitter = new Emitter<T[]>();
-		private readonly _onDidTriggerItemButtonEmitter = new Emitter<QuickPickItemButtonEvent<T>>();
+		private readonly _onDidChangeSelectionEmitter = this._register(new Emitter<T[]>());
+		private readonly _onDidTriggerItemButtonEmitter = this._register(new Emitter<QuickPickItemButtonEvent<T>>());
 
-		constructor(extension: IExtensionDescription, onDispose: () => void) {
-			super(extension, onDispose);
-			this._disposables.push(
-				this._onDidChangeActiveEmitter,
-				this._onDidChangeSelectionEmitter,
-				this._onDidTriggerItemButtonEmitter
-			);
+		constructor(extension: IExtensionDescription) {
+			super(extension);
 			this.update({ type: 'quickPick' });
 		}
 
@@ -576,10 +565,6 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 						checkProposedApiEnabled(this._extension, 'quickPickItemTooltip');
 					}
 
-					if (item.resourceUri) {
-						checkProposedApiEnabled(this._extension, 'quickPickItemResource');
-					}
-
 					pickItems.push({
 						handle,
 						label: item.label,
@@ -594,7 +579,11 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 							return {
 								iconPathDto: IconPath.from(button.iconPath),
 								tooltip: button.tooltip,
-								handle: i
+								handle: i,
+								toggle:
+									typeof button.toggle === 'object' && typeof button.toggle.checked === 'boolean'
+										? { checked: button.toggle.checked }
+										: undefined,
 							};
 						}),
 					});
@@ -656,7 +645,6 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		}
 
 		set prompt(prompt: string | undefined) {
-			checkProposedApiEnabled(this._extension, 'quickPickPrompt');
 			this._prompt = prompt;
 			this.update({ prompt });
 		}
@@ -697,13 +685,16 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 
 		onDidTriggerItemButton = this._onDidTriggerItemButtonEmitter.event;
 
-		_fireDidTriggerItemButton(itemHandle: number, buttonHandle: number) {
+		_fireDidTriggerItemButton(itemHandle: number, buttonHandle: number, checked?: boolean) {
 			const item = this._handlesToItems.get(itemHandle)!;
 			if (!item || !item.buttons || !item.buttons.length) {
 				return;
 			}
 			const button = item.buttons[buttonHandle];
 			if (button) {
+				if (checked !== undefined && button.toggle) {
+					button.toggle.checked = checked;
+				}
 				this._onDidTriggerItemButtonEmitter.fire({
 					button,
 					item
@@ -718,8 +709,8 @@ export function createExtHostQuickOpen(mainContext: IMainContext, workspace: IEx
 		private _prompt: string | undefined;
 		private _validationMessage: string | InputBoxValidationMessage | undefined;
 
-		constructor(extension: IExtensionDescription, onDispose: () => void) {
-			super(extension, onDispose);
+		constructor(extension: IExtensionDescription) {
+			super(extension);
 			this.update({ type: 'inputBox' });
 		}
 

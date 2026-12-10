@@ -248,7 +248,7 @@ export class ReferenceWidget extends peekView.PeekViewWidget {
 	private readonly _disposeOnNewModel = new DisposableStore();
 	private readonly _callOnDispose = new DisposableStore();
 
-	private readonly _onDidSelectReference = new Emitter<SelectionEvent>();
+	private readonly _onDidSelectReference = this._callOnDispose.add(new Emitter<SelectionEvent>());
 	readonly onDidSelectReference = this._onDidSelectReference.event;
 
 	private _tree!: ReferencesTree;
@@ -362,7 +362,9 @@ export class ReferenceWidget extends peekView.PeekViewWidget {
 				enabled: false
 			}
 		};
-		this._preview = this._instantiationService.createInstance(EmbeddedCodeEditorWidget, this._previewContainer, options, {}, this.editor);
+		this._preview = this._instantiationService.createInstance(EmbeddedCodeEditorWidget, this._previewContainer, options, {
+			editorViewBackgrounds: { content: peekView.peekViewEditorBackground, gutter: peekView.peekViewEditorGutterBackground },
+		}, this.editor);
 		dom.hide(this._previewContainer);
 		this._previewNotAvailableMessage = this._instantiationService.createInstance(TextModel, nls.localize('missingPreviewMessage', "no preview available"), PLAINTEXT_LANGUAGE_ID, TextModel.DEFAULT_CREATION_OPTIONS, null);
 

@@ -130,7 +130,7 @@ declare module 'vscode' {
 		 * 'iso88597', 'windows1255', 'iso88598', 'iso885910', 'iso885916', 'windows1254',
 		 * 'iso88599', 'windows1258', 'gbk', 'gb18030', 'cp950', 'big5hkscs', 'shiftjis',
 		 * 'eucjp', 'euckr', 'windows874', 'iso885911', 'koi8ru', 'koi8t', 'gb2312',
-		 * 'cp865', 'cp850'.
+		 * 'cp865', 'cp850', 'cp857'.
 		 */
 		readonly encoding: string;
 
@@ -1939,6 +1939,17 @@ declare module 'vscode' {
 		detail?: string;
 
 		/**
+		 * A {@link Uri} representing the resource associated with this item.
+		 *
+		 * When set, this property is used to automatically derive several item properties if they are not explicitly provided:
+		 * - **Label**: Derived from the resource's file name when {@link QuickPickItem.label label} is not provided or is empty.
+		 * - **Description**: Derived from the resource's path when {@link QuickPickItem.description description} is not provided or is empty.
+		 * - **Icon**: Derived from the current file icon theme when {@link QuickPickItem.iconPath iconPath} is set to
+		 *   {@link ThemeIcon.File} or {@link ThemeIcon.Folder}.
+		 */
+		resourceUri?: Uri;
+
+		/**
 		 * Optional flag indicating if this item is initially selected.
 		 *
 		 * This is only honored when using the {@link window.showQuickPick showQuickPick} API. To do the same
@@ -1999,6 +2010,13 @@ declare module 'vscode' {
 		 * An optional string to show as placeholder in the input box to guide the user.
 		 */
 		placeHolder?: string;
+
+		/**
+		 * Optional text that provides instructions or context to the user.
+		 *
+		 * The prompt is displayed below the input box and above the list of items.
+		 */
+		prompt?: string;
 
 		/**
 		 * Set to `true` to keep the picker open when focus moves to another part of the editor or to another window.
@@ -4877,13 +4895,13 @@ declare module 'vscode' {
 		 */
 		Color = 15,
 		/**
-		 * The `Reference` completion item kind.
-		 */
-		Reference = 17,
-		/**
 		 * The `File` completion item kind.
 		 */
 		File = 16,
+		/**
+		 * The `Reference` completion item kind.
+		 */
+		Reference = 17,
 		/**
 		 * The `Folder` completion item kind.
 		 */
@@ -5616,6 +5634,9 @@ declare module 'vscode' {
 
 		/**
 		 * The position of this hint.
+		 *
+		 * If multiple hints have the same position, they will be shown in the order
+		 * they appear in the results.
 		 */
 		position: Position;
 
@@ -6460,6 +6481,21 @@ declare module 'vscode' {
 	export type CharacterPair = [string, string];
 
 	/**
+	 * Configuration for line comments.
+	 */
+	export interface LineCommentRule {
+		/**
+		 * The line comment token, like `//`
+		 */
+		comment: string;
+		/**
+		 * Whether the comment token should not be indented and placed at the first column.
+		 * Defaults to false.
+		 */
+		noIndent?: boolean;
+	}
+
+	/**
 	 * Describes how comments for a language work.
 	 */
 	export interface CommentRule {
@@ -6467,7 +6503,7 @@ declare module 'vscode' {
 		/**
 		 * The line comment token, like `// this is a comment`
 		 */
-		lineComment?: string;
+		lineComment?: string | LineCommentRule;
 
 		/**
 		 * The block comment character pair, like `/* block comment *&#47;`
@@ -7784,7 +7820,7 @@ declare module 'vscode' {
 		 *
 		 * Note that the possible values are currently defined as any of the following:
 		 * 'bash', 'cmd', 'csh', 'fish', 'gitbash', 'julia', 'ksh', 'node', 'nu', 'pwsh', 'python',
-		 * 'sh', 'wsl', 'zsh'.
+		 * 'sh', 'wsl', 'xonsh', 'zsh'.
 		 */
 		readonly shell: string | undefined;
 	}
@@ -10045,7 +10081,7 @@ declare module 'vscode' {
 	}
 
 	/**
-	 * A panel that contains a webview.
+	 * A panel that contains a {@linkcode Webview}.
 	 */
 	export interface WebviewPanel {
 		/**
@@ -10061,16 +10097,7 @@ declare module 'vscode' {
 		/**
 		 * Icon for the panel shown in UI.
 		 */
-		iconPath?: Uri | {
-			/**
-			 * The icon path for the light theme.
-			 */
-			readonly light: Uri;
-			/**
-			 * The icon path for the dark theme.
-			 */
-			readonly dark: Uri;
-		};
+		iconPath?: IconPath;
 
 		/**
 		 * {@linkcode Webview} belonging to the panel.
@@ -10106,7 +10133,7 @@ declare module 'vscode' {
 		/**
 		 * Fired when the panel is disposed.
 		 *
-		 * This may be because the user closed the panel or because `.dispose()` was
+		 * This may be because the user closed the panel or because {@linkcode WebviewPanel.dispose dispose} was
 		 * called on it.
 		 *
 		 * Trying to use the panel after it has been disposed throws an exception.
@@ -10119,7 +10146,7 @@ declare module 'vscode' {
 		 * A webview panel may only show in a single column at a time. If it is already showing, this
 		 * method moves it to a new column.
 		 *
-		 * @param viewColumn View column to show the panel in. Shows in the current `viewColumn` if undefined.
+		 * @param viewColumn View column to show the panel in. Shows in the current {@linkcode WebviewPanel.viewColumn} if undefined.
 		 * @param preserveFocus When `true`, the webview will not take focus.
 		 */
 		reveal(viewColumn?: ViewColumn, preserveFocus?: boolean): void;
@@ -10129,17 +10156,17 @@ declare module 'vscode' {
 		 *
 		 * This closes the panel if it showing and disposes of the resources owned by the webview.
 		 * Webview panels are also disposed when the user closes the webview panel. Both cases
-		 * fire the `onDispose` event.
+		 * fire the {@linkcode onDidDispose} event.
 		 */
 		dispose(): any;
 	}
 
 	/**
-	 * Event fired when a webview panel's view state changes.
+	 * Event fired when a {@linkcode WebviewPanel webview panel's} view state changes.
 	 */
 	export interface WebviewPanelOnDidChangeViewStateEvent {
 		/**
-		 * Webview panel whose view state changed.
+		 * {@linkcode WebviewPanel} whose view state changed.
 		 */
 		readonly webviewPanel: WebviewPanel;
 	}
@@ -10274,12 +10301,12 @@ declare module 'vscode' {
 		 *
 		 * To save resources, the editor normally deallocates webview documents (the iframe content) that are not visible.
 		 * For example, when the user collapse a view or switches to another top level activity in the sidebar, the
-		 * `WebviewView` itself is kept alive but the webview's underlying document is deallocated. It is recreated when
+		 * {@linkcode WebviewView} itself is kept alive but the webview's underlying document is deallocated. It is recreated when
 		 * the view becomes visible again.
 		 *
-		 * You can prevent this behavior by setting `retainContextWhenHidden` in the `WebviewOptions`. However this
-		 * increases resource usage and should be avoided wherever possible. Instead, you can use persisted state to
-		 * save off a webview's state so that it can be quickly recreated as needed.
+		 * You can prevent this behavior by setting {@linkcode WebviewOptions.retainContextWhenHidden retainContextWhenHidden} in the {@linkcode WebviewOptions}.
+		 * However this increases resource usage and should be avoided wherever possible. Instead, you can use
+		 * persisted state to save off a webview's state so that it can be quickly recreated as needed.
 		 *
 		 * To save off a persisted state, inside the webview call `acquireVsCodeApi().setState()` with
 		 * any json serializable object. To restore the state again, call `getState()`. For example:
@@ -10302,7 +10329,7 @@ declare module 'vscode' {
 	}
 
 	/**
-	 * Provider for creating `WebviewView` elements.
+	 * Provider for creating {@linkcode WebviewView} elements.
 	 */
 	export interface WebviewViewProvider {
 		/**
@@ -10326,7 +10353,7 @@ declare module 'vscode' {
 	 *
 	 * Text based custom editors use a {@linkcode TextDocument} as their data model. This considerably simplifies
 	 * implementing a custom editor as it allows the editor to handle many common operations such as
-	 * undo and backup. The provider is responsible for synchronizing text changes between the webview and the `TextDocument`.
+	 * undo and backup. The provider is responsible for synchronizing text changes between the webview and the {@linkcode TextDocument}.
 	 */
 	export interface CustomTextEditorProvider {
 
@@ -10336,13 +10363,12 @@ declare module 'vscode' {
 		 * This is called when a user first opens a resource for a `CustomTextEditorProvider`, or if they reopen an
 		 * existing editor using this `CustomTextEditorProvider`.
 		 *
-		 *
 		 * @param document Document for the resource to resolve.
 		 *
 		 * @param webviewPanel The webview panel used to display the editor UI for this resource.
 		 *
 		 * During resolve, the provider must fill in the initial html for the content webview panel and hook up all
-		 * the event listeners on it that it is interested in. The provider can also hold onto the `WebviewPanel` to
+		 * the event listeners on it that it is interested in. The provider can also hold onto the {@linkcode WebviewPanel} to
 		 * use later for example in a command. See {@linkcode WebviewPanel} for additional details.
 		 *
 		 * @param token A cancellation token that indicates the result is no longer needed.
@@ -10390,7 +10416,7 @@ declare module 'vscode' {
 		 *
 		 * This is invoked by the editor when the user undoes this edit. To implement `undo`, your
 		 * extension should restore the document and editor to the state they were in just before this
-		 * edit was added to the editor's internal edit stack by `onDidChangeCustomDocument`.
+		 * edit was added to the editor's internal edit stack by {@linkcode CustomEditorProvider.onDidChangeCustomDocument}.
 		 */
 		undo(): Thenable<void> | void;
 
@@ -10399,7 +10425,7 @@ declare module 'vscode' {
 		 *
 		 * This is invoked by the editor when the user redoes this edit. To implement `redo`, your
 		 * extension should restore the document and editor to the state they were in just after this
-		 * edit was added to the editor's internal edit stack by `onDidChangeCustomDocument`.
+		 * edit was added to the editor's internal edit stack by {@linkcode CustomEditorProvider.onDidChangeCustomDocument}.
 		 */
 		redo(): Thenable<void> | void;
 
@@ -10431,7 +10457,7 @@ declare module 'vscode' {
 		/**
 		 * Unique identifier for the backup.
 		 *
-		 * This id is passed back to your extension in `openCustomDocument` when opening a custom editor from a backup.
+		 * This id is passed back to your extension in {@linkcode CustomReadonlyEditorProvider.openCustomDocument openCustomDocument} when opening a custom editor from a backup.
 		 */
 		readonly id: string;
 
@@ -10496,10 +10522,10 @@ declare module 'vscode' {
 		 * Create a new document for a given resource.
 		 *
 		 * `openCustomDocument` is called when the first time an editor for a given resource is opened. The opened
-		 * document is then passed to `resolveCustomEditor` so that the editor can be shown to the user.
+		 * document is then passed to {@link resolveCustomEditor} so that the editor can be shown to the user.
 		 *
-		 * Already opened `CustomDocument` are re-used if the user opened additional editors. When all editors for a
-		 * given resource are closed, the `CustomDocument` is disposed of. Opening an editor at this point will
+		 * Already opened {@linkcode CustomDocument CustomDocuments} are re-used if the user opened additional editors. When all editors for a
+		 * given resource are closed, the {@linkcode CustomDocument CustomDocuments} is disposed of. Opening an editor at this point will
 		 * trigger another call to `openCustomDocument`.
 		 *
 		 * @param uri Uri of the document to open.
@@ -10549,18 +10575,18 @@ declare module 'vscode' {
 		 * anything from changing some text, to cropping an image, to reordering a list. Your extension is free to
 		 * define what an edit is and what data is stored on each edit.
 		 *
-		 * Firing `onDidChange` causes the editors to be marked as being dirty. This is cleared when the user either
-		 * saves or reverts the file.
+		 * Firing {@linkcode CustomEditorProvider.onDidChangeCustomDocument onDidChangeCustomDocument} causes the
+		 * editors to be marked as being dirty. This is cleared when the user either saves or reverts the file.
 		 *
-		 * Editors that support undo/redo must fire a `CustomDocumentEditEvent` whenever an edit happens. This allows
+		 * Editors that support undo/redo must fire a {@linkcode CustomDocumentEditEvent} whenever an edit happens. This allows
 		 * users to undo and redo the edit using the editor's standard keyboard shortcuts. The editor will also mark
 		 * the editor as no longer being dirty if the user undoes all edits to the last saved state.
 		 *
-		 * Editors that support editing but cannot use the editor's standard undo/redo mechanism must fire a `CustomDocumentContentChangeEvent`.
+		 * Editors that support editing but cannot use the editor's standard undo/redo mechanism must fire a {@linkcode CustomDocumentContentChangeEvent}.
 		 * The only way for a user to clear the dirty state of an editor that does not support undo/redo is to either
 		 * `save` or `revert` the file.
 		 *
-		 * An editor should only ever fire `CustomDocumentEditEvent` events, or only ever fire `CustomDocumentContentChangeEvent` events.
+		 * An editor should only ever fire {@linkcode CustomDocumentEditEvent} events, or only ever fire {@linkcode CustomDocumentContentChangeEvent} events.
 		 */
 		readonly onDidChangeCustomDocument: Event<CustomDocumentEditEvent<T>> | Event<CustomDocumentContentChangeEvent<T>>;
 
@@ -10570,14 +10596,14 @@ declare module 'vscode' {
 		 * This method is invoked by the editor when the user saves a custom editor. This can happen when the user
 		 * triggers save while the custom editor is active, by commands such as `save all`, or by auto save if enabled.
 		 *
-		 * To implement `save`, the implementer must persist the custom editor. This usually means writing the
-		 * file data for the custom document to disk. After `save` completes, any associated editor instances will
-		 * no longer be marked as dirty.
+		 * The implementer must persist the custom editor. This usually means writing the
+		 * file data for the custom document to disk. After {@linkcode saveCustomDocument} completes, any associated
+		 * editor instances will no longer be marked as dirty.
 		 *
 		 * @param document Document to save.
 		 * @param cancellation Token that signals the save is no longer required (for example, if another save was triggered).
 		 *
-		 * @returns Thenable signaling that saving has completed.
+		 * @returns A {@linkcode Thenable} that saving has completed.
 		 */
 		saveCustomDocument(document: T, cancellation: CancellationToken): Thenable<void>;
 
@@ -10585,7 +10611,7 @@ declare module 'vscode' {
 		 * Save a custom document to a different location.
 		 *
 		 * This method is invoked by the editor when the user triggers 'save as' on a custom editor. The implementer must
-		 * persist the custom editor to `destination`.
+		 * persist the custom editor to {@linkcode destination}.
 		 *
 		 * When the user accepts save as, the current editor is be replaced by an non-dirty editor for the newly saved file.
 		 *
@@ -10593,7 +10619,7 @@ declare module 'vscode' {
 		 * @param destination Location to save to.
 		 * @param cancellation Token that signals the save is no longer required.
 		 *
-		 * @returns Thenable signaling that saving has completed.
+		 * @returns A {@linkcode Thenable} signaling that saving has completed.
 		 */
 		saveCustomDocumentAs(document: T, destination: Uri, cancellation: CancellationToken): Thenable<void>;
 
@@ -10603,30 +10629,30 @@ declare module 'vscode' {
 		 * This method is invoked by the editor when the user triggers `File: Revert File` in a custom editor. (Note that
 		 * this is only used using the editor's `File: Revert File` command and not on a `git revert` of the file).
 		 *
-		 * To implement `revert`, the implementer must make sure all editor instances (webviews) for `document`
+		 * The implementer must make sure all editor instances (webviews) for {@linkcode document}
 		 * are displaying the document in the same state is saved in. This usually means reloading the file from the
 		 * workspace.
 		 *
 		 * @param document Document to revert.
 		 * @param cancellation Token that signals the revert is no longer required.
 		 *
-		 * @returns Thenable signaling that the change has completed.
+		 * @returns A {@linkcode Thenable} signaling that the revert has completed.
 		 */
 		revertCustomDocument(document: T, cancellation: CancellationToken): Thenable<void>;
 
 		/**
 		 * Back up a dirty custom document.
 		 *
-		 * Backups are used for hot exit and to prevent data loss. Your `backup` method should persist the resource in
+		 * Backups are used for hot exit and to prevent data loss. Your {@linkcode backupCustomDocument} method should persist the resource in
 		 * its current state, i.e. with the edits applied. Most commonly this means saving the resource to disk in
 		 * the `ExtensionContext.storagePath`. When the editor reloads and your custom editor is opened for a resource,
 		 * your extension should first check to see if any backups exist for the resource. If there is a backup, your
 		 * extension should load the file contents from there instead of from the resource in the workspace.
 		 *
-		 * `backup` is triggered approximately one second after the user stops editing the document. If the user
-		 * rapidly edits the document, `backup` will not be invoked until the editing stops.
+		 * {@linkcode backupCustomDocument} is triggered approximately one second after the user stops editing the document. If the user
+		 * rapidly edits the document, {@linkcode backupCustomDocument} will not be invoked until the editing stops.
 		 *
-		 * `backup` is not invoked when `auto save` is enabled (since auto save already persists the resource).
+		 * {@linkcode backupCustomDocument} is not invoked when `auto save` is enabled (since auto save already persists the resource).
 		 *
 		 * @param document Document to backup.
 		 * @param context Information that can be used to backup the document.
@@ -10634,6 +10660,8 @@ declare module 'vscode' {
 		 * extension to decided how to respond to cancellation. If for example your extension is backing up a large file
 		 * in an operation that takes time to complete, your extension may decide to finish the ongoing backup rather
 		 * than cancelling it to ensure that the editor has some valid backup.
+		 *
+		 * @returns A {@linkcode Thenable} signaling that the backup has completed.
 		 */
 		backupCustomDocument(document: T, context: CustomDocumentBackupContext, cancellation: CancellationToken): Thenable<CustomDocumentBackup>;
 	}
@@ -10765,6 +10793,16 @@ declare module 'vscode' {
 		 * `true` if within the first day of installation otherwise `false`.
 		 */
 		export const isNewAppInstall: boolean;
+
+		/**
+		 * Indicates whether the application is running in portable mode.
+		 *
+		 * Portable mode is enabled when the application is run from a folder that contains
+		 * a `data` directory, allowing for self-contained installations.
+		 *
+		 * Learn more about [Portable Mode](https://code.visualstudio.com/docs/editor/portable).
+		 */
+		export const isAppPortable: boolean;
 
 		/**
 		 * Indicates whether the users has telemetry enabled.
@@ -12214,6 +12252,8 @@ declare module 'vscode' {
 		/**
 		 * Get the children of `element` or root if no element is passed.
 		 *
+		 * *Note:* The result is not mutated by the API consumer; readonly arrays may be cast to `T[]`.
+		 *
 		 * @param element The element from which the provider gets children. Can be `undefined`.
 		 * @returns Children of `element` or root if no element is passed.
 		 */
@@ -12284,10 +12324,13 @@ declare module 'vscode' {
 		description?: string | boolean;
 
 		/**
-		 * The {@link Uri} of the resource representing this item.
+		 * A {@link Uri} representing the resource associated with this item.
 		 *
-		 * Will be used to derive the {@link TreeItem.label label}, when it is not provided.
-		 * Will be used to derive the icon from current file icon theme, when {@link TreeItem.iconPath iconPath} has {@link ThemeIcon} value.
+		 * When set, this property is used to automatically derive several item properties if they are not explicitly provided:
+		 * - **Label**: Derived from the resource's file name when {@link TreeItem.label label} is not provided.
+		 * - **Description**: Derived from the resource's path when {@link TreeItem.description description} is set to `true`.
+		 * - **Icon**: Derived from the current file icon theme when {@link TreeItem.iconPath iconPath} is set to
+		 *   {@link ThemeIcon.File} or {@link ThemeIcon.Folder}.
 		 */
 		resourceUri?: Uri;
 
@@ -13134,6 +13177,13 @@ declare module 'vscode' {
 		placeholder: string | undefined;
 
 		/**
+		 * Optional text that provides instructions or context to the user.
+		 *
+		 * The prompt is displayed below the input box and above the list of items.
+		 */
+		prompt: string | undefined;
+
+		/**
 		 * An event signaling when the value of the filter text has changed.
 		 */
 		readonly onDidChangeValue: Event<string>;
@@ -13280,6 +13330,26 @@ declare module 'vscode' {
 	}
 
 	/**
+	 * Specifies the location where a {@link QuickInputButton} should be rendered.
+	 */
+	export enum QuickInputButtonLocation {
+		/**
+		 * The button is rendered in the title bar.
+		 */
+		Title = 1,
+
+		/**
+		 * The button is rendered inline to the right of the input box.
+		 */
+		Inline = 2,
+
+		/**
+		 * The button is rendered at the far end inside the input box.
+		 */
+		Input = 3
+	}
+
+	/**
 	 * A button for an action in a {@link QuickPick} or {@link InputBox}.
 	 */
 	export interface QuickInputButton {
@@ -13292,6 +13362,26 @@ declare module 'vscode' {
 		 * An optional tooltip displayed when hovering over the button.
 		 */
 		readonly tooltip?: string | undefined;
+
+		/**
+		 * The location where the button should be rendered.
+		 *
+		 * Defaults to {@link QuickInputButtonLocation.Title}.
+		 *
+		 * **Note:** This property is ignored if the button was added to a {@link QuickPickItem}.
+		 */
+		location?: QuickInputButtonLocation;
+
+		/**
+		 * When present, indicates that the button is a toggle button that can be checked or unchecked.
+		 */
+		readonly toggle?: {
+			/**
+			 * Indicates whether the toggle button is currently checked.
+			 * This property will be updated when the button is toggled.
+			 */
+			checked: boolean;
+		};
 	}
 
 	/**
@@ -13694,6 +13784,233 @@ declare module 'vscode' {
 	}
 
 	/**
+	 * An entry in a timeline, such as a commit or a saved version of a file.
+	 */
+	export class TimelineItem {
+		/**
+		 * When the item occurred, in milliseconds since 1 January 1970 00:00:00 UTC.
+		 */
+		timestamp: number;
+
+		/**
+		 * A human-readable string describing the timeline item. When `falsy`, it is derived from {@link TimelineItem.resourceUri resourceUri}.
+		 */
+		label?: string;
+
+		/**
+		 * Optional id for the timeline item. It must be unique across all the timeline items provided by its provider.
+		 *
+		 * If not provided, the item is identified by its timestamp. Set an id when two items can have the same timestamp.
+		 */
+		id?: string;
+
+		/**
+		 * The icon path or {@link ThemeIcon} for the timeline item.
+		 *
+		 * When {@link TimelineItem.label label} is `falsy` and {@link TimelineItem.resourceUri resourceUri} is set,
+		 * the icon is derived from the current file icon theme when `iconPath` is `falsy` or set to
+		 * {@link ThemeIcon.File} or {@link ThemeIcon.Folder}.
+		 */
+		iconPath?: IconPath;
+
+		/**
+		 * A human-readable string describing less prominent details of the timeline item.
+		 */
+		description?: string;
+
+		/**
+		 * The tooltip text when you hover over the timeline item.
+		 */
+		tooltip?: string | MarkdownString | undefined;
+
+		/**
+		 * The {@link Command} that should be executed when the timeline item is opened.
+		 *
+		 * For an item that changes multiple resources, such as a commit in a folder or workspace timeline,
+		 * use the `vscode.changes` command to show all of its changes.
+		 */
+		command?: Command;
+
+		/**
+		 * The {@link Uri} of the resource's content as of this item, for example a `git:` uri for a commit
+		 * or the uri of a saved version of a file.
+		 *
+		 * When set, two selected items can be compared, including items from different providers.
+		 * Leave it `undefined` when the item does not represent a single version of a resource, for example
+		 * a commit in a folder or workspace timeline.
+		 *
+		 * When {@link TimelineItem.label label} is `falsy`, the item represents the resource itself, and all of
+		 * the following are derived from this property:
+		 * - **Label**: Derived from the resource's file name.
+		 * - **Icon**: Derived from the current file icon theme when {@link TimelineItem.iconPath iconPath} is `falsy`
+		 *   or set to {@link ThemeIcon.File} or {@link ThemeIcon.Folder}.
+		 * - **Decorations**: The resource's {@link FileDecoration file decorations} are shown.
+		 *
+		 * When `label` is set, the label, icon, and decorations are not derived from this property.
+		 */
+		resourceUri?: Uri;
+
+		/**
+		 * Context value of the timeline item. This can be used to contribute specific actions to the item.
+		 * For example, a timeline item is given a context value as `commit`. When contributing actions to `timeline/item/context`
+		 * using `menus` extension point, you can specify context value for key `timelineItem` in `when` expression like `timelineItem == commit`.
+		 * ```
+		 *	"contributes": {
+		 *		"menus": {
+		 *			"timeline/item/context": [
+		 *				{
+		 *					"command": "extension.copyCommitId",
+		 *					"when": "timelineItem == commit && !listMultiSelection"
+		 *				}
+		 *			]
+		 *		}
+		 *	}
+		 * ```
+		 * This will show the `extension.copyCommitId` action only for items where `contextValue` is `commit`,
+		 * and only when a single item is selected.
+		 *
+		 * Commands contributed to `timeline/item/context` are run with the following arguments:
+		 * 1. The {@link TimelineItem} the command was run on.
+		 * 2. The {@link Uri} of the file or folder whose timeline is shown, or `undefined` for the workspace timeline.
+		 * 3. The id that the provider of the item was registered with, see {@link workspace.registerTimelineProvider}.
+		 * 4. If the item is part of a multi-selection, all selected items from the same provider, including the
+		 *    first argument. Otherwise `undefined`.
+		 *
+		 * Commands contributed by other extensions receive read-only copies of the items, with all properties
+		 * except {@link TimelineItem.command command}. The extension that provided the items receives the
+		 * original objects.
+		 */
+		contextValue?: string;
+
+		/**
+		 * Accessibility information used when screen reader interacts with this timeline item.
+		 */
+		accessibilityInformation?: AccessibilityInformation;
+
+		/**
+		 * @param label A human-readable string describing the timeline item.
+		 * @param timestamp When the item occurred, in milliseconds since 1 January 1970 00:00:00 UTC.
+		 */
+		constructor(label: string, timestamp: number);
+
+		/**
+		 * @param resourceUri The {@link Uri} of the resource's content as of this item, see {@link TimelineItem.resourceUri}.
+		 * @param timestamp When the item occurred, in milliseconds since 1 January 1970 00:00:00 UTC.
+		 */
+		constructor(resourceUri: Uri, timestamp: number);
+	}
+
+	/**
+	 * A set of timeline items returned by a {@link TimelineProvider} or a {@link WorkspaceTimelineProvider}.
+	 */
+	export interface Timeline {
+		/**
+		 * The timeline items, ordered from newest to oldest.
+		 */
+		readonly items: readonly TimelineItem[];
+
+		/**
+		 * A provider-defined cursor for requesting the items that come after the ones returned, see
+		 * {@link TimelineOptions.cursor}. Omit when there are no more items.
+		 */
+		readonly cursor?: string;
+	}
+
+	/**
+	 * The reason a timeline is requested.
+	 */
+	export enum TimelineTriggerKind {
+		/**
+		 * The user explicitly refreshed the timeline. Providers that cache results should fetch fresh data.
+		 */
+		Invoke = 1,
+
+		/**
+		 * The timeline was requested automatically, for example because the active editor changed,
+		 * the provider signaled a change, or the user loaded more items.
+		 */
+		Automatic = 2
+	}
+
+	/**
+	 * Options for a timeline request.
+	 */
+	export interface TimelineOptions {
+		/**
+		 * A {@link Timeline.cursor cursor} from a previous result, to request the items that come after it.
+		 * `undefined` requests the newest items.
+		 */
+		readonly cursor?: string;
+
+		/**
+		 * The number of items requested. Returning more or fewer items is allowed; return a
+		 * {@link Timeline.cursor cursor} when there are more. `undefined` requests all items.
+		 *
+		 * When a timeline changes, the newest items are requested again, with a `limit` of at least the
+		 * number of items already loaded.
+		 */
+		readonly limit?: number;
+
+		/**
+		 * Why the timeline is requested.
+		 */
+		readonly triggerKind: TimelineTriggerKind;
+	}
+
+	/**
+	 * Provides the timelines of files and folders.
+	 *
+	 * Commands contributed to the `timeline/title` menu are run with the {@link Uri} of the file or folder whose
+	 * timeline is shown, or `undefined` for the workspace timeline. Use the `timelineForWorkspace` context key in
+	 * their `when` clauses to tell whether the workspace timeline is shown.
+	 */
+	export interface TimelineProvider {
+		/**
+		 * An optional event to signal that timelines from this provider have changed. Fire the {@link Uri uris}
+		 * of the files or folders whose timelines changed, or `undefined` to signal that all of them changed.
+		 *
+		 * Items that are already shown are requested again, so changed and removed items are updated.
+		 */
+		readonly onDidChangeTimeline?: Event<Uri | Uri[] | undefined>;
+
+		/**
+		 * Provide {@link TimelineItem timeline items} for a file or folder.
+		 *
+		 * @param uri The {@link Uri} of the file or folder to provide the timeline for.
+		 * @param options Options for this request.
+		 * @param token A cancellation token.
+		 * @returns A {@link Timeline} or a thenable that resolves to such. The lack of a result can be
+		 * signaled by returning `undefined` or `null`.
+		 */
+		provideTimeline(uri: Uri, options: TimelineOptions, token: CancellationToken): ProviderResult<Timeline>;
+	}
+
+	/**
+	 * Provides the timeline of the whole workspace, for example the history of the workspace's repositories.
+	 * In a multi-root workspace, the timeline covers all workspace folders.
+	 *
+	 * While the workspace timeline is shown, the `timelineForWorkspace` context key is `true`.
+	 */
+	export interface WorkspaceTimelineProvider {
+		/**
+		 * An optional event to signal that the workspace timeline from this provider has changed.
+		 *
+		 * Items that are already shown are requested again, so changed and removed items are updated.
+		 */
+		readonly onDidChangeWorkspaceTimeline?: Event<void>;
+
+		/**
+		 * Provide {@link TimelineItem timeline items} for the whole workspace.
+		 *
+		 * @param options Options for this request.
+		 * @param token A cancellation token.
+		 * @returns A {@link Timeline} or a thenable that resolves to such. The lack of a result can be
+		 * signaled by returning `undefined` or `null`.
+		 */
+		provideWorkspaceTimeline(options: TimelineOptions, token: CancellationToken): ProviderResult<Timeline>;
+	}
+
+	/**
 	 * Namespace for dealing with the current workspace. A workspace is the collection of one
 	 * or more folders that are opened in an editor window (instance).
 	 *
@@ -13781,6 +14098,18 @@ declare module 'vscode' {
 		 * well as an untitled or saved workspace.
 		 */
 		export const workspaceFile: Uri | undefined;
+
+		/**
+		 * Whether the editor manages the workspace for agent sessions, rather than the user
+		 * opening it. A workspace that the user opened is not agent-managed, even when agents
+		 * work in it.
+		 *
+		 * The {@linkcode workspace.workspaceFolders workspace folders} of an agent-managed
+		 * workspace follow the active agent session and can change when the user switches
+		 * sessions. Sessions can span projects, so resources outside the current folders can
+		 * still be part of the user's work.
+		 */
+		export const isAgentManaged: boolean;
 
 		/**
 		 * An event that is emitted when a workspace folder is added or removed.
@@ -14437,6 +14766,44 @@ declare module 'vscode' {
 		}): Disposable;
 
 		/**
+		 * Register a provider for the timelines of files and folders.
+		 *
+		 * Multiple providers can be registered. In that case, providers are asked in parallel and the results
+		 * are merged. A failing provider (rejected promise or exception) will not cause a failure of the whole
+		 * operation.
+		 *
+		 * To activate your extension when the Timeline view is shown, use the `onView:timeline` activation event.
+		 *
+		 * @param id A unique identifier for this provider. It is passed to commands and used to filter the Timeline view.
+		 * Registering two timeline providers with the same id fails. A {@link WorkspaceTimelineProvider} registered by
+		 * the same extension can use the same id, in which case both are shown as one source of the Timeline view.
+		 * @param label A human-readable name for this provider, shown when filtering the Timeline view.
+		 * @param scheme A scheme or schemes of the resources this provider provides timelines for. Use `*` to
+		 * target all resources.
+		 * @param provider A timeline provider.
+		 * @returns A {@link Disposable} that unregisters this provider when being disposed.
+		 */
+		export function registerTimelineProvider(id: string, label: string, scheme: string | readonly string[], provider: TimelineProvider): Disposable;
+
+		/**
+		 * Register a provider for the workspace timeline.
+		 *
+		 * Multiple providers can be registered. In that case, providers are asked in parallel and the results
+		 * are merged. A failing provider (rejected promise or exception) will not cause a failure of the whole
+		 * operation.
+		 *
+		 * To activate your extension when the Timeline view is shown, use the `onView:timeline` activation event.
+		 *
+		 * @param id A unique identifier for this provider. It is passed to commands and used to filter the Timeline view.
+		 * Registering two workspace timeline providers with the same id fails. A {@link TimelineProvider} registered by
+		 * the same extension can use the same id, in which case both are shown as one source of the Timeline view.
+		 * @param label A human-readable name for this provider, shown when filtering the Timeline view.
+		 * @param provider A workspace timeline provider.
+		 * @returns A {@link Disposable} that unregisters this provider when being disposed.
+		 */
+		export function registerWorkspaceTimelineProvider(id: string, label: string, provider: WorkspaceTimelineProvider): Disposable;
+
+		/**
 		 * When true, the user has explicitly trusted the contents of the workspace.
 		 */
 		export const isTrusted: boolean;
@@ -14896,9 +15263,11 @@ declare module 'vscode' {
 		/**
 		 * Register a document highlight provider.
 		 *
-		 * Multiple providers can be registered for a language. In that case providers are sorted
+		 * By default, multiple providers can be registered for a language. In that case providers are sorted
 		 * by their {@link languages.match score} and groups sequentially asked for document highlights.
 		 * The process stops when a provider returns a `non-falsy` or `non-failure` result.
+		 * When `editor.occurrencesHighlightFromAllProviders` is enabled, matching providers are asked in parallel
+		 * and their results are merged, preserving the highest-priority provider's kind for duplicate ranges.
 		 *
 		 * @param selector A selector that defines the documents this provider is applicable to.
 		 * @param provider A document highlight provider.
@@ -18303,7 +18672,7 @@ declare module 'vscode' {
 		 * until the cancellation is requested on the `token`.
 		 *
 		 * @param request Request information for the test run.
-		 * @param cancellationToken Token that signals the used asked to abort the
+		 * @param token Token that signals the used asked to abort the
 		 * test run. If cancellation is requested on this token, all {@link TestRun}
 		 * instances associated with the request will be
 		 * automatically cancelled as well.
@@ -20394,7 +20763,8 @@ declare module 'vscode' {
 		uri: Uri;
 
 		/**
-		 * Optional additional heads included with each request to the server.
+		 * Optional additional headers included with requests to the server's origin.
+		 * These headers are not sent to a different origin, including across redirects.
 		 */
 		headers: Record<string, string>;
 
@@ -20407,7 +20777,7 @@ declare module 'vscode' {
 		/**
 		 * @param label The human-readable name of the server.
 		 * @param uri The URI of the server.
-		 * @param headers Optional additional heads included with each request to the server.
+		 * @param headers Optional additional headers included with requests to the server's origin.
 		 */
 		constructor(label: string, uri: Uri, headers?: Record<string, string>, version?: string);
 	}

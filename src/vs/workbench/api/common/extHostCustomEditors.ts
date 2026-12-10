@@ -4,12 +4,14 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { VSBuffer } from '../../../base/common/buffer.js';
-import { CancellationToken } from '../../../base/common/cancellation.js';
-import { hash } from '../../../base/common/hash.js';
-import { DisposableStore } from '../../../base/common/lifecycle.js';
-import { Schemas } from '../../../base/common/network.js';
+import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
+import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
+import { IRange } from '../../../editor/common/core/range.js';
+import { ISelection } from '../../../editor/common/core/selection.js';
 import { joinPath } from '../../../base/common/resources.js';
 import { URI, UriComponents } from '../../../base/common/uri.js';
+import { generateUuid } from '../../../base/common/uuid.js';
 import { IExtensionDescription } from '../../../platform/extensions/common/extensions.js';
 import { ExtHostDocuments } from './extHostDocuments.js';
 import { IExtensionStoragePaths } from './extHostStoragePaths.js';
@@ -21,11 +23,19 @@ import type * as vscode from 'vscode';
 import { Cache } from './cache.js';
 import * as extHostProtocol from './extHost.protocol.js';
 import * as extHostTypes from './extHostTypes.js';
+import { checkProposedApiEnabled, isProposedApiEnabled } from '../../services/extensions/common/extensions.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
+
+interface CustomTextEditorNavigationEntry {
+	readonly viewType: string;
+	readonly disposables: DisposableStore;
+	readonly states: Map<number, unknown>;
+	readonly pendingStates: Set<number>;
+	controller?: vscode.CustomTextEditorNavigation;
+}
 
 
 class CustomDocumentStoreEntry {
-
-	private _backupCounter = 1;
 
 	constructor(
 		public readonly document: vscode.CustomDocument,
@@ -60,12 +70,15 @@ class CustomDocumentStoreEntry {
 		}
 	}
 
+	/**
+	 * Returns a destination that no other backup uses, including the backups of a previous extension
+	 * host session, so that deleting a cancelled backup can never delete a backup still in use.
+	 */
 	getNewBackupUri(): URI {
 		if (!this._storagePath) {
 			throw new Error('Backup requires a valid storage path');
 		}
-		const fileName = hashPath(this.document.uri) + (this._backupCounter++);
-		return joinPath(this._storagePath, fileName);
+		return joinPath(this._storagePath, generateUuid());
 	}
 
 	updateBackup(backup: vscode.CustomDocumentBackup): void {
@@ -104,8 +117,10 @@ class CustomDocumentStore {
 		return entry;
 	}
 
-	public delete(viewType: string, document: vscode.CustomDocument) {
-		const key = this.key(viewType, document.uri);
+	public delete(viewType: string, resource: vscode.Uri) {
+		// Use the resource parameter directly instead of document.uri, because the document's
+		// URI may have changed (e.g., after SaveAs from untitled to a file path).
+		const key = this.key(viewType, resource);
 		this._documents.delete(key);
 	}
 
@@ -160,6 +175,8 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 	private readonly _editorProviders = new EditorProviderStore();
 
 	private readonly _documents = new CustomDocumentStore();
+	private readonly _navigation = new Map<extHostProtocol.WebviewHandle, CustomTextEditorNavigationEntry>();
+	private readonly _outlines = new Map<extHostProtocol.WebviewHandle, { readonly viewType: string; readonly reveal: (version: number, id: number, preserveFocus: boolean) => Thenable<void> | void; readonly disposables: DisposableStore }>();
 
 	constructor(
 		mainContext: extHostProtocol.IMainContext,
@@ -177,14 +194,24 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		provider: vscode.CustomReadonlyEditorProvider | vscode.CustomTextEditorProvider,
 		options: { webviewOptions?: vscode.WebviewPanelOptions; supportsMultipleEditorsPerDocument?: boolean },
 	): vscode.Disposable {
+		if (isCustomTextEditorProvider(provider) && provider.resolveCustomTextEditorNavigation) {
+			checkProposedApiEnabled(extension, 'customTextEditorNavigation');
+		}
+		if (!isCustomTextEditorProvider(provider) && provider.resolveCustomEditorOutline) {
+			checkProposedApiEnabled(extension, 'customEditorOutline');
+		}
 		const disposables = new DisposableStore();
 		if (isCustomTextEditorProvider(provider)) {
 			disposables.add(this._editorProviders.addTextProvider(viewType, extension, provider));
 			this._proxy.$registerTextEditorProvider(toExtensionData(extension), viewType, options.webviewOptions || {}, {
 				supportsMove: !!provider.moveCustomTextEditor,
+				supportsNavigation: !!provider.resolveCustomTextEditorNavigation,
+				supportsInlineDiff: isProposedApiEnabled(extension, 'customEditorDiffs') && isCustomTextEditorProviderWithInlineDiffCapability(provider),
+				supportsSideBySideDiff: isProposedApiEnabled(extension, 'customEditorDiffs') && isCustomTextEditorProviderWithSideBySideDiffCapability(provider),
 			}, shouldSerializeBuffersForPostMessage(extension));
 		} else {
 			disposables.add(this._editorProviders.addCustomProvider(viewType, extension, provider));
+			const supportsCustomEditorDiffs = isProposedApiEnabled(extension, 'customEditorDiffs');
 
 			if (isCustomEditorProviderWithEditingCapability(provider)) {
 				disposables.add(provider.onDidChangeCustomDocument(e => {
@@ -198,8 +225,25 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 				}));
 			}
 
-			this._proxy.$registerCustomEditorProvider(toExtensionData(extension), viewType, options.webviewOptions || {}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension));
+			this._proxy.$registerCustomEditorProvider(toExtensionData(extension), viewType, options.webviewOptions || {}, {
+				supportsOutline: !!provider.resolveCustomEditorOutline,
+				supportsInlineDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithInlineDiffCapability(provider),
+				supportsSideBySideDiff: supportsCustomEditorDiffs && isCustomEditorProviderWithSideBySideDiffCapability(provider),
+			}, !!options.supportsMultipleEditorsPerDocument, shouldSerializeBuffersForPostMessage(extension));
 		}
+
+		disposables.add(toDisposable(() => {
+			for (const [handle, entry] of this._navigation) {
+				if (entry.viewType === viewType) {
+					this.$disposeCustomTextEditorNavigation(handle);
+				}
+			}
+			for (const outline of this._outlines.values()) {
+				if (outline.viewType === viewType) {
+					outline.disposables.dispose();
+				}
+			}
+		}));
 
 		return extHostTypes.Disposable.from(
 			disposables,
@@ -231,18 +275,12 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 	}
 
 	async $disposeCustomDocument(resource: UriComponents, viewType: string): Promise<void> {
-		const entry = this._editorProviders.get(viewType);
-		if (!entry) {
-			throw new Error(`No provider found for '${viewType}'`);
-		}
-
-		if (entry.type !== CustomEditorType.Custom) {
-			throw new Error(`Invalid provider type for '${viewType}'`);
-		}
-
+		// Unregistering a provider disposes its models, so the provider may already be gone.
 		const revivedResource = URI.revive(resource);
 		const { document } = this.getCustomDocumentEntry(viewType, revivedResource);
-		this._documents.delete(viewType, document);
+		// Pass the resource we used to look up the document, not document.uri,
+		// because the document's URI may have changed (e.g., after SaveAs).
+		this._documents.delete(viewType, revivedResource);
 		document.dispose();
 	}
 
@@ -267,6 +305,11 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		const viewColumn = typeConverters.ViewColumn.to(position);
 
 		const webview = this._extHostWebview.createNewWebview(handle, initData.contentOptions, entry.extension);
+		// The main thread starts the custom editor's webview with empty content
+		// options. Ensure `localResourceRoots` defaults to the workspace folders
+		// and the providing extension's install directory, as documented on
+		// `WebviewOptions.localResourceRoots`.
+		this._extHostWebview.ensureDefaultContentOptions(handle, initData.contentOptions, entry.extension);
 		const panel = this._extHostWebviewPanels.createNewWebviewPanel(handle, viewType, initData.title, viewColumn, initData.options, webview, initData.active);
 
 		const revivedResource = URI.revive(resource);
@@ -284,6 +327,224 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 				throw new Error('Unknown webview provider type');
 			}
 		}
+	}
+
+	async $resolveCustomTextEditorNavigation(handle: extHostProtocol.WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<{ selection: ISelection | undefined } | undefined> {
+		const provider = this._editorProviders.get(viewType);
+		const panel = this._extHostWebviewPanels.getWebviewPanel(handle);
+		if (provider?.type !== CustomEditorType.Text || !provider.provider.resolveCustomTextEditorNavigation || !panel || token.isCancellationRequested) {
+			return undefined;
+		}
+		checkProposedApiEnabled(provider.extension, 'customTextEditorNavigation');
+		this.$disposeCustomTextEditorNavigation(handle);
+		const entry: CustomTextEditorNavigationEntry = { viewType, disposables: new DisposableStore(), states: new Map(), pendingStates: new Set() };
+		this._navigation.set(handle, entry);
+		const cancellation = new CancellationTokenSource(token);
+		entry.disposables.add(toDisposable(() => cancellation.dispose(true)));
+		entry.disposables.add(panel.onDidDispose(() => this.$disposeCustomTextEditorNavigation(handle)));
+		try {
+			const controller = await provider.provider.resolveCustomTextEditorNavigation(this._extHostDocuments.getDocument(URI.revive(resource)), panel, cancellation.token);
+			if (cancellation.token.isCancellationRequested || this._navigation.get(handle) !== entry) {
+				controller.dispose();
+				this.$disposeCustomTextEditorNavigation(handle);
+				return undefined;
+			}
+			entry.controller = controller;
+			entry.disposables.add(controller);
+			entry.disposables.add(controller.onDidChangeSelection(selection => {
+				this._proxy.$onDidChangeCustomTextEditorSelection(handle, selection && typeConverters.Selection.from(selection));
+			}));
+			return { selection: controller.selection && typeConverters.Selection.from(controller.selection) };
+		} catch (error) {
+			this.$disposeCustomTextEditorNavigation(handle);
+			if (!isCancellationError(error)) {
+				onUnexpectedError(error);
+			}
+			return undefined;
+		}
+	}
+
+	$disposeCustomTextEditorNavigation(handle: extHostProtocol.WebviewHandle): void {
+		const entry = this._navigation.get(handle);
+		if (entry) {
+			this._navigation.delete(handle);
+			entry.states.clear();
+			entry.pendingStates.clear();
+			entry.disposables.dispose();
+		}
+	}
+
+	async $revealCustomTextEditorRange(handle: extHostProtocol.WebviewHandle, range: IRange, selection: ISelection | undefined, preserveFocus: boolean, token: CancellationToken): Promise<void> {
+		const controller = this._navigation.get(handle)?.controller;
+		if (controller && !token.isCancellationRequested) {
+			await controller.revealRange(typeConverters.Range.to(range), { selection: selection && typeConverters.Selection.to(selection), preserveFocus }, token);
+		}
+	}
+
+	async $captureCustomTextEditorViewState(handle: extHostProtocol.WebviewHandle, stateId: number): Promise<void> {
+		const entry = this._navigation.get(handle);
+		if (entry?.controller) {
+			entry.pendingStates.add(stateId);
+			try {
+				const state = await entry.controller.captureViewState();
+				if (this._navigation.get(handle) === entry && entry.pendingStates.delete(stateId)) {
+					entry.states.set(stateId, state);
+				}
+			} finally {
+				entry.pendingStates.delete(stateId);
+			}
+		}
+	}
+
+	async $restoreCustomTextEditorViewState(handle: extHostProtocol.WebviewHandle, stateId: number, token: CancellationToken): Promise<void> {
+		const entry = this._navigation.get(handle);
+		if (entry?.controller && entry.states.has(stateId)) {
+			const state = entry.states.get(stateId);
+			entry.states.delete(stateId);
+			if (!token.isCancellationRequested) {
+				await entry.controller.restoreViewState(state, token);
+			}
+		}
+	}
+
+	$releaseCustomTextEditorViewState(handle: extHostProtocol.WebviewHandle, stateId: number): void {
+		const entry = this._navigation.get(handle);
+		entry?.states.delete(stateId);
+		entry?.pendingStates.delete(stateId);
+	}
+
+	async $resolveCustomEditorOutline(handle: extHostProtocol.WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean> {
+		const provider = this._editorProviders.get(viewType);
+		const panel = this._extHostWebviewPanels.getWebviewPanel(handle);
+		if (provider?.type !== CustomEditorType.Custom || !panel) {
+			return false;
+		}
+		const { document } = this.getCustomDocumentEntry(viewType, URI.revive(resource));
+		const outline = await provider.provider.resolveCustomEditorOutline?.(document, panel, token);
+		if (!outline || this._extHostWebviewPanels.getWebviewPanel(handle) !== panel || this._editorProviders.get(viewType) !== provider) {
+			return false;
+		}
+		// The version of the symbols that the main thread has, and the symbols by their ids, which are their positions in document order
+		let version = 0;
+		let symbols: vscode.CustomEditorOutlineSymbol[] = [];
+		let source: readonly vscode.CustomEditorOutlineSymbol[] | undefined;
+		let active = -1;
+		const update = () => {
+			let converted: ICustomEditorOutlineSymbol[] | undefined;
+			if (outline.symbols !== source) {
+				source = outline.symbols;
+				version++;
+				symbols = [];
+				const convert = (symbol: vscode.CustomEditorOutlineSymbol): ICustomEditorOutlineSymbol => ({
+					id: symbols.push(symbol) - 1,
+					name: symbol.name,
+					detail: symbol.detail,
+					kind: typeConverters.SymbolKind.from(symbol.kind),
+					children: symbol.children?.length ? symbol.children.map(convert) : undefined,
+				});
+				converted = outline.symbols.map(convert);
+			}
+			const newActive = outline.activeSymbol ? symbols.indexOf(outline.activeSymbol) : -1;
+			if (converted || newActive !== active) {
+				active = newActive;
+				this._proxy.$onDidChangeCustomEditorOutline(handle, version, converted, active);
+			}
+		};
+		const disposables = new DisposableStore();
+		disposables.add(outline.onDidChange(update));
+		disposables.add(panel.onDidDispose(() => disposables.dispose()));
+		disposables.add(toDisposable(() => this._outlines.delete(handle)));
+		// The ids of another version may be of other symbols
+		this._outlines.set(handle, { viewType, disposables, reveal: (symbolsVersion, id, preserveFocus) => symbolsVersion === version && symbols[id] ? outline.revealSymbol(symbols[id], { preserveFocus }) : undefined });
+		update();
+		return true;
+	}
+
+	async $revealCustomEditorOutlineSymbol(handle: extHostProtocol.WebviewHandle, version: number, id: number, preserveFocus: boolean): Promise<void> {
+		await this._outlines.get(handle)?.reveal(version, id, preserveFocus);
+	}
+
+	async $resolveCustomEditorInlineDiff(
+		originalResource: UriComponents,
+		modifiedResource: UriComponents,
+		handle: extHostProtocol.WebviewHandle,
+		viewType: string,
+		initData: extHostProtocol.CustomEditorDiffInitData,
+		position: EditorGroupColumn,
+		cancellation: CancellationToken,
+	): Promise<void> {
+		const { entry, panel } = this.createCustomEditorDiffPanel(handle, viewType, initData, position);
+		const revivedOriginalResource = URI.revive(originalResource);
+		const revivedModifiedResource = URI.revive(modifiedResource);
+
+		if (entry.type === CustomEditorType.Text) {
+			if (!isCustomTextEditorProviderWithInlineDiffCapability(entry.provider)) {
+				throw new Error(`Provider for '${viewType}' does not support inline custom text editor diffs`);
+			}
+
+			const originalDocument = this._extHostDocuments.getDocument(revivedOriginalResource);
+			const modifiedDocument = this._extHostDocuments.getDocument(revivedModifiedResource);
+			return entry.provider.resolveCustomTextEditorInlineDiff({ original: originalDocument, modified: modifiedDocument }, panel, cancellation);
+		}
+
+		if (!isCustomEditorProviderWithInlineDiffCapability(entry.provider)) {
+			throw new Error(`Provider for '${viewType}' does not support inline custom editor diffs`);
+		}
+
+		const { document: originalDocument } = this.getCustomDocumentEntry(viewType, revivedOriginalResource);
+		const { document: modifiedDocument } = this.getCustomDocumentEntry(viewType, revivedModifiedResource);
+		return entry.provider.resolveCustomEditorInlineDiff({ original: originalDocument, modified: modifiedDocument }, panel, cancellation);
+	}
+
+	async $resolveCustomEditorSideBySideDiff(
+		originalResource: UriComponents,
+		modifiedResource: UriComponents,
+		webviewHandles: extHostProtocol.CustomEditorSideBySideDiffWebviewHandles,
+		viewType: string,
+		initData: extHostProtocol.CustomEditorSideBySideDiffInitData,
+		position: EditorGroupColumn,
+		cancellation: CancellationToken,
+	): Promise<void> {
+		const { entry, panel: originalPanel } = this.createCustomEditorDiffPanel(webviewHandles.original, viewType, initData.original, position);
+		const { panel: modifiedPanel } = this.createCustomEditorDiffPanel(webviewHandles.modified, viewType, initData.modified, position);
+		const revivedOriginalResource = URI.revive(originalResource);
+		const revivedModifiedResource = URI.revive(modifiedResource);
+
+		if (entry.type === CustomEditorType.Text) {
+			if (!isCustomTextEditorProviderWithSideBySideDiffCapability(entry.provider)) {
+				throw new Error(`Provider for '${viewType}' does not support side by side custom text editor diffs`);
+			}
+
+			const originalDocument = this._extHostDocuments.getDocument(revivedOriginalResource);
+			const modifiedDocument = this._extHostDocuments.getDocument(revivedModifiedResource);
+			return entry.provider.resolveCustomTextEditorSideBySideDiff({ original: originalDocument, modified: modifiedDocument }, { original: originalPanel, modified: modifiedPanel }, cancellation);
+		}
+
+		if (!isCustomEditorProviderWithSideBySideDiffCapability(entry.provider)) {
+			throw new Error(`Provider for '${viewType}' does not support side by side custom editor diffs`);
+		}
+
+		const { document: originalDocument } = this.getCustomDocumentEntry(viewType, revivedOriginalResource);
+		const { document: modifiedDocument } = this.getCustomDocumentEntry(viewType, revivedModifiedResource);
+		return entry.provider.resolveCustomEditorSideBySideDiff({ original: originalDocument, modified: modifiedDocument }, { original: originalPanel, modified: modifiedPanel }, cancellation);
+	}
+
+	private createCustomEditorDiffPanel(
+		handle: extHostProtocol.WebviewHandle,
+		viewType: string,
+		initData: extHostProtocol.CustomEditorDiffInitData,
+		position: EditorGroupColumn,
+	): { entry: ProviderEntry; panel: vscode.WebviewPanel } {
+		const entry = this._editorProviders.get(viewType);
+		if (!entry) {
+			throw new Error(`No provider found for '${viewType}'`);
+		}
+
+		const viewColumn = typeConverters.ViewColumn.to(position);
+		const webview = this._extHostWebview.createNewWebview(handle, initData.contentOptions, entry.extension);
+		this._extHostWebview.ensureDefaultContentOptions(handle, initData.contentOptions, entry.extension);
+		const panel = this._extHostWebviewPanels.createNewWebviewPanel(handle, viewType, initData.title, viewColumn, initData.options, webview, initData.active);
+		return { entry, panel };
 	}
 
 	$disposeEdits(resourceComponents: UriComponents, viewType: string, editIds: number[]): void {
@@ -348,6 +609,14 @@ export class ExtHostCustomEditors implements extHostProtocol.ExtHostCustomEditor
 		const backup = await provider.backupCustomDocument(entry.document, {
 			destination: entry.getNewBackupUri(),
 		}, cancellation);
+
+		// Providers may finish a backup after it was cancelled, by which time a newer backup may
+		// already be the current one. Discard the result instead of letting it replace that backup.
+		if (cancellation.isCancellationRequested) {
+			backup.delete();
+			throw new CancellationError();
+		}
+
 		entry.updateBackup(backup);
 		return backup.id;
 	}
@@ -378,12 +647,23 @@ function isCustomTextEditorProvider(provider: vscode.CustomReadonlyEditorProvide
 	return typeof (provider as vscode.CustomTextEditorProvider).resolveCustomTextEditor === 'function';
 }
 
+function isCustomTextEditorProviderWithInlineDiffCapability(provider: vscode.CustomTextEditorProvider): provider is vscode.CustomTextEditorProvider & Required<Pick<vscode.CustomTextEditorProvider, 'resolveCustomTextEditorInlineDiff'>> {
+	return typeof provider.resolveCustomTextEditorInlineDiff === 'function';
+}
+
+function isCustomTextEditorProviderWithSideBySideDiffCapability(provider: vscode.CustomTextEditorProvider): provider is vscode.CustomTextEditorProvider & Required<Pick<vscode.CustomTextEditorProvider, 'resolveCustomTextEditorSideBySideDiff'>> {
+	return typeof provider.resolveCustomTextEditorSideBySideDiff === 'function';
+}
+
+function isCustomEditorProviderWithInlineDiffCapability(provider: vscode.CustomReadonlyEditorProvider): provider is vscode.CustomReadonlyEditorProvider & Required<Pick<vscode.CustomReadonlyEditorProvider, 'resolveCustomEditorInlineDiff'>> {
+	return typeof provider.resolveCustomEditorInlineDiff === 'function';
+}
+
+function isCustomEditorProviderWithSideBySideDiffCapability(provider: vscode.CustomReadonlyEditorProvider): provider is vscode.CustomReadonlyEditorProvider & Required<Pick<vscode.CustomReadonlyEditorProvider, 'resolveCustomEditorSideBySideDiff'>> {
+	return typeof provider.resolveCustomEditorSideBySideDiff === 'function';
+}
+
 function isEditEvent(e: vscode.CustomDocumentContentChangeEvent | vscode.CustomDocumentEditEvent): e is vscode.CustomDocumentEditEvent {
 	return typeof (e as vscode.CustomDocumentEditEvent).undo === 'function'
 		&& typeof (e as vscode.CustomDocumentEditEvent).redo === 'function';
-}
-
-function hashPath(resource: URI): string {
-	const str = resource.scheme === Schemas.file || resource.scheme === Schemas.untitled ? resource.fsPath : resource.toString();
-	return hash(str) + '';
 }

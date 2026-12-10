@@ -56,6 +56,8 @@
 .monaco-workbench .xterm .xterm-helper-textarea:focus {
 	/* Override the general vscode style applies `opacity:1!important` to textareas */
 	opacity: 0 !important;
+	/* xterm renders its own cursor; avoid native caret blink work on the hidden textarea. */
+	caret-animation: manual;
 }
 
 .monaco-workbench .terminal-tab:not(.terminal-uri-icon)::before {
@@ -74,15 +76,15 @@
 
 .monaco-workbench .xterm {
 	/* All terminals have at least 20px left padding for the gutter */
-	padding-left: 20px;
+	padding-left: var(--vscode-spacing-size200);
 }
 
 .monaco-workbench .xterm .xterm-scrollable-element {
 	/* Offset the scrollable element such that:
 	 * - The terminal grid will be positioned to the right of the gutter
 	 * - Elements are not hidden in the gutter */
-	margin-left: -20px;
-	padding-left: 20px;
+	margin-left: calc(-1 * var(--vscode-spacing-size200));
+	padding-left: var(--vscode-spacing-size200);
 }
 
 .monaco-workbench .terminal-editor .xterm,
@@ -144,8 +146,8 @@
 	position: relative;
 }
 
-.monaco-workbench .terminal-editor .terminal-wrapper > div,
-.monaco-workbench .pane-body.integrated-terminal .terminal-wrapper > div {
+.monaco-workbench .terminal-editor .terminal-wrapper > .terminal-xterm-host,
+.monaco-workbench .pane-body.integrated-terminal .terminal-wrapper > .terminal-xterm-host {
 	height: 100%;
 }
 
@@ -302,6 +304,8 @@
 
 .monaco-workbench .pane-body.integrated-terminal .tabs-list-container {
 	height: 100%;
+	box-sizing: border-box;
+	padding-top: var(--vscode-spacing-size40);
 	overflow: hidden;
 	position: relative;
 	display: flex;
@@ -352,7 +356,7 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	gap: 4px;
+	gap: 6px;
 	width: 100%;
 	height: 100%;
 	padding: 0;
@@ -376,11 +380,41 @@
 }
 
 .monaco-workbench .pane-body.integrated-terminal .tabs-container.has-text .terminal-tabs-chat-entry .terminal-tabs-entry {
-	justify-content: center;
+	justify-content: flex-start;
 	padding: 0 10px;
 }
 
 .monaco-workbench .pane-body.integrated-terminal .terminal-tabs-chat-entry .terminal-tabs-chat-entry-label:empty {
+	display: none;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .terminal-tabs-chat-entry .terminal-tabs-chat-entry-delete {
+	display: none;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	padding: 2px;
+	margin-left: auto;
+	cursor: pointer;
+	opacity: 0.8;
+	flex-shrink: 0;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .terminal-tabs-chat-entry:hover .terminal-tabs-chat-entry-delete,
+.monaco-workbench .pane-body.integrated-terminal .terminal-tabs-chat-entry:focus-within .terminal-tabs-chat-entry-delete {
+	display: flex;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .terminal-tabs-chat-entry .terminal-tabs-chat-entry-delete:hover {
+	opacity: 1;
+	background-color: var(--vscode-toolbar-hoverBackground);
+	border-radius: 3px;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .tabs-container:not(.has-text) .terminal-tabs-chat-entry .terminal-tabs-chat-entry-delete,
+.monaco-workbench .pane-body.integrated-terminal .tabs-container:not(.has-text) .terminal-tabs-chat-entry:hover .terminal-tabs-chat-entry-delete,
+.monaco-workbench .pane-body.integrated-terminal .tabs-container:not(.has-text) .terminal-tabs-chat-entry:focus-within .terminal-tabs-chat-entry-delete {
 	display: none;
 }
 
@@ -408,6 +442,16 @@
 	display: none;
 }
 
+.monaco-workbench .pane-body.integrated-terminal .tabs-container.has-text .tabs-list .terminal-tabs-entry .monaco-icon-label {
+	min-width: 0;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .tabs-container.has-text .tabs-list .terminal-tabs-entry .monaco-icon-description-container {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .monaco-workbench .pane-body.integrated-terminal .tabs-list .codicon {
 	vertical-align: text-bottom;
 }
@@ -416,8 +460,35 @@
 	display: none;
 }
 
+.monaco-workbench .pane-body.integrated-terminal .tabs-list .editable-tab .monaco-icon-label-container {
+	display: flex;
+	align-items: center;
+}
+
 .monaco-workbench .pane-body.integrated-terminal .tabs-list .editable-tab .monaco-icon-name-container {
+	flex-shrink: 0;
+	margin-right: var(--vscode-spacing-size40);
+}
+
+/* There is not enough room for the icon next to the input box when tabs only show icons */
+.monaco-workbench .pane-body.integrated-terminal .tabs-container:not(.has-text) .tabs-list .editable-tab .monaco-icon-name-container,
+.monaco-workbench .pane-body.integrated-terminal .tabs-list .editable-tab .monaco-icon-description-container {
 	display: none;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .tabs-list .editable-tab .monaco-inputbox {
+	flex: 1;
+	min-width: 0;
+	width: 100%;
+	box-sizing: border-box;
+	height: 22px;
+}
+
+.monaco-workbench .pane-body.integrated-terminal .tabs-list .editable-tab .monaco-inputbox > .ibwrapper > .input {
+	padding: 0 6px;
+	height: 100%;
+	line-height: 22px;
+	box-sizing: border-box;
 }
 
 .monaco-workbench .pane-body.integrated-terminal .tabs-list .actions .action-label {
@@ -511,6 +582,7 @@
 .terminal-scroll-highlight {
 	left: 0;
 	right: 0;
+	margin-left: calc(-1 * var(--vscode-spacing-size200));
 	border-left: 5px solid #ffffff;
 	border-left-width: 5px !important;
 	pointer-events: none;
@@ -529,6 +601,7 @@
 	box-sizing: border-box;
 	transform: translateX(3px);
 	pointer-events: none;
+	margin-left: calc(-1 * var(--vscode-spacing-size200));
 }
 .terminal-command-guide.top {
 	border-top-left-radius: 1px;

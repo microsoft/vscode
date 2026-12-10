@@ -22,7 +22,8 @@
     "jsonc-parser": "^3.2.0"
   },
   "devDependencies": {
-    "@types/node": "22.x"
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x"
   },
   "contributes": {
     "semanticTokenTypes": [

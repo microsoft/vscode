@@ -4,7 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { compareItemsByFuzzyScore, FuzzyScore, FuzzyScore2, FuzzyScorerCache, IItemAccessor, IItemScore, pieceToQuery, prepareQuery, scoreFuzzy, scoreFuzzy2, scoreItemFuzzy } from '../../common/fuzzyScorer.js';
+import { compareItemsByFuzzyScore, createItemsByFuzzyScoreComparator, FuzzyScore, FuzzyScore2, FuzzyScorerCache, IItemAccessor, IItemScore, pieceToQuery, prepareQuery, scoreFuzzy, scoreFuzzy2, scoreItemFuzzy } from '../../common/fuzzyScorer.js';
+import { hash } from '../../common/hash.js';
 import { Schemas } from '../../common/network.js';
 import { basename, dirname, posix, sep, win32 } from '../../common/path.js';
 import { isWindows } from '../../common/platform.js';
@@ -77,6 +78,14 @@ class NullAccessorClass implements IItemAccessor<URI> {
 	}
 }
 
+function resourceAccessorWithDescription(description: string | undefined): IItemAccessor<URI> {
+	return {
+		getItemLabel: resource => ResourceAccessor.getItemLabel(resource),
+		getItemDescription: () => description,
+		getItemPath: resource => ResourceAccessor.getItemPath(resource)
+	};
+}
+
 function _doScore(target: string, query: string, allowNonContiguousMatches?: boolean): FuzzyScore {
 	const preparedQuery = prepareQuery(query);
 
@@ -131,6 +140,21 @@ suite('Fuzzy Scorer', () => {
 		// assert.strictEqual(positions.length, 'HW'.length);
 		// assert.strictEqual(positions[0], 0);
 		// assert.strictEqual(positions[1], 6);
+	});
+
+	test('score matches equivalent separators, lowercase expansions and non-contiguous characters', () => {
+		const cases = [
+			['a\\b', 'a/b'],
+			['a/b', 'a\\b'],
+			['i', 'İ'],
+			['abc', 'ac'],
+		];
+		assert.deepStrictEqual(cases.map(([target, query]) => scoreFuzzy(target, query, query.toLowerCase(), true)), [
+			[36, [0, 1, 2]],
+			[36, [0, 1, 2]],
+			[9, [0]],
+			[12, [0, 2]],
+		]);
 	});
 
 	test('score (non fuzzy)', function () {
@@ -290,6 +314,92 @@ suite('Fuzzy Scorer', () => {
 		// from the cache's perspective this should be a totally different query
 		const res2 = scoreItem(resource, 'xyz "sm"', true, ResourceAccessor, cache);
 		assert.ok(!res2.score);
+	});
+
+	test('scoreItem - cache key matches the hash of the scoring inputs', () => {
+		const resource = URI.file('/xyz/some/path/someFile123.txt');
+
+		function expectedCacheKey(queryValue: string, allowNonContiguousMatches: boolean, description: string | undefined): string {
+			const query = prepareQuery(queryValue);
+			const values = query.values ? query.values : [query];
+
+			return String(hash({
+				[query.normalized]: {
+					values: values.map(value => ({ value: value.normalized, expectContiguousMatch: value.expectContiguousMatch })),
+					label: ResourceAccessor.getItemLabel(resource),
+					description,
+					allowNonContiguousMatches
+				}
+			}));
+		}
+
+		for (const queryValue of ['some', 'xyz sm', 'xyz "sm"', '', 'ünïcödé', 'null\u0000char', 'tab\there', '0', '01', '4294967295', '__proto__', 'constructor', '\uD83D\uDE80', '\uD800', '\uDFFF']) {
+			for (const description of [undefined, '', ResourceAccessor.getItemDescription(resource), '\u0000:[]', '\uD83D\uDE80\uD800']) {
+				for (const allowNonContiguousMatches of [true, false]) {
+					const cache: FuzzyScorerCache = Object.create(null);
+					scoreItem(resource, queryValue, allowNonContiguousMatches, resourceAccessorWithDescription(description), cache);
+
+					assert.deepStrictEqual(
+						Object.keys(cache),
+						queryValue ? [expectedCacheKey(queryValue, allowNonContiguousMatches, description)] : [],
+						`unexpected cache key for ${JSON.stringify({ queryValue, description, allowNonContiguousMatches })}`
+					);
+				}
+			}
+		}
+	});
+
+	test('scoreItem - cache keys separate items, queries and match modes', () => {
+		const cache: FuzzyScorerCache = Object.create(null);
+
+		// same label, different description
+		scoreItem(URI.file('/xyz/some/path/someFile123.txt'), 'some', true, ResourceAccessor, cache);
+		scoreItem(URI.file('/xyz/other/path/someFile123.txt'), 'some', true, ResourceAccessor, cache);
+
+		// same item, different queries (incl. multi piece and quoted/contiguous)
+		const resource = URI.file('/xyz/some/path/someFile123.txt');
+		scoreItem(resource, 'somefile', true, ResourceAccessor, cache);
+		scoreItem(resource, 'xyz sm', true, ResourceAccessor, cache);
+		scoreItem(resource, 'xyz "sm"', true, ResourceAccessor, cache);
+		scoreItem(resource, 'sm xyz', true, ResourceAccessor, cache);
+
+		// same item and query, different match mode
+		scoreItem(resource, 'somefile', false, ResourceAccessor, cache);
+
+		// an item without description
+		scoreItem(URI.file('/someFile123.txt'), 'some', true, resourceAccessorWithDescription(undefined), cache);
+		scoreItem(URI.file('/someFile123.txt'), 'some', true, resourceAccessorWithDescription(''), cache);
+
+		assert.strictEqual(Object.keys(cache).length, 9, 'each distinct scoring input needs its own cache entry');
+	});
+
+	test('scoreItem - repeated scoring hits the cache and preserves the result', () => {
+		const resource = URI.file('/xyz/some/path/someFile123.txt');
+
+		for (const queryValue of ['somefile', 'xyz sm', 'xyz "sm"', 'ünïcödé']) {
+			const cache: FuzzyScorerCache = Object.create(null);
+			const cold = scoreItem(resource, queryValue, true, ResourceAccessor, cache);
+			const warm = scoreItem(resource, queryValue, true, ResourceAccessor, cache);
+
+			assert.strictEqual(Object.keys(cache).length, 1);
+			assert.strictEqual(warm, cold, 'warm scoring should return the cached result');
+		}
+	});
+
+	test('scoreItem - mutating a prepared query is reflected in the cache key', () => {
+		const resource = URI.file('/xyz/some/path/someFile123.txt');
+		const cache: FuzzyScorerCache = Object.create(null);
+
+		const query = prepareQuery('xyz sm');
+		const before = scoreItemFuzzy(resource, query, true, ResourceAccessor, cache);
+		assert.ok(before.score);
+
+		// callers own the prepared query object, so a mutated query must not reuse the previous entry
+		query.values![1] = { ...query.values![1], expectContiguousMatch: true };
+		const after = scoreItemFuzzy(resource, query, true, ResourceAccessor, cache);
+
+		assert.strictEqual(Object.keys(cache).length, 2);
+		assert.deepStrictEqual(after, scoreItemFuzzy(resource, prepareQuery('xyz "sm"'), true, ResourceAccessor, Object.create(null)));
 	});
 
 	test('scoreItem - invalid input', function () {
@@ -1138,9 +1248,57 @@ suite('Fuzzy Scorer', () => {
 		assert.strictEqual(res[1], resourceA);
 	});
 
+	test('createItemsByFuzzyScoreComparator - sorts like compareItemsByFuzzyScore and scores each item once', () => {
+		const resources = [
+			URI.file('/xyz/some/path/someFile123.txt'),
+			URI.file('/xyz/some/path/other/someFile.txt'),
+			URI.file('/xyz/some/path/aFile.txt'),
+			URI.file('/abc/some/fileSome.txt'),
+			URI.file('/abc/foo/bar.txt'),
+			URI.file('/abc/foo/barSome.txt')
+		];
+		const queries = ['some', 'xyz sm', 'xyz "sm"', 'file', ''].map(value => prepareQuery(value));
+
+		// one cache shared by all queries, like a quick open session
+		const cache: FuzzyScorerCache = Object.create(null);
+		const sortedByComparator = queries.map(query => resources.slice().sort(createItemsByFuzzyScoreComparator(query, true, ResourceAccessor, cache)).map(resource => resource.path));
+		const sortedWithoutSharedCache = queries.map(query => resources.slice().sort(createItemsByFuzzyScoreComparator(query, true, ResourceAccessor)).map(resource => resource.path));
+		const sortedByCompare = queries.map(query => resources.slice().sort((r1, r2) => compareItemsByFuzzyScore(r1, r2, query, true, ResourceAccessor, Object.create(null))).map(resource => resource.path));
+
+		let accessorReads = 0;
+		const countingAccessor: IItemAccessor<URI> = {
+			getItemLabel: resource => {
+				accessorReads++;
+				return ResourceAccessor.getItemLabel(resource);
+			},
+			getItemDescription: resource => {
+				accessorReads++;
+				return ResourceAccessor.getItemDescription(resource);
+			},
+			getItemPath: resource => {
+				accessorReads++;
+				return ResourceAccessor.getItemPath(resource);
+			}
+		};
+		const compare = createItemsByFuzzyScoreComparator(queries[0], true, countingAccessor);
+		const [labelMatch, descriptionMatch] = [resources[0], resources[2]];
+		const firstResult = compare(labelMatch, descriptionMatch);
+		accessorReads = 0;
+		const repeatedResults = [compare(labelMatch, descriptionMatch), compare(descriptionMatch, labelMatch)];
+
+		assert.deepStrictEqual(
+			{ sortedByComparator, sortedWithoutSharedCache, firstResult, repeatedResults, accessorReads },
+			{ sortedByComparator: sortedByCompare, sortedWithoutSharedCache: sortedByCompare, firstResult: -1, repeatedResults: [-1, 1], accessorReads: 0 }
+		);
+	});
+
 	test('prepareQuery', () => {
 		assert.strictEqual(prepareQuery(' f*a ').normalized, 'fa');
 		assert.strictEqual(prepareQuery(' f…a ').normalized, 'fa');
+		assert.strictEqual(prepareQuery('main#').normalized, 'main');
+		assert.strictEqual(prepareQuery('main#').original, 'main#');
+		assert.strictEqual(prepareQuery('foo*').normalized, 'foo');
+		assert.strictEqual(prepareQuery('foo*').original, 'foo*');
 		assert.strictEqual(prepareQuery('model Tester.ts').original, 'model Tester.ts');
 		assert.strictEqual(prepareQuery('model Tester.ts').originalLowercase, 'model Tester.ts'.toLowerCase());
 		assert.strictEqual(prepareQuery('model Tester.ts').normalized, 'modelTester.ts');
@@ -1235,7 +1393,7 @@ suite('Fuzzy Scorer', () => {
 		let [multiScore, multiMatches] = _doScore2(target, 'HelLo World');
 
 		function assertScore() {
-			assert.ok(multiScore ?? 0 >= ((firstSingleScore ?? 0) + (secondSingleScore ?? 0)));
+			assert.ok((multiScore ?? 0) >= ((firstSingleScore ?? 0) + (secondSingleScore ?? 0)));
 			for (let i = 0; multiMatches && i < multiMatches.length; i++) {
 				const multiMatch = multiMatches[i];
 				const firstAndSecondSingleMatch = firstAndSecondSingleMatches[i];
@@ -1293,6 +1451,60 @@ suite('Fuzzy Scorer', () => {
 		// The indexes of the 2 and 6 of "26"
 		assert.strictEqual(score[1][0], 7);
 		assert.strictEqual(score[1][1], 8);
+	});
+
+	test('Workspace symbol search with special characters (#, *)', function () {
+		// Simulates the scenario from the issue where rust-analyzer uses # and * as query modifiers
+		// The original query (with special chars) should reach the language server
+		// but normalized query (without special chars) should be used for fuzzy matching
+
+		// Test #: User types "main#", language server returns "main" symbol
+		let query = prepareQuery('main#');
+		assert.strictEqual(query.original, 'main#'); // Sent to language server
+		assert.strictEqual(query.normalized, 'main'); // Used for fuzzy matching
+		let [score, matches] = _doScore2('main', 'main#');
+		assert.ok(typeof score === 'number' && score > 0, 'Should match "main" symbol when query is "main#"');
+		assert.ok(matches.length > 0);
+
+		// Test *: User types "foo*", language server returns "foo" symbol
+		query = prepareQuery('foo*');
+		assert.strictEqual(query.original, 'foo*'); // Sent to language server
+		assert.strictEqual(query.normalized, 'foo'); // Used for fuzzy matching
+		[score, matches] = _doScore2('foo', 'foo*');
+		assert.ok(typeof score === 'number' && score > 0, 'Should match "foo" symbol when query is "foo*"');
+		assert.ok(matches.length > 0);
+
+		// Test both: User types "MyClass#*", should match "MyClass"
+		query = prepareQuery('MyClass#*');
+		assert.strictEqual(query.original, 'MyClass#*');
+		assert.strictEqual(query.normalized, 'MyClass');
+		[score, matches] = _doScore2('MyClass', 'MyClass#*');
+		assert.ok(typeof score === 'number' && score > 0, 'Should match "MyClass" symbol when query is "MyClass#*"');
+		assert.ok(matches.length > 0);
+
+		// Test fuzzy matching still works: User types "MC#", should match "MyClass"
+		query = prepareQuery('MC#');
+		assert.strictEqual(query.original, 'MC#');
+		assert.strictEqual(query.normalized, 'MC');
+		[score, matches] = _doScore2('MyClass', 'MC#');
+		assert.ok(typeof score === 'number' && score > 0, 'Should fuzzy match "MyClass" symbol when query is "MC#"');
+		assert.ok(matches.length > 0);
+
+		// Make sure leading # or # in the middle are not removed.
+		query = prepareQuery('#SpecialFunction');
+		assert.strictEqual(query.original, '#SpecialFunction');
+		assert.strictEqual(query.normalized, '#SpecialFunction');
+		[score, matches] = _doScore2('#SpecialFunction', '#SpecialFunction');
+		assert.ok(typeof score === 'number' && score > 0, 'Should match "#SpecialFunction" symbol when query is "#SpecialFunction"');
+		assert.ok(matches.length > 0);
+
+		// Make sure standalone # is not removed
+		query = prepareQuery('#');
+		assert.strictEqual(query.original, '#');
+		assert.strictEqual(query.normalized, '#', 'Standalone # should not be removed');
+		[score, matches] = _doScore2('#', '#');
+		assert.ok(typeof score === 'number' && score > 0, 'Should match "#" symbol when query is "#"');
+		assert.ok(matches.length > 0);
 	});
 
 	ensureNoDisposablesAreLeakedInTestSuite();

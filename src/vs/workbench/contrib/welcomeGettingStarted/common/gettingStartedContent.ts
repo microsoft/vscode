@@ -14,6 +14,7 @@ import { NotebookSetting } from '../../notebook/common/notebookCommon.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { URI } from '../../../../base/common/uri.js';
 import product from '../../../../platform/product/common/product.js';
+import { ILevelUpOpenOptions, LEVEL_UP_ENABLED_SETTING_ID, LevelUpOpenSource, OPEN_LEVEL_UP_COMMAND_ID } from '../../chat/common/levelUp/levelUpEntryPoints.js';
 
 interface IGettingStartedContentProvider {
 	(): string;
@@ -21,14 +22,15 @@ interface IGettingStartedContentProvider {
 
 const defaultChat = {
 	documentationUrl: product.defaultChatAgent?.documentationUrl ?? '',
-	manageSettingsUrl: product.defaultChatAgent?.manageSettingsUrl ?? '',
 	provider: product.defaultChatAgent?.provider ?? { default: { name: '' } },
 	publicCodeMatchesUrl: product.defaultChatAgent?.publicCodeMatchesUrl ?? '',
 	termsStatementUrl: product.defaultChatAgent?.termsStatementUrl ?? '',
 	privacyStatementUrl: product.defaultChatAgent?.privacyStatementUrl ?? ''
 };
 
-export const copilotSettingsMessage = localize({ key: 'settings', comment: ['{Locked="["}', '{Locked="]({0})"}', '{Locked="]({1})"}'] }, "{0} Copilot may show [public code]({1}) suggestions and use your data to improve the product. You can change these [settings]({2}) anytime.", defaultChat.provider.default.name, defaultChat.publicCodeMatchesUrl, defaultChat.manageSettingsUrl);
+export function copilotSettingsMessage(manageSettingsUrl: string): string {
+	return localize({ key: 'settings', comment: ['{Locked="["}', '{Locked="]({0})"}', '{Locked="]({1})"}'] }, "{0} Copilot may show [public code]({1}) suggestions and use your data to improve the product. You can change these [settings]({2}) anytime.", defaultChat.provider.default.name, defaultChat.publicCodeMatchesUrl, manageSettingsUrl);
+}
 
 class GettingStartedContentProviderRegistry {
 
@@ -70,6 +72,7 @@ gettingStartedContentRegistry.registerProvider('vs/workbench/contrib/welcomeGett
 
 const setupIcon = registerIcon('getting-started-setup', Codicon.zap, localize('getting-started-setup-icon', "Icon used for the setup category of welcome page"));
 const beginnerIcon = registerIcon('getting-started-beginner', Codicon.lightbulb, localize('getting-started-beginner-icon', "Icon used for the beginner category of welcome page"));
+const copilotIcon = registerIcon('getting-started-copilot', Codicon.copilot, localize('getting-started-copilot-icon', "Icon used for the Copilot category of welcome page"));
 
 export type BuiltinGettingStartedStep = {
 	id: string;
@@ -93,7 +96,12 @@ export type BuiltinGettingStartedCategory = {
 	icon: ThemeIcon;
 	when?: string;
 	content:
-	| { type: 'steps'; steps: BuiltinGettingStartedStep[] };
+	| { type: 'steps'; steps: BuiltinGettingStartedStep[] }
+	/**
+	 * Runs the command with the `args` instead of showing steps, for a walkthrough that is its own editor. It stands out as new
+	 * until it's first opened. Its card shows the labels of the `levels` it goes through, from first to last.
+	 */
+	| { type: 'command'; command: string; args?: readonly unknown[]; levels?: readonly string[] };
 	walkthroughPageTitle: string;
 };
 
@@ -209,17 +217,6 @@ export const startEntries: GettingStartedStartEntryContent = [
 			command: 'command:workbench.action.remote.showWebStartEntryActions',
 		}
 	},
-	{
-		id: 'topLevelNewWorkspaceChat',
-		title: localize('gettingStarted.newWorkspaceChat.title', "Generate New Workspace..."),
-		description: localize('gettingStarted.newWorkspaceChat.description', "Chat to create a new workspace"),
-		icon: Codicon.chatSparkle,
-		when: '!isWeb && !chatSetupHidden',
-		content: {
-			type: 'startEntry',
-			command: 'command:welcome.newWorkspaceChat',
-		}
-	},
 ];
 
 const Button = (title: string, href: string) => `[${title}](${href})`;
@@ -241,12 +238,14 @@ function createCopilotSetupStep(id: string, button: string, when: string, includ
 		id,
 		title: CopilotStepTitle,
 		description,
-		when: `${when} && !chatSetupHidden`,
+		when: `${when} && !chatSetupHidden && !chatSetupDisabledInWorkspace`,
 		media: {
 			type: 'svg', altText: 'VS Code Copilot multi file edits', path: 'multi-file-edits.svg'
 		},
 	};
 }
+
+const copilotTitle = localize('gettingStarted.copilotLevelUp.title', "Get More Out of Copilot");
 
 export const walkthroughs: GettingStartedWalkthroughContent = [
 	{
@@ -261,10 +260,10 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 		content: {
 			type: 'steps',
 			steps: [
-				createCopilotSetupStep('CopilotSetupAnonymous', CopilotAnonymousButton, 'chatAnonymous && !chatSetupInstalled', true),
-				createCopilotSetupStep('CopilotSetupSignedOut', CopilotSignedOutButton, 'chatEntitlementSignedOut && !chatAnonymous', false),
-				createCopilotSetupStep('CopilotSetupComplete', CopilotCompleteButton, 'chatSetupInstalled && !chatSetupDisabled && (chatAnonymous || chatPlanPro || chatPlanProPlus || chatPlanBusiness || chatPlanEnterprise || chatPlanFree)', false),
-				createCopilotSetupStep('CopilotSetupSignedIn', CopilotSignedInButton, '!chatEntitlementSignedOut && (!chatSetupInstalled || chatSetupDisabled || chatPlanCanSignUp)', false),
+				createCopilotSetupStep('CopilotSetupAnonymous', CopilotAnonymousButton, 'chatAnonymous && !chatSetupCompleted', true),
+				createCopilotSetupStep('CopilotSetupSignedOut', CopilotSignedOutButton, 'chatEntitlementSignedOut && !chatAnonymous && !github.copilot.hasByokModels', false),
+				createCopilotSetupStep('CopilotSetupComplete', CopilotCompleteButton, 'chatSetupCompleted && !chatSetupDisabled && (chatAnonymous || chatPlanPro || chatPlanProPlus || chatPlanMax || chatPlanBusiness || chatPlanEnterprise || chatPlanFree)', false),
+				createCopilotSetupStep('CopilotSetupSignedIn', CopilotSignedInButton, '!chatEntitlementSignedOut && (!chatSetupCompleted || chatSetupDisabled || chatPlanCanSignUp)', false),
 				{
 					id: 'pickColorTheme',
 					title: localize('gettingStarted.pickColor.title', "Choose your theme"),
@@ -475,6 +474,26 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 					media: { type: 'markdown', path: 'empty' }
 				}
 			]
+		}
+	},
+	{
+		id: 'CopilotLevelUp',
+		title: copilotTitle,
+		description: localize('gettingStarted.copilotLevelUp.description', "Techniques for working with agents"),
+		isFeatured: false,
+		icon: copilotIcon,
+		// Replaces the Copilot walkthrough when an experiment enables it
+		when: `chatIsEnabled && config.${LEVEL_UP_ENABLED_SETTING_ID}`,
+		walkthroughPageTitle: copilotTitle,
+		content: {
+			type: 'command',
+			command: OPEN_LEVEL_UP_COMMAND_ID,
+			args: [{ source: LevelUpOpenSource.Walkthrough } satisfies ILevelUpOpenOptions],
+			levels: [
+				localize('gettingStarted.copilotLevelUp.beginner', "Beginner"),
+				localize('gettingStarted.copilotLevelUp.intermediate', "Intermediate"),
+				localize('gettingStarted.copilotLevelUp.advanced', "Advanced"),
+			],
 		}
 	},
 	{

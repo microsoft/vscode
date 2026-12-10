@@ -9,7 +9,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { SortBy } from '../../../../platform/extensionManagement/common/extensionManagement.js';
 import { EXTENSION_CATEGORIES } from '../../../../platform/extensions/common/extensions.js';
-import { CountTokensCallback, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/languageModelToolsService.js';
+import { CountTokensCallback, IToolData, IToolImpl, IToolInvocation, IToolResult, ToolDataSource, ToolProgress } from '../../chat/common/tools/languageModelToolsService.js';
 import { ExtensionState, IExtension, IExtensionsWorkbenchService } from '../common/extensions.js';
 
 export const SearchExtensionsToolId = 'vscode_searchExtensions_internal';
@@ -87,7 +87,7 @@ export class SearchExtensionsTool implements IToolImpl {
 
 		const addExtension = (extensions: IExtension[]) => {
 			for (const extension of extensions) {
-				if (extension.deprecationInfo || extension.isMalicious) {
+				if (extension.deprecationInfo || extension.isMalicious || extension.blockingInfo) {
 					continue;
 				}
 				extensionsMap.set(extension.identifier.id.toLowerCase(), {

@@ -6,12 +6,14 @@
 import { localize } from '../../../../nls.js';
 import { dirname, basename } from '../../../../base/common/resources.js';
 import { ITitleProperties, ITitleVariable } from './titlebarPart.js';
-import { IConfigurationService, IConfigurationChangeEvent } from '../../../../platform/configuration/common/configuration.js';
+import { IConfigurationService, IConfigurationChangeEvent, isConfigured } from '../../../../platform/configuration/common/configuration.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { EditorResourceAccessor, Verbosity, SideBySideEditor } from '../../../common/editor.js';
 import { IBrowserWorkbenchEnvironmentService } from '../../../services/environment/browser/environmentService.js';
-import { IWorkspaceContextService, WorkbenchState, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
+import { IWorkspaceContextService, WorkbenchState, IWorkspaceFolder, isEmptyWorkspaceIdentifier, isWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 import { isWindows, isWeb, isMacintosh, isNative } from '../../../../base/common/platform.js';
 import { URI } from '../../../../base/common/uri.js';
 import { trim } from '../../../../base/common/strings.js';
@@ -30,6 +32,16 @@ import { getWindowById } from '../../../../base/browser/dom.js';
 import { CodeWindow } from '../../../../base/browser/window.js';
 import { IDecorationsService } from '../../../services/decorations/common/decorations.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
+import { IWorkspaceFolderLocationService } from '../../../../platform/workspace/common/folderLocations.js';
+import { IAgentsModeService } from '../../../services/agentsMode/common/agentsMode.js';
+import { getFocusedSessionChatSource, IFocusedSessionHostService } from '../../../services/sessions/browser/sessionHost.js';
+import { ISessionWorkspaceTitle } from '../../../services/sessions/browser/sessionWorkspaceTitle.js';
+import { getSessionWorkspaceDisplayInfo } from '../../../services/sessions/common/sessionWorkspaceDisplay.js';
+import { autorun, derived, IObservable, observableSignalFromEvent } from '../../../../base/common/observable.js';
+import { ISessionWorkspacesService } from '../../../services/sessions/common/sessionWorkspaces.js';
+import { getSessionWorkspaceCssColor, getSessionWorkspaceIcon } from '../../../services/sessions/common/sessionWorkspaceAppearance.js';
+import { IThemeService } from '../../../../platform/theme/common/themeService.js';
+import { COMMAND_CENTER_ACTIVEBACKGROUND, COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND } from '../../../common/theme.js';
 
 const enum WindowSettingNames {
 	titleSeparator = 'window.titleSeparator',
@@ -38,10 +50,10 @@ const enum WindowSettingNames {
 
 export const defaultWindowTitle = (() => {
 	if (isMacintosh && isNative) {
-		return '${activeEditorShort}${separator}${rootName}${separator}${profileName}'; // macOS has native dirty indicator
+		return '${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}'; // macOS has native dirty indicator
 	}
 
-	const base = '${dirty}${activeEditorShort}${separator}${rootName}${separator}${profileName}${separator}${appName}';
+	const base = '${dirty}${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}${separator}${appName}';
 	if (isWeb) {
 		return base + '${separator}${remoteName}'; // Web: always show remote name
 	}
@@ -49,6 +61,18 @@ export const defaultWindowTitle = (() => {
 	return base;
 })();
 export const defaultWindowTitleSeparator = isMacintosh ? ' \u2014 ' : ' - ';
+
+/**
+ * The backgrounds that the command center paints at rest and on hover, over the active and the inactive title bar.
+ * A workspace icon whose custom color is not readable on them gets no color of its own, so it keeps the command
+ * center's foreground.
+ */
+const COMMAND_CENTER_SURFACES = [
+	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND],
+	[COMMAND_CENTER_BACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND],
+	[COMMAND_CENTER_ACTIVEBACKGROUND, TITLE_BAR_ACTIVE_BACKGROUND],
+	[COMMAND_CENTER_ACTIVEBACKGROUND, TITLE_BAR_INACTIVE_BACKGROUND],
+];
 
 export class WindowTitle extends Disposable {
 
@@ -62,11 +86,30 @@ export class WindowTitle extends Disposable {
 	private readonly activeEditorListeners = this._register(new DisposableStore());
 	private readonly titleUpdater = this._register(new RunOnceScheduler(() => this.doUpdateTitle(), 0));
 
-	private readonly onDidChangeEmitter = new Emitter<void>();
+	private readonly onDidChangeEmitter = this._register(new Emitter<void>());
 	readonly onDidChange = this.onDidChangeEmitter.event;
 
 	get value() { return this.title ?? ''; }
 	get workspaceName() { return this.labelService.getWorkspaceLabel(this.contextService.getWorkspace()); }
+
+	/** The label of the alternate folder location, or an empty string while the folder is at its primary location. */
+	get folderLocation(): string {
+		const folder = this.contextService.getWorkspace().folders[0];
+		return (folder && this.labelService.getFolderLocationLabel(folder.uri)) ?? '';
+	}
+
+	/** The alternate folder location the folder is at, or `undefined` while it is at its primary location. */
+	get folderLocationInfo() {
+		const folder = this.contextService.getWorkspace().folders[0];
+		return folder ? this.folderLocationService.getLocation(folder) : undefined;
+	}
+
+	/** The workspace presentation in Agents mode: the window's own workspace, or an empty window's focused session. */
+	get sessionWorkspaceTitle(): ISessionWorkspaceTitle | undefined {
+		return this._sessionWorkspaceTitle.get();
+	}
+
+	private readonly _sessionWorkspaceTitle: IObservable<ISessionWorkspaceTitle | undefined>;
 	get fileName() {
 		const activeEditor = this.editorService.activeEditor;
 		if (!activeEditor) {
@@ -77,7 +120,36 @@ export class WindowTitle extends Disposable {
 		return `${dirty}${fileName}`;
 	}
 
+	/**
+	 * The label of the command center. While the folder is at an alternate location it is always the
+	 * folder name, independent of the window title format and `showFileName`. With `fileNameAsFallback` the
+	 * file name is only used when there is no workspace name.
+	 */
+	getCommandCenterLabel(options: { showFileName: boolean; fileNameAsFallback?: boolean }): string {
+		const { prefix, suffix } = this.getTitleDecorations();
+		let label = this.workspaceName;
+		if (!this.folderLocationInfo) {
+			if (this.isCustomTitleFormat()) {
+				label = this.getWindowTitle();
+			} else if (options.showFileName && (!options.fileNameAsFallback || !label) && this.fileName !== undefined) {
+				label = this.fileName;
+			}
+		}
+		if (!label) {
+			label = localize('commandCenterLabel.search', "Search");
+		}
+		if (prefix) {
+			label = localize('commandCenterLabel.prefix', "{0} {1}", prefix, label);
+		}
+		if (suffix) {
+			label = localize('commandCenterLabel.suffix', "{0} {1}", label, suffix);
+		}
+
+		return label.replaceAll(/\r\n|\r|\n/g, '\u23CE');
+	}
+
 	private title: string | undefined;
+	private commandCenterKey = '';
 
 	private titleIncludesFocusedView: boolean = false;
 	private titleIncludesEditorState: boolean = false;
@@ -96,9 +168,46 @@ export class WindowTitle extends Disposable {
 		@IProductService private readonly productService: IProductService,
 		@IViewsService private readonly viewsService: IViewsService,
 		@IDecorationsService private readonly decorationsService: IDecorationsService,
-		@IAccessibilityService private readonly accessibilityService: IAccessibilityService
+		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
+		@IWorkspaceFolderLocationService private readonly folderLocationService: IWorkspaceFolderLocationService,
+		@IAgentsModeService agentsModeService: IAgentsModeService,
+		@IFocusedSessionHostService focusedSessionHostService: IFocusedSessionHostService,
+		@ISessionWorkspacesService sessionWorkspacesService: ISessionWorkspacesService,
+		@IThemeService themeService: IThemeService,
 	) {
 		super();
+
+		// The session whose folders the window shows (see WorkspaceFolderManagementContribution)
+		const agentsModeChanged = observableSignalFromEvent(this, agentsModeService.onDidChange);
+		const themeChanged = observableSignalFromEvent(this, themeService.onDidColorThemeChange);
+		this._sessionWorkspaceTitle = derived(this, reader => {
+			agentsModeChanged.read(reader);
+			if (!agentsModeService.isActive) {
+				return undefined;
+			}
+			const windowWorkspace = agentsModeService.getWindowWorkspace();
+			if (isWorkspaceIdentifier(windowWorkspace)) {
+				sessionWorkspacesService.workspaces.read(reader);
+				const workspace = sessionWorkspacesService.getWorkspace(windowWorkspace.configPath);
+				themeChanged.read(reader);
+				return {
+					label: workspace ? localize('commandCenterWorkspace', "{0} (Workspace)", workspace.name) : this.labelService.getWorkspaceLabel(windowWorkspace),
+					icon: getSessionWorkspaceIcon(workspace?.icon),
+					color: getSessionWorkspaceCssColor(workspace?.color, themeService.getColorTheme(), COMMAND_CENTER_SURFACES, 'none'),
+					branch: undefined,
+				};
+			}
+			if (!isEmptyWorkspaceIdentifier(windowWorkspace)) {
+				return undefined;
+			}
+			const source = getFocusedSessionChatSource(focusedSessionHostService);
+			const info = getSessionWorkspaceDisplayInfo(source.session.read(reader), source.chat.read(reader), reader, sessionWorkspacesService);
+			return info && { label: info.label, icon: info.icon, branch: info.branch };
+		});
+		this._register(autorun(reader => {
+			this._sessionWorkspaceTitle.read(reader);
+			this.titleUpdater.schedule();
+		}));
 
 		this.windowId = targetWindow.vscodeWindowId;
 
@@ -112,6 +221,7 @@ export class WindowTitle extends Disposable {
 		this._register(this.editorService.onDidActiveEditorChange(() => this.onActiveEditorChange()));
 		this._register(this.contextService.onDidChangeWorkspaceFolders(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkbenchState(() => this.titleUpdater.schedule()));
+		this._register(this.folderLocationService.onDidChangeLocation(() => this.titleUpdater.schedule()));
 		this._register(this.contextService.onDidChangeWorkspaceName(() => this.titleUpdater.schedule()));
 		this._register(this.labelService.onDidChangeFormatters(() => this.titleUpdater.schedule()));
 		this._register(this.userDataProfileService.onDidChangeCurrentProfile(() => this.titleUpdater.schedule()));
@@ -186,7 +296,21 @@ export class WindowTitle extends Disposable {
 
 	private doUpdateTitle(): void {
 		const title = this.getFullWindowTitle();
-		if (title !== this.title) {
+
+		// The command center renders the folder location and the session of an empty window in Agents mode itself, so it
+		// needs to refresh even if the title text is unchanged
+		const folderLocation = this.folderLocationInfo;
+		const folderLocationKey = folderLocation ? `${folderLocation.uri.toString()}|${folderLocation.label}|${folderLocation.description ?? ''}|${folderLocation.icon?.id ?? ''}` : '';
+		const sessionWorkspaceTitle = this.sessionWorkspaceTitle;
+		const commandCenterKey = `${folderLocationKey}|${sessionWorkspaceTitle ? `${sessionWorkspaceTitle.label}|${sessionWorkspaceTitle.icon?.id ?? ''}|${sessionWorkspaceTitle.color ?? ''}|${sessionWorkspaceTitle.branch ?? ''}` : ''}`;
+		const commandCenterChanged = commandCenterKey !== this.commandCenterKey;
+		this.commandCenterKey = commandCenterKey;
+
+		if (title === this.title) {
+			if (commandCenterChanged) {
+				this.onDidChangeEmitter.fire();
+			}
+		} else {
 
 			// Always set the native window title to identify us properly to the OS
 			let nativeTitle = title;
@@ -286,6 +410,7 @@ export class WindowTitle extends Disposable {
 	 * {activeEditorLong}: e.g. /Users/Development/myFolder/myFileFolder/myFile.txt
 	 * {activeEditorMedium}: e.g. myFolder/myFileFolder/myFile.txt
 	 * {activeEditorShort}: e.g. myFile.txt
+	 * {activeEditorLanguageId}: e.g. typescript
 	 * {activeFolderLong}: e.g. /Users/Development/myFolder/myFileFolder
 	 * {activeFolderMedium}: e.g. myFolder/myFileFolder
 	 * {activeFolderShort}: e.g. myFileFolder
@@ -293,6 +418,7 @@ export class WindowTitle extends Disposable {
 	 * {rootPath}: e.g. /Users/Development
 	 * {folderName}: e.g. myFolder
 	 * {folderPath}: e.g. /Users/Development/myFolder
+	 * {folderLocation}: e.g. my-location, only while the folder is at an alternate location
 	 * {appName}: e.g. VS Code
 	 * {remoteName}: e.g. SSH
 	 * {dirty}: indicator
@@ -309,7 +435,7 @@ export class WindowTitle extends Disposable {
 		if (workspace.configuration) {
 			root = workspace.configuration;
 		} else if (workspace.folders.length) {
-			root = workspace.folders[0].uri;
+			root = workspace.uri ?? workspace.folders[0].uri;
 		}
 
 		// Compute active editor folder
@@ -354,11 +480,13 @@ export class WindowTitle extends Disposable {
 		const rootPath = root ? this.labelService.getUriLabel(root) : '';
 		const folderName = folder ? folder.name : '';
 		const folderPath = folder ? this.labelService.getUriLabel(folder.uri) : '';
+		const folderLocation = this.folderLocation;
 		const dirty = editor?.isDirty() && !editor.isSaving() ? WindowTitle.TITLE_DIRTY : '';
 		const appName = this.productService.nameLong;
 		const profileName = this.userDataProfileService.currentProfile.isDefault ? '' : this.userDataProfileService.currentProfile.name;
 		const focusedView: string = this.viewsService.getFocusedViewName();
 		const activeEditorState = editorResource ? this.decorationsService.getDecoration(editorResource, false)?.tooltip : undefined;
+		const activeEditorLanguageId = this.editorService.activeTextEditorLanguageId;
 
 		const variables: Record<string, string> = {};
 		for (const [contextKey, name] of this.variables) {
@@ -384,6 +512,7 @@ export class WindowTitle extends Disposable {
 			activeEditorShort,
 			activeEditorLong,
 			activeEditorMedium,
+			activeEditorLanguageId,
 			activeFolderShort,
 			activeFolderMedium,
 			activeFolderLong,
@@ -392,6 +521,7 @@ export class WindowTitle extends Disposable {
 			rootNameShort,
 			folderName,
 			folderPath,
+			folderLocation,
 			dirty,
 			appName,
 			remoteName,
@@ -409,6 +539,13 @@ export class WindowTitle extends Disposable {
 		const title = this.configurationService.inspect<string>(WindowSettingNames.title);
 		const titleSeparator = this.configurationService.inspect<string>(WindowSettingNames.titleSeparator);
 
-		return title.value !== title.defaultValue || titleSeparator.value !== titleSeparator.defaultValue;
+		if (isConfigured(title) || isConfigured(titleSeparator)) {
+			return true;
+		}
+
+		// Check if the default value is overridden from the configuration registry
+		const configurationRegistry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const configurationProperties = configurationRegistry.getConfigurationProperties();
+		return title.defaultValue !== configurationProperties[WindowSettingNames.title]?.defaultDefaultValue;
 	}
 }

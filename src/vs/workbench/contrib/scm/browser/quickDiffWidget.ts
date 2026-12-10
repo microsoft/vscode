@@ -47,7 +47,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { gotoNextLocation, gotoPreviousLocation } from '../../../../platform/theme/common/iconRegistry.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Color } from '../../../../base/common/color.js';
-import { KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
+import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { getOuterEditor } from '../../../../editor/browser/widget/codeEditor/embeddedCodeEditorWidget.js';
 import { quickDiffDecorationCount } from './quickDiffDecorator.js';
 import { hasNativeContextMenu } from '../../../../platform/window/common/window.js';
@@ -130,8 +130,7 @@ class QuickDiffWidgetEditorAction extends Action {
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IInstantiationService instantiationService: IInstantiationService
 	) {
-		const keybinding = keybindingService.lookupKeybinding(action.id);
-		const label = action.label + (keybinding ? ` (${keybinding.getLabel()})` : '');
+		const label = keybindingService.appendKeybinding(action.label, action.id);
 
 		super(action.id, label, cssClass);
 
@@ -358,9 +357,11 @@ class QuickDiffWidget extends PeekViewWidget {
 		super._fillHead(container, true);
 
 		// Render an empty picker which will be populated later
+		const action = new QuickDiffPickerBaseAction((event?: IQuickDiffSelectItem) => this.switchQuickDiff(event));
+		this._disposables.add(action);
+
 		this.dropdownContainer = dom.prepend(this._titleElement!, dom.$('.dropdown'));
-		this.dropdown = this.instantiationService.createInstance(QuickDiffPickerViewItem,
-			new QuickDiffPickerBaseAction((event?: IQuickDiffSelectItem) => this.switchQuickDiff(event)));
+		this.dropdown = this.instantiationService.createInstance(QuickDiffPickerViewItem, action);
 		this.dropdown.render(this.dropdownContainer);
 	}
 
@@ -393,7 +394,6 @@ class QuickDiffWidget extends PeekViewWidget {
 			renderOverviewRuler: false,
 			renderSideBySide: false,
 			scrollbar: {
-				verticalScrollbarSize: 14,
 				horizontal: 'auto',
 				useShadows: true,
 				verticalHasArrows: false,
@@ -441,6 +441,10 @@ class QuickDiffWidget extends PeekViewWidget {
 		}
 
 		this.diffEditor.revealLinesInCenter(start, end, ScrollType.Immediate);
+
+		// Place the cursor of the embedded editor on the change so that
+		// moving focus into the widget keeps the change in view
+		this.diffEditor.getModifiedEditor().setPosition(new Position(Math.max(1, change.modifiedStartLineNumber), 1));
 	}
 
 	private _applyTheme(theme: IColorTheme) {
@@ -462,9 +466,18 @@ class QuickDiffWidget extends PeekViewWidget {
 		return this.diffEditor.hasTextFocus();
 	}
 
+	toggleFocus(): void {
+		if (this.diffEditor.hasTextFocus()) {
+			this.editor.focus();
+		} else {
+			this.diffEditor.focus();
+		}
+	}
+
 	override dispose() {
-		super.dispose();
+		this.dropdown?.dispose();
 		this.menu?.dispose();
+		super.dispose();
 	}
 }
 
@@ -530,6 +543,11 @@ export class QuickDiffEditorController extends Disposable implements IEditorCont
 					border-top-width: 0;
 					border-bottom-width: 0;
 				}
+
+				.monaco-editor .margin-view-overlays .dirty-diff-deleted.top:hover::after {
+					top: 0;
+					bottom: auto;
+				}
 			`;
 		} else {
 			this.stylesheet.textContent = ``;
@@ -542,6 +560,12 @@ export class QuickDiffEditorController extends Disposable implements IEditorCont
 
 	refresh(): void {
 		this.widget?.showChange(this.widget.index, false);
+	}
+
+	toggleFocus(): void {
+		if (this.widget) {
+			this.widget.toggleFocus();
+		}
 	}
 
 	next(lineNumber?: number): void {
@@ -934,6 +958,26 @@ KeybindingsRegistry.registerCommandAndKeybindingRule({
 		}
 
 		controller.close();
+	}
+});
+
+KeybindingsRegistry.registerCommandAndKeybindingRule({
+	id: 'toggleQuickDiffWidgetFocus',
+	weight: KeybindingWeight.EditorContrib,
+	primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.F2),
+	when: isQuickDiffVisible,
+	handler: (accessor: ServicesAccessor) => {
+		const outerEditor = getOuterEditorFromDiffEditor(accessor);
+		if (!outerEditor) {
+			return;
+		}
+
+		const controller = QuickDiffEditorController.get(outerEditor);
+		if (!controller) {
+			return;
+		}
+
+		controller.toggleFocus();
 	}
 });
 

@@ -5,29 +5,29 @@
 
 import './media/scm.css';
 import { Event, Emitter } from '../../../../base/common/event.js';
-import { basename, dirname } from '../../../../base/common/resources.js';
+import { basename, dirname, IExtUri } from '../../../../base/common/resources.js';
 import { IDisposable, Disposable, DisposableStore, combinedDisposable, dispose, toDisposable, MutableDisposable, DisposableMap } from '../../../../base/common/lifecycle.js';
 import { ViewPane, IViewPaneOptions, ViewAction } from '../../../browser/parts/views/viewPane.js';
-import { append, $, Dimension, trackFocus, clearNode, isPointerEvent, isActiveElement } from '../../../../base/browser/dom.js';
+import { append, $, clearNode, isPointerEvent, isActiveElement, DisposableResizeObserver, getWindow } from '../../../../base/browser/dom.js';
 import { asCSSUrl } from '../../../../base/browser/cssValue.js';
 import { IListVirtualDelegate, IIdentityProvider } from '../../../../base/browser/ui/list/list.js';
-import { ISCMResourceGroup, ISCMResource, InputValidationType, ISCMRepository, ISCMInput, IInputValidation, ISCMViewService, ISCMViewVisibleRepositoryChangeEvent, ISCMService, SCMInputChangeReason, VIEW_PANE_ID, ISCMActionButton, ISCMActionButtonDescriptor, ISCMRepositorySortKey, ISCMInputValueProviderContext, ViewMode, ISCMRepositorySelectionMode } from '../common/scm.js';
+import { ISCMResourceGroup, ISCMResource, ISCMRepository, ISCMInput, ISCMViewService, ISCMViewVisibleRepositoryChangeEvent, ISCMService, VIEW_PANE_ID, ISCMActionButton, ISCMActionButtonDescriptor, ISCMRepositorySortKey, ViewMode, ISCMRepositorySelectionMode, ISCMRepositoryNotice, ISCMRepositoryNoticeElement } from '../common/scm.js';
 import { ResourceLabels, IResourceLabel, IFileLabelOptions } from '../../../browser/labels.js';
 import { CountBadge } from '../../../../base/browser/ui/countBadge/countBadge.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
-import { IContextViewService, IContextMenuService, IOpenContextView } from '../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IContextKeyService, IContextKey, ContextKeyExpr, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
 import { MenuItemAction, IMenuService, registerAction2, MenuId, IAction2Options, MenuRegistry, Action2, IMenu } from '../../../../platform/actions/common/actions.js';
-import { IAction, ActionRunner, Action, Separator, IActionRunner, toAction } from '../../../../base/common/actions.js';
+import { Action, IAction, ActionRunner, Separator, IActionRunner, toAction } from '../../../../base/common/actions.js';
 import { ActionBar, IActionViewItemProvider } from '../../../../base/browser/ui/actionbar/actionbar.js';
 import { IThemeService, IFileIconTheme } from '../../../../platform/theme/common/themeService.js';
-import { isSCMResource, isSCMResourceGroup, isSCMRepository, isSCMInput, collectContextMenuActions, getActionViewItemProvider, isSCMActionButton, isSCMViewService, isSCMResourceNode, connectPrimaryMenu } from './util.js';
+import { isSCMResource, isSCMResourceGroup, isSCMRepository, isSCMInput, collectContextMenuActions, getActionViewItemProvider, isSCMActionButton, isSCMViewService, isSCMResourceNode, connectPrimaryMenu, isSCMRepositoryNotice } from './util.js';
 import { WorkbenchCompressibleAsyncDataTree, IOpenEvent } from '../../../../platform/list/browser/listService.js';
-import { IConfigurationService, ConfigurationTarget } from '../../../../platform/configuration/common/configuration.js';
-import { disposableTimeout, Sequencer, ThrottledDelayer, Throttler } from '../../../../base/common/async.js';
+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { disposableTimeout, Sequencer, Throttler } from '../../../../base/common/async.js';
 import { ITreeNode, ITreeFilter, ITreeSorter, ITreeContextMenuEvent, ITreeDragAndDrop, ITreeDragOverReaction, IAsyncDataSource } from '../../../../base/browser/ui/tree/tree.js';
 import { ResourceTree, IResourceNode } from '../../../../base/common/resourceTree.js';
 import { ICompressibleTreeRenderer, ICompressibleKeyboardNavigationLabelProvider } from '../../../../base/browser/ui/tree/objectTree.js';
@@ -41,78 +41,81 @@ import { IViewDescriptorService } from '../../../common/views.js';
 import { localize } from '../../../../nls.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../../common/editor.js';
-import { CodeEditorWidget, ICodeEditorWidgetOptions } from '../../../../editor/browser/widget/codeEditor/codeEditorWidget.js';
-import { IEditorConstructionOptions } from '../../../../editor/browser/config/editorConfiguration.js';
-import { getSimpleEditorOptions, setupSimpleEditorSelectionStyling } from '../../codeEditor/browser/simpleEditorOptions.js';
-import { IModelService } from '../../../../editor/common/services/model.js';
-import { EditorExtensionsRegistry } from '../../../../editor/browser/editorExtensions.js';
-import { MenuPreventer } from '../../codeEditor/browser/menuPreventer.js';
-import { SelectionClipboardContributionID } from '../../codeEditor/browser/selectionClipboard.js';
-import { EditorDictation } from '../../codeEditor/browser/dictation/editorDictation.js';
-import { ContextMenuController } from '../../../../editor/contrib/contextmenu/browser/contextmenu.js';
-import * as platform from '../../../../base/common/platform.js';
-import { compare, format } from '../../../../base/common/strings.js';
-import { SuggestController } from '../../../../editor/contrib/suggest/browser/suggestController.js';
-import { SnippetController2 } from '../../../../editor/contrib/snippet/browser/snippetController2.js';
-import { ServiceCollection } from '../../../../platform/instantiation/common/serviceCollection.js';
-import { ColorDetector } from '../../../../editor/contrib/colorPicker/browser/colorDetector.js';
-import { LinkDetector } from '../../../../editor/contrib/links/browser/links.js';
+import { compare } from '../../../../base/common/strings.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { IListAccessibilityProvider } from '../../../../base/browser/ui/list/listWidget.js';
 import { ILabelService } from '../../../../platform/label/common/label.js';
-import { KeyCode } from '../../../../base/common/keyCodes.js';
-import { DEFAULT_FONT_FAMILY } from '../../../../base/browser/fonts.js';
 import { Codicon } from '../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { AnchorAlignment } from '../../../../base/browser/ui/contextview/contextview.js';
 import { RepositoryActionRunner, RepositoryRenderer } from './scmRepositoryRenderer.js';
 import { isDark } from '../../../../platform/theme/common/theme.js';
 import { LabelFuzzyScore } from '../../../../base/browser/ui/tree/abstractTree.js';
 import { Selection } from '../../../../editor/common/core/selection.js';
 import { API_OPEN_DIFF_EDITOR_COMMAND_ID, API_OPEN_EDITOR_COMMAND_ID } from '../../../browser/parts/editor/editorCommands.js';
-import { createActionViewItem, getFlatActionBarActions, getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { IMarkdownRendererService, openLinkFromMarkdown } from '../../../../platform/markdown/browser/markdownRenderer.js';
+import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { Button, ButtonWithDescription, ButtonWithDropdown } from '../../../../base/browser/ui/button/button.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { RepositoryContextKeys } from './scmViewService.js';
-import { DragAndDropController } from '../../../../editor/contrib/dnd/browser/dnd.js';
-import { CopyPasteController } from '../../../../editor/contrib/dropOrPasteInto/browser/copyPasteController.js';
-import { DropIntoEditorController } from '../../../../editor/contrib/dropOrPasteInto/browser/dropIntoEditorController.js';
-import { MessageController } from '../../../../editor/contrib/message/browser/messageController.js';
-import { defaultButtonStyles, defaultCountBadgeStyles } from '../../../../platform/theme/browser/defaultStyles.js';
-import { InlineCompletionsController } from '../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionsController.js';
-import { CodeActionController } from '../../../../editor/contrib/codeAction/browser/codeActionController.js';
+import { defaultButtonStyles, getCountBadgeStyle } from '../../../../platform/theme/browser/defaultStyles.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { IDragAndDropData } from '../../../../base/browser/dnd.js';
 import { fillEditorsDragData } from '../../../browser/dnd.js';
 import { ElementsDragAndDropData, ListViewTargetSector } from '../../../../base/browser/ui/list/listView.js';
 import { CodeDataTransfers } from '../../../../platform/dnd/browser/dnd.js';
-import { FormatOnType } from '../../../../editor/contrib/format/browser/formatActions.js';
-import { EditorOption, EditorOptions, IEditorOptions } from '../../../../editor/common/config/editorOptions.js';
 import { IAsyncDataTreeViewState, ITreeCompressionDelegate } from '../../../../base/browser/ui/tree/asyncDataTree.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
-import { EditOperation } from '../../../../editor/common/core/editOperation.js';
-import { HiddenItemStrategy, IMenuWorkbenchToolBarOptions, WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
-import { DropdownWithPrimaryActionViewItem } from '../../../../platform/actions/browser/dropdownWithPrimaryActionViewItem.js';
-import { clamp, rot } from '../../../../base/common/numbers.js';
+import { WorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
+import { rot } from '../../../../base/common/numbers.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { OpenScmGroupAction } from '../../multiDiffEditor/browser/scmMultiDiffSourceResolver.js';
-import { ContentHoverController } from '../../../../editor/contrib/hover/browser/contentHoverController.js';
-import { GlyphHoverController } from '../../../../editor/contrib/hover/browser/glyphHoverController.js';
-import { ITextModel } from '../../../../editor/common/model.js';
 import { autorun, runOnChange } from '../../../../base/common/observable.js';
-import { PlaceholderTextContribution } from '../../../../editor/contrib/placeholderText/browser/placeholderTextContribution.js';
-import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
+import { bindContextKey, observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { AccessibilityVerbositySettingId } from '../../accessibility/browser/accessibilityConfiguration.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
 import { AccessibilityCommandId } from '../../accessibility/common/accessibilityCommands.js';
-import { ChatContextKeys } from '../../chat/common/chatContextKeys.js';
-import product from '../../../../platform/product/common/product.js';
-import { CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID } from '../../chat/browser/actions/chatActions.js';
+import { SCMInputWidget } from './scmInput.js';
+import { SCM_STRUCTURAL_DIFF_ID_PREFIX, SCMStructuralDiffElement, SCMStructuralDiffModel, getSCMStructuralDiffAriaLabel, getSCMStructuralDiffLabel, isSCMStructuralDiffElement } from '../common/scmStructuralDiff.js';
+import { SCMStructuralDiffRenderer, openSCMStructuralDiff } from './scmStructuralDiffRenderer.js';
+import { onUnexpectedError } from '../../../../base/common/errors.js';
+import { IMarkdownRendererService } from '../../../../platform/markdown/browser/markdownRenderer.js';
+import { renderAsPlaintext } from '../../../../base/browser/markdownRenderer.js';
+import { getDefaultHoverDelegate } from '../../../../base/browser/ui/hover/hoverDelegateFactory.js';
 
-type TreeElement = ISCMRepository | ISCMInput | ISCMActionButton | ISCMResourceGroup | ISCMResource | IResourceNode<ISCMResource, ISCMResourceGroup>;
+type TreeElement = ISCMRepository | ISCMInput | ISCMActionButton | ISCMRepositoryNoticeElement | ISCMResourceGroup | ISCMResource | IResourceNode<ISCMResource, ISCMResourceGroup> | SCMStructuralDiffElement;
+
+export function isSCMTreeElementCollapsedByDefault(element: unknown): boolean {
+	return !(isSCMRepository(element) || isSCMResourceGroup(element) || isSCMResourceNode(element) || isSCMStructuralDiffElement(element));
+}
+
+/**
+ * Returns an additional class for the twistie of an element. Files and symbols open when clicked, so they expand only
+ * through their twistie, and expandable files keep it when the file icon theme hides arrows, like file nests in the
+ * Explorer. Structural rows always show an icon, so they all keep the twistie space, even when they cannot expand, to
+ * indent children under their parent's icon like in the Outline view.
+ */
+export function getSCMTreeTwistieCssClass(element: unknown, dataSource: SCMTreeDataSource): string | undefined {
+	if (isSCMActionButton(element) || isSCMInput(element) || isSCMRepositoryNotice(element)) {
+		return 'force-no-twistie';
+	}
+	if (isSCMStructuralDiffElement(element) || (isSCMResource(element) && dataSource.hasChildren(element))) {
+		return 'force-twistie';
+	}
+	return undefined;
+}
+
+/**
+ * Returns whether the icons of files that cannot expand take the place of their twisties. Like the Explorer, a tree does
+ * that when folders have no icons, to align file icons with folder twisties. A list has no folders, so it does that for
+ * every file icon theme, unless files can expand to show their structural changes. Then all files keep their twistie
+ * space, so that their icons stay aligned whether or not they can expand.
+ */
+export function shouldAlignSCMTreeIconsAndTwisties(viewMode: ViewMode, theme: Pick<IFileIconTheme, 'hasFileIcons' | 'hasFolderIcons'>, canExpandFiles: boolean): boolean {
+	if (!theme.hasFileIcons) {
+		return false;
+	}
+	return viewMode === ViewMode.List ? !canExpandFiles : !theme.hasFolderIcons;
+}
 
 function processResourceFilterData(uri: URI, filterData: FuzzyScore | LabelFuzzyScore | undefined): [IMatch[] | undefined, IMatch[] | undefined] {
 	if (!filterData) {
@@ -232,6 +235,108 @@ export class ActionButtonRenderer implements ICompressibleTreeRenderer<ISCMActio
 	}
 }
 
+
+interface RepositoryNoticeTemplate {
+	readonly container: HTMLElement;
+	readonly notice: HTMLElement;
+	readonly elementDisposables: DisposableStore;
+}
+
+/**
+ * A notice for a repository, above the input. It grows with its text,
+ * which wraps in narrow views.
+ */
+class RepositoryNoticeRenderer implements ICompressibleTreeRenderer<ISCMRepositoryNoticeElement, FuzzyScore, RepositoryNoticeTemplate> {
+
+	static readonly DEFAULT_HEIGHT = 72;
+
+	static readonly TEMPLATE_ID = 'repositoryNotice';
+	get templateId(): string { return RepositoryNoticeRenderer.TEMPLATE_ID; }
+
+	private readonly heights = new WeakMap<ISCMRepositoryNotice, number>();
+	private readonly renderedNotices = new WeakSet<ISCMRepositoryNotice>();
+	private readonly actionButtons = new Map<ISCMRepositoryNoticeElement, Button>();
+
+	constructor(
+		private readonly updateHeight: (element: ISCMRepositoryNoticeElement, height: number) => void,
+		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
+	) { }
+
+	renderTemplate(container: HTMLElement): RepositoryNoticeTemplate {
+		// Use default cursor & disable hover for list item
+		container.parentElement!.parentElement!.classList.add('cursor-default', 'force-no-hover');
+		// Like the action button's container, so the notice lines up with the button
+		const noticeContainer = append(container, $('.scm-repository-notice-container'));
+		const notice = append(noticeContainer, $('.scm-repository-notice'));
+		return { container: noticeContainer, notice, elementDisposables: new DisposableStore() };
+	}
+
+	renderElement(node: ITreeNode<ISCMRepositoryNoticeElement, FuzzyScore>, index: number, templateData: RepositoryNoticeTemplate): void {
+		const element = node.element;
+		const notice = element.notice;
+		const store = templateData.elementDisposables;
+		clearNode(templateData.notice);
+
+		if (notice.icon) {
+			const icon = append(templateData.notice, $('.scm-repository-notice-icon', { 'aria-hidden': 'true' }));
+			append(icon, $(ThemeIcon.asCSSSelector(notice.icon)));
+		}
+
+		const message = append(templateData.notice, $('.scm-repository-notice-message'));
+		message.appendChild(store.add(this.markdownRendererService.render(notice.message)).element);
+
+		if (notice.dismiss) {
+			const dismiss = notice.dismiss;
+			const toolbar = store.add(new ActionBar(append(templateData.notice, $('.scm-repository-notice-dismiss')), { hoverDelegate: getDefaultHoverDelegate('element') }));
+			toolbar.push(store.add(new Action('scm.repositoryNotice.dismiss', dismiss.tooltip, ThemeIcon.asClassName(Codicon.closeCompact), true, async () => dismiss.run())), { icon: true, label: false });
+		}
+
+		if (notice.action) {
+			const action = notice.action;
+			const button = store.add(new Button(append(templateData.notice, $('.scm-repository-notice-action')), { ...defaultButtonStyles, secondary: true, title: false }));
+			button.label = action.label;
+			store.add(button.onDidClick(() => action.run()));
+			this.actionButtons.set(element, button);
+			store.add(toDisposable(() => this.actionButtons.delete(element)));
+		}
+
+		// The text wraps in narrow views, so the row follows the height of the notice
+		const updateHeight = () => {
+			const height = templateData.container.offsetHeight;
+			if (height > 0 && this.heights.get(notice) !== height) {
+				this.heights.set(notice, height);
+				this.updateHeight(element, height);
+			}
+		};
+		const observer = store.add(new DisposableResizeObserver('scmRepositoryNotice', updateHeight, getWindow(templateData.container)));
+		store.add(observer.observe(templateData.container));
+
+		if (!this.renderedNotices.has(notice)) {
+			this.renderedNotices.add(notice);
+			notice.onDidRender?.();
+		}
+	}
+
+	renderCompressedElements(): void {
+		throw new Error('Should never happen since node is incompressible');
+	}
+
+	getHeight(element: ISCMRepositoryNoticeElement): number {
+		return this.heights.get(element.notice) ?? RepositoryNoticeRenderer.DEFAULT_HEIGHT;
+	}
+
+	focusNotice(element: ISCMRepositoryNoticeElement): void {
+		this.actionButtons.get(element)?.focus();
+	}
+
+	disposeElement(node: ITreeNode<ISCMRepositoryNoticeElement, FuzzyScore>, index: number, templateData: RepositoryNoticeTemplate): void {
+		templateData.elementDisposables.clear();
+	}
+
+	disposeTemplate(templateData: RepositoryNoticeTemplate): void {
+		templateData.elementDisposables.dispose();
+	}
+}
 
 class SCMTreeDragAndDrop implements ITreeDragAndDrop<TreeElement> {
 	constructor(private readonly instantiationService: IInstantiationService) { }
@@ -449,7 +554,7 @@ class ResourceGroupRenderer implements ICompressibleTreeRenderer<ISCMResourceGro
 			actionRunner: this.actionRunner
 		}, this.menuService, this.contextKeyService, this.contextMenuService, this.keybindingService, this.commandService, this.telemetryService);
 		const countContainer = append(element, $('.count'));
-		const count = new CountBadge(countContainer, {}, defaultCountBadgeStyles);
+		const count = new CountBadge(countContainer, {}, getCountBadgeStyle({ badgeBackground: undefined, badgeBorder: undefined }));
 		const disposables = combinedDisposable(actionBar, count);
 
 		return { name, count, actionBar, elementDisposables: new DisposableStore(), disposables };
@@ -624,7 +729,7 @@ class ResourceRenderer implements ICompressibleTreeRenderer<ISCMResource | IReso
 
 		const matches = createMatches(node.filterData as FuzzyScore | undefined);
 		template.fileLabel.setResource({ resource: folder.uri, name: label }, {
-			fileDecorations: { colors: false, badges: true },
+			fileDecorations: { colors: false, badges: true, alignBadgeLastCharacter: true },
 			fileKind,
 			matches,
 			separator: this.labelService.getSeparator(folder.uri.scheme)
@@ -673,7 +778,7 @@ class ResourceRenderer implements ICompressibleTreeRenderer<ISCMResource | IReso
 
 		template.fileLabel.setFile(data.uri, {
 			...data.fileLabelOptions,
-			fileDecorations: { colors: false, badges: !icon },
+			fileDecorations: { colors: false, badges: !icon, alignBadgeLastCharacter: true },
 		});
 
 		if (icon) {
@@ -707,13 +812,15 @@ class ResourceRenderer implements ICompressibleTreeRenderer<ISCMResource | IReso
 
 class ListDelegate implements IListVirtualDelegate<TreeElement> {
 
-	constructor(private readonly inputRenderer: InputRenderer) { }
+	constructor(private readonly inputRenderer: InputRenderer, private readonly noticeRenderer: RepositoryNoticeRenderer) { }
 
 	getHeight(element: TreeElement) {
 		if (isSCMInput(element)) {
 			return this.inputRenderer.getHeight(element);
 		} else if (isSCMActionButton(element)) {
 			return ActionButtonRenderer.DEFAULT_HEIGHT + 8;
+		} else if (isSCMRepositoryNotice(element)) {
+			return this.noticeRenderer.getHeight(element);
 		} else {
 			return 22;
 		}
@@ -726,8 +833,12 @@ class ListDelegate implements IListVirtualDelegate<TreeElement> {
 			return InputRenderer.TEMPLATE_ID;
 		} else if (isSCMActionButton(element)) {
 			return ActionButtonRenderer.TEMPLATE_ID;
+		} else if (isSCMRepositoryNotice(element)) {
+			return RepositoryNoticeRenderer.TEMPLATE_ID;
 		} else if (isSCMResourceGroup(element)) {
 			return ResourceGroupRenderer.TEMPLATE_ID;
+		} else if (isSCMStructuralDiffElement(element)) {
+			return SCMStructuralDiffRenderer.TEMPLATE_ID;
 		} else if (isSCMResource(element) || isSCMResourceNode(element)) {
 			return ResourceRenderer.TEMPLATE_ID;
 		} else {
@@ -774,6 +885,12 @@ export class SCMTreeSorter implements ITreeSorter<TreeElement> {
 			return 0;
 		}
 
+		if (isSCMRepositoryNotice(one)) {
+			return -1;
+		} else if (isSCMRepositoryNotice(other)) {
+			return 1;
+		}
+
 		if (isSCMInput(one)) {
 			return -1;
 		} else if (isSCMInput(other)) {
@@ -788,6 +905,12 @@ export class SCMTreeSorter implements ITreeSorter<TreeElement> {
 
 		if (isSCMResourceGroup(one)) {
 			return isSCMResourceGroup(other) ? 0 : -1;
+		}
+
+		if (isSCMStructuralDiffElement(one) || isSCMStructuralDiffElement(other)) {
+			return isSCMStructuralDiffElement(one) && isSCMStructuralDiffElement(other)
+				? one.order - other.order
+				: isSCMStructuralDiffElement(one) ? 1 : -1;
 		}
 
 		// Resource (List)
@@ -840,9 +963,11 @@ export class SCMTreeKeyboardNavigationLabelProvider implements ICompressibleKeyb
 	) { }
 
 	getKeyboardNavigationLabel(element: TreeElement): { toString(): string } | { toString(): string }[] | undefined {
-		if (ResourceTree.isResourceNode(element)) {
+		if (isSCMStructuralDiffElement(element)) {
+			return getSCMStructuralDiffLabel(element);
+		} else if (ResourceTree.isResourceNode(element)) {
 			return element.name;
-		} else if (isSCMRepository(element) || isSCMInput(element) || isSCMActionButton(element)) {
+		} else if (isSCMRepository(element) || isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
 			return undefined;
 		} else if (isSCMResourceGroup(element)) {
 			return element.label;
@@ -870,7 +995,9 @@ export class SCMTreeKeyboardNavigationLabelProvider implements ICompressibleKeyb
 }
 
 function getSCMResourceId(element: TreeElement): string {
-	if (isSCMRepository(element)) {
+	if (isSCMStructuralDiffElement(element)) {
+		return element.id;
+	} else if (isSCMRepository(element)) {
 		const provider = element.provider;
 		return `repo:${provider.id}`;
 	} else if (isSCMInput(element)) {
@@ -879,6 +1006,9 @@ function getSCMResourceId(element: TreeElement): string {
 	} else if (isSCMActionButton(element)) {
 		const provider = element.repository.provider;
 		return `actionButton:${provider.id}`;
+	} else if (isSCMRepositoryNotice(element)) {
+		const provider = element.repository.provider;
+		return `repositoryNotice:${provider.id}/${element.notice.id}`;
 	} else if (isSCMResourceGroup(element)) {
 		const provider = element.provider;
 		return `resourceGroup:${provider.id}/${element.id}`;
@@ -915,7 +1045,9 @@ export class SCMAccessibilityProvider implements IListAccessibilityProvider<Tree
 	}
 
 	getAriaLabel(element: TreeElement): string {
-		if (ResourceTree.isResourceNode(element)) {
+		if (isSCMStructuralDiffElement(element)) {
+			return getSCMStructuralDiffAriaLabel(element);
+		} else if (ResourceTree.isResourceNode(element)) {
 			return this.labelService.getUriLabel(element.uri, { relative: true, noPrefix: true }) || element.name;
 		} else if (isSCMRepository(element)) {
 			return `${element.provider.name} ${element.provider.label}`;
@@ -932,6 +1064,9 @@ export class SCMAccessibilityProvider implements IListAccessibilityProvider<Tree
 				: localize('scmInputRow.accessibilityHelpNoKb', "Source Control Input, Run the Open Accessibility Help command for more information.");
 		} else if (isSCMActionButton(element)) {
 			return element.button?.command.title ?? '';
+		} else if (isSCMRepositoryNotice(element)) {
+			const message = renderAsPlaintext(element.notice.message);
+			return element.notice.action ? `${message} ${element.notice.action.label}` : message;
 		} else if (isSCMResourceGroup(element)) {
 			return element.label;
 		} else {
@@ -969,6 +1104,8 @@ const Menus = {
 export const ContextKeys = {
 	SCMViewMode: new RawContextKey<ViewMode>('scmViewMode', ViewMode.List),
 	SCMViewSortKey: new RawContextKey<ViewSortKey>('scmViewSortKey', ViewSortKey.Path),
+	SCMViewShowStructuralDiff: new RawContextKey<boolean>('scmViewShowStructuralDiff', false),
+	SCMViewHasStructuralDiffProvider: new RawContextKey<boolean>('scmViewHasStructuralDiffProvider', false),
 	SCMViewAreAllRepositoriesCollapsed: new RawContextKey<boolean>('scmViewAreAllRepositoriesCollapsed', false),
 	SCMViewIsAnyRepositoryCollapsible: new RawContextKey<boolean>('scmViewIsAnyRepositoryCollapsible', false),
 	SCMProvider: new RawContextKey<string | undefined>('scmProvider', undefined),
@@ -982,7 +1119,8 @@ export const ContextKeys = {
 	RepositoryCount: new RawContextKey<number>('scmRepositoryCount', 0),
 	RepositoryVisibilityCount: new RawContextKey<number>('scmRepositoryVisibleCount', 0),
 	RepositoryVisibility(repository: ISCMRepository) {
-		return new RawContextKey<boolean>(`scmRepositoryVisible:${repository.provider.id}`, false);
+		// Omit global metadata and let reset remove the repository-specific key.
+		return new RawContextKey<boolean>(`scmRepositoryVisible:${repository.provider.id}`, undefined, true);
 	}
 };
 
@@ -1317,6 +1455,42 @@ registerAction2(SetSortByNameAction);
 registerAction2(SetSortByPathAction);
 registerAction2(SetSortByStatusAction);
 
+type StructuralDiffToggledEvent = {
+	enabled: 0 | 1;
+};
+
+type StructuralDiffToggledClassification = {
+	owner: 'dbaeumer';
+	comment: 'Reports when the user shows or hides structural diffs in the Source Control view, to understand whether they are used.';
+	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: '1 if structural diffs are shown after the toggle, otherwise 0.' };
+};
+
+class ToggleShowStructuralDiffAction extends ViewAction<SCMViewPane> {
+	constructor() {
+		super({
+			id: 'workbench.scm.action.toggleShowStructuralDiff',
+			title: localize('showStructuralDiff', "Show Structural Diff"),
+			viewId: VIEW_PANE_ID,
+			f1: false,
+			toggled: ContextKeys.SCMViewShowStructuralDiff,
+			menu: {
+				id: Menus.ViewSort, group: '3_structuralDiff', order: 1,
+				when: ContextKeyExpr.and(ContextKeyExpr.equals('config.scm.structuralDiff.enabled', true), ContextKeys.SCMViewHasStructuralDiffProvider),
+			},
+		});
+	}
+
+	runInView(accessor: ServicesAccessor): void {
+		const scmViewService = accessor.get(ISCMViewService);
+		const show = !scmViewService.showStructuralDiff.get();
+		scmViewService.setShowStructuralDiff(show);
+		// Reported here rather than in the service, which also updates when another window changes the choice.
+		accessor.get(ITelemetryService).publicLog2<StructuralDiffToggledEvent, StructuralDiffToggledClassification>('scmStructuralDiffToggled', { enabled: show ? 1 : 0 });
+	}
+}
+
+registerAction2(ToggleShowStructuralDiffAction);
+
 class CollapseAllRepositoriesAction extends ViewAction<SCMViewPane> {
 
 	constructor() {
@@ -1364,797 +1538,69 @@ class ExpandAllRepositoriesAction extends ViewAction<SCMViewPane> {
 registerAction2(CollapseAllRepositoriesAction);
 registerAction2(ExpandAllRepositoriesAction);
 
-const enum SCMInputWidgetCommandId {
-	CancelAction = 'scm.input.cancelAction',
-	SetupAction = 'scm.input.triggerSetup'
-}
-
-const enum SCMInputWidgetStorageKey {
-	LastActionId = 'scm.input.lastActionId'
-}
-
-registerAction2(class extends Action2 {
+class CollapseAllAction extends ViewAction<SCMViewPane> {
 	constructor() {
 		super({
-			id: SCMInputWidgetCommandId.SetupAction,
-			title: localize('scmInputGenerateCommitMessage', "Generate Commit Message"),
-			icon: Codicon.sparkle,
+			id: `workbench.scm.action.collapseAll`,
+			title: localize('scmCollapseAll', "Collapse All"),
+			viewId: VIEW_PANE_ID,
 			f1: false,
+			icon: Codicon.collapseAll,
 			menu: {
-				id: MenuId.SCMInputBox,
-				when: ContextKeyExpr.and(
-					ChatContextKeys.Setup.hidden.negate(),
-					ChatContextKeys.Setup.disabled.negate(),
-					ChatContextKeys.Setup.installed.negate(),
-					ContextKeyExpr.equals('scmProvider', 'git')
-				)
+				id: MenuId.SCMResourceGroupContext,
+				group: '9_collapse',
+				when: ContextKeys.SCMViewMode.isEqualTo(ViewMode.Tree),
 			}
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const commandService = accessor.get(ICommandService);
-
-		const result = await commandService.executeCommand(CHAT_SETUP_SUPPORT_ANONYMOUS_ACTION_ID);
-		if (!result) {
-			return;
+	async runInView(_accessor: ServicesAccessor, view: SCMViewPane, context?: ISCMResourceGroup): Promise<void> {
+		if (context) {
+			view.collapseAllResources(context);
 		}
-
-		const command = product.defaultChatAgent?.generateCommitMessageCommand;
-		if (!command) {
-			return;
-		}
-
-		await commandService.executeCommand(command, ...args);
 	}
-});
+}
 
-class SCMInputWidgetActionRunner extends ActionRunner {
+registerAction2(CollapseAllAction);
 
-	private readonly _runningActions = new Set<IAction>();
-	public get runningActions(): Set<IAction> { return this._runningActions; }
+/**
+ * Runs reveals of a resource in the Source Control view one at a time. While a
+ * reveal runs, only the latest request waits to run next. A request that
+ * replaces a waiting request for the same resource keeps that request's
+ * expansion of collapsed ancestors, so that a reveal which keeps the collapse
+ * state (when the view is shown) does not drop the expansion requested by an
+ * editor change.
+ */
+export class SCMRevealQueue extends Disposable {
 
-	private _cts: CancellationTokenSource | undefined;
+	private readonly throttler = this._register(new Throttler());
+	private queued: { readonly uri: URI; readonly expandCollapsed: boolean } | undefined;
 
 	constructor(
-		private readonly input: ISCMInput,
-		@IStorageService private readonly storageService: IStorageService
+		private readonly extUri: IExtUri,
+		private readonly reveal: (uri: URI, expandCollapsed: boolean) => Promise<void>
 	) {
 		super();
 	}
 
-	protected override async runAction(action: IAction): Promise<void> {
-		try {
-			// Cancel previous action
-			if (this.runningActions.size !== 0) {
-				this._cts?.cancel();
+	queue(uri: URI, expandCollapsed: boolean): Promise<void> {
+		const keepsExpansion = this.queued?.expandCollapsed === true && this.extUri.isEqual(this.queued.uri, uri);
+		const request = { uri, expandCollapsed: expandCollapsed || keepsExpansion };
+		this.queued = request;
 
-				if (action.id === SCMInputWidgetCommandId.CancelAction) {
-					return;
-				}
+		return this.throttler.queue(() => {
+			if (this.queued === request) {
+				this.queued = undefined;
 			}
 
-			// Create action context
-			const context: ISCMInputValueProviderContext[] = [];
-			for (const group of this.input.repository.provider.groups) {
-				context.push({
-					resourceGroupId: group.id,
-					resources: [...group.resources.map(r => r.sourceUri)]
-				});
-			}
-
-			// Run action
-			this._runningActions.add(action);
-			this._cts = new CancellationTokenSource();
-			await action.run(...[this.input.repository.provider.rootUri, context, this._cts.token]);
-		} finally {
-			this._runningActions.delete(action);
-
-			// Save last action
-			if (this._runningActions.size === 0) {
-				const actionId = action.id === SCMInputWidgetCommandId.SetupAction
-					? product.defaultChatAgent?.generateCommitMessageCommand ?? action.id
-					: action.id;
-				this.storageService.store(SCMInputWidgetStorageKey.LastActionId, actionId, StorageScope.PROFILE, StorageTarget.USER);
-			}
-		}
-	}
-
-}
-
-class SCMInputWidgetToolbar extends WorkbenchToolBar {
-
-	private _dropdownActions: IAction[] = [];
-	get dropdownActions(): IAction[] { return this._dropdownActions; }
-
-	private _dropdownAction: IAction;
-	get dropdownAction(): IAction { return this._dropdownAction; }
-
-	private _cancelAction: IAction;
-
-	private _onDidChange = new Emitter<void>();
-	readonly onDidChange: Event<void> = this._onDidChange.event;
-
-	private readonly _disposables = this._register(new MutableDisposable<DisposableStore>());
-
-	constructor(
-		container: HTMLElement,
-		options: IMenuWorkbenchToolBarOptions | undefined,
-		@IMenuService private readonly menuService: IMenuService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IContextMenuService contextMenuService: IContextMenuService,
-		@ICommandService commandService: ICommandService,
-		@IKeybindingService keybindingService: IKeybindingService,
-		@IStorageService private readonly storageService: IStorageService,
-		@ITelemetryService telemetryService: ITelemetryService,
-	) {
-		super(container, options, menuService, contextKeyService, contextMenuService, keybindingService, commandService, telemetryService);
-
-		this._dropdownAction = new Action(
-			'scmInputMoreActions',
-			localize('scmInputMoreActions', "More Actions..."),
-			'codicon-chevron-down');
-
-		this._cancelAction = new MenuItemAction({
-			id: SCMInputWidgetCommandId.CancelAction,
-			title: localize('scmInputCancelAction', "Cancel"),
-			icon: Codicon.stopCircle,
-		}, undefined, undefined, undefined, undefined, contextKeyService, commandService);
-	}
-
-	public setInput(input: ISCMInput): void {
-		this._disposables.value = new DisposableStore();
-
-		const contextKeyService = this.contextKeyService.createOverlay([
-			['scmProvider', input.repository.provider.providerId],
-			['scmProviderRootUri', input.repository.provider.rootUri?.toString()],
-			['scmProviderHasRootUri', !!input.repository.provider.rootUri]
-		]);
-
-		const menu = this._disposables.value.add(this.menuService.createMenu(MenuId.SCMInputBox, contextKeyService, { emitEventsForSubmenuChanges: true }));
-
-		const isEnabled = (): boolean => {
-			return input.repository.provider.groups.some(g => g.resources.length > 0);
-		};
-
-		const updateToolbar = () => {
-			const actions = getFlatActionBarActions(menu.getActions({ shouldForwardArgs: true }));
-
-			for (const action of actions) {
-				action.enabled = isEnabled();
-			}
-			this._dropdownAction.enabled = isEnabled();
-
-			let primaryAction: IAction | undefined = undefined;
-
-			if ((this.actionRunner as SCMInputWidgetActionRunner).runningActions.size !== 0) {
-				primaryAction = this._cancelAction;
-			} else if (actions.length === 1) {
-				primaryAction = actions[0];
-			} else if (actions.length > 1) {
-				const lastActionId = this.storageService.get(SCMInputWidgetStorageKey.LastActionId, StorageScope.PROFILE, '');
-				primaryAction = actions.find(a => a.id === lastActionId) ?? actions[0];
-			}
-
-			this._dropdownActions = actions.length === 1 ? [] : actions;
-			super.setActions(primaryAction ? [primaryAction] : [], []);
-
-			this._onDidChange.fire();
-		};
-
-		this._disposables.value.add(menu.onDidChange(() => updateToolbar()));
-		this._disposables.value.add(input.repository.provider.onDidChangeResources(() => updateToolbar()));
-		this._disposables.value.add(this.storageService.onDidChangeValue(StorageScope.PROFILE, SCMInputWidgetStorageKey.LastActionId, this._disposables.value)(() => updateToolbar()));
-
-		this.actionRunner = this._disposables.value.add(new SCMInputWidgetActionRunner(input, this.storageService));
-		this._disposables.value.add(this.actionRunner.onWillRun(e => {
-			if ((this.actionRunner as SCMInputWidgetActionRunner).runningActions.size === 0) {
-				super.setActions([this._cancelAction], []);
-				this._onDidChange.fire();
-			}
-		}));
-		this._disposables.value.add(this.actionRunner.onDidRun(e => {
-			if ((this.actionRunner as SCMInputWidgetActionRunner).runningActions.size === 0) {
-				updateToolbar();
-			}
-		}));
-
-		updateToolbar();
-	}
-}
-
-class SCMInputWidgetEditorOptions {
-
-	private readonly _onDidChange = new Emitter<void>();
-	readonly onDidChange = this._onDidChange.event;
-
-	private readonly defaultInputFontFamily = DEFAULT_FONT_FAMILY;
-
-	private readonly _disposables = new DisposableStore();
-
-	constructor(
-		private readonly overflowWidgetsDomNode: HTMLElement,
-		private readonly configurationService: IConfigurationService) {
-
-		const onDidChangeConfiguration = Event.filter(
-			this.configurationService.onDidChangeConfiguration,
-			e => {
-				return e.affectsConfiguration('editor.accessibilitySupport') ||
-					e.affectsConfiguration('editor.cursorBlinking') ||
-					e.affectsConfiguration('editor.cursorStyle') ||
-					e.affectsConfiguration('editor.cursorWidth') ||
-					e.affectsConfiguration('editor.emptySelectionClipboard') ||
-					e.affectsConfiguration('editor.fontFamily') ||
-					e.affectsConfiguration('editor.rulers') ||
-					e.affectsConfiguration('editor.wordWrap') ||
-					e.affectsConfiguration('editor.wordSegmenterLocales') ||
-					e.affectsConfiguration('scm.inputFontFamily') ||
-					e.affectsConfiguration('scm.inputFontSize');
-			},
-			this._disposables
-		);
-
-		this._disposables.add(onDidChangeConfiguration(() => this._onDidChange.fire()));
-	}
-
-	getEditorConstructionOptions(): IEditorConstructionOptions {
-		return {
-			...getSimpleEditorOptions(this.configurationService),
-			...this.getEditorOptions(),
-			dragAndDrop: true,
-			dropIntoEditor: { enabled: true },
-			formatOnType: true,
-			lineDecorationsWidth: 6,
-			overflowWidgetsDomNode: this.overflowWidgetsDomNode,
-			padding: { top: 2, bottom: 2 },
-			quickSuggestions: false,
-			renderWhitespace: 'none',
-			scrollbar: {
-				alwaysConsumeMouseWheel: false,
-				vertical: 'hidden'
-			},
-			wrappingIndent: 'none',
-			wrappingStrategy: 'advanced',
-		};
-	}
-
-	getEditorOptions(): IEditorOptions {
-		const fontFamily = this._getEditorFontFamily();
-		const fontSize = this._getEditorFontSize();
-		const lineHeight = this._getEditorLineHeight(fontSize);
-		const wordSegmenterLocales = this.configurationService.getValue<string | string[]>('editor.wordSegmenterLocales');
-		const accessibilitySupport = this.configurationService.getValue<'auto' | 'off' | 'on'>('editor.accessibilitySupport');
-		const cursorBlinking = this.configurationService.getValue<'blink' | 'smooth' | 'phase' | 'expand' | 'solid'>('editor.cursorBlinking');
-		const cursorStyle = this.configurationService.getValue<IEditorOptions['cursorStyle']>('editor.cursorStyle');
-		const cursorWidth = this.configurationService.getValue<IEditorOptions['cursorWidth']>('editor.cursorWidth') ?? 1;
-		const emptySelectionClipboard = this.configurationService.getValue<boolean>('editor.emptySelectionClipboard') === true;
-
-		return { ...this._getEditorLanguageConfiguration(), accessibilitySupport, cursorBlinking, cursorStyle, cursorWidth, fontFamily, fontSize, lineHeight, emptySelectionClipboard, wordSegmenterLocales };
-	}
-
-	private _getEditorFontFamily(): string {
-		const inputFontFamily = this.configurationService.getValue<string>('scm.inputFontFamily').trim();
-
-		if (inputFontFamily.toLowerCase() === 'editor') {
-			return this.configurationService.getValue<string>('editor.fontFamily').trim();
-		}
-
-		if (inputFontFamily.length !== 0 && inputFontFamily.toLowerCase() !== 'default') {
-			return inputFontFamily;
-		}
-
-		return this.defaultInputFontFamily;
-	}
-
-	private _getEditorFontSize(): number {
-		return this.configurationService.getValue<number>('scm.inputFontSize');
-	}
-
-	private _getEditorLanguageConfiguration(): IEditorOptions {
-		// editor.rulers
-		const rulersConfig = this.configurationService.inspect('editor.rulers', { overrideIdentifier: 'scminput' });
-		const rulers = rulersConfig.overrideIdentifiers?.includes('scminput') ? EditorOptions.rulers.validate(rulersConfig.value) : [];
-
-		// editor.wordWrap
-		const wordWrapConfig = this.configurationService.inspect('editor.wordWrap', { overrideIdentifier: 'scminput' });
-		const wordWrap = wordWrapConfig.overrideIdentifiers?.includes('scminput') ? EditorOptions.wordWrap.validate(wordWrapConfig.value) : 'on';
-
-		return { rulers, wordWrap };
-	}
-
-	private _getEditorLineHeight(fontSize: number): number {
-		return Math.round(fontSize * 1.5);
-	}
-
-	dispose(): void {
-		this._disposables.dispose();
-	}
-
-}
-
-class SCMInputWidget {
-
-	private static readonly ValidationTimeouts: { [severity: number]: number } = {
-		[InputValidationType.Information]: 5000,
-		[InputValidationType.Warning]: 8000,
-		[InputValidationType.Error]: 10000
-	};
-
-	private readonly contextKeyService: IContextKeyService;
-
-	private element: HTMLElement;
-	private editorContainer: HTMLElement;
-	private readonly inputEditor: CodeEditorWidget;
-	private readonly inputEditorOptions: SCMInputWidgetEditorOptions;
-	private toolbarContainer: HTMLElement;
-	private toolbar: SCMInputWidgetToolbar;
-	private readonly disposables = new DisposableStore();
-
-	private model: { readonly input: ISCMInput; readonly textModel: ITextModel } | undefined;
-	private repositoryIdContextKey: IContextKey<string | undefined>;
-	private readonly repositoryDisposables = new DisposableStore();
-
-	private validation: IInputValidation | undefined;
-	private validationContextView: IOpenContextView | undefined;
-	private validationHasFocus: boolean = false;
-	private _validationTimer: Timeout | undefined;
-
-	// This is due to "Setup height change listener on next tick" above
-	// https://github.com/microsoft/vscode/issues/108067
-	private lastLayoutWasTrash = false;
-	private shouldFocusAfterLayout = false;
-
-	readonly onDidChangeContentHeight: Event<void>;
-
-	get input(): ISCMInput | undefined {
-		return this.model?.input;
-	}
-
-	set input(input: ISCMInput | undefined) {
-		if (input === this.input) {
-			return;
-		}
-
-		this.clearValidation();
-		this.element.classList.remove('synthetic-focus');
-
-		this.repositoryDisposables.clear();
-		this.repositoryIdContextKey.set(input?.repository.id);
-
-		if (!input) {
-			this.inputEditor.setModel(undefined);
-			this.model = undefined;
-			return;
-		}
-
-		const textModel = input.repository.provider.inputBoxTextModel;
-		this.inputEditor.setModel(textModel);
-
-		if (this.configurationService.getValue('editor.wordBasedSuggestions', { resource: textModel.uri }) !== 'off') {
-			this.configurationService.updateValue('editor.wordBasedSuggestions', 'off', { resource: textModel.uri }, ConfigurationTarget.MEMORY);
-		}
-
-		// Validation
-		const validationDelayer = new ThrottledDelayer<void>(200);
-		const validate = async () => {
-			const position = this.inputEditor.getSelection()?.getStartPosition();
-			const offset = position && textModel.getOffsetAt(position);
-			const value = textModel.getValue();
-
-			this.setValidation(await input.validateInput(value, offset || 0));
-		};
-
-		const triggerValidation = () => validationDelayer.trigger(validate);
-		this.repositoryDisposables.add(validationDelayer);
-		this.repositoryDisposables.add(this.inputEditor.onDidChangeCursorPosition(triggerValidation));
-
-		// Adaptive indentation rules
-		const opts = this.modelService.getCreationOptions(textModel.getLanguageId(), textModel.uri, textModel.isForSimpleWidget);
-		const onEnter = Event.filter(this.inputEditor.onKeyDown, e => e.keyCode === KeyCode.Enter, this.repositoryDisposables);
-		this.repositoryDisposables.add(onEnter(() => textModel.detectIndentation(opts.insertSpaces, opts.tabSize)));
-
-		// Keep model in sync with API
-		textModel.setValue(input.value);
-		this.repositoryDisposables.add(input.onDidChange(({ value, reason }) => {
-			const currentValue = textModel.getValue();
-			if (value === currentValue) { // circuit breaker
-				return;
-			}
-
-			textModel.pushStackElement();
-			textModel.pushEditOperations(null, [EditOperation.replaceMove(textModel.getFullModelRange(), value)], () => []);
-
-			const position = reason === SCMInputChangeReason.HistoryPrevious
-				? textModel.getFullModelRange().getStartPosition()
-				: textModel.getFullModelRange().getEndPosition();
-			this.inputEditor.setPosition(position);
-			this.inputEditor.revealPositionInCenterIfOutsideViewport(position);
-		}));
-		this.repositoryDisposables.add(input.onDidChangeFocus(() => this.focus()));
-		this.repositoryDisposables.add(input.onDidChangeValidationMessage((e) => this.setValidation(e, { focus: true, timeout: true })));
-		this.repositoryDisposables.add(input.onDidChangeValidateInput((e) => triggerValidation()));
-
-		// Keep API in sync with model and validate
-		this.repositoryDisposables.add(textModel.onDidChangeContent(() => {
-			input.setValue(textModel.getValue(), true);
-			triggerValidation();
-		}));
-
-		// Aria label & placeholder text
-		const accessibilityVerbosityConfig = observableConfigValue(
-			AccessibilityVerbositySettingId.SourceControl, true, this.configurationService);
-
-		const getAriaLabel = (placeholder: string, verbosity?: boolean) => {
-			verbosity = verbosity ?? accessibilityVerbosityConfig.get();
-
-			if (!verbosity || !this.accessibilityService.isScreenReaderOptimized()) {
-				return placeholder;
-			}
-
-			const kbLabel = this.keybindingService.lookupKeybinding(AccessibilityCommandId.OpenAccessibilityHelp)?.getLabel();
-			return kbLabel
-				? localize('scmInput.accessibilityHelp', "{0}, Use {1} to open Source Control Accessibility Help.", placeholder, kbLabel)
-				: localize('scmInput.accessibilityHelpNoKb', "{0}, Run the Open Accessibility Help command for more information.", placeholder);
-		};
-
-		const getPlaceholderText = (): string => {
-			const binding = this.keybindingService.lookupKeybinding('scm.acceptInput');
-			const label = binding ? binding.getLabel() : (platform.isMacintosh ? 'Cmd+Enter' : 'Ctrl+Enter');
-			return format(input.placeholder, label);
-		};
-
-		const updatePlaceholderText = () => {
-			const placeholder = getPlaceholderText();
-			const ariaLabel = getAriaLabel(placeholder);
-
-			this.inputEditor.updateOptions({ ariaLabel, placeholder });
-		};
-
-		this.repositoryDisposables.add(input.onDidChangePlaceholder(updatePlaceholderText));
-		this.repositoryDisposables.add(this.keybindingService.onDidUpdateKeybindings(updatePlaceholderText));
-
-		this.repositoryDisposables.add(runOnChange(accessibilityVerbosityConfig, verbosity => {
-			const placeholder = getPlaceholderText();
-			const ariaLabel = getAriaLabel(placeholder, verbosity);
-
-			this.inputEditor.updateOptions({ ariaLabel });
-		}));
-
-		updatePlaceholderText();
-
-		// Update input template
-		let commitTemplate = '';
-		this.repositoryDisposables.add(autorun(reader => {
-			if (!input.visible) {
-				return;
-			}
-
-			const oldCommitTemplate = commitTemplate;
-			commitTemplate = input.repository.provider.commitTemplate.read(reader);
-
-			const value = textModel.getValue();
-			if (value && value !== oldCommitTemplate) {
-				return;
-			}
-
-			textModel.setValue(commitTemplate);
-		}));
-
-		// Update input enablement
-		const updateEnablement = (enabled: boolean) => {
-			this.inputEditor.updateOptions({ readOnly: !enabled });
-		};
-		this.repositoryDisposables.add(input.onDidChangeEnablement(enabled => updateEnablement(enabled)));
-		updateEnablement(input.enabled);
-
-		// Toolbar
-		this.toolbar.setInput(input);
-
-		// Save model
-		this.model = { input, textModel };
-	}
-
-	get selections(): Selection[] | null {
-		return this.inputEditor.getSelections();
-	}
-
-	set selections(selections: Selection[] | null) {
-		if (selections) {
-			this.inputEditor.setSelections(selections);
-		}
-	}
-
-	private setValidation(validation: IInputValidation | undefined, options?: { focus?: boolean; timeout?: boolean }) {
-		if (this._validationTimer) {
-			clearTimeout(this._validationTimer);
-			this._validationTimer = undefined;
-		}
-
-		this.validation = validation;
-		this.renderValidation();
-
-		if (options?.focus && !this.hasFocus()) {
-			this.focus();
-		}
-
-		if (validation && options?.timeout) {
-			this._validationTimer = setTimeout(() => this.setValidation(undefined), SCMInputWidget.ValidationTimeouts[validation.type]);
-		}
-	}
-
-	constructor(
-		container: HTMLElement,
-		overflowWidgetsDomNode: HTMLElement,
-		@IContextKeyService contextKeyService: IContextKeyService,
-		@IInstantiationService instantiationService: IInstantiationService,
-		@IModelService private modelService: IModelService,
-		@IKeybindingService private keybindingService: IKeybindingService,
-		@IConfigurationService private configurationService: IConfigurationService,
-		@ISCMViewService private readonly scmViewService: ISCMViewService,
-		@IContextViewService private readonly contextViewService: IContextViewService,
-		@IOpenerService private readonly openerService: IOpenerService,
-		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
-		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
-	) {
-		this.element = append(container, $('.scm-editor'));
-		this.editorContainer = append(this.element, $('.scm-editor-container'));
-		this.toolbarContainer = append(this.element, $('.scm-editor-toolbar'));
-
-		this.contextKeyService = contextKeyService.createScoped(this.element);
-		this.repositoryIdContextKey = this.contextKeyService.createKey('scmRepository', undefined);
-
-		this.inputEditorOptions = new SCMInputWidgetEditorOptions(overflowWidgetsDomNode, this.configurationService);
-		this.disposables.add(this.inputEditorOptions.onDidChange(this.onDidChangeEditorOptions, this));
-		this.disposables.add(this.inputEditorOptions);
-
-		const codeEditorWidgetOptions: ICodeEditorWidgetOptions = {
-			contributions: EditorExtensionsRegistry.getSomeEditorContributions([
-				CodeActionController.ID,
-				ColorDetector.ID,
-				ContextMenuController.ID,
-				CopyPasteController.ID,
-				DragAndDropController.ID,
-				DropIntoEditorController.ID,
-				EditorDictation.ID,
-				FormatOnType.ID,
-				ContentHoverController.ID,
-				GlyphHoverController.ID,
-				InlineCompletionsController.ID,
-				LinkDetector.ID,
-				MenuPreventer.ID,
-				MessageController.ID,
-				PlaceholderTextContribution.ID,
-				SelectionClipboardContributionID,
-				SnippetController2.ID,
-				SuggestController.ID
-			]),
-			isSimpleWidget: true
-		};
-
-		const services = new ServiceCollection([IContextKeyService, this.contextKeyService]);
-		const instantiationService2 = instantiationService.createChild(services, this.disposables);
-		const editorConstructionOptions = this.inputEditorOptions.getEditorConstructionOptions();
-		this.inputEditor = instantiationService2.createInstance(CodeEditorWidget, this.editorContainer, editorConstructionOptions, codeEditorWidgetOptions);
-		this.disposables.add(this.inputEditor);
-
-		this.disposables.add(this.inputEditor.onDidFocusEditorText(() => {
-			if (this.input?.repository) {
-				this.scmViewService.focus(this.input.repository);
-			}
-
-			this.element.classList.add('synthetic-focus');
-			this.renderValidation();
-		}));
-		this.disposables.add(this.inputEditor.onDidBlurEditorText(() => {
-			this.element.classList.remove('synthetic-focus');
-
-			setTimeout(() => {
-				if (!this.validation || !this.validationHasFocus) {
-					this.clearValidation();
-				}
-			}, 0);
-		}));
-
-		this.disposables.add(this.inputEditor.onDidBlurEditorWidget(() => {
-			CopyPasteController.get(this.inputEditor)?.clearWidgets();
-			DropIntoEditorController.get(this.inputEditor)?.clearWidgets();
-		}));
-
-		const firstLineKey = this.contextKeyService.createKey<boolean>('scmInputIsInFirstPosition', false);
-		const lastLineKey = this.contextKeyService.createKey<boolean>('scmInputIsInLastPosition', false);
-
-		this.disposables.add(this.inputEditor.onDidChangeCursorPosition(({ position }) => {
-			const viewModel = this.inputEditor._getViewModel()!;
-			const lastLineNumber = viewModel.getLineCount();
-			const lastLineCol = viewModel.getLineLength(lastLineNumber) + 1;
-			const viewPosition = viewModel.coordinatesConverter.convertModelPositionToViewPosition(position);
-			firstLineKey.set(viewPosition.lineNumber === 1 && viewPosition.column === 1);
-			lastLineKey.set(viewPosition.lineNumber === lastLineNumber && viewPosition.column === lastLineCol);
-		}));
-		this.disposables.add(this.inputEditor.onDidScrollChange(e => {
-			this.toolbarContainer.classList.toggle('scroll-decoration', e.scrollTop > 0);
-		}));
-
-		Event.filter(this.configurationService.onDidChangeConfiguration, e => e.affectsConfiguration('scm.showInputActionButton'))(() => this.layout(), this, this.disposables);
-
-		this.onDidChangeContentHeight = Event.signal(Event.filter(this.inputEditor.onDidContentSizeChange, e => e.contentHeightChanged, this.disposables));
-
-		// Toolbar
-		this.toolbar = instantiationService2.createInstance(SCMInputWidgetToolbar, this.toolbarContainer, {
-			actionViewItemProvider: (action, options) => {
-				if (action instanceof MenuItemAction && this.toolbar.dropdownActions.length > 1) {
-					return instantiationService.createInstance(DropdownWithPrimaryActionViewItem, action, this.toolbar.dropdownAction, this.toolbar.dropdownActions, '', { actionRunner: this.toolbar.actionRunner, hoverDelegate: options.hoverDelegate });
-				}
-
-				return createActionViewItem(instantiationService, action, options);
-			},
-			hiddenItemStrategy: HiddenItemStrategy.NoHide,
-			menuOptions: {
-				shouldForwardArgs: true
-			}
+			return this.reveal(request.uri, request.expandCollapsed);
 		});
-		this.disposables.add(this.toolbar.onDidChange(() => this.layout()));
-		this.disposables.add(this.toolbar);
-	}
-
-	getContentHeight(): number {
-		const lineHeight = this.inputEditor.getOption(EditorOption.lineHeight);
-		const { top, bottom } = this.inputEditor.getOption(EditorOption.padding);
-
-		const inputMinLinesConfig = this.configurationService.getValue('scm.inputMinLineCount');
-		const inputMinLines = typeof inputMinLinesConfig === 'number' ? clamp(inputMinLinesConfig, 1, 50) : 1;
-		const editorMinHeight = inputMinLines * lineHeight + top + bottom;
-
-		const inputMaxLinesConfig = this.configurationService.getValue('scm.inputMaxLineCount');
-		const inputMaxLines = typeof inputMaxLinesConfig === 'number' ? clamp(inputMaxLinesConfig, 1, 50) : 10;
-		const editorMaxHeight = inputMaxLines * lineHeight + top + bottom;
-
-		return clamp(this.inputEditor.getContentHeight(), editorMinHeight, editorMaxHeight);
-	}
-
-	layout(): void {
-		const editorHeight = this.getContentHeight();
-		const toolbarWidth = this.getToolbarWidth();
-		const dimension = new Dimension(this.element.clientWidth - toolbarWidth, editorHeight);
-
-		if (dimension.width < 0) {
-			this.lastLayoutWasTrash = true;
-			return;
-		}
-
-		this.lastLayoutWasTrash = false;
-		this.inputEditor.layout(dimension);
-		this.renderValidation();
-
-		const showInputActionButton = this.configurationService.getValue<boolean>('scm.showInputActionButton') === true;
-		this.toolbarContainer.classList.toggle('hidden', !showInputActionButton || this.toolbar?.isEmpty() === true);
-
-		if (this.shouldFocusAfterLayout) {
-			this.shouldFocusAfterLayout = false;
-			this.focus();
-		}
-	}
-
-	focus(): void {
-		if (this.lastLayoutWasTrash) {
-			this.lastLayoutWasTrash = false;
-			this.shouldFocusAfterLayout = true;
-			return;
-		}
-
-		this.inputEditor.focus();
-		this.element.classList.add('synthetic-focus');
-	}
-
-	hasFocus(): boolean {
-		return this.inputEditor.hasTextFocus();
-	}
-
-	private onDidChangeEditorOptions(): void {
-		this.inputEditor.updateOptions(this.inputEditorOptions.getEditorOptions());
-	}
-
-	private renderValidation(): void {
-		this.clearValidation();
-
-		this.element.classList.toggle('validation-info', this.validation?.type === InputValidationType.Information);
-		this.element.classList.toggle('validation-warning', this.validation?.type === InputValidationType.Warning);
-		this.element.classList.toggle('validation-error', this.validation?.type === InputValidationType.Error);
-
-		if (!this.validation || !this.inputEditor.hasTextFocus()) {
-			return;
-		}
-
-		const disposables = new DisposableStore();
-
-		this.validationContextView = this.contextViewService.showContextView({
-			getAnchor: () => this.element,
-			render: container => {
-				this.element.style.borderBottomLeftRadius = '0';
-				this.element.style.borderBottomRightRadius = '0';
-
-				const validationContainer = append(container, $('.scm-editor-validation-container'));
-				validationContainer.classList.toggle('validation-info', this.validation!.type === InputValidationType.Information);
-				validationContainer.classList.toggle('validation-warning', this.validation!.type === InputValidationType.Warning);
-				validationContainer.classList.toggle('validation-error', this.validation!.type === InputValidationType.Error);
-				validationContainer.style.width = `${this.element.clientWidth + 2}px`;
-				const element = append(validationContainer, $('.scm-editor-validation'));
-
-				const message = this.validation!.message;
-				if (typeof message === 'string') {
-					element.textContent = message;
-				} else {
-					const tracker = trackFocus(element);
-					disposables.add(tracker);
-					disposables.add(tracker.onDidFocus(() => (this.validationHasFocus = true)));
-					disposables.add(tracker.onDidBlur(() => {
-						this.validationHasFocus = false;
-						this.element.style.borderBottomLeftRadius = '2px';
-						this.element.style.borderBottomRightRadius = '2px';
-						this.contextViewService.hideContextView();
-					}));
-
-					const renderedMarkdown = this.markdownRendererService.render(message, {
-						actionHandler: (link, mdStr) => {
-							openLinkFromMarkdown(this.openerService, link, mdStr.isTrusted);
-							this.element.style.borderBottomLeftRadius = '2px';
-							this.element.style.borderBottomRightRadius = '2px';
-							this.contextViewService.hideContextView();
-						},
-					});
-					disposables.add(renderedMarkdown);
-					element.appendChild(renderedMarkdown.element);
-				}
-				const actionsContainer = append(validationContainer, $('.scm-editor-validation-actions'));
-				const actionbar = new ActionBar(actionsContainer);
-				const action = new Action('scmInputWidget.validationMessage.close', localize('label.close', "Close"), ThemeIcon.asClassName(Codicon.close), true, () => {
-					this.contextViewService.hideContextView();
-					this.element.style.borderBottomLeftRadius = '2px';
-					this.element.style.borderBottomRightRadius = '2px';
-				});
-				disposables.add(actionbar);
-				actionbar.push(action, { icon: true, label: false });
-
-				return Disposable.None;
-			},
-			onHide: () => {
-				this.validationHasFocus = false;
-				this.element.style.borderBottomLeftRadius = '2px';
-				this.element.style.borderBottomRightRadius = '2px';
-				disposables.dispose();
-			},
-			anchorAlignment: AnchorAlignment.LEFT
-		});
-	}
-
-	private getToolbarWidth(): number {
-		const showInputActionButton = this.configurationService.getValue<boolean>('scm.showInputActionButton');
-		if (!this.toolbar || !showInputActionButton || this.toolbar?.isEmpty() === true) {
-			return 0;
-		}
-
-		return this.toolbar.dropdownActions.length === 0 ?
-			26 /* 22px action + 4px margin */ :
-			39 /* 35px action + 4px margin */;
-	}
-
-	clearValidation(): void {
-		this.validationContextView?.close();
-		this.validationContextView = undefined;
-		this.validationHasFocus = false;
-	}
-
-	dispose(): void {
-		this.input = undefined;
-		this.repositoryDisposables.dispose();
-		this.clearValidation();
-		this.disposables.dispose();
 	}
 }
 
 export class SCMViewPane extends ViewPane {
 
-	private _onDidLayout: Emitter<void>;
+	private readonly _onDidLayout: Emitter<void>;
 	private layoutCache: ISCMLayout;
 
 	private treeScrollTop: number | undefined;
@@ -2164,6 +1610,7 @@ export class SCMViewPane extends ViewPane {
 	private listLabels!: ResourceLabels;
 	private inputRenderer!: InputRenderer;
 	private actionButtonRenderer!: ActionButtonRenderer;
+	private noticeRenderer!: RepositoryNoticeRenderer;
 
 	private _viewMode: ViewMode;
 	get viewMode(): ViewMode { return this._viewMode; }
@@ -2186,7 +1633,7 @@ export class SCMViewPane extends ViewPane {
 		this.storageService.store(`scm.viewMode`, mode, StorageScope.WORKSPACE, StorageTarget.USER);
 	}
 
-	private readonly _onDidChangeViewMode = new Emitter<ViewMode>();
+	private readonly _onDidChangeViewMode = this._register(new Emitter<ViewMode>());
 	readonly onDidChangeViewMode = this._onDidChangeViewMode.event;
 
 	private _viewSortKey: ViewSortKey;
@@ -2207,18 +1654,35 @@ export class SCMViewPane extends ViewPane {
 		}
 	}
 
-	private readonly _onDidChangeViewSortKey = new Emitter<ViewSortKey>();
+	private readonly _onDidChangeViewSortKey = this._register(new Emitter<ViewSortKey>());
 	readonly onDidChangeViewSortKey = this._onDidChangeViewSortKey.event;
+
+	private updateStructuralDiffEnablement(enabled: boolean): void {
+		if (this.structuralDiff.enabled === enabled) {
+			return;
+		}
+		if (!enabled && this.tree) {
+			const toResource = (element: TreeElement) => isSCMStructuralDiffElement(element) ? element.resource : element;
+			this.tree.setFocus([...new Set(this.tree.getFocus().map(toResource))]);
+			this.tree.setSelection([...new Set(this.tree.getSelection().map(toResource))]);
+		}
+		this.showStructuralDiffContextKey.set(enabled);
+		this.structuralDiff.setEnabled(enabled);
+		if (this.treeContainer) {
+			this.updateIndentStyles(this.themeService.getFileIconTheme());
+		}
+	}
 
 	private readonly items = new DisposableMap<ISCMRepository, IDisposable>();
 	private readonly visibilityDisposables = new DisposableStore();
 
 	private readonly treeOperationSequencer = new Sequencer();
-	private readonly revealResourceThrottler = new Throttler();
+	private readonly revealQueue: SCMRevealQueue;
 	private readonly updateChildrenThrottler = new Throttler();
 
 	private viewModeContextKey: IContextKey<ViewMode>;
 	private viewSortKeyContextKey: IContextKey<ViewSortKey>;
+	private showStructuralDiffContextKey: IContextKey<boolean>;
 	private areAllRepositoriesCollapsedContextKey: IContextKey<boolean>;
 	private isAnyRepositoryCollapsibleContextKey: IContextKey<boolean>;
 
@@ -2227,6 +1691,7 @@ export class SCMViewPane extends ViewPane {
 	private scmProviderHasRootUriContextKey: IContextKey<boolean>;
 
 	private readonly disposables = new DisposableStore();
+	private readonly structuralDiff: SCMStructuralDiffModel;
 
 	constructor(
 		options: IViewPaneOptions,
@@ -2249,6 +1714,8 @@ export class SCMViewPane extends ViewPane {
 	) {
 		super({ ...options, titleMenuId: MenuId.SCMTitle }, keybindingService, contextMenuService, configurationService, contextKeyService, viewDescriptorService, instantiationService, openerService, themeService, hoverService);
 
+		this.structuralDiff = this.disposables.add(instantiationService.createInstance(SCMStructuralDiffModel));
+
 		// View mode and sort key
 		this._viewMode = this.getViewMode();
 		this._viewSortKey = this.getViewSortKey();
@@ -2258,13 +1725,16 @@ export class SCMViewPane extends ViewPane {
 		this.viewModeContextKey.set(this._viewMode);
 		this.viewSortKeyContextKey = ContextKeys.SCMViewSortKey.bindTo(contextKeyService);
 		this.viewSortKeyContextKey.set(this.viewSortKey);
+		this.showStructuralDiffContextKey = ContextKeys.SCMViewShowStructuralDiff.bindTo(contextKeyService);
+		this.disposables.add(autorun(reader => this.updateStructuralDiffEnablement(this.scmViewService.showStructuralDiff.read(reader))));
+		this.disposables.add(bindContextKey(ContextKeys.SCMViewHasStructuralDiffProvider, contextKeyService, reader => this.structuralDiff.hasProvider.read(reader)));
 		this.areAllRepositoriesCollapsedContextKey = ContextKeys.SCMViewAreAllRepositoriesCollapsed.bindTo(contextKeyService);
 		this.isAnyRepositoryCollapsibleContextKey = ContextKeys.SCMViewIsAnyRepositoryCollapsible.bindTo(contextKeyService);
 		this.scmProviderContextKey = ContextKeys.SCMProvider.bindTo(contextKeyService);
 		this.scmProviderRootUriContextKey = ContextKeys.SCMProviderRootUri.bindTo(contextKeyService);
 		this.scmProviderHasRootUriContextKey = ContextKeys.SCMProviderHasRootUri.bindTo(contextKeyService);
 
-		this._onDidLayout = new Emitter<void>();
+		this._onDidLayout = this._register(new Emitter<void>());
 		this.layoutCache = { height: undefined, width: undefined, onDidChange: this._onDidLayout.event };
 
 		this.storageService.onDidChangeValue(StorageScope.WORKSPACE, undefined, this.disposables)(e => {
@@ -2287,7 +1757,8 @@ export class SCMViewPane extends ViewPane {
 
 		Event.any(this.scmService.onDidAddRepository, this.scmService.onDidRemoveRepository)(() => this._onDidChangeViewWelcomeState.fire(), this, this.disposables);
 
-		this.disposables.add(this.revealResourceThrottler);
+		this.revealQueue = this.disposables.add(new SCMRevealQueue(this.uriIdentityService.extUri,
+			(uri, expandCollapsed) => this.treeOperationSequencer.queue(() => this.revealResource(uri, expandCollapsed))));
 		this.disposables.add(this.updateChildrenThrottler);
 	}
 
@@ -2332,6 +1803,7 @@ export class SCMViewPane extends ViewPane {
 		this.createTree(this.treeContainer, viewState);
 
 		this.onDidChangeBodyVisibility(async visible => {
+			this.structuralDiff.setVisible(visible);
 			if (visible) {
 				this.treeOperationSequencer.queue(async () => {
 					await this.tree.setInput(this.scmViewService, viewState);
@@ -2378,6 +1850,7 @@ export class SCMViewPane extends ViewPane {
 		this.disposables.add(this.instantiationService.createInstance(RepositoryVisibilityActionController));
 
 		this.themeService.onDidFileIconThemeChange(this.updateIndentStyles, this, this.disposables);
+		this.disposables.add(runOnChange(this.structuralDiff.hasProvider, () => this.updateIndentStyles(this.themeService.getFileIconTheme())));
 		this.updateIndentStyles(this.themeService.getFileIconTheme());
 	}
 
@@ -2394,6 +1867,13 @@ export class SCMViewPane extends ViewPane {
 			catch { }
 		});
 		this.actionButtonRenderer = this.instantiationService.createInstance(ActionButtonRenderer);
+		this.noticeRenderer = this.instantiationService.createInstance(RepositoryNoticeRenderer, (element, height) => {
+			try {
+				// The notice may have been removed meanwhile
+				this.tree.updateElementHeight(element, height);
+			}
+			catch { }
+		});
 
 		this.listLabels = this.instantiationService.createInstance(ResourceLabels, { onDidChangeVisibility: this.onDidChangeBodyVisibility });
 		this.disposables.add(this.listLabels);
@@ -2402,7 +1882,7 @@ export class SCMViewPane extends ViewPane {
 		resourceActionRunner.onWillRun(() => this.tree.domFocus(), this, this.disposables);
 		this.disposables.add(resourceActionRunner);
 
-		const treeDataSource = this.instantiationService.createInstance(SCMTreeDataSource, () => this.viewMode);
+		const treeDataSource = this.instantiationService.createInstance(SCMTreeDataSource, () => this.viewMode, this.structuralDiff);
 		this.disposables.add(treeDataSource);
 
 		const compressionEnabled = observableConfigValue('scm.compactFolders', true, this.configurationService);
@@ -2411,14 +1891,16 @@ export class SCMViewPane extends ViewPane {
 			WorkbenchCompressibleAsyncDataTree,
 			'SCM Tree Repo',
 			container,
-			new ListDelegate(this.inputRenderer),
+			new ListDelegate(this.inputRenderer, this.noticeRenderer),
 			new SCMTreeCompressionDelegate(),
 			[
 				this.inputRenderer,
 				this.actionButtonRenderer,
+				this.noticeRenderer,
 				this.instantiationService.createInstance(RepositoryRenderer, MenuId.SCMTitle, getActionViewItemProvider(this.instantiationService)),
 				this.instantiationService.createInstance(ResourceGroupRenderer, getActionViewItemProvider(this.instantiationService), resourceActionRunner),
-				this.instantiationService.createInstance(ResourceRenderer, () => this.viewMode, this.listLabels, getActionViewItemProvider(this.instantiationService), resourceActionRunner)
+				this.disposables.add(this.instantiationService.createInstance(ResourceRenderer, () => this.viewMode, this.listLabels, getActionViewItemProvider(this.instantiationService), resourceActionRunner)),
+				this.instantiationService.createInstance(SCMStructuralDiffRenderer),
 			],
 			treeDataSource,
 			{
@@ -2432,23 +1914,23 @@ export class SCMViewPane extends ViewPane {
 				keyboardNavigationLabelProvider: this.instantiationService.createInstance(SCMTreeKeyboardNavigationLabelProvider, () => this.viewMode),
 				overrideStyles: this.getLocationBasedColors().listOverrideStyles,
 				compressionEnabled: compressionEnabled.get(),
-				collapseByDefault: (e: unknown) => {
-					// Repository, Resource Group, Resource Folder (Tree) are not collapsed by default
-					return !(isSCMRepository(e) || isSCMResourceGroup(e) || isSCMResourceNode(e));
-				},
+				collapseByDefault: isSCMTreeElementCollapsedByDefault,
 				accessibilityProvider: this.instantiationService.createInstance(SCMAccessibilityProvider),
-				twistieAdditionalCssClass: (e: unknown) => {
-					if (isSCMActionButton(e) || isSCMInput(e)) {
-						return 'force-no-twistie';
-					}
-
-					return undefined;
-				},
+				expandOnlyOnTwistieClick: element => isSCMResource(element) || isSCMStructuralDiffElement(element)
+					|| this.configurationService.getValue<string>('workbench.tree.expandMode') === 'doubleClick',
+				twistieAdditionalCssClass: (element: unknown) => getSCMTreeTwistieCssClass(element, treeDataSource),
 			}) as WorkbenchCompressibleAsyncDataTree<ISCMViewService, TreeElement, FuzzyScore>;
 
 		this.disposables.add(this.tree);
 
 		this.tree.onDidOpen(this.open, this, this.disposables);
+		this.structuralDiff.onDidChange(resource => this.updateStructuralChildren(resource), this, this.disposables);
+		this.tree.onDidChangeCollapseState(e => {
+			const element = e.node.element?.element;
+			if (e.node.collapsed && isSCMResource(element)) {
+				this.structuralDiff.release(element);
+			}
+		}, this, this.disposables);
 		this.tree.onContextMenu(this.onListContextMenu, this, this.disposables);
 		this.tree.onDidScroll(this.inputRenderer.clearValidation, this.inputRenderer, this.disposables);
 		Event.filter(this.tree.onDidChangeCollapseState, e => isSCMRepository(e.node.element?.element), this.disposables)(this.updateRepositoryCollapseAllContextKeys, this, this.disposables);
@@ -2493,9 +1975,27 @@ export class SCMViewPane extends ViewPane {
 			this.tree.setFocus([], e.browserEvent);
 
 			return;
+		} else if (isSCMRepositoryNotice(e.element)) {
+			this.scmViewService.focus(e.element.repository);
+			this.noticeRenderer.focusNotice(e.element);
+			this.tree.setFocus([], e.browserEvent);
+
+			return;
 		} else if (isSCMResourceGroup(e.element)) {
 			const provider = e.element.provider;
 			const repository = Iterable.find(this.scmService.repositories, r => r.provider === provider);
+			if (repository) {
+				this.scmViewService.focus(repository);
+			}
+			return;
+		} else if (isSCMStructuralDiffElement(e.element)) {
+			const element = e.element;
+			if (element.type === 'structuralDiffStatus' || !this.structuralDiff.isCurrent(element)) {
+				return;
+			}
+			const resource = element.resource;
+			await openSCMStructuralDiff(element, e.editorOptions, this.editorService, () => this.structuralDiff.isCurrent(element), e.sideBySide);
+			const repository = Iterable.find(this.scmService.repositories, repository => repository.provider === resource.resourceGroup.provider);
 			if (repository) {
 				this.scmViewService.focus(repository);
 			}
@@ -2547,6 +2047,16 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	private onDidActiveEditorChange(): void {
+		this.revealActiveEditorResource(true);
+	}
+
+	/**
+	 * Reveals the resource of the active editor in the tree.
+	 * @param expandCollapsed Whether to expand the collapsed ancestors of the
+	 * resource. When `false`, a resource that is hidden in a collapsed group
+	 * or folder is left as is, so that the collapse state set by the user is kept.
+	 */
+	private revealActiveEditorResource(expandCollapsed: boolean): void {
 		if (!this.configurationService.getValue<boolean>('scm.autoReveal')) {
 			return;
 		}
@@ -2558,39 +2068,71 @@ export class SCMViewPane extends ViewPane {
 		}
 
 		// Do not set focus/selection when the resource is already focused and selected
-		if (this.tree.getFocus().some(e => isSCMResource(e) && this.uriIdentityService.extUri.isEqual(e.sourceUri, uri)) &&
-			this.tree.getSelection().some(e => isSCMResource(e) && this.uriIdentityService.extUri.isEqual(e.sourceUri, uri))) {
+		const representsResource = (element: TreeElement) => {
+			const resource = isSCMResource(element) ? element : isSCMStructuralDiffElement(element) ? element.resource : undefined;
+			return resource !== undefined && this.matchesUri(resource, uri);
+		};
+		if (this.tree.getFocus().some(representsResource) && this.tree.getSelection().some(representsResource)) {
 			return;
 		}
 
-		this.revealResourceThrottler.queue(
-			() => this.treeOperationSequencer.queue(
-				async () => {
-					for (const repository of this.scmViewService.visibleRepositories) {
-						const item = this.items.get(repository);
+		this.revealQueue.queue(uri, expandCollapsed);
+	}
 
-						if (!item) {
-							continue;
-						}
+	/**
+	 * The active editor can show the resource itself or, as for staged changes,
+	 * the modified side of its diff, which may not be the source file.
+	 */
+	private matchesUri(resource: ISCMResource, uri: URI): boolean {
+		return this.uriIdentityService.extUri.isEqual(resource.sourceUri, uri)
+			|| this.uriIdentityService.extUri.isEqual(resource.multiDiffEditorModifiedUri, uri);
+	}
 
-						// go backwards from last group
-						for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
-							const groupItem = repository.provider.groups[j];
-							const resource = this.viewMode === ViewMode.Tree
-								? groupItem.resourceTree.getNode(uri)?.element
-								: groupItem.resources.find(r => this.uriIdentityService.extUri.isEqual(r.sourceUri, uri));
+	private async revealResource(uri: URI, expandCollapsed: boolean): Promise<void> {
+		for (const repository of this.scmViewService.visibleRepositories) {
+			const item = this.items.get(repository);
 
-							if (resource) {
-								await this.tree.expandTo(resource);
-								this.tree.reveal(resource);
+			if (!item) {
+				continue;
+			}
 
-								this.tree.setSelection([resource]);
-								this.tree.setFocus([resource]);
-								return;
-							}
-						}
+			// go backwards from last group
+			for (let j = repository.provider.groups.length - 1; j >= 0; j--) {
+				const groupItem = repository.provider.groups[j];
+				const resource = (this.viewMode === ViewMode.Tree ? groupItem.resourceTree.getNode(uri)?.element : undefined)
+					?? groupItem.resources.find(r => this.matchesUri(r, uri));
+
+				if (resource) {
+					if (!expandCollapsed && this.isHiddenByCollapsedAncestor(resource)) {
+						continue;
 					}
-				}));
+
+					await this.tree.expandTo(resource);
+					this.tree.reveal(resource);
+
+					this.tree.setSelection([resource]);
+					this.tree.setFocus([resource]);
+					return;
+				}
+			}
+		}
+	}
+
+	private isHiddenByCollapsedAncestor(element: TreeElement): boolean {
+		if (!this.tree.hasNode(element)) {
+			return true;
+		}
+
+		let parent = this.tree.getParentElement(element);
+		while (parent && !isSCMViewService(parent)) {
+			if (this.tree.isCollapsed(parent)) {
+				return true;
+			}
+
+			parent = this.tree.getParentElement(parent);
+		}
+
+		return false;
 	}
 
 	private onDidChangeVisibleRepositories({ added, removed }: ISCMViewVisibleRepositoryChangeEvent): void {
@@ -2601,6 +2143,7 @@ export class SCMViewPane extends ViewPane {
 			repositoryDisposables.add(autorun(reader => {
 				/** @description action button */
 				repository.provider.actionButton.read(reader);
+				this.scmViewService.getRepositoryNotice(repository).read(reader);
 				this.updateChildren(repository);
 			}));
 
@@ -2612,6 +2155,7 @@ export class SCMViewPane extends ViewPane {
 			const onDidChangeResourceGroups = () => {
 				for (const [resourceGroup] of resourceGroupDisposables) {
 					if (!repository.provider.groups.includes(resourceGroup)) {
+						this.structuralDiff.invalidateGroup(resourceGroup);
 						resourceGroupDisposables.deleteAndDispose(resourceGroup);
 					}
 				}
@@ -2621,7 +2165,10 @@ export class SCMViewPane extends ViewPane {
 						const disposableStore = new DisposableStore();
 
 						disposableStore.add(resourceGroup.onDidChange(() => this.updateChildren(repository)));
-						disposableStore.add(resourceGroup.onDidChangeResources(() => this.updateChildren(repository)));
+						disposableStore.add(resourceGroup.onDidChangeResources(() => {
+							this.structuralDiff.releaseRemovedResources(resourceGroup);
+							this.updateChildren(repository);
+						}));
 						resourceGroupDisposables.set(resourceGroup, disposableStore);
 					}
 				}
@@ -2635,11 +2182,12 @@ export class SCMViewPane extends ViewPane {
 
 		// Removed repositories
 		for (const repository of removed) {
+			this.structuralDiff.invalidateProvider(repository.provider);
 			this.items.deleteAndDispose(repository);
 		}
 
 		this.updateChildren();
-		this.onDidActiveEditorChange();
+		this.revealActiveEditorResource(false);
 	}
 
 	private onListContextMenu(e: ITreeContextMenuEvent<TreeElement | null>): void {
@@ -2655,6 +2203,9 @@ export class SCMViewPane extends ViewPane {
 		}
 
 		const element = e.element;
+		if (isSCMStructuralDiffElement(element)) {
+			return;
+		}
 		let context: unknown = element;
 		let actions: IAction[] = [];
 
@@ -2669,7 +2220,7 @@ export class SCMViewPane extends ViewPane {
 			actionRunner = new RepositoryActionRunner(() => this.getSelectedRepositories());
 			disposables.add(actionRunner);
 			actions = collectContextMenuActions(menu);
-		} else if (isSCMInput(element) || isSCMActionButton(element)) {
+		} else if (isSCMInput(element) || isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
 			// noop
 		} else if (isSCMResourceGroup(element)) {
 			const menus = this.scmViewService.menus.getRepositoryMenus(element.provider);
@@ -2768,8 +2319,30 @@ export class SCMViewPane extends ViewPane {
 
 	private storeTreeViewState() {
 		if (this.tree) {
-			this.storageService.store('scm.viewState2', JSON.stringify(this.tree.getViewState()), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+			const state = this.tree.getViewState();
+			const isPersistent = (id: string) => !id.startsWith(SCM_STRUCTURAL_DIFF_ID_PREFIX);
+			this.storageService.store('scm.viewState2', JSON.stringify({
+				...state,
+				focus: state.focus?.filter(isPersistent),
+				selection: state.selection?.filter(isPersistent),
+				expanded: state.expanded?.filter(isPersistent),
+			}), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 		}
+	}
+
+	private updateStructuralChildren(resource: ISCMResource | undefined): void {
+		if (!this.isBodyVisible()) {
+			return;
+		}
+		if (!resource) {
+			this.updateChildren();
+			return;
+		}
+		this.treeOperationSequencer.queue(async () => {
+			if (this.tree.hasNode(resource)) {
+				await this.tree.updateChildren(resource, true, true);
+			}
+		}).catch(onUnexpectedError);
 	}
 
 	private updateChildren(element?: ISCMRepository) {
@@ -2796,9 +2369,10 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	private updateIndentStyles(theme: IFileIconTheme): void {
+		const canExpandFiles = this.structuralDiff.enabled && this.structuralDiff.hasProvider.get();
 		this.treeContainer.classList.toggle('list-view-mode', this.viewMode === ViewMode.List);
 		this.treeContainer.classList.toggle('tree-view-mode', this.viewMode === ViewMode.Tree);
-		this.treeContainer.classList.toggle('align-icons-and-twisties', (this.viewMode === ViewMode.List && theme.hasFileIcons) || (theme.hasFileIcons && !theme.hasFolderIcons));
+		this.treeContainer.classList.toggle('align-icons-and-twisties', shouldAlignSCMTreeIconsAndTwisties(this.viewMode, theme, canExpandFiles));
 		this.treeContainer.classList.toggle('hide-arrows', this.viewMode === ViewMode.Tree && theme.hidesExplorerArrows === true);
 	}
 
@@ -2840,6 +2414,14 @@ export class SCMViewPane extends ViewPane {
 		for (const repository of this.scmViewService.visibleRepositories) {
 			if (this.tree.isCollapsible(repository)) {
 				this.tree.expand(repository);
+			}
+		}
+	}
+
+	collapseAllResources(group: ISCMResourceGroup): void {
+		for (const { element } of this.tree.getNode(group).children) {
+			if (!isSCMViewService(element)) {
+				this.tree.collapse(element, true);
 			}
 		}
 	}
@@ -2964,6 +2546,8 @@ export class SCMViewPane extends ViewPane {
 	}
 
 	override dispose(): void {
+		this._onDidChangeViewMode.dispose();
+		this._onDidChangeViewSortKey.dispose();
 		this.visibilityDisposables.dispose();
 		this.disposables.dispose();
 		this.items.dispose();
@@ -2971,9 +2555,13 @@ export class SCMViewPane extends ViewPane {
 	}
 }
 
-class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewService, TreeElement> {
+export class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewService, TreeElement> {
+
+	private readonly noticeElements = new WeakMap<ISCMRepositoryNotice, ISCMRepositoryNoticeElement>();
+
 	constructor(
 		private readonly viewMode: () => ViewMode,
+		private readonly structuralDiff: SCMStructuralDiffModel,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@ISCMViewService private readonly scmViewService: ISCMViewService
 	) {
@@ -2994,6 +2582,12 @@ class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewS
 			inputOrElement = isSCMRepository(inputOrElement) ? inputOrElement : this.scmViewService.visibleRepositories[0];
 			const actionButton = inputOrElement.provider.actionButton.get();
 			const resourceGroups = inputOrElement.provider.groups;
+
+			// Notice
+			const notice = this.scmViewService.getRepositoryNotice(inputOrElement).get();
+			if (notice) {
+				children.push(this.getNoticeElement(inputOrElement, notice));
+			}
 
 			// SCM Input
 			if (inputOrElement.input.visible) {
@@ -3037,13 +2631,29 @@ class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewS
 			}
 
 			return children;
+		} else if (isSCMResource(inputOrElement)) {
+			return this.structuralDiff.getChildren(inputOrElement);
+		} else if (isSCMStructuralDiffElement(inputOrElement)) {
+			return this.structuralDiff.enabled && inputOrElement.type === 'structuralDiff' ? inputOrElement.children : [];
 		}
 
 		return [];
 	}
 
+	/** The same element for a notice, so that its row height can be updated. */
+	private getNoticeElement(repository: ISCMRepository, notice: ISCMRepositoryNotice): ISCMRepositoryNoticeElement {
+		let element = this.noticeElements.get(notice);
+		if (!element || element.repository !== repository) {
+			element = { type: 'repositoryNotice', repository, notice };
+			this.noticeElements.set(notice, element);
+		}
+		return element;
+	}
+
 	getParent(element: TreeElement): ISCMViewService | TreeElement {
-		if (isSCMResourceNode(element)) {
+		if (isSCMStructuralDiffElement(element)) {
+			return element.parent;
+		} else if (isSCMResourceNode(element)) {
 			if (element.parent === element.context.resourceTree.root) {
 				return element.context;
 			} else if (element.parent) {
@@ -3070,6 +2680,8 @@ class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewS
 			return result;
 		} else if (isSCMInput(element)) {
 			return element.repository;
+		} else if (isSCMActionButton(element) || isSCMRepositoryNotice(element)) {
+			return element.repository;
 		} else if (isSCMResourceGroup(element)) {
 			const repository = this.scmViewService.visibleRepositories.find(r => r.provider === element.provider);
 			if (!repository) {
@@ -3077,6 +2689,8 @@ class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewS
 			}
 
 			return repository;
+		} else if (isSCMRepository(element)) {
+			return this.scmViewService;
 		} else {
 			throw new Error('Unexpected call to getParent');
 		}
@@ -3089,12 +2703,14 @@ class SCMTreeDataSource extends Disposable implements IAsyncDataSource<ISCMViewS
 			return true;
 		} else if (isSCMInput(inputOrElement)) {
 			return false;
-		} else if (isSCMActionButton(inputOrElement)) {
+		} else if (isSCMActionButton(inputOrElement) || isSCMRepositoryNotice(inputOrElement)) {
 			return false;
 		} else if (isSCMResourceGroup(inputOrElement)) {
 			return true;
 		} else if (isSCMResource(inputOrElement)) {
-			return false;
+			return this.structuralDiff.hasChildren(inputOrElement);
+		} else if (isSCMStructuralDiffElement(inputOrElement)) {
+			return this.structuralDiff.enabled && inputOrElement.type === 'structuralDiff' && inputOrElement.children.length > 0;
 		} else if (ResourceTree.isResourceNode(inputOrElement)) {
 			return inputOrElement.childrenCount > 0;
 		} else {
@@ -3189,5 +2805,3 @@ export class SCMActionButton implements IDisposable {
 		}
 	}
 }
-
-setupSimpleEditorSelectionStyling('.scm-view .scm-editor-container');

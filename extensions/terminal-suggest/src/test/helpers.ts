@@ -3,7 +3,6 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import 'mocha';
 import * as vscode from 'vscode';
 import type { ICompletionResource } from '../types';
 import type { Uri } from 'vscode';
@@ -21,7 +20,8 @@ export interface ITestSpec {
 	input: string;
 	expectedResourceRequests?: {
 		type: 'files' | 'folders' | 'both';
-		cwd: Uri;
+		cwd?: Uri;
+		fileNames?: string[];
 	};
 	expectedCompletions?: (string | ICompletionResource)[];
 }

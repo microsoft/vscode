@@ -1,13 +1,14 @@
 {
 	"extends": "../tsconfig.base.json",
 	"compilerOptions": {
+		"rootDir": "./src",
 		"outDir": "./out",
 		"lib": [
 			"ES2024",
 			"DOM"
 		],
-		"typeRoots": [
-			"./node_modules/@types"
+		"types": [
+			"node"
 		]
 	},
 	"include": [
