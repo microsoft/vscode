@@ -74,6 +74,9 @@ export namespace Schemas {
 
 	export const vscodeSettings = 'vscode-settings';
 
+	/** Scheme used for the settings files of named layouts. */
+	export const vscodeLayoutSettings = 'vscode-layout-settings';
+
 	export const vscodeWorkspaceTrust = 'vscode-workspace-trust';
 
 	export const vscodeTerminal = 'vscode-terminal';
