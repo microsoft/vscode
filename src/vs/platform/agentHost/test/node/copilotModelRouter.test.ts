@@ -375,7 +375,10 @@ suite('CopilotModelRouter', () => {
 		const route = async (haiku: IAgentModelInfo, conversationTokens: number, asked: IModelRouterPicker = picker) => {
 			const resolution = await resolve({ file: routerFile('switching: auto\neffort: off\n'), models: [haiku, model('opus')], previousTurns: [routedTurn({ router: 'daily', chosenModel: 'opus' }, conversationTokens)], picker: asked, text: 'rename this variable' });
 			const reply = resolution.decisions?.[0].turn.responseParts[0];
-			return { selection: resolution.selection, kept: resolution.routed?.kept, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
+			const marker = resolution.decisions?.[0].turn.responseParts.at(-1);
+			// Whether the routes' scores decided the turn, which a client's card says.
+			const decided = marker?.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(marker).modelRouterDecision?.card?.matchDecided : undefined;
+			return { selection: resolution.selection, kept: resolution.routed?.kept, decided, why: reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n')[2] : undefined };
 		};
 		assert.deepStrictEqual([
 			await route(tiered, 50_000),
@@ -383,10 +386,11 @@ suite('CopilotModelRouter', () => {
 			await route(untiered, 150_000),
 			await route(untiered, 150_000, goesBack),
 		], [
-			{ selection: { id: 'haiku' }, kept: undefined, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
-			{ selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 936_000 } }, kept: undefined, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
-			{ selection: { id: 'opus' }, kept: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
-			{ selection: { id: 'opus' }, kept: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+			{ selection: { id: 'haiku' }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'haiku', config: { [ContextSizeConfigKey]: 936_000 } }, kept: undefined, decided: true, why: 'This message starts new work, and it matches the **haiku** route: "Small edits."' },
+			{ selection: { id: 'opus' }, kept: true, decided: true, why: 'This message fits the **haiku** route, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
+			// The earlier work named the route to go back to, not the routes' scores, which say opus.
+			{ selection: { id: 'opus' }, kept: true, decided: false, why: 'This message continues the **haiku** work, but this chat is too long for HAIKU, so it stayed on **opus** rather than compact the conversation.' },
 		]);
 	});
 
