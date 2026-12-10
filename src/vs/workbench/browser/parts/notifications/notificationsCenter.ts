@@ -100,12 +100,22 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		this._register(observeNotificationActivityBarColumn(this.container, () => this.layout(this.workbenchDimensions)));
 	}
 
+	private get canChangePosition(): boolean {
+		return !this.container.classList.contains('agent-sessions-workbench');
+	}
+
+	private getNotificationCenterPosition(): NotificationsPosition {
+		return this.canChangePosition
+			? getNotificationsPosition(this.configurationService)
+			: NotificationsPosition.BOTTOM_RIGHT;
+	}
+
 	private updatePositionClass(): void {
 		if (!this.notificationsCenterContainer) {
 			return;
 		}
 
-		const position = getNotificationsPosition(this.configurationService);
+		const position = this.getNotificationCenterPosition();
 		this.notificationsCenterContainer.classList.remove('bottom-right', 'bottom-left', 'top-right');
 		this.notificationsCenterContainer.classList.add(position);
 
@@ -118,7 +128,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 			return;
 		}
 
-		const position = getNotificationsPosition(this.configurationService);
+		const position = this.getNotificationCenterPosition();
 		this.hideAction.class = ThemeIcon.asClassName(position === NotificationsPosition.TOP_RIGHT ? hideUpIcon : hideIcon);
 	}
 
@@ -127,7 +137,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 			return;
 		}
 
-		const position = getNotificationsPosition(this.configurationService);
+		const position = this.getNotificationCenterPosition();
 		if (position === NotificationsPosition.TOP_RIGHT) {
 			let topOffset = 7;
 			if (this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
@@ -313,8 +323,10 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 		this.configureDoNotDisturbAction = this._register(this.instantiationService.createInstance(ConfigureDoNotDisturbAction, ConfigureDoNotDisturbAction.ID, ConfigureDoNotDisturbAction.LABEL));
 		notificationsToolBar.push(this.configureDoNotDisturbAction, { icon: true, label: false });
 
-		const configureNotificationsPositionAction = this._register(this.instantiationService.createInstance(ConfigureNotificationsPositionAction, ConfigureNotificationsPositionAction.ID, ConfigureNotificationsPositionAction.LABEL));
-		notificationsToolBar.push(configureNotificationsPositionAction, { icon: true, label: false });
+		if (this.canChangePosition) {
+			const configureNotificationsPositionAction = this._register(this.instantiationService.createInstance(ConfigureNotificationsPositionAction, ConfigureNotificationsPositionAction.ID, ConfigureNotificationsPositionAction.LABEL));
+			notificationsToolBar.push(configureNotificationsPositionAction, { icon: true, label: false });
+		}
 
 		this.hideAction = this._register(this.instantiationService.createInstance(HideNotificationsCenterAction, HideNotificationsCenterAction.ID, HideNotificationsCenterAction.LABEL));
 		this.updateHideActionIcon();
@@ -471,7 +483,7 @@ export class NotificationsCenter extends Themable implements INotificationsCente
 				// Make sure notifications are not exceding available width
 				availableWidth = this.workbenchDimensions.width;
 				availableWidth -= (2 * 8); // adjust for paddings left and right
-				if (getNotificationsPosition(this.configurationService) !== NotificationsPosition.BOTTOM_LEFT) {
+				if (this.getNotificationCenterPosition() !== NotificationsPosition.BOTTOM_LEFT) {
 					availableWidth -= getNotificationActivityBarColumnWidth(this.container);
 				}
 

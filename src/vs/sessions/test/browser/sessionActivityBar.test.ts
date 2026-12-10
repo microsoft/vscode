@@ -72,9 +72,11 @@ import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_FOREGROUND, ACTIVITY_BAR_I
 import { getNotificationsActivityBarFocusRestorer, NotificationsActivityBarContribution, NotificationsActivityBarStatus } from '../../browser/notificationsActivityBar.contribution.js';
 import { HIDE_NOTIFICATIONS_CENTER, INotificationsToastController, registerNotificationCommands, TOGGLE_NOTIFICATIONS_CENTER } from '../../../workbench/browser/parts/notifications/notificationsCommands.js';
 import { NotificationsCenter } from '../../../workbench/browser/parts/notifications/notificationsCenter.js';
+import { ConfigureNotificationsPositionAction } from '../../../workbench/browser/parts/notifications/notificationsActions.js';
 import { NotificationsStatus } from '../../../workbench/browser/parts/notifications/notificationsStatus.js';
 import { NotificationService } from '../../../workbench/services/notification/common/notificationService.js';
 import { IStatusbarService } from '../../../workbench/services/statusbar/browser/statusbar.js';
+import { NotificationsPosition, NotificationsSettings } from '../../../workbench/common/notifications.js';
 
 interface ITestEntry {
 	readonly id: string;
@@ -105,6 +107,7 @@ suite('Sessions - Session Activity Bar', () => {
 		readonly notificationService?: INotificationService;
 		readonly realMenu?: boolean;
 		readonly runCommand?: (id: string) => void;
+		readonly notificationPosition?: NotificationsPosition;
 	}) {
 		const testStore = disposables.add(new DisposableStore());
 		const instantiationService = workbenchInstantiationService(undefined, testStore);
@@ -217,7 +220,11 @@ suite('Sessions - Session Activity Bar', () => {
 			}
 		});
 
-		const configurationService = new TestConfigurationService({ [SESSION_ACTIVITY_BAR_SETTING]: true, 'workbench.hover.delay': 500 });
+		const configurationService = new TestConfigurationService({
+			[SESSION_ACTIVITY_BAR_SETTING]: true,
+			'workbench.hover.delay': 500,
+			[NotificationsSettings.NOTIFICATIONS_POSITION]: options?.notificationPosition ?? NotificationsPosition.BOTTOM_RIGHT,
+		});
 		instantiationService.stub(IConfigurationService, configurationService);
 		const contextKeyService = testStore.add(instantiationService.createInstance(ContextKeyService));
 		instantiationService.stub(IContextKeyService, contextKeyService);
@@ -832,6 +839,49 @@ suite('Sessions - Session Activity Bar', () => {
 			}
 		}));
 	}
+
+	test('fixes the notification center position only in the Agents Window', () => {
+		for (const { isAgentsWindow, notificationPosition } of [
+			{ isAgentsWindow: true, notificationPosition: NotificationsPosition.BOTTOM_LEFT },
+			{ isAgentsWindow: true, notificationPosition: NotificationsPosition.TOP_RIGHT },
+			{ isAgentsWindow: false, notificationPosition: NotificationsPosition.BOTTOM_LEFT },
+		]) {
+			const testStore = store.add(new DisposableStore());
+			const notificationService = testStore.add(new NotificationService(testStore.add(new InMemoryStorageService())));
+			let notification: ReturnType<typeof notificationService.notify> | undefined;
+			try {
+				const actionViewItemService = registerNotificationsContribution(testStore);
+				const { root, instantiationService } = createActivityBar(testStore, [], { actionViewItemService, notificationService, notificationPosition });
+				if (isAgentsWindow) {
+					root.classList.add('agent-sessions-workbench', 'session-activity-bar-column-visible');
+					root.style.setProperty('--session-activity-bar-column-width', '34px');
+				}
+
+				const center = testStore.add(instantiationService.createInstance(NotificationsCenter, root, notificationService.model));
+				notification = notificationService.notify({ severity: Severity.Info, message: 'Test notification' });
+				center.show();
+
+				const element = root.querySelector<HTMLElement>('.notifications-center')!;
+				const positionControl = element.querySelector(`.notifications-center-header-toolbar [aria-label="${ConfigureNotificationsPositionAction.LABEL}"]`);
+				assert.deepStrictEqual({
+					bottomRight: element.classList.contains('bottom-right'),
+					bottomLeft: element.classList.contains('bottom-left'),
+					topRight: element.classList.contains('top-right'),
+					topOffset: element.style.top,
+					hasPositionControl: !!positionControl,
+				}, {
+					bottomRight: isAgentsWindow,
+					bottomLeft: !isAgentsWindow,
+					topRight: false,
+					topOffset: '',
+					hasPositionControl: !isAgentsWindow,
+				});
+			} finally {
+				notification?.close();
+				testStore.dispose();
+			}
+		}
+	});
 
 	test('restores focus to the notification entry across real menu rebuilds', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const testStore = store.add(new DisposableStore());
