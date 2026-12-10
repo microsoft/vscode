@@ -97,6 +97,11 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotAdaptivePromptCacheEnabledSettingId),
 			},
 			{
+				key: CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled,
+				computeValue: () => this._isDefaultControlled(CopilotAdaptivePromptCacheEnabledSettingId),
+				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotAdaptivePromptCacheEnabledSettingId),
+			},
+			{
 				key: CopilotCliConfigKey.SecurityReviewSecretDetection,
 				computeValue: () => this._defaultAccountService.policyData?.chat_preview_features_enabled !== false
 					&& this._configurationService.getValue<boolean>(CopilotSecurityReviewSecretDetectionEnabledSettingId) === true,

@@ -218,6 +218,7 @@ suite('ChatExpNotification', () => {
 					onDidRefetchAssignments: onDidRefetchAssignments.event,
 					getCurrentExperiments: async () => [],
 					getTreatmentWithAssignment: async () => ({ value: undefined, hasAssignment: Promise.resolve(false) }),
+					getScopedAssignment: async () => ({ assignmentContext: '', treatments: {} }),
 					addTelemetryAssignmentFilter(_filter: IAssignmentFilter): void { },
 					getTreatment: async <T extends string | number | boolean>() => (treatments.length > 1 ? treatments.shift() : treatments[0]) as T,
 				} satisfies IWorkbenchAssignmentService,

@@ -73,6 +73,8 @@ export const enum CopilotCliConfigKey {
 	Opus48Prompt = 'opus48Prompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
 	AdaptivePromptCache = 'adaptivePromptCache',
+	/** Whether the workbench adaptive prompt cache value is controlled by its configuration default, so the runtime's own assignment applies. */
+	AdaptivePromptCacheDefaultControlled = 'adaptivePromptCacheDefaultControlled',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
@@ -110,6 +112,8 @@ export const enum CopilotCliConfigKey {
 }
 
 export const CopilotCliVSCodeAssignmentContextKey = 'copilotCliVSCodeAssignmentContext';
+/** Copilot runtime ExP values from VS Code's assignments (the `/default/` feature variables), keyed by ExP flag name. */
+export const CopilotCliRuntimeExpParametersKey = 'copilotCliRuntimeExpParameters';
 
 // Client setting IDs forwarded into the matching provider-owned root-config keys.
 
@@ -444,6 +448,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.adaptivePromptCache.title', "Adaptive Prompt Cache"),
 		description: localize('agentHost.config.adaptivePromptCache.description', "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.AdaptivePromptCacheDefaultControlled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.adaptivePromptCacheDefaultControlled.title', "Adaptive Prompt Cache Default Control"),
+		description: localize('agentHost.config.adaptivePromptCacheDefaultControlled.description', "Whether the workbench adaptive prompt cache setting has no explicit override. With an explicit override, the setting also decides the runtime's adaptive prompt cache experiment."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({

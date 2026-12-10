@@ -30,7 +30,7 @@ import { NullTelemetryService } from '../../../../../platform/telemetry/common/t
 import { IChatEntitlementService } from '../../../chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
 import { IExtensionService } from '../../../extensions/common/extensions.js';
-import { WorkbenchAssignmentService } from '../../common/assignmentService.js';
+import { IScopedAssignment, WorkbenchAssignmentService } from '../../common/assignmentService.js';
 import { Memento } from '../../../../common/memento.js';
 
 // The real TAS client loads through the workbench's browser URL resolver, so these tests need a browser loader.
@@ -844,6 +844,77 @@ suite('WorkbenchAssignmentService polling', () => {
 			service.dispose();
 		}
 	}));
+
+	test('returns the latest scoped feature variables without their scope, with the context of the same fetch', () => runWithFakedTimers({}, async () => {
+		const { service, ready, setResponse } = createService();
+		let featureVariables: Record<string, string> = {
+			'/default/copilot_cli_flag': 'true',
+			'/default/copilot_cli_arm': 'treatment',
+			'/default/copilot_cli_limit': '5',
+			[`/vscode/${treatmentName}`]: 'initial',
+			'/other/copilot_cli_flag': 'false',
+		};
+		setResponse(async () => response(200, JSON.stringify({ featureVariables, assignmentContext: 'context' })));
+		try {
+			await ready();
+			const publicLog = sinon.spy(NullTelemetryService, 'publicLog');
+			const publicLog2 = sinon.spy(NullTelemetryService, 'publicLog2');
+			let initial: IScopedAssignment | undefined;
+			let scopedReadEvents = -1;
+			let treatmentReadEvents = -1;
+			try {
+				initial = await service.getScopedAssignment('default');
+				scopedReadEvents = publicLog.callCount + publicLog2.callCount;
+				await service.getTreatment(treatmentName);
+				treatmentReadEvents = publicLog.callCount + publicLog2.callCount - scopedReadEvents;
+			} finally {
+				publicLog.restore();
+				publicLog2.restore();
+			}
+			featureVariables = { '/default/copilot_cli_flag': 'false' };
+			await timeout(ASSIGNMENT_REFETCH_INTERVAL);
+			await service['refetchPromise'];
+			assert.deepStrictEqual({ initial, scopedReadEvents, loggedTreatmentRead: treatmentReadEvents > 0, refreshed: await service.getScopedAssignment('default') }, {
+				initial: { assignmentContext: 'context', treatments: { copilot_cli_flag: true, copilot_cli_arm: 'treatment', copilot_cli_limit: 5 } },
+				scopedReadEvents: 0,
+				loggedTreatmentRead: true,
+				refreshed: { assignmentContext: 'context', treatments: { copilot_cli_flag: false } },
+			});
+		} finally {
+			service.dispose();
+		}
+	}));
+
+	test('pairs fetched feature variables with their own context after a cached treatment was consumed', () => runWithFakedTimers({}, async () => {
+		const released = new DeferredPromise<void>();
+		const { service, ready, setResponse } = createService(true, 'signedIn', { cached: { [`/vscode/${treatmentName}`]: 'cached', '/default/copilot_cli_flag': false } });
+		setResponse(async () => {
+			await released.p;
+			return response(200, JSON.stringify({ featureVariables: { '/default/copilot_cli_flag': 'true' }, assignmentContext: 'fetched-context' }));
+		});
+		try {
+			const cachedValue = await service.getTreatment(treatmentName);
+			await released.complete();
+			await ready();
+			assert.deepStrictEqual({ cachedValue, live: await service.getCurrentExperiments(), latest: await service.getScopedAssignment('default') }, {
+				cachedValue: 'cached',
+				live: ['cached-context'],
+				latest: { assignmentContext: 'fetched-context', treatments: { copilot_cli_flag: true } },
+			});
+		} finally {
+			service.dispose();
+			await released.complete();
+		}
+	}));
+
+	test('returns no scoped feature variables when experiments are disabled', async () => {
+		const { service } = createService(false, 'signedOut');
+		try {
+			assert.deepStrictEqual(await service.getScopedAssignment('default'), { assignmentContext: '', treatments: {} });
+		} finally {
+			service.dispose();
+		}
+	});
 
 	test('does not start a client or polling when experiments are disabled', () => runWithFakedTimers({}, async () => {
 		const { service, ready, requests } = createService(false, 'signedOut');

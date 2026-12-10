@@ -94,6 +94,17 @@ export interface IWorkbenchAssignmentService extends IAssignmentService {
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void;
 	/** Resolves the effective value without delaying developer overrides; assignment metadata always comes from TAS. */
 	getTreatmentWithAssignment<T extends string | number | boolean>(name: string): Promise<ITreatmentWithAssignment<T>>;
+	/**
+	 * The latest fetched assignment: its filtered assignment context and its feature variables keyed by their `/<scope>/` name without the scope,
+	 * read together so they always describe the same fetch. Reads are not logged as treatment queries.
+	 * VS Code's own `/vscode/` treatments are stored without their scope and are read with {@link getTreatment}.
+	 */
+	getScopedAssignment(scope: string): Promise<IScopedAssignment>;
+}
+
+export interface IScopedAssignment {
+	readonly assignmentContext: string;
+	readonly treatments: Readonly<Record<string, string | number | boolean>>;
 }
 
 export interface ITreatmentWithAssignment<T extends string | number | boolean> {
@@ -108,6 +119,20 @@ export async function resolveTreatmentWithAssignment<T extends string | number |
 	}
 	const value = await readAssignment();
 	return { value, hasAssignment: Promise.resolve(value !== undefined) };
+}
+
+/** The assignment context and config parameters of the feature data tas-client persists after each fetch. */
+function readPersistedAssignment(featureData: unknown): { readonly assignmentContext: string; readonly parameters: Record<string, unknown>[] } {
+	if (!isObject(featureData)) {
+		return { assignmentContext: '', parameters: [] };
+	}
+	const { assignmentContext, configs } = featureData as { assignmentContext?: unknown; configs?: unknown };
+	return {
+		assignmentContext: typeof assignmentContext === 'string' ? assignmentContext : '',
+		parameters: (Array.isArray(configs) ? configs : [])
+			.map(config => isObject(config) ? (config as { Parameters?: unknown }).Parameters : undefined)
+			.filter((parameters): parameters is Record<string, unknown> => isObject(parameters)),
+	};
 }
 
 class MementoKeyValueStorage implements IKeyValueStorage {
@@ -744,6 +769,28 @@ export class WorkbenchAssignmentService extends Disposable implements IAssignmen
 		await this.tasClient;
 
 		return this.telemetry.assignmentContext;
+	}
+
+	async getScopedAssignment(scope: string): Promise<IScopedAssignment> {
+		const treatments: Record<string, string | number | boolean> = {};
+		if (!this.tasClient || !this.experimentsEnabled) {
+			return { assignmentContext: '', treatments };
+		}
+
+		await this.tasClient;
+
+		// Once a treatment is read, tas-client keeps serving its live assignment but persists each new fetch,
+		// so the context and the values both come from the persisted fetch rather than mixing the two.
+		const persisted = readPersistedAssignment(await this.keyValueStorage.getValue<unknown>(ASSIGNMENT_STORAGE_KEY));
+		const prefix = `/${scope}/`;
+		for (const parameters of persisted.parameters) {
+			for (const [key, value] of Object.entries(parameters)) {
+				if (key.startsWith(prefix) && key.length > prefix.length && (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')) {
+					treatments[key.substring(prefix.length)] = value;
+				}
+			}
+		}
+		return { assignmentContext: persisted.assignmentContext && this.contextFilter.filter(persisted.assignmentContext), treatments };
 	}
 
 	addTelemetryAssignmentFilter(filter: IAssignmentFilter): void {
