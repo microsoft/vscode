@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { generateUuid } from '../../../../base/common/uuid.js';
 import type { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentActionSignal } from '../../common/agent.js';
@@ -33,6 +34,7 @@ export class AcpTurnMapper {
 	private _openPart: { readonly id: string; readonly kind: ResponsePartKind.Markdown | ResponsePartKind.Reasoning } | undefined;
 	private _partCounter = 0;
 	private readonly _tools = new Map<string, IToolCallState>();
+	private readonly _toolNamespace = generateUuid();
 	private readonly _startTime = Date.now();
 	private _ended = false;
 
@@ -40,6 +42,10 @@ export class AcpTurnMapper {
 		private readonly _chat: URI,
 		readonly turnId: string,
 	) { }
+
+	hostToolCallId(nativeId: string): string {
+		return this._toolNamespace + ':' + nativeId;
+	}
 
 	get ended(): boolean {
 		return this._ended;
@@ -58,7 +64,7 @@ export class AcpTurnMapper {
 				return this._appendText(ResponsePartKind.Reasoning, contentBlockToMarkdown(u.content));
 			case 'tool_call':
 			case 'tool_call_update':
-				return this._updateToolCall(u);
+				return this._updateToolCall({ ...u, toolCallId: this.hostToolCallId(u.toolCallId) });
 			default:
 				// user_message_chunk (replay only), plan, mode/config/command updates,
 				// session info and usage are surfaced through other paths, if at all.
@@ -72,8 +78,9 @@ export class AcpTurnMapper {
 	 * because the host emits `ChatToolCallReady` for the confirmation itself.
 	 */
 	beginPermission(toolCall: IAcpToolCallFields): IAgentActionSignal[] {
-		const signals = this._updateToolCall({ ...toolCall, status: undefined });
-		const state = this._tools.get(toolCall.toolCallId);
+		const toolCallId = this.hostToolCallId(toolCall.toolCallId);
+		const signals = this._updateToolCall({ ...toolCall, toolCallId, status: undefined });
+		const state = this._tools.get(toolCallId);
 		if (state) {
 			state.ready = true;
 		}

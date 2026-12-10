@@ -136,11 +136,44 @@ suite('AcpAgent', () => {
 		await untilSignal(s => s.kind === 'pending_confirmation');
 		const pending = signals.find(s => s.kind === 'pending_confirmation')!;
 		assert.ok(pending.kind === 'pending_confirmation');
-		assert.strictEqual(pending.state.toolCallId, 'call-1');
+		assert.notStrictEqual(pending.state.toolCallId, 'call-1');
 		assert.strictEqual(pending.permissionKind, AgentPermissionKind.Write);
-		agent.respondToPermissionRequest('call-1', true);
+		agent.respondToPermissionRequest(pending.state.toolCallId, true);
 		assert.deepStrictEqual(await answered.p, { outcome: { outcome: 'selected', optionId: 'yes' } });
 	});
+
+	for (const disposeFirst of [false, true]) {
+		test(`routes identical native permission IDs when the first chat is ${disposeFirst ? 'disposed' : 'approved'}`, async () => {
+			const other = URI.parse('ahp-chat://chat-2/session');
+			let nextSession = 0;
+			agentProcess.handlers.set('session/new', () => ({ sessionId: String(++nextSession) }));
+			const done = new DeferredPromise<void>();
+			agentProcess.handlers.set('session/prompt', async () => { await done.p; return { stopReason: 'end_turn' }; });
+			await createChat();
+			await agent.chats.createChat(other, session);
+			await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'one');
+			await agent.chats.sendMessage(other, 'second', undefined, undefined, 'two');
+			const request = (sessionId: string) => agentProcess.request('session/request_permission', {
+				sessionId, toolCall: { toolCallId: 'call-1', kind: 'edit' },
+				options: [{ optionId: sessionId + '-allow', name: 'Allow', kind: 'allow_once' }, { optionId: sessionId + '-deny', name: 'Reject', kind: 'reject_once' }],
+			});
+			const first = request('1');
+			const second = request('2');
+			await untilSignal(s => s.kind === 'pending_confirmation' && s.chat.toString() === other.toString());
+			const confirmations = signals.filter(s => s.kind === 'pending_confirmation');
+			assert.strictEqual(confirmations.length, 2);
+			assert.notStrictEqual(confirmations[0].state.toolCallId, confirmations[1].state.toolCallId);
+			if (disposeFirst) {
+				agentProcess.handlers.set('session/close', () => ({}));
+				await agent.chats.disposeChat(chat, session);
+			}
+			agent.respondToPermissionRequest(confirmations[1].state.toolCallId, false);
+			agent.respondToPermissionRequest(confirmations[0].state.toolCallId, true);
+			assert.deepStrictEqual(await second, { outcome: { outcome: 'selected', optionId: '2-deny' } });
+			assert.deepStrictEqual(await first, { outcome: disposeFirst ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: '1-allow' } });
+			await done.complete();
+		});
+	}
 
 	test('abort cancels the turn and outstanding permission prompts', async () => {
 		const answered = new DeferredPromise<unknown>();

@@ -75,9 +75,9 @@ suite('AcpTurnMapper', () => {
 		];
 		assert.deepStrictEqual(summarize(signals), [
 			[ActionType.ChatResponsePart, 'markdown', 'Reading'],
-			[ActionType.ChatToolCallStart, 'c1', 'read', 'Read a.ts'],
-			[ActionType.ChatToolCallReady, 'c1', 'Read a.ts', '{\n  "path": "a.ts"\n}'],
-			[ActionType.ChatToolCallComplete, 'c1', true, ['file body']],
+			[ActionType.ChatToolCallStart, mapper.hostToolCallId('c1'), 'read', 'Read a.ts'],
+			[ActionType.ChatToolCallReady, mapper.hostToolCallId('c1'), 'Read a.ts', '{\n  "path": "a.ts"\n}'],
+			[ActionType.ChatToolCallComplete, mapper.hostToolCallId('c1'), true, ['file body']],
 			[ActionType.ChatResponsePart, 'markdown', 'Done'],
 			[ActionType.ChatTurnComplete],
 		]);
@@ -91,15 +91,15 @@ suite('AcpTurnMapper', () => {
 			...mapper.map({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed', content: [{ type: 'diff', path: '/w/a.ts', oldText: 'a', newText: 'a\nb' }] }),
 		];
 		assert.deepStrictEqual(summarize(signals), [
-			[ActionType.ChatToolCallStart, 'c1', 'edit', 'Edit a.ts'],
-			[ActionType.ChatToolCallComplete, 'c1', true, ['Edited /w/a.ts (1 → 2 lines)']],
+			[ActionType.ChatToolCallStart, mapper.hostToolCallId('c1'), 'edit', 'Edit a.ts'],
+			[ActionType.ChatToolCallComplete, mapper.hostToolCallId('c1'), true, ['Edited /w/a.ts (1 → 2 lines)']],
 		]);
 	});
 
 	test('announces tool calls first seen in a permission request', () => {
 		const mapper = new AcpTurnMapper(chat, 't1');
 		assert.deepStrictEqual(summarize(mapper.beginPermission({ toolCallId: 'c9', title: 'Run npm test', kind: 'execute' })), [
-			[ActionType.ChatToolCallStart, 'c9', 'execute', 'Run npm test'],
+			[ActionType.ChatToolCallStart, mapper.hostToolCallId('c9'), 'execute', 'Run npm test'],
 		]);
 	});
 
@@ -107,8 +107,8 @@ suite('AcpTurnMapper', () => {
 		const cancelled = new AcpTurnMapper(chat, 't1');
 		cancelled.map({ sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Search', kind: 'search' });
 		assert.deepStrictEqual(summarize(cancelled.finish('cancelled')), [
-			[ActionType.ChatToolCallReady, 'c1', 'Search', undefined],
-			[ActionType.ChatToolCallComplete, 'c1', false, undefined],
+			[ActionType.ChatToolCallReady, cancelled.hostToolCallId('c1'), 'Search', undefined],
+			[ActionType.ChatToolCallComplete, cancelled.hostToolCallId('c1'), false, undefined],
 			[ActionType.ChatTurnCancelled],
 		]);
 		assert.strictEqual(cancelled.ended, true);
