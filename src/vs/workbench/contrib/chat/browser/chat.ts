@@ -411,6 +411,8 @@ export interface IChatWidgetViewOptions {
 	inputPartHorizontalPadding?: number;
 	/** Model selection owned by the host instead of the input; see {@link IChatInputHostModelSelection}. */
 	hostModelSelection?: IChatInputHostModelSelection;
+	/** Attachment kinds accepted by a composer that sends to its own target rather than the widget's model. */
+	readonly draftAttachmentCapabilities?: IObservable<IChatAgentAttachmentCapabilities | undefined>;
 	/** Whether deferred notifications, such as promotions, may show in the input. Defaults to the input's own rule. */
 	deferredNotificationsEnabled?: IObservable<boolean>;
 	/**

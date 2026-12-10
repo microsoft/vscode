@@ -1250,6 +1250,7 @@ suite('ChatWidget', () => {
 		const { part } = createFakeInputPart('main', '');
 		const widget = Object.create(ChatWidget.prototype) as ChatWidget;
 		Object.defineProperties(widget, {
+			viewOptions: { value: {} },
 			instantiationService: { value: instantiationService },
 			requestParser: {
 				value: new ChatRequestParser(

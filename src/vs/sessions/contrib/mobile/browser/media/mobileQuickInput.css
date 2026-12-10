@@ -29,6 +29,10 @@
 	padding-bottom: max(0px, calc(env(safe-area-inset-bottom) - var(--vscode-keyboard-height, 0px)));
 }
 
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .quick-input-widget > :is(.quick-input-list, .quick-input-tree) {
+	max-height: none;
+}
+
 .monaco-workbench.agent-sessions-workbench.mobile-workbench.monaco-enable-motion .quick-input-widget {
 	/* Backwards fill only: a lingering transform would contain fixed-position hovers. */
 	animation: mobile-quick-input-sheet-in var(--mobile-motion-push) var(--mobile-ease-out) backwards;
@@ -62,13 +66,14 @@
 .monaco-workbench.mobile-workbench .quick-input-widget .quick-input-header > .monaco-checkbox {
 	position: relative;
 	align-self: center;
-	margin-inline: var(--vscode-spacing-size80);
+	margin-inline: var(--vscode-spacing-size160, 16px);
+	overflow: visible;
 }
 
 .monaco-workbench.mobile-workbench .quick-input-widget .quick-input-header > .monaco-checkbox::after {
 	content: '';
 	position: absolute;
-	inset: calc((var(--mobile-target) - 15px) / -2);
+	inset: calc((100% - var(--mobile-target)) / 2);
 }
 
 /* Phone input sheet: a prompt, a 48px field, and one filled action. */

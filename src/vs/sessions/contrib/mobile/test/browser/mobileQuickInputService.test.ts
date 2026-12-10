@@ -12,7 +12,7 @@ import { DisposableStore, toDisposable } from '../../../../../base/common/lifecy
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
-import { IQuickPickItem, IQuickTreeItem } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickPickItem, IQuickTreeItem, QuickInputType, QuickPickFocus } from '../../../../../platform/quickinput/common/quickInput.js';
 import { QuickInputService } from '../../../../../workbench/services/quickinput/browser/quickInputService.js';
 import { TestLayoutService, workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { MobileQuickInputService } from '../../browser/mobileQuickInputService.js';
@@ -23,20 +23,20 @@ suite('MobileQuickInputService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const item: IQuickPickItem = { label: 'Choice' };
 
-	function createHarness(mobile = true) {
+	function createHarness(mobile = true, height = 600) {
 		const container = dom.append(mainWindow.document.body, dom.$('.monaco-workbench'));
 		container.classList.toggle('agent-sessions-workbench', mobile);
 		container.classList.toggle('phone-layout', mobile);
 		container.classList.toggle('mobile-workbench', mobile);
-		container.style.cssText = 'position: relative; width: 390px; height: 600px;';
+		container.style.cssText = `position: relative; width: 390px; height: ${height}px;`;
 		store.add(toDisposable(() => container.remove()));
 		const instantiationService = workbenchInstantiationService(undefined, store.add(new DisposableStore()));
 		const layoutService = Object.assign(new TestLayoutService(), {
 			mainContainer: container,
 			activeContainer: container,
 			containers: [container],
-			mainContainerDimension: { width: 390, height: 600 },
-			activeContainerDimension: { width: 390, height: 600 },
+			mainContainerDimension: { width: 390, height },
+			activeContainerDimension: { width: 390, height },
 		});
 		instantiationService.stub(ILayoutService, layoutService);
 		const service = mobile
@@ -44,6 +44,50 @@ suite('MobileQuickInputService', () => {
 			: store.add(instantiationService.createInstance(QuickInputService));
 		return { container, service };
 	}
+
+	for (const kind of ['list', 'tree'] as const) {
+		test(`mobile sheet keeps the last ${kind} row inside the workbench at maximum scroll`, () => {
+			const height = mainWindow.innerHeight;
+			const { service, container } = createHarness(true, height);
+			const items = Array.from({ length: Math.ceil(height / 44) }, (_, index) => ({ label: `Entry ${index}` }));
+			const picker = store.add(kind === 'list' ? service.createQuickPick() : service.createQuickTree());
+			if (picker.type === QuickInputType.QuickPick) {
+				picker.items = items;
+			} else {
+				picker.setItemTree(items);
+			}
+			picker.show();
+			picker.focus(QuickPickFocus.Last);
+
+			const row = container.querySelector<HTMLElement>(`.quick-input-${kind} .monaco-list-row[data-index="${items.length - 1}"]`)!.getBoundingClientRect();
+			const workbench = container.getBoundingClientRect();
+			picker.hide();
+			assert.ok(row.height > 0 && row.top >= workbench.top && row.bottom <= workbench.bottom, `Last row (${row.top}–${row.bottom}) outside workbench (${workbench.top}–${workbench.bottom})`);
+		});
+	}
+
+	test('mobile sheet toggle all responds outside the visible checkbox', () => {
+		const { service, container } = createHarness(true, mainWindow.innerHeight);
+		container.style.position = 'fixed';
+		container.style.inset = '0';
+		const picker = store.add(service.createQuickPick());
+		picker.canSelectMany = true;
+		picker.items = [{ label: 'First' }, { label: 'Second' }];
+		picker.show();
+
+		const checkbox = container.querySelector<HTMLElement>('.quick-input-header > .monaco-checkbox')!;
+		const { left, top, width, height } = checkbox.getBoundingClientRect();
+		const selections = [-21.5, 21.5].map(offset => {
+			const x = left + width / 2 + offset;
+			const y = top + height / 2 + offset;
+			const hit = mainWindow.document.elementFromPoint(x, y);
+			assert.ok(hit === checkbox, `Expected the checkbox at (${x}, ${y}), hit ${hit?.className}`);
+			hit.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x, clientY: y }));
+			return picker.selectedItems.map(item => item.label);
+		});
+		picker.hide();
+		assert.deepStrictEqual(selections, [['First', 'Second'], []]);
+	});
 
 	for (const mobile of [false, true]) {
 		test(`${mobile ? 'mobile' : 'desktop'} advanced picker metrics preserve scrolling, filtering and actions`, async () => {

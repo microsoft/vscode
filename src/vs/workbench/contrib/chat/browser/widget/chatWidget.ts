@@ -781,6 +781,10 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		this._chatSessionSupportsSideChatContextKey = ChatContextKeys.chatSessionSupportsSideChat.bindTo(this.contextKeyService);
 		this._chatSessionSupportsRenameContextKey = ChatContextKeys.chatSessionSupportsRename.bindTo(this.contextKeyService);
 		this._agentSupportsAttachmentsContextKey = ChatContextKeys.agentSupportsAttachments.bindTo(this.contextKeyService);
+		const draftAttachmentCapabilities = viewOptions.draftAttachmentCapabilities;
+		if (draftAttachmentCapabilities) {
+			this._register(autorun(reader => this._updateSupportsAttachments(draftAttachmentCapabilities.read(reader) ?? this._attachmentCapabilities)));
+		}
 		this._sessionIsEmptyContextKey = ChatContextKeys.chatSessionIsEmpty.bindTo(this.contextKeyService);
 		this._hasPendingRequestsContextKey = ChatContextKeys.hasPendingRequests.bindTo(this.contextKeyService);
 		this._sessionHasDebugDataContextKey = ChatContextKeys.chatSessionHasDebugData.bindTo(this.contextKeyService);
@@ -1033,8 +1037,11 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		// Check if the agent has capabilities defined directly
 		const capabilities = agent?.capabilities ?? (this._lockedAgent ? this.chatSessionsService.getCapabilitiesForSessionType(this._lockedAgent.id) : undefined);
 		this._attachmentCapabilities = capabilities ?? supportsAllAttachments;
+		this._updateSupportsAttachments(this.attachmentCapabilities);
+	}
 
-		const supportsAttachments = Object.keys(filter(this._attachmentCapabilities, (key, value) => value === true)).length > 0;
+	private _updateSupportsAttachments(capabilities: IChatAgentAttachmentCapabilities): void {
+		const supportsAttachments = Object.keys(filter(capabilities, (key, value) => value === true)).length > 0;
 		this._agentSupportsAttachmentsContextKey.set(supportsAttachments);
 	}
 
@@ -1107,7 +1114,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 	}
 
 	get attachmentCapabilities(): IChatAgentAttachmentCapabilities {
-		return this._attachmentCapabilities;
+		return this.viewOptions.draftAttachmentCapabilities?.get() ?? this._attachmentCapabilities;
 	}
 
 	/**
