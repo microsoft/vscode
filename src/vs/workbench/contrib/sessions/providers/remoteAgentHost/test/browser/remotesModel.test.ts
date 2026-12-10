@@ -1813,6 +1813,33 @@ suite('RemotesModel', () => {
 		});
 	});
 
+	test('a tunnel-only refresh reports a required sign-in without waiting for other discovery', async () => {
+		const { model, setSSHDiscovery, setTunnelAuthentication, setTunnelDiscovery } = setup();
+		setSSHDiscovery(() => new Promise<string[]>(() => { }));
+		setTunnelAuthentication(async () => undefined);
+		setTunnelDiscovery(async () => { throw new TunnelAuthenticationRequiredError('github'); });
+		const started: string[] = [];
+		const failures = await model.refresh(CancellationToken.None, {
+			report: update => {
+				if (update.refreshing) {
+					started.push(update.kind);
+				}
+			},
+		}, ['tunnel']);
+		assert.deepStrictEqual({ failures, started, required: model.tunnelAuthenticationRequired.get() }, { failures: ['tunnel'], started: ['tunnel'], required: 'github' });
+	});
+
+	test('refreshing some kinds keeps the discovery of other kinds that is already running current', async () => {
+		const { model, setTunnelDiscovery } = setup();
+		const discovery = new DeferredPromise<ITunnelInfo[]>();
+		setTunnelDiscovery(() => discovery.p);
+		const full = model.refresh(CancellationToken.None);
+		await model.refresh(CancellationToken.None, undefined, ['ssh']);
+		await discovery.complete([tunnel]);
+		const failures = await full;
+		assert.deepStrictEqual({ failures, availability: model.remotes.get().find(remote => remote.id === 'tunnel:laptop')?.availability }, { failures: [], availability: 'online' });
+	});
+
 	test('canceled discovery does not publish an authentication prompt', async () => {
 		const { model, setTunnelDiscovery } = setup();
 		const pending = new DeferredPromise<ITunnelInfo[]>();

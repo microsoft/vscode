@@ -7,9 +7,10 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
 import { hash } from '../../../../base/common/hash.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { agentDecisionErrorKind, type IAgentDecisionQuestion, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
+import type { AgentModelRouterDecisionInstruction } from '../../common/meta/agentSystemNotificationMeta.js';
 import { MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
 import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../common/modelRouterConfig.js';
-import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
+import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPickCallQuestion, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
 
 /** Routing holds up the turn, so a slow decision falls back to the router's first route. */
 const DECISION_TIMEOUT_MS = 5000;
@@ -141,7 +142,6 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	const facts = (request.situation ?? []).map(line => line.replace(/\s+/g, ' ').trim().slice(0, modelRouterRequestLimits.situationLine)).filter(line => line).slice(0, modelRouterRequestLimits.situationLines);
 	let situation = facts.length ? facts : undefined;
 	const routes = request.candidates.map(candidate => `${candidate.name}: ${candidate.when}`).join('\n');
-	const guidance = request.guidance ? `\n\nThe user's guidance for every request:\n${request.guidance}` : '';
 	const options = rotateForRequest(request.candidates, request.text).map(candidate => ({ value: candidate.id, description: `${candidate.name}${candidate.facts ? ` (${candidate.facts})` : ''}. Use for: ${candidate.when}` }));
 	const levels = effortCriteria.map(criterion => ({ label: criterion.slice(0, criterion.indexOf(':')), description: criterion }));
 	const earlierRoutes = followUp ? [...new Set([...followUp.recentTurns.flatMap(turn => turn.route ? [turn.route] : []), followUp.currentModel])] : [];
@@ -150,21 +150,30 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	while (request.candidates.some(candidate => candidate.id === newWork)) {
 		newWork += '_';
 	}
-	const questions = (): IAgentDecisionQuestion[] => [
-		{
-			kind: 'choice',
-			name: 'model',
-			instructions: `${agentFraming}${situation ? situationNote : ''}\n\nPick the model the user would want for this request, going by the routes they wrote for when to use each model. Follow the routes over your own view of the models.${guidance}${followUp ? `\n\n${followUpModelNote}` : ''}`,
-			options,
-		},
-		...(followUp ? [followUpCarriesOnQuestion(earlierRoutes, newWork)] : []),
-		...(request.askEffort ? [{
-			kind: 'score' as const,
-			name: 'effort',
-			instructions: `${agentFraming}${situation ? situationNote : ''}\n\nHow much reasoning effort does this request need? If one of the routes below covers this kind of request and says what effort to use, follow it.\n\n${routes}${guidance}${followUp ? `\n\n${followUpEffortNote}` : ''}`,
-			levels,
-		}] : []),
-	];
+	// The instructions are put together from pieces, so that what the router's file says in them is known as
+	// that, and is not found by its words, which the rest of the instructions can have too.
+	const text = (value: string): AgentModelRouterDecisionInstruction => ({ kind: 'text', text: value });
+	const guidance: AgentModelRouterDecisionInstruction[] = request.guidance ? [text('\n\nThe user\'s guidance for every request:\n'), { kind: 'guidance' }] : [];
+	const toInstructions = (pieces: readonly AgentModelRouterDecisionInstruction[]): string => pieces.map(piece => piece.kind === 'text' ? piece.text : piece.kind === 'guidance' ? request.guidance : routes).join('');
+	const questions = (): { readonly question: IAgentDecisionQuestion; readonly pieces: readonly AgentModelRouterDecisionInstruction[] }[] => {
+		const model = [
+			text(`${agentFraming}${situation ? situationNote : ''}\n\nPick the model the user would want for this request, going by the routes they wrote for when to use each model. Follow the routes over your own view of the models.`),
+			...guidance,
+			...(followUp ? [text(`\n\n${followUpModelNote}`)] : []),
+		];
+		const carriesOn = followUp ? followUpCarriesOnQuestion(earlierRoutes, newWork) : undefined;
+		const effort = [
+			text(`${agentFraming}${situation ? situationNote : ''}\n\nHow much reasoning effort does this request need? If one of the routes below covers this kind of request and says what effort to use, follow it.\n\n`),
+			...(routes ? [{ kind: 'routes' as const }] : []),
+			...guidance,
+			...(followUp ? [text(`\n\n${followUpEffortNote}`)] : []),
+		];
+		return [
+			{ question: { kind: 'choice', name: 'model', instructions: toInstructions(model), options }, pieces: model },
+			...(carriesOn ? [{ question: carriesOn, pieces: [text(carriesOn.instructions)] }] : []),
+			...(request.askEffort ? [{ question: { kind: 'score' as const, name: 'effort', instructions: toInstructions(effort), levels }, pieces: effort }] : []),
+		];
+	};
 	let prompt = truncateToEscapedBytes(request.text, modelRouterRequestLimits.prompt);
 	let recentTurns = followUp?.recentTurns.map(turn => {
 		const prompt = truncateToEscapedBytes(turn.prompt, modelRouterRequestLimits.recentTurn / 2);
@@ -188,7 +197,7 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 				},
 			}
 			: { kind: 'text', text: `${firstTurnLead}${prompt}${situation ? `\n\n${situationLead}${situation.map(line => `- ${line}`).join('\n')}` : ''}` },
-		questions: questions(),
+		questions: questions().map(asked => asked.question),
 		timeoutMs: DECISION_TIMEOUT_MS,
 		purpose: 'vscode.modelRouter.route',
 	});
@@ -209,7 +218,23 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	if (escapedBytes(built) > modelRouterRequestLimits.request || (!prompt.trim() && !situation)) {
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
-	return { decisions: built, facts: situation ?? [], newWork, sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
+	return {
+		decisions: built, facts: situation ?? [], newWork,
+		sent: {
+			text: prompt,
+			input: built.context.kind === 'json' ? JSON.stringify(built.context.value, undefined, 2) : built.context.text,
+			inputKind: built.context.kind,
+			routes: options.map(option => ({ id: option.value, description: option.description })),
+			// As the last request asked them: its facts can have been dropped to fit, which the instructions say.
+			questions: questions().flatMap(({ question, pieces }): IModelRouterPickCallQuestion[] => question.kind === 'choice'
+				? [{ name: question.name, kind: question.kind, instructions: pieces, options: question.name === 'model' ? [] : question.options, ...(question.name === 'model' ? { routesAreOptions: true } : {}) }]
+				: question.kind === 'score'
+					? [{ name: question.name, kind: question.kind, instructions: pieces, options: question.levels.map(level => ({ value: level.label, description: level.description })) }]
+					: []),
+			...(request.guidance ? { guidance: request.guidance } : {}),
+			...(request.askEffort && routes ? { routesText: routes } : {}),
+		},
+	};
 }
 
 /** A tied or refused model answer is no pick, so the router falls back rather than choosing between equals. */
