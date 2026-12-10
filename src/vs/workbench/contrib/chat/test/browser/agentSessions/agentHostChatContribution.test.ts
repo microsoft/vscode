@@ -21870,7 +21870,7 @@ suite('AgentHostChatContribution', () => {
 			});
 			const registered = chatAgentService.registeredAgents.get('follow-up-auth-agent')!;
 
-			const sendFollowUp = async (name: string, lastTurnModel: string) => {
+			const sendFollowUps = async (name: string, lastTurnModel: string, count: number) => {
 				const sessionUri = AgentSession.uri('copilot', name);
 				agentHostService.sessionStates.set(sessionUri.toString(), {
 					...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString() }),
@@ -21881,20 +21881,24 @@ suite('AgentHostChatContribution', () => {
 				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
 				disposables.add(toDisposable(() => chatSession.dispose()));
 
-				sending = name;
-				const turnCount = agentHostService.turnActions.length;
-				const turnPromise = registered.impl.invoke(makeRequest({ agentId: 'follow-up-auth-agent', requestId: `${name}-follow-up`, message: 'Follow-up', sessionResource }), () => { }, [], CancellationToken.None);
-				await timeout(10);
-				const turnDispatch = agentHostService.turnActions[turnCount];
-				const turnAction = turnDispatch.action as ITurnStartedAction;
-				agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: turnDispatch.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turnDispatch.clientSeq } });
-				agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: { type: 'chat/turnComplete', turnId: turnAction.turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction, serverSeq: 2, origin: undefined });
-				await turnPromise;
+				let serverSeq = 0;
+				for (let i = 1; i <= count; i++) {
+					sending = `${name}-${i}`;
+					const turnCount = agentHostService.turnActions.length;
+					const turnPromise = registered.impl.invoke(makeRequest({ agentId: 'follow-up-auth-agent', requestId: sending, message: 'Follow-up', sessionResource }), () => { }, [], CancellationToken.None);
+					await timeout(10);
+					const turnDispatch = agentHostService.turnActions[turnCount];
+					const turnAction = turnDispatch.action as ITurnStartedAction;
+					agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: turnDispatch.action, serverSeq: ++serverSeq, origin: { clientId: agentHostService.clientId, clientSeq: turnDispatch.clientSeq } });
+					agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: { type: 'chat/turnComplete', turnId: turnAction.turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction, serverSeq: ++serverSeq, origin: undefined });
+					await turnPromise;
+				}
 			};
-			await sendFollowUp('byok-follow-up', 'customendpoint/my-model');
-			await sendFollowUp('copilot-follow-up', 'gpt-5');
+			// The follow-ups carry no model, so the turns they add record none.
+			await sendFollowUps('byok-follow-up', 'customendpoint/my-model', 2);
+			await sendFollowUps('copilot-follow-up', 'gpt-5', 1);
 
-			assert.deepStrictEqual(authenticatedSessions, ['copilot-follow-up']);
+			assert.deepStrictEqual(authenticatedSessions, ['copilot-follow-up-1']);
 		});
 
 		test('handler does not clobber picker-set session config on eager-create path', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
