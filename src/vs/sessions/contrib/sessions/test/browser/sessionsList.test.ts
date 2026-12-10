@@ -10243,6 +10243,37 @@ suite('Sessions - SessionsList', () => {
 			});
 		}
 
+		test('a row that the Inbox keeps follows whether its session is external', async () => {
+			// The Inbox has no External section, so a session that stops being external keeps its row, which has to update its context itself
+			const session = createTestSession('Session', { workspaceLabel: 'Alpha', isExternal: true });
+			const harness = createListHarness(disposables, [session.session]);
+			const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configurationService.setUserConfiguration(SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, true);
+			const contextKeyService = harness.store.add(new ContextKeyService(configurationService));
+			harness.instantiationService.stub(IContextKeyService, contextKeyService);
+			harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const container = harness.createContainer(400, 700);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox,
+				sorting: () => SessionsSorting.Updated,
+				onSessionOpen: () => { },
+			}));
+			list.layout(700, 400);
+			// Updates that the list schedules as it starts would render every row again in the same frame
+			for (let frame = 0; frame < 2; frame++) {
+				await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			}
+			const inExternalSection = () => {
+				const row = container.querySelector<HTMLElement>('.session-item');
+				return row ? contextKeyService.getContext(row).getValue(SessionItemInExternalSectionContext.key) : 'no row';
+			};
+			const before = inExternalSection();
+			session.isExternal.set(false, undefined);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			assert.deepStrictEqual({ before, after: inExternalSection() }, { before: true, after: false });
+		});
+
 		test('reacts to external identity and hides the section when its sessions are filtered out', async () => {
 			const session = createTestSession('Session', { workspaceLabel: 'Alpha' });
 			const { list, container } = renderList([session.session], SessionsGrouping.Workspace, { groupExternalSessions: true });

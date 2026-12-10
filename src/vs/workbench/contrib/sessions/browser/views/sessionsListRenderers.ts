@@ -371,7 +371,8 @@ export interface ISessionRowConfig {
 	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
 	readonly isWorkspaceScoped?: () => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
-	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	/** Whether the session's row is in the External section, which also depends on whether the session is external or archived. */
+	readonly isRenderedInExternalSection?: (session: ISession, reader?: IReader) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
@@ -1882,7 +1883,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				});
 			}));
 		}
-		SessionItemInExternalSectionContext.bindTo(template.contextKeyService).set(this.rowConfig.isRenderedInExternalSection?.(element) ?? false);
+		// Whether the session is external or archived can change while the list keeps the row
+		const inExternalSectionContext = SessionItemInExternalSectionContext.bindTo(template.contextKeyService);
+		template.elementDisposables.add(autorun(reader => inExternalSectionContext.set(this.rowConfig.isRenderedInExternalSection?.(element, reader) ?? false)));
 		SessionItemIsCloudContext.bindTo(template.contextKeyService).set(element.environment === 'cloud');
 		const canImportContext = SessionItemCanImportContext.bindTo(template.contextKeyService);
 
@@ -2505,7 +2508,7 @@ interface ISessionRowLocationOptions {
 	readonly isWorkspaceScoped?: () => boolean;
 	readonly isPinned: (session: ISession) => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
-	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	readonly isRenderedInExternalSection?: (session: ISession, reader?: IReader) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 }
@@ -2529,7 +2532,7 @@ function getSessionRowLocationLabel(session: ISession, reader: IReader, options:
 		&& !options.isPinned(session)
 		&& !session.isArchived.read(reader)
 		&& !options.isRenderedInCustomGroup?.(session)
-		&& !options.isRenderedInExternalSection?.(session);
+		&& !options.isRenderedInExternalSection?.(session, reader);
 	if (!inWorkspaceOrRepositorySection) {
 		return getWorkspaceBadgeLabel(workspace);
 	}

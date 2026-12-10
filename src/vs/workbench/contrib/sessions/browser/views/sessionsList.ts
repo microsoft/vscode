@@ -1278,7 +1278,7 @@ export class SessionsList extends Disposable implements ISessionsList {
 			collapsedSessionIds: this.collapsedSessionIds,
 			isWorkspaceScoped: () => this.appliesScopeBarPick() && this.filters.hasInboxWorkspaceScope,
 			isRenderedInCustomGroup: s => this.isRenderedInCustomGroup(s),
-			isRenderedInExternalSection: s => this.isRenderedInExternalSection(s),
+			isRenderedInExternalSection: (s, reader) => this.isRenderedInExternalSection(s, reader),
 			getEnvironmentBadgeLabel: s => this.getEnvironmentBadgeLabel(s),
 			getComparisonAttemptLabel: (s, chat) => this.getComparisonAttemptLabel(s, chat),
 			externalApplicationBadgeMode: observableConfigValue(SESSIONS_LIST_EXTERNAL_APPLICATION_BADGE_SETTING, ExternalSessionApplicationBadgeMode.Off, this.configurationService),
@@ -6328,10 +6328,10 @@ export class SessionsList extends Disposable implements ISessionsList {
 		return !!this.options.scopeBar?.get() || !this.options.scoped?.get();
 	}
 
-	private isRenderedInExternalSection(session: ISession): boolean {
+	private isRenderedInExternalSection(session: ISession, reader?: IReader): boolean {
 		return this.groupExternalSessions
-			&& session.isExternal?.get() === true
-			&& !session.isArchived.get()
+			&& session.isExternal?.read(reader) === true
+			&& !session.isArchived.read(reader)
 			&& !this.isSessionPinned(session)
 			&& !this.isRenderedInCustomGroup(session);
 	}
