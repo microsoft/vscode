@@ -616,12 +616,15 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	test('closes the menu when GitHub Environments become unavailable while it is open', () => {
-		const { openMenu, isMenuOpen, availability } = fixture('devTunnel', { quality: 'insider' });
+	test('closes the menu without logging the experiment trigger when GitHub Environments availability changes while it is open', async () => {
+		const { openMenu, isMenuOpen, availability, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		availability.set(false, undefined);
+		await timeout(0);
 		openMenu();
 		const opened = isMenuOpen();
-		availability.set(false, undefined);
-		assert.deepStrictEqual({ opened, open: isMenuOpen() }, { opened: true, open: false });
+		availability.set(true, undefined);
+		const triggers = experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length;
+		assert.deepStrictEqual({ opened, open: isMenuOpen(), triggers }, { opened: true, open: false, triggers: 0 });
 	});
 
 	test('the compact menu shows single-line choices with explanations on hover and as accessible descriptions when it next opens', async () => {
