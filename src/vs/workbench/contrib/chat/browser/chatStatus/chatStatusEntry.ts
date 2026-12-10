@@ -20,8 +20,8 @@ import { IInlineCompletionsService } from '../../../../../editor/browser/service
 
 import { ChatStatusDashboard } from './chatStatusDashboard.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
-import { $ as h, disposableWindowInterval, getWindow } from '../../../../../base/browser/dom.js';
-import { isAccountsPanelEnabled, isNewUser, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
+import { $ as h, disposableWindowInterval, getActiveElement, getWindow, isAncestor, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { getCopilotEntryPoint, isCopilotStatusBarItemReplaced, isNewUser, OPEN_COPILOT_HOME_COMMAND_ID, SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID } from './chatStatus.js';
 import product from '../../../../../platform/product/common/product.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
 import { CHAT_SETUP_ACTION_ID } from '../actions/chatActions.js';
@@ -34,8 +34,11 @@ import { IWorkbenchLayoutService, Parts } from '../../../../services/layout/brow
 import { ChatStatusPromo } from './chatStatusPromo.js';
 import { ILifecycleService, LifecyclePhase } from '../../../../services/lifecycle/common/lifecycle.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
-import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
+import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { IActivityService, NumberBadge } from '../../../../services/activity/common/activity.js';
+import { CopilotEntryPointTrigger, logCopilotEntryPointOpened } from './copilotEntryPointTelemetry.js';
 
 /**
  * Tracks whether Copilot is currently blocked by a reached quota limit, has
@@ -129,6 +132,8 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 	private readonly quotaResetTimer = this._register(new MutableDisposable());
 	private readonly quotaRefresh = this._register(new MutableDisposable());
 	private readonly clearResumedScheduler = this._register(new MutableDisposable());
+	private readonly accountsBadge = this._register(new MutableDisposable());
+	private accountsBadgeKind: 'signIn' | 'quotaReached' | undefined;
 
 	constructor(
 		@IChatEntitlementService private readonly chatEntitlementService: ChatEntitlementService,
@@ -142,6 +147,8 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		@IWorkbenchLayoutService private readonly layoutService: IWorkbenchLayoutService,
 		@ILifecycleService lifecycleService: ILifecycleService,
 		@IHoverService private readonly hoverService: IHoverService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@IActivityService private readonly activityService: IActivityService,
 	) {
 		super();
 
@@ -167,12 +174,13 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this.dashboardTooltip = {
 			element: (token: CancellationToken) => {
 				this.onDashboardOpened();
+				logCopilotEntryPointOpened(this.telemetryService, 'statusBar', this.getDashboardTrigger(), true);
 
 				const store = new DisposableStore();
 				store.add(token.onCancellationRequested(() => {
 					store.dispose();
 				}));
-				const elem = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, undefined);
+				const elem = ChatStatusDashboard.instantiateInContents(this.instantiationService, store, { telemetryEntryPoint: 'statusBar' });
 
 				// todo@connor4312/@benibenj: workaround for #257923
 				store.add(disposableWindowInterval(mainWindow, () => {
@@ -188,15 +196,16 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this.update();
 
 		this.registerListeners();
-		this._register(CommandsRegistry.registerCommand(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID, () => this.showDashboard()));
+		// A click or a tap on what runs it tells so, which keeps the plan from taking keyboard focus
+		this._register(CommandsRegistry.registerCommand(SHOW_CHAT_STATUS_DASHBOARD_COMMAND_ID, (accessor, fromKeyboard?: unknown) => this.showDashboard(accessor.get(ICommandService), fromKeyboard)));
 
 		this.initializeQuotaResumeState();
 	}
 
 	private update(): void {
 		const sentiment = this.chatEntitlementService.sentiment;
-		// While the setting moves Copilot's plan and usage to the Accounts panel, the entry is not there
-		if (!sentiment.hidden && !isAccountsPanelEnabled(this.configurationService)) {
+		// While the entry point setting moves Copilot's plan and usage away from the status bar, the entry is not there
+		if (!sentiment.hidden && !isCopilotStatusBarItemReplaced(this.configurationService)) {
 			const props = this.getEntryProps();
 			if (this.entry) {
 				this.entry.update(props);
@@ -207,9 +216,48 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 			this.entry?.dispose();
 			this.entry = undefined;
 		}
+
+		this.updateAccountsBadge();
 	}
 
-	private showDashboard(): boolean {
+	/**
+	 * While the Accounts panel shows Copilot's plan in place of this entry, the Accounts item tells what this entry would:
+	 * that Copilot needs a sign in, unless the title bar asks for it, or that its limit is reached.
+	 */
+	private updateAccountsBadge(): void {
+		const { entitlement, sentiment, quotas } = this.chatEntitlementService;
+		let kind: 'signIn' | 'quotaReached' | undefined;
+		if (getCopilotEntryPoint(this.configurationService) === 'accountsPanel' && !sentiment.hidden) {
+			if (this.needsSignIn()) {
+				kind = this.isSignInTitleBarAffordanceVisible() ? undefined : 'signIn';
+			} else if (!isNewUser(this.chatEntitlementService) && !sentiment.disabled && !sentiment.untrusted && isTrackedEntitlement(entitlement) && isQuotaBlocked(quotas)) {
+				kind = 'quotaReached';
+			}
+		}
+		if (kind === this.accountsBadgeKind) {
+			return;
+		}
+		this.accountsBadgeKind = kind;
+		const label = kind === 'signIn' ? localize('accountsBadge.signIn', "Sign in to use GitHub Copilot") : localize('accountsBadge.quotaReached', "Copilot quota reached");
+		this.accountsBadge.value = kind ? this.activityService.showAccountsActivity({ badge: new NumberBadge(1, () => label) }) : undefined;
+	}
+
+	/** What opened the dashboard: Enter or Space on the focused entry, the pointer on it (a click, or resting on it), or a command. */
+	private getDashboardTrigger(): CopilotEntryPointTrigger {
+		const element = this.entryAnchor.parentElement;
+		const active = getActiveElement();
+		if (element && isHTMLElement(active) && isAncestor(active, element) && active.matches(':focus-visible')) {
+			return 'keyboard';
+		}
+		return element?.matches(':hover') ? 'mouse' : 'command';
+	}
+
+	private async showDashboard(commandService: ICommandService, fromKeyboard?: unknown): Promise<boolean> {
+		// While the entry point setting moves Copilot's plan and usage away from the status bar, they show there
+		if (isCopilotStatusBarItemReplaced(this.configurationService)) {
+			return !!CommandsRegistry.getCommand(OPEN_COPILOT_HOME_COMMAND_ID) && await commandService.executeCommand<boolean>(OPEN_COPILOT_HOME_COMMAND_ID, undefined, fromKeyboard) === true;
+		}
+
 		// The entry renders the anchor, so its parent is the entry, which the hover belongs to
 		const element = this.entryAnchor.parentElement;
 		if (!this.entry || !element || !this.statusbarService.isEntryVisible('chat.statusBarEntry') || !this.layoutService.isVisible(Parts.STATUSBAR_PART, getWindow(element))) {
@@ -235,10 +283,10 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		this._register(this.editorService.onDidActiveEditorChange(() => this.onDidActiveEditorChange()));
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+			if (e.affectsConfiguration(ChatConfiguration.CopilotEntryPoint)) {
 				this.evaluateQuotaResumeState();
 			}
-			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled) || e.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+			if (e.affectsConfiguration(product.defaultChatAgent?.completionsEnablementSetting) || e.affectsConfiguration(ChatConfiguration.TitleBarSignInEnabled) || e.affectsConfiguration(ChatConfiguration.CopilotEntryPoint)) {
 				this.update();
 			}
 		}));
@@ -269,7 +317,7 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		let next = computeQuotaResumeState(this.quotaResumeState, this.chatEntitlementService.entitlement, this.chatEntitlementService.quotas);
 
 		// Only this entry says that Copilot resumed, so the news goes stale while the entry is not there
-		if (next === 'resumed' && isAccountsPanelEnabled(this.configurationService)) {
+		if (next === 'resumed' && isCopilotStatusBarItemReplaced(this.configurationService)) {
 			next = 'none';
 		}
 		this.setQuotaResumeState(next);
@@ -370,31 +418,18 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		let kind: StatusbarEntryKind | undefined;
 		let tooltip = this.dashboardTooltip;
 
-		if (isNewUser(this.chatEntitlementService)) {
-			const entitlement = this.chatEntitlementService.entitlement;
+		// Sign In
+		if (this.needsSignIn()) {
+			return this.getSetupEntryProps();
+		}
 
-			// Sign In
-			if (
-				this.chatEntitlementService.sentiment.later ||	// user skipped setup
-				entitlement === ChatEntitlement.Available ||	// user is entitled
-				isProUser(entitlement) ||						// user is already pro
-				entitlement === ChatEntitlement.Free			// user is already free
-			) {
-				return this.getSetupEntryProps();
-			}
-		} else {
+		if (!isNewUser(this.chatEntitlementService)) {
 			const quotas = this.chatEntitlementService.quotas;
 
 			// Disabled
 			if (this.chatEntitlementService.sentiment.disabled || this.chatEntitlementService.sentiment.untrusted) {
 				text = '$(copilot-unavailable)';
 				ariaLabel = localize('copilotDisabledStatus', "Copilot disabled");
-			}
-
-			// Signed out — keep showing Sign-in affordance even when BYOK models are present
-			// so air-gapped users can still authenticate to unlock the full Copilot experience.
-			else if (this.chatEntitlementService.entitlement === ChatEntitlement.Unknown) {
-				return this.getSetupEntryProps();
 			}
 
 			// Quota Exceeded (all tracked plans share the premium chat quota)
@@ -447,6 +482,21 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 		} satisfies IStatusbarEntry;
 
 		return baseResult;
+	}
+
+	/** Whether the entry asks to sign in or to set up Copilot. */
+	private needsSignIn(): boolean {
+		const { entitlement, sentiment } = this.chatEntitlementService;
+		if (isNewUser(this.chatEntitlementService)) {
+			return !!sentiment.later ||				// user skipped setup
+				entitlement === ChatEntitlement.Available ||	// user is entitled
+				isProUser(entitlement) ||						// user is already pro
+				entitlement === ChatEntitlement.Free;			// user is already free
+		}
+
+		// Signed out — keep showing Sign-in affordance even when BYOK models are present
+		// so air-gapped users can still authenticate to unlock the full Copilot experience.
+		return !sentiment.disabled && !sentiment.untrusted && entitlement === ChatEntitlement.Unknown;
 	}
 
 	private getSetupEntryProps(): IStatusbarEntry {

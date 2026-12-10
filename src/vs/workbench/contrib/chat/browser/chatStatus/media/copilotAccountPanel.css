@@ -103,6 +103,49 @@
 	white-space: nowrap;
 }
 
+/* The account's name, which opens the account's actions in a menu while the panel lists the account nowhere else */
+
+.monaco-workbench .copilot-account-panel-name.copilot-account-panel-account-button {
+	display: flex;
+	flex: 0 1 auto;
+	align-items: center;
+	gap: 2px;
+	margin: -2px auto -2px -4px;
+	padding: 2px 2px 2px 4px;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: none;
+	font-family: inherit;
+	cursor: pointer;
+}
+
+.monaco-workbench .copilot-account-panel-account-button-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.monaco-workbench .copilot-account-panel-account-button .codicon {
+	flex: 0 0 auto;
+	font-size: var(--vscode-codiconFontSize-compact);
+	color: var(--vscode-descriptionForeground);
+}
+
+.monaco-workbench .copilot-account-panel-account-button:hover,
+.monaco-workbench .copilot-account-panel-account-button[aria-expanded="true"] {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.monaco-workbench .copilot-account-panel-account-button:focus {
+	outline: none;
+}
+
+.monaco-workbench .copilot-account-panel-account-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}
+
 /* Upgrade or Manage Budget next to the account's name, in the style of a link */
 
 .monaco-workbench .copilot-account-panel-plan-action {
@@ -327,18 +370,12 @@
 	color: var(--vscode-foreground);
 }
 
-/* The Accounts panel: the other lines of the Accounts menu under the accounts, in rows of one height in the menu's groups */
+/* The Accounts panel: the other accounts, then the other lines of the Accounts menu, one divider above each, in rows of one height */
 
-.monaco-workbench .accounts-panel-lines {
+.monaco-workbench .accounts-panel-accounts {
 	display: flex;
 	flex-direction: column;
 	padding: 4px 0;
-}
-
-.monaco-workbench .accounts-panel-lines > * + * {
-	margin-top: 4px;
-	padding-top: 4px;
-	border-top: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
 }
 
 /* A signed-in account, with the actions of its submenu in the Accounts menu as icons in a pill */
@@ -349,7 +386,7 @@
 	gap: 8px;
 	box-sizing: border-box;
 	height: 28px;
-	padding: 0 12px 0 16px;
+	padding: 0 16px;
 	font-size: var(--vscode-fontSize-label1);
 	line-height: 18px;
 	color: var(--vscode-foreground);
@@ -363,7 +400,21 @@
 	white-space: nowrap;
 }
 
-/* Every other line, one action per row like the actions of the Agents window's panel, with separators between the groups */
+/* A signed-in ChatGPT account and its usage, among the other accounts */
+
+.monaco-workbench .accounts-panel-accounts > .accounts-panel-chatgpt-account {
+	padding: 6px 16px 8px;
+}
+
+/* Every other line, one action per row like the actions of the Agents window's panel, without dividers between them */
+
+.monaco-workbench .accounts-panel-list {
+	padding: 4px 0;
+}
+
+.monaco-workbench .accounts-panel-accounts > .accounts-panel-list {
+	padding: 0;
+}
 
 .monaco-workbench .accounts-panel-list > .monaco-action-bar .actions-container {
 	align-items: stretch;
@@ -373,7 +424,7 @@
 	width: 100%;
 }
 
-.monaco-workbench .accounts-panel-list > .monaco-action-bar .action-label:not(.separator) {
+.monaco-workbench .accounts-panel-list > .monaco-action-bar .action-label {
 	box-sizing: border-box;
 	width: 100%;
 	height: 28px;
@@ -386,18 +437,22 @@
 	color: var(--vscode-foreground);
 }
 
-.monaco-workbench .accounts-panel-list > .monaco-action-bar .action-label.separator {
-	margin: 4px 0 !important;
-	padding: 0;
-	border-bottom: var(--vscode-strokeThickness) solid var(--vscode-menu-separatorBackground);
-}
-
 .monaco-workbench .accounts-panel-list > .monaco-action-bar .action-item:not(.disabled) .action-label:hover,
 .monaco-workbench .accounts-panel-list > .monaco-action-bar .action-item:not(.disabled) .action-label:focus-visible {
 	background: var(--vscode-list-hoverBackground);
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
 }
 
-.monaco-workbench .accounts-panel-list > .monaco-action-bar .action-item.disabled .action-label:not(.separator) {
+.monaco-workbench .accounts-panel-list > .monaco-action-bar .action-item.disabled .action-label {
 	color: var(--vscode-disabledForeground);
+}
+
+/* Session Sync, then the Codebase Semantic Index, from their button in the Chat view's title */
+
+.monaco-workbench .chat-view-status .chat-status-bar-entry-tooltip > .contributed-section:first-child .collapsible-header {
+	border-top: none;
+}
+
+.monaco-workbench .chat-view-status .chat-status-bar-entry-tooltip > .contributed-section + .contributed-section .collapsible-label {
+	color: var(--vscode-descriptionForeground);
 }

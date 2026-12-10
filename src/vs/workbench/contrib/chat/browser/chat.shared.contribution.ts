@@ -259,6 +259,8 @@ import { EditorSideChatProviderContribution } from './chatSideChatProvider.js';
 import { AskSelectionInSideChatAction, EditorResponseSelectionSideChatContribution } from './responseSelectionSideChatController.js';
 import { ChatStatusBarEntry } from './chatStatus/chatStatusEntry.js';
 import { AccountsPanelContribution } from './chatStatus/accountsPanel.js';
+import { CopilotHomeContribution } from './chatStatus/copilotHome.js';
+import { ChatViewStatusContribution } from './chatStatus/chatViewStatus.js';
 import { InlineSuggestionsStatusBarEntry } from './chatStatus/inlineSuggestionsStatusEntry.js';
 import { CodexStatusBarEntry } from './chatStatus/codexStatusEntry.js';
 import { ChatTipService, IChatTipService } from './chatTipService.js';
@@ -2496,11 +2498,18 @@ configurationRegistry.registerConfiguration({
 			description: nls.localize('chat.titleBar.signIn.enabled', "Controls whether the Copilot Sign In button is shown in the title bar when signed out. When disabled, the Sign In affordance falls back to the status bar."),
 			default: true,
 		},
-		[ChatConfiguration.AccountsPanel]: {
-			type: 'boolean',
-			description: nls.localize('chat.experimental.accountsPanel.enabled', "Controls whether Copilot's plan and usage show at the top of an Accounts panel, which the Accounts item opens in place of the Accounts menu. Inline suggestions, Session Sync and the Codebase Semantic Index then get a status bar item of their own, in place of the Copilot status bar item."),
-			default: false,
+		[ChatConfiguration.CopilotEntryPoint]: {
+			type: 'string',
+			enum: ['statusBar', 'accountsPanel', 'activityBar'],
+			enumDescriptions: [
+				nls.localize('chat.experimental.copilotEntryPoint.statusBar', "Show Copilot's plan and usage in the Copilot status bar item, together with the inline suggestion settings."),
+				nls.localize('chat.experimental.copilotEntryPoint.accountsPanel', "Show Copilot's plan and usage at the top of an Accounts panel, which the Accounts item opens in place of the Accounts menu."),
+				nls.localize('chat.experimental.copilotEntryPoint.activityBar', "Show Copilot's plan and usage from a Copilot item in the activity bar, between Accounts and Manage."),
+			],
+			default: 'statusBar',
 			tags: ['experimental'],
+			experiment: { mode: 'startup' },
+			description: nls.localize('chat.experimental.copilotEntryPoint', "Controls where Copilot's plan and usage open from. Away from the status bar, inline suggestions get a status bar item of their own, and Session Sync and the Codebase Semantic Index show from the Chat view's title."),
 		},
 		[ChatConfiguration.WelcomePageSignInEnabled]: {
 			type: 'boolean',
@@ -3483,6 +3492,8 @@ registerWorkbenchContribution2(HasByokModelsContribution.ID, HasByokModelsContri
 registerWorkbenchContribution2(ChatTeardownContribution.ID, ChatTeardownContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(ChatStatusBarEntry.ID, ChatStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(AccountsPanelContribution.ID, AccountsPanelContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(CopilotHomeContribution.ID, CopilotHomeContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2(ChatViewStatusContribution.ID, ChatViewStatusContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(InlineSuggestionsStatusBarEntry.ID, InlineSuggestionsStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(CodexStatusBarEntry.ID, CodexStatusBarEntry, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2(BuiltinToolsContribution.ID, BuiltinToolsContribution, WorkbenchPhase.Eventually);

@@ -9,18 +9,18 @@ import { ActionBar, ActionsOrientation } from '../../../base/browser/ui/actionba
 import { ACCOUNTS_ACTIVITY_ID, ACCOUNTS_SHARED_SIGN_IN_GROUP, GLOBAL_ACTIVITY_ID } from '../../common/activity.js';
 import { IActivityService } from '../../services/activity/common/activity.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
-import { DisposableStore, Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { DisposableStore, Disposable, DisposableMap, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IColorTheme, IThemeService } from '../../../platform/theme/common/themeService.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
 import { IExtensionService } from '../../services/extensions/common/extensions.js';
-import { CompositeBarActionViewItem, CompositeBarAction, IActivityHoverOptions, ICompositeBarActionViewItemOptions, ICompositeBarColors } from './compositeBarActions.js';
+import { CompositeBarActionViewItem, CompositeBarAction, IActivityHoverOptions, ICompositeBarActionItem, ICompositeBarActionViewItemOptions, ICompositeBarColors } from './compositeBarActions.js';
 import { Codicon } from '../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../base/common/themables.js';
 import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
 import { Action, IAction, Separator, SubmenuAction, toAction } from '../../../base/common/actions.js';
-import { Emitter } from '../../../base/common/event.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import { IMenu, IMenuService, MenuId } from '../../../platform/actions/common/actions.js';
-import { addDisposableListener, EventType, append, clearNode, hide, show, EventHelper, $, runWhenWindowIdle, getWindow } from '../../../base/browser/dom.js';
+import { addDisposableListener, EventType, append, clearNode, hide, show, EventHelper, $, runWhenWindowIdle, getWindow, getActiveWindow } from '../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../base/browser/keyboardEvent.js';
 import { StandardMouseEvent } from '../../../base/browser/mouseEvent.js';
 import { EventType as TouchEventType, GestureEvent } from '../../../base/browser/touch.js';
@@ -58,6 +58,21 @@ export const MANAGE_TRUSTED_EXTENSIONS_ACTION_ID = 'manageTrustedExtensions';
 export const MANAGE_TRUSTED_MCP_SERVERS_ACTION_ID = 'manageTrustedMCPServers';
 export const MANAGE_DYNAMIC_AUTH_PROVIDERS_ACTION_ID = 'manageDynamicAuthProviders';
 export const ACCOUNT_SIGN_OUT_ACTION_ID = 'signOut';
+
+/** The submenu of a signed-in account in the Accounts menu, which tells whose account it is. */
+export class AccountSubmenuAction extends SubmenuAction {
+
+	constructor(
+		/** The id of the account's authentication provider. */
+		readonly providerId: string,
+		/** The account's label, such as its name. */
+		readonly accountLabel: string,
+		label: string,
+		actions: readonly IAction[],
+	) {
+		super(ACCOUNT_SUBMENU_ID, label, actions);
+	}
+}
 
 /**
  * A panel that a feature shows from the Accounts item in place of the Accounts menu, through
@@ -99,6 +114,111 @@ export const AccountsPanels = new class {
 	}
 };
 
+/**
+ * An item that a feature adds to the global activity bar, between Accounts and Manage,
+ * through {@link GlobalActivityBarItems}.
+ */
+export interface IGlobalActivityBarItem {
+	readonly id: string;
+	/** The hover and the accessible name. */
+	readonly name: string;
+	readonly icon: ThemeIcon;
+	/**
+	 * Runs on click, tap, Enter or Space, with the rendered item to anchor a dialog, such as a sticky hover, to.
+	 * `fromKeyboard` tells whether Enter or Space ran it, for a dialog that then starts on its first action.
+	 */
+	run(element: HTMLElement, fromKeyboard: boolean): void;
+}
+
+/** Changes an item of the global activity bar, and removes it when disposed. */
+export interface IGlobalActivityBarItemAccessor extends IDisposable {
+	/** Replaces the name, icon and run behavior. The id stays the same. */
+	update(item: IGlobalActivityBarItem): void;
+}
+
+/** Holds the items that features add to the global activity bar, see {@link GlobalActivityBarItems}. */
+export interface IGlobalActivityBarItemRegistry {
+	/** Fires when an item is added or removed. */
+	readonly onDidChangeItems: Event<void>;
+	/** Fires with the id of an item that was updated. */
+	readonly onDidUpdateItem: Event<string>;
+	/** The items, in the order they were added. */
+	getItems(): readonly IGlobalActivityBarItem[];
+	getItem(id: string): IGlobalActivityBarItem | undefined;
+	add(item: IGlobalActivityBarItem): IGlobalActivityBarItemAccessor;
+	/** The rendered element of an item while it is visible, to anchor UI to the item without a click. */
+	getElement(id: string): HTMLElement | undefined;
+	/** Lets the bars that render an item tell where it is. */
+	registerElement(id: string, element: HTMLElement): IDisposable;
+}
+
+/**
+ * The items that features add to the global activity bar. The bars render them without
+ * depending on the features that provide them.
+ */
+export const GlobalActivityBarItems: IGlobalActivityBarItemRegistry = new class implements IGlobalActivityBarItemRegistry {
+
+	private readonly _onDidChangeItems = new Emitter<void>();
+	readonly onDidChangeItems = this._onDidChangeItems.event;
+
+	private readonly _onDidUpdateItem = new Emitter<string>();
+	readonly onDidUpdateItem = this._onDidUpdateItem.event;
+
+	private readonly items = new Map<string, IGlobalActivityBarItem>();
+	private readonly elements = new Map<string, HTMLElement[]>();
+
+	getItems(): readonly IGlobalActivityBarItem[] {
+		return [...this.items.values()];
+	}
+
+	getItem(id: string): IGlobalActivityBarItem | undefined {
+		return this.items.get(id);
+	}
+
+	add(item: IGlobalActivityBarItem): IGlobalActivityBarItemAccessor {
+		const id = item.id;
+		if (this.items.has(id)) {
+			throw new Error(`The global activity bar already has an item '${id}'`);
+		}
+		this.items.set(id, item);
+		this._onDidChangeItems.fire();
+
+		let disposed = false;
+		return {
+			update: updated => {
+				if (!disposed) {
+					this.items.set(id, updated);
+					this._onDidUpdateItem.fire(id);
+				}
+			},
+			dispose: () => {
+				if (!disposed) {
+					disposed = true;
+					this.items.delete(id);
+					this._onDidChangeItems.fire();
+				}
+			}
+		};
+	}
+
+	/** The item's element on screen in `targetWindow`, by default the active window, if any. */
+	getElement(id: string, targetWindow: Window = getActiveWindow()): HTMLElement | undefined {
+		return this.elements.get(id)?.find(element => element.isConnected && element.getClientRects().length > 0 && getWindow(element) === targetWindow);
+	}
+
+	registerElement(id: string, element: HTMLElement): IDisposable {
+		this.elements.set(id, [...this.elements.get(id) ?? [], element]);
+		return toDisposable(() => {
+			const remaining = this.elements.get(id)?.filter(candidate => candidate !== element) ?? [];
+			if (remaining.length) {
+				this.elements.set(id, remaining);
+			} else {
+				this.elements.delete(id);
+			}
+		});
+	}
+};
+
 export class GlobalCompositeBar extends Disposable {
 
 	private static readonly ACCOUNTS_ACTION_INDEX = 0;
@@ -108,6 +228,7 @@ export class GlobalCompositeBar extends Disposable {
 
 	private readonly globalActivityAction = this._register(new Action(GLOBAL_ACTIVITY_ID));
 	private readonly accountAction = this._register(new Action(ACCOUNTS_ACTIVITY_ID));
+	private readonly itemActions = this._register(new DisposableMap<string, Action>());
 	private readonly globalActivityActionBar: ActionBar;
 
 	private readonly _onDidChange = this._register(new Emitter<void>());
@@ -152,6 +273,11 @@ export class GlobalCompositeBar extends Disposable {
 						});
 				}
 
+				const item = GlobalActivityBarItems.getItem(action.id);
+				if (item) {
+					return this.instantiationService.createInstance(GlobalActivityBarItemViewItem, item, this.contextMenuActionsProvider, { ...options, colors: this.colors, hoverOptions: this.activityHoverOptions });
+				}
+
 				throw new Error(`No view item for action '${action.id}'`);
 			},
 			orientation: ActionsOrientation.VERTICAL,
@@ -164,6 +290,7 @@ export class GlobalCompositeBar extends Disposable {
 		}
 
 		this.globalActivityActionBar.push(this.globalActivityAction);
+		this.updateItems(GlobalActivityBarItems.getItems());
 
 		this.registerListeners();
 	}
@@ -174,6 +301,7 @@ export class GlobalCompositeBar extends Disposable {
 				this._register(this.storageService.onDidChangeValue(StorageScope.PROFILE, AccountsActivityActionViewItem.ACCOUNTS_VISIBILITY_PREFERENCE_KEY, this._store)(() => this.toggleAccountsActivity()));
 			}
 		});
+		this._register(GlobalActivityBarItems.onDidChangeItems(() => this.updateItems(GlobalActivityBarItems.getItems())));
 	}
 
 	create(parent: HTMLElement): void {
@@ -194,7 +322,7 @@ export class GlobalCompositeBar extends Disposable {
 	}
 
 	private toggleAccountsActivity() {
-		const accountsVisible = this.globalActivityActionBar.length() === 2;
+		const accountsVisible = this.globalActivityActionBar.hasAction(this.accountAction);
 		if (accountsVisible === this.accountsVisibilityPreference) {
 			return;
 		}
@@ -206,6 +334,33 @@ export class GlobalCompositeBar extends Disposable {
 		this._onDidChange.fire();
 	}
 
+	/** Shows the items that features add, between Accounts and Manage, which is always last. */
+	private updateItems(items: readonly IGlobalActivityBarItem[]): void {
+		let changed = false;
+		for (const [id] of this.itemActions) {
+			if (!items.some(item => item.id === id)) {
+				// The view item of an added item renders an action of its own, with the item's id
+				const index = this.globalActivityActionBar.viewItems.findIndex(viewItem => viewItem.action.id === id);
+				if (index >= 0) {
+					this.globalActivityActionBar.pull(index);
+				}
+				this.itemActions.deleteAndDispose(id);
+				changed = true;
+			}
+		}
+		for (const item of items) {
+			if (!this.itemActions.has(item.id)) {
+				const action = new Action(item.id);
+				this.itemActions.set(item.id, action);
+				this.globalActivityActionBar.push(action, { index: this.globalActivityActionBar.length() - 1 });
+				changed = true;
+			}
+		}
+		if (changed) {
+			this._onDidChange.fire();
+		}
+	}
+
 	private get accountsVisibilityPreference(): boolean {
 		return isAccountsActionVisible(this.storageService);
 	}
@@ -215,20 +370,20 @@ export class GlobalCompositeBar extends Disposable {
 	}
 }
 
-abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionViewItem {
+/**
+ * An item of the global activity bar, which runs on click, tap, Enter or Space, and shows
+ * the activity bar's context menu on right-click.
+ */
+abstract class AbstractGlobalActivityItemViewItem extends CompositeBarActionViewItem {
 
 	constructor(
-		private readonly menuId: MenuId,
 		action: CompositeBarAction,
 		options: ICompositeBarActionViewItemOptions,
 		private readonly contextMenuActionsProvider: () => IAction[],
-		private readonly contextMenuAlignmentOptions: () => Readonly<{ anchorAlignment: AnchorAlignment; anchorAxisAlignment: AnchorAxisAlignment }> | undefined,
 		@IThemeService themeService: IThemeService,
 		@IHoverService hoverService: IHoverService,
-		@IMenuService private readonly menuService: IMenuService,
-		@IContextMenuService private readonly contextMenuService: IContextMenuService,
-		@IContextKeyService private readonly contextKeyService: IContextKeyService,
-		@IConfigurationService protected override readonly configurationService: IConfigurationService,
+		@IContextMenuService protected readonly contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
 		@IKeybindingService keybindingService: IKeybindingService,
 		@IActivityService private readonly activityService: IActivityService,
 	) {
@@ -254,7 +409,7 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 			const isLeftClick = e?.button !== 2;
 			// Left-click run
 			if (isLeftClick) {
-				this.run();
+				this.run(false);
 			}
 		}));
 
@@ -287,7 +442,7 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 
 		this._register(addDisposableListener(this.container, TouchEventType.Tap, (e: GestureEvent) => {
 			EventHelper.stop(e, true);
-			this.run();
+			this.run(false);
 		}));
 	}
 
@@ -295,8 +450,33 @@ abstract class AbstractGlobalActivityActionViewItem extends CompositeBarActionVi
 		return this.contextMenuActionsProvider();
 	}
 
+	/** Runs the item. `fromKeyboard` tells whether Enter or Space ran it, rather than a click or a tap. */
+	protected abstract run(fromKeyboard: boolean): void;
+}
+
+/** A global activity item that opens a menu. */
+abstract class AbstractGlobalActivityActionViewItem extends AbstractGlobalActivityItemViewItem {
+
+	constructor(
+		private readonly menuId: MenuId,
+		action: CompositeBarAction,
+		options: ICompositeBarActionViewItemOptions,
+		contextMenuActionsProvider: () => IAction[],
+		private readonly contextMenuAlignmentOptions: () => Readonly<{ anchorAlignment: AnchorAlignment; anchorAxisAlignment: AnchorAxisAlignment }> | undefined,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IMenuService private readonly menuService: IMenuService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IContextKeyService private readonly contextKeyService: IContextKeyService,
+		@IConfigurationService protected override readonly configurationService: IConfigurationService,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IActivityService activityService: IActivityService,
+	) {
+		super(action, options, contextMenuActionsProvider, themeService, hoverService, contextMenuService, configurationService, keybindingService, activityService);
+	}
+
 	/** Shows the menu. `fromKeyboard` tells whether Enter or Space ran the item, for a panel that shows in place of the menu. */
-	protected async run(fromKeyboard = false): Promise<void> {
+	protected override async run(fromKeyboard = false): Promise<void> {
 		const disposables = new DisposableStore();
 		const actions = await this.resolveMenu(disposables);
 		const { anchorAlignment, anchorAxisAlignment } = this.contextMenuAlignmentOptions() ?? { anchorAlignment: undefined, anchorAxisAlignment: undefined };
@@ -471,6 +651,9 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 	private updatePopup(): void {
 		if (AccountsPanels.current) {
 			this.container.setAttribute('aria-haspopup', 'dialog');
+			if (!this.container.hasAttribute('aria-expanded')) {
+				this.container.setAttribute('aria-expanded', 'false');
+			}
 		} else {
 			this.container.setAttribute('aria-haspopup', 'true');
 			this.container.removeAttribute('aria-expanded');
@@ -597,7 +780,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 						}));
 					}
 
-					const providerSubMenu = new SubmenuAction(ACCOUNT_SUBMENU_ID, `${account.label} (${provider.label})`, providerSubMenuActions);
+					const providerSubMenu = new AccountSubmenuAction(providerId, account.label, `${account.label} (${provider.label})`, providerSubMenuActions);
 					menus.push(providerSubMenu);
 				}
 			}
@@ -660,7 +843,7 @@ export class AccountsActivityActionViewItem extends AbstractGlobalActivityAction
 						}));
 					}
 
-					const providerSubMenu = new SubmenuAction(ACCOUNT_SUBMENU_ID, `${account.label} (${provider.label})`, providerSubMenuActions);
+					const providerSubMenu = new AccountSubmenuAction(providerId, account.label, `${account.label} (${provider.label})`, providerSubMenuActions);
 					menus.push(providerSubMenu);
 				}
 			}
@@ -922,6 +1105,80 @@ export class SimpleGlobalActivityActionViewItem extends GlobalActivityActionView
 				hoverOptions,
 				compact: true,
 			}, () => undefined, userDataProfileService, themeService, hoverService, menuService, contextMenuService, contextKeyService, configurationService, environmentService, keybindingService, instantiationService, activityService);
+	}
+}
+
+/** Renders an item that a feature adds through {@link GlobalActivityBarItems}. */
+class GlobalActivityBarItemViewItem extends AbstractGlobalActivityItemViewItem {
+
+	private readonly itemId: string;
+
+	constructor(
+		item: IGlobalActivityBarItem,
+		contextMenuActionsProvider: () => IAction[],
+		options: ICompositeBarActionViewItemOptions,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IActivityService activityService: IActivityService,
+	) {
+		const action = new CompositeBarAction(toCompositeBarActionItem(item.id, item));
+		super(action, options, contextMenuActionsProvider, themeService, hoverService, contextMenuService, configurationService, keybindingService, activityService);
+		this._register(action);
+		this.itemId = item.id;
+		this._register(GlobalActivityBarItems.onDidUpdateItem(id => {
+			const updated = id === this.itemId ? GlobalActivityBarItems.getItem(id) : undefined;
+			if (updated) {
+				action.compositeBarActionItem = toCompositeBarActionItem(id, updated);
+			}
+		}));
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		this._register(GlobalActivityBarItems.registerElement(this.itemId, this.container));
+
+		// The item opens a dialog, such as a sticky hover, rather than a menu
+		this.container.setAttribute('aria-haspopup', 'dialog');
+		this.container.setAttribute('aria-expanded', 'false');
+	}
+
+	protected override run(fromKeyboard: boolean): void {
+		GlobalActivityBarItems.getItem(this.itemId)?.run(this.container, fromKeyboard);
+	}
+}
+
+function toCompositeBarActionItem(id: string, item: IGlobalActivityBarItem): ICompositeBarActionItem {
+	return { id, name: item.name, classNames: ThemeIcon.asClassNameArray(item.icon) };
+}
+
+/** Renders an item that a feature adds through {@link GlobalActivityBarItems} in the title bar. */
+export class SimpleGlobalActivityBarItemViewItem extends GlobalActivityBarItemViewItem {
+
+	constructor(
+		item: IGlobalActivityBarItem,
+		hoverOptions: IActivityHoverOptions,
+		options: IBaseActionViewItemOptions,
+		@IThemeService themeService: IThemeService,
+		@IHoverService hoverService: IHoverService,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IConfigurationService configurationService: IConfigurationService,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@IActivityService activityService: IActivityService,
+		@IStorageService storageService: IStorageService,
+	) {
+		super(item, () => simpleActivityContextMenuActions(storageService, false),
+			{
+				...options,
+				colors: theme => ({
+					badgeBackground: theme.getColor(ACTIVITY_BAR_BADGE_BACKGROUND),
+					badgeForeground: theme.getColor(ACTIVITY_BAR_BADGE_FOREGROUND),
+				}),
+				hoverOptions,
+				compact: true,
+			}, themeService, hoverService, contextMenuService, configurationService, keybindingService, activityService);
 	}
 }
 

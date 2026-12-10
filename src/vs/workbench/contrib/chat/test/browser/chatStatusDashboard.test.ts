@@ -261,6 +261,7 @@ suite('ChatStatusDashboard', () => {
 		instantiationService.stub(IChatStatusItemService, {
 			_serviceBrand: undefined,
 			onDidChange: Event.None,
+			onDidChangeEntries: Event.None,
 			setOrUpdateEntry: () => { },
 			deleteEntry: () => { },
 			getEntries: () => options.entries ?? [],
@@ -338,7 +339,7 @@ suite('ChatStatusDashboard', () => {
 		});
 	}
 
-	test('the inline suggestions dashboard has their settings and the entries that go along, without the plan', () => {
+	test('the inline suggestions dashboard has only their settings, without the plan or any contributed status', () => {
 		const entries: ChatStatusEntry[] = [
 			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
 			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
@@ -364,8 +365,22 @@ suite('ChatStatusDashboard', () => {
 			headers: ['Inline Suggestions'],
 			usage: [],
 			inlineSuggestionSettings: 3,
-			entries: ['Codebase Semantic Index', 'Session Sync'],
+			entries: [],
 		});
+	});
+
+	test('shows the contributed entries it is asked to put first in that order, then the others as they came', () => {
+		const entries: ChatStatusEntry[] = [
+			{ id: 'copilot.otelStatus', label: 'Monitoring', description: 'Off', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.workspaceIndexStatus', label: 'Codebase Semantic Index', description: 'Ready', detail: undefined, tooltip: undefined },
+			{ id: 'copilot.sessionSyncStatus', label: 'Session Sync', description: 'Enabled', detail: undefined, tooltip: undefined },
+		];
+		const dashboard = createDashboard(createEntitlementService({ entitlement: ChatEntitlement.ProPlus }), {
+			entries,
+			dashboardOptions: { disableUsage: true, disableSetup: true, disableInlineSuggestionsSettings: true, disableModelSelection: true, disableProviderOptions: true, disableCompletionsSnooze: true, contributedEntryOrder: ['copilot.sessionSyncStatus', 'copilot.workspaceIndexStatus'] },
+		});
+
+		assert.deepStrictEqual(Array.from(dashboard.element.querySelectorAll('.contributed-section .collapsible-label'), element => element.textContent), ['Session Sync', 'Codebase Semantic Index', 'Monitoring']);
 	});
 
 	test('preserves inline suggestion language setting state across writes', async () => {

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './media/copilotAccountPanel.css';
-import { $, addDisposableListener, append, clearNode, EventType, findParentWithClass, getActiveElement, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventHelper, EventType, findParentWithClass, getActiveElement, isAncestor, isAncestorOfActiveElement, isHTMLElement } from '../../../../../base/browser/dom.js';
 import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js';
 import { ActionViewItem } from '../../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { HoverStyle, IHoverWidget } from '../../../../../base/browser/ui/hover/hover.js';
@@ -27,21 +27,33 @@ import { localize } from '../../../../../nls.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpression, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { IMarkdownRendererService } from '../../../../../platform/markdown/browser/markdownRenderer.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { IOpenerService } from '../../../../../platform/opener/common/opener.js';
 import product from '../../../../../platform/product/common/product.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { ACCOUNTS_AVATAR_SETTING, IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { ChatEntitlement, getChatPlanName, getQuotaReset, getQuotaUsage, IChatEntitlementService, IQuotaSnapshot, isChatQuotaExceeded, QuotaUsageKind } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
-import { isNewUser } from './chatStatus.js';
+import { CopilotEntryPoint, isNewUser } from './chatStatus.js';
 import { hasChatPlan } from './chatStatusDashboard.js';
+import { CopilotEntryPointAction, logCopilotEntryPointAction } from './copilotEntryPointTelemetry.js';
 import { getInlineSuggestionsIcon, getInlineSuggestionsState, getInlineSuggestionsStatusBarItem, openInlineSuggestionsPanel } from './inlineSuggestionsStatusEntry.js';
 
 /** The class of the hover that shows a panel in this design, for its focus outline. */
 export const COPILOT_ACCOUNT_PANEL_HOVER_CLASS = 'copilot-account-panel-hover';
+
+/**
+ * Whether focus is on `element` or in it and got there from the keyboard. Like the Agents window's panel,
+ * a panel opened that way keeps focus in it and starts on its first action, while a click leaves focus alone.
+ */
+export function hasKeyboardFocus(element: HTMLElement): boolean {
+	const active = getActiveElement();
+	return isHTMLElement(active) && isAncestor(active, element) && active.matches(':focus-visible');
+}
 
 /**
  * Returns focus to `element` when the panel that opened from it closes with focus in it. The hover does that
@@ -55,6 +67,16 @@ export function restoreFocusOnClose(element: HTMLElement, panel: HTMLElement): I
 			element.focus({ preventScroll: true });
 		}
 	});
+}
+
+/**
+ * Tells screen readers that the hover that holds `panel` is a dialog named `label`, as the items that open these
+ * panels say. A hover is a tooltip otherwise.
+ */
+export function announceAsDialog(panel: HTMLElement, label: string): void {
+	const hover = findParentWithClass(panel, 'monaco-hover');
+	hover?.setAttribute('role', 'dialog');
+	hover?.setAttribute('aria-label', label);
 }
 
 const dateFormatter = safeIntl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
@@ -144,11 +166,29 @@ export interface ICopilotAccountAction {
 	readonly icon: ThemeIcon;
 	/** When provided, the action shows only while this holds, like the precondition of its command. */
 	readonly precondition?: ContextKeyExpression;
+	/** How telemetry names the action. */
+	readonly telemetryAction: CopilotEntryPointAction;
+}
+
+/** The account that the section shows at the top, to find the actions of its line in the Accounts menu. */
+export interface IShownAccount {
+	readonly providerId: string;
+	readonly accountName: string;
 }
 
 export interface ICopilotAccountSectionOptions {
-	/** The icon actions next to the account, in groups that dividers split, such as Open Chat and Open Agents Window, then Manage Subscription. */
+	/** Where the section shows, for telemetry. */
+	readonly entryPoint: CopilotEntryPoint;
+	/**
+	 * The icon actions next to the account, in groups that dividers split, such as Open Chat and Open Agents Window,
+	 * then Manage Subscription. Inline Suggestions follows them while its status bar item shows.
+	 */
 	readonly identityActions: readonly (readonly ICopilotAccountAction[])[];
+	/**
+	 * The actions of the account shown at the top, such as Sign Out, when nothing else in the panel lists them.
+	 * The account's name then opens them in a menu.
+	 */
+	readonly getAccountActions?: (account: IShownAccount) => readonly IAction[] | undefined;
 	/** Shows only who is signed in, without Copilot's plan or setup, for example while AI features are off. */
 	readonly accountOnly?: boolean;
 	/** The window the panel shows in, whose inline suggestions item the Inline Suggestions action opens. */
@@ -233,6 +273,7 @@ export class CopilotAccountSection extends Disposable {
 	private usageElement: HTMLElement | undefined;
 	private renderedUsage: string | undefined;
 	private renderedPlanAction: string | undefined;
+	private _shownAccount: IShownAccount | undefined;
 
 	constructor(
 		private readonly options: ICopilotAccountSectionOptions,
@@ -248,6 +289,8 @@ export class CopilotAccountSection extends Disposable {
 		@IEditorService private readonly editorService: IEditorService,
 		@IInlineCompletionsService private readonly completionsService: IInlineCompletionsService,
 		@IMarkdownRendererService private readonly markdownRendererService: IMarkdownRendererService,
+		@IContextMenuService private readonly contextMenuService: IContextMenuService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -280,6 +323,11 @@ export class CopilotAccountSection extends Disposable {
 		return this.element.childElementCount > 0;
 	}
 
+	/** The account the section shows at the top, if any: none while signed out or before Copilot is set up. */
+	get shownAccount(): IShownAccount | undefined {
+		return this._shownAccount;
+	}
+
 	/** Focuses the first action of the section, for when the panel opens from the keyboard. Returns whether it had one. */
 	focus(): boolean {
 		for (const actionBar of [this.planActionBar, ...this.actionBars]) {
@@ -303,6 +351,7 @@ export class CopilotAccountSection extends Disposable {
 		this.usageElement = undefined;
 		this.renderedUsage = undefined;
 		this.renderedPlanAction = undefined;
+		this._shownAccount = undefined;
 		clearNode(this.element);
 		this.element.classList.remove('signed-out');
 
@@ -335,17 +384,29 @@ export class CopilotAccountSection extends Disposable {
 		}
 
 		let label: string;
+		let telemetryAction: CopilotEntryPointAction;
 		if (newUser) {
 			label = localize('copilotAccountPanel.setUp', "Use AI Features");
+			telemetryAction = 'setUp';
 		} else if (anonymous) {
 			label = localize('copilotAccountPanel.enableMore', "Enable more AI Features");
+			telemetryAction = 'signIn';
 		} else if (disabled) {
 			label = localize('copilotAccountPanel.enable', "Enable AI Features");
+			telemetryAction = 'enable';
 		} else {
 			label = localize('copilotAccountPanel.signIn', "Sign in to use GitHub Copilot");
+			telemetryAction = 'signIn';
 		}
 		const commandId = newUser && anonymous ? SETUP_ANONYMOUS_COMMAND_ID : 'workbench.action.chat.triggerSetup';
-		return toAction({ id: commandId, label, run: () => this.runCommand(commandId) });
+		return toAction({
+			id: commandId,
+			label,
+			run: () => {
+				this.logAction(telemetryAction);
+				this.runCommand(commandId);
+			},
+		});
 	}
 
 	private renderSetup(action: IAction, store: DisposableStore): void {
@@ -378,17 +439,21 @@ export class CopilotAccountSection extends Disposable {
 		if (account) {
 			this.renderAvatar(icon, account, store);
 		}
-		append(identity, $('.copilot-account-panel-name', undefined, account?.accountName ?? localize('copilotAccountPanel.copilot', "Copilot")));
+		const name = account?.accountName ?? localize('copilotAccountPanel.copilot', "Copilot");
+		this._shownAccount = account && { providerId: account.authenticationProvider.id, accountName: account.accountName };
+		const accountActions = this._shownAccount && this.options.getAccountActions?.(this._shownAccount);
+		if (accountActions?.length) {
+			this.renderAccountButton(identity, name, accountActions, store);
+		} else {
+			append(identity, $('.copilot-account-panel-name', undefined, name));
+		}
 
 		// Upgrade or Manage Budget, which follow the plan's usage
 		this.planActionElement = append(identity, $('.copilot-account-panel-plan-action'));
 
-		// Icon actions in one pill, in groups that dividers split: inline suggestions, Copilot's surfaces, then the subscription
+		// Icon actions in one pill, in groups that dividers split: Copilot's surfaces, the subscription, then inline suggestions,
+		// last so that chat and the Agents window come first
 		const groups: IAction[][] = [];
-		const inlineSuggestions = this.getInlineSuggestionsAction();
-		if (inlineSuggestions) {
-			groups.push([inlineSuggestions.action]);
-		}
 		for (const group of this.options.identityActions) {
 			const actions = group
 				.filter(action => !action.precondition || this.contextKeyService.contextMatchesRules(action.precondition))
@@ -396,11 +461,18 @@ export class CopilotAccountSection extends Disposable {
 					id: action.commandId,
 					label: action.label,
 					class: ThemeIcon.asClassName(action.icon),
-					run: () => this.runCommand(action.commandId),
+					run: () => {
+						this.logAction(action.telemetryAction);
+						this.runCommand(action.commandId);
+					},
 				}));
 			if (actions.length) {
 				groups.push(actions);
 			}
+		}
+		const inlineSuggestions = this.getInlineSuggestionsAction();
+		if (inlineSuggestions) {
+			groups.push([inlineSuggestions.action]);
 		}
 		if (groups.length) {
 			const container = append(identity, $('.copilot-account-panel-actions'));
@@ -430,11 +502,50 @@ export class CopilotAccountSection extends Disposable {
 				id: OPEN_INLINE_SUGGESTIONS_ACTION_ID,
 				label: localize('copilotAccountPanel.inlineSuggestionsButton', "Inline Suggestions"),
 				run: () => {
+					this.logAction('inlineSuggestions');
 					this.options.close();
 					openInlineSuggestionsPanel(this.hoverService, this.options.targetWindow);
 				},
 			}),
 		};
+	}
+
+	/**
+	 * The account's name as a button with a chevron, which opens the account's actions, such as Sign Out, in a menu:
+	 * the actions of its line in the Accounts menu, which the panel then leaves out.
+	 */
+	private renderAccountButton(container: HTMLElement, name: string, actions: readonly IAction[], store: DisposableStore): void {
+		const button = append(container, $('button.copilot-account-panel-name.copilot-account-panel-account-button', {
+			type: 'button',
+			'aria-label': localize('copilotAccountPanel.accountActionsFor', "Account Actions for {0}", name),
+			'aria-haspopup': 'menu',
+			'aria-expanded': 'false',
+		}));
+		append(button, $('span.copilot-account-panel-account-button-label', undefined, name));
+		append(button, $(`span.copilot-account-panel-account-button-chevron${ThemeIcon.asCSSSelector(Codicon.chevronDown)}`, { 'aria-hidden': 'true' }));
+		store.add(this.hoverService.setupDelayedHover(button, { content: localize('copilotAccountPanel.accountActions', "Account Actions") }));
+
+		store.add(addDisposableListener(button, EventType.CLICK, event => {
+			EventHelper.stop(event, true);
+			button.setAttribute('aria-expanded', 'true');
+			this.contextMenuService.showContextMenu({
+				getAnchor: () => button,
+				// The panel closes before an action runs, as it does for its other actions
+				getActions: () => actions.map(action => toAction({
+					id: action.id,
+					label: action.label,
+					enabled: action.enabled,
+					run: () => {
+						this.options.close();
+						return action.run();
+					},
+				})),
+				// Hosted in the panel, the menu shows over it, and a click on it does not close the panel first
+				domForShadowRoot: container,
+				hostAsPopover: true,
+				onHide: () => button.setAttribute('aria-expanded', 'false'),
+			});
+		}));
 	}
 
 	/** Shows the profile image of the account in place of `icon` once it loads, or right away when it loaded before. */
@@ -573,7 +684,14 @@ export class CopilotAccountSection extends Disposable {
 			actionBar.push(toAction({
 				id: `copilotAccountPanel.${planAction.run}`,
 				label: planAction.label,
-				run: () => planAction.run === 'upgrade' ? this.runCommand('workbench.action.chat.upgradePlan') : this.openGitHubUrl(GitHubPaths.billingBudgets),
+				run: () => {
+					this.logAction(planAction.run);
+					if (planAction.run === 'upgrade') {
+						this.runCommand('workbench.action.chat.upgradePlan');
+					} else {
+						this.openGitHubUrl(GitHubPaths.billingBudgets);
+					}
+				},
 			}), { icon: false, label: true });
 		}
 		if (hadFocus) {
@@ -643,6 +761,10 @@ export class CopilotAccountSection extends Disposable {
 	}
 
 	//#endregion
+
+	private logAction(action: CopilotEntryPointAction): void {
+		logCopilotEntryPointAction(this.telemetryService, this.options.entryPoint, action);
+	}
 
 	private runCommand(commandId: string): void {
 		this.options.close();

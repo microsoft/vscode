@@ -14,6 +14,9 @@ export interface IChatStatusItemService {
 
 	readonly onDidChange: Event<IChatStatusItemChangeEvent>;
 
+	/** Fires when an entry is added or deleted. */
+	readonly onDidChangeEntries: Event<void>;
+
 	setOrUpdateEntry(entry: ChatStatusEntry): void;
 
 	deleteEntry(id: string): void;
@@ -33,7 +36,7 @@ export type ChatStatusEntry = {
 	tooltip: string | undefined;
 };
 
-class ChatStatusItemService implements IChatStatusItemService {
+export class ChatStatusItemService implements IChatStatusItemService {
 	readonly _serviceBrand: undefined;
 
 	private readonly _entries = new Map<string, ChatStatusEntry>();
@@ -41,16 +44,23 @@ class ChatStatusItemService implements IChatStatusItemService {
 	private readonly _onDidChange = new Emitter<IChatStatusItemChangeEvent>();
 	readonly onDidChange = this._onDidChange.event;
 
+	private readonly _onDidChangeEntries = new Emitter<void>();
+	readonly onDidChangeEntries = this._onDidChangeEntries.event;
+
 	setOrUpdateEntry(entry: ChatStatusEntry): void {
 		const isUpdate = this._entries.has(entry.id);
 		this._entries.set(entry.id, entry);
 		if (isUpdate) {
 			this._onDidChange.fire({ entry });
+		} else {
+			this._onDidChangeEntries.fire();
 		}
 	}
 
 	deleteEntry(id: string): void {
-		this._entries.delete(id);
+		if (this._entries.delete(id)) {
+			this._onDidChangeEntries.fire();
+		}
 	}
 
 	getEntries(): Iterable<ChatStatusEntry> {

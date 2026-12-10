@@ -36,9 +36,9 @@ suite('InlineSuggestionsStatusBarEntry', () => {
 
 	teardown(() => restore());
 
-	function createEntry(opts: { accountsPanel?: boolean; completionsEnablement?: Record<string, boolean>; languageId?: string; snoozed?: boolean; sentiment?: IChatSentiment; entitlement?: ChatEntitlement; editorService?: IEditorService; configurationService?: TestConfigurationService }) {
+	function createEntry(opts: { entryPoint?: string; completionsEnablement?: Record<string, boolean>; languageId?: string; snoozed?: boolean; sentiment?: IChatSentiment; entitlement?: ChatEntitlement; editorService?: IEditorService; configurationService?: TestConfigurationService }) {
 		const configurationService = opts.configurationService ?? new TestConfigurationService({
-			[ChatConfiguration.AccountsPanel]: opts.accountsPanel ?? true,
+			[ChatConfiguration.CopilotEntryPoint]: opts.entryPoint ?? 'accountsPanel',
 			'github.copilot.enable': opts.completionsEnablement ?? { '*': true },
 		});
 		const instantiationService = workbenchInstantiationService({ configurationService: () => configurationService }, store);
@@ -98,12 +98,12 @@ suite('InlineSuggestionsStatusBarEntry', () => {
 		});
 	});
 
-	test('shows only while Copilot\'s plan lives in the Accounts panel and Copilot is set up', () => {
+	test('shows only while Copilot\'s plan lives away from the status bar and Copilot is set up', () => {
 		const shown = createEntry({});
 
 		assert.deepStrictEqual({
 			shown: { id: shown.id, command: shown.current?.command, name: shown.current?.name },
-			settingOff: describe(createEntry({ accountsPanel: false })),
+			settingOff: describe(createEntry({ entryPoint: 'statusBar' })),
 			aiFeaturesOff: describe(createEntry({ sentiment: { completed: true, hidden: true } })),
 			copilotDisabled: describe(createEntry({ sentiment: { completed: true, disabled: true } })),
 			signedOut: describe(createEntry({ entitlement: ChatEntitlement.Unknown })),
@@ -133,16 +133,16 @@ suite('InlineSuggestionsStatusBarEntry', () => {
 			override readonly onDidActiveEditorChange = activeEditorChanged.event;
 		}();
 		const configurationService = new TestConfigurationService({
-			[ChatConfiguration.AccountsPanel]: false,
+			[ChatConfiguration.CopilotEntryPoint]: 'statusBar',
 			'github.copilot.enable': { '*': true, markdown: false },
 		});
 		const statusbar = createEntry({ editorService, configurationService });
 
 		const off = { entry: describe(statusbar), listening: activeEditorChanged.hasListeners() };
-		configurationService.setUserConfiguration(ChatConfiguration.AccountsPanel, true);
+		configurationService.setUserConfiguration(ChatConfiguration.CopilotEntryPoint, 'activityBar');
 		configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
 			override affectsConfiguration(key: string): boolean {
-				return key === ChatConfiguration.AccountsPanel;
+				return key === ChatConfiguration.CopilotEntryPoint;
 			}
 		}());
 		const pythonCell = describe(statusbar)?.text;

@@ -168,7 +168,7 @@ export enum ChatConfiguration {
 	GrowthNotificationEnabled = 'chat.growthNotification.enabled',
 	ChatClosedPromoNotification = 'chat.closedPromoNotification',
 	TitleBarSignInEnabled = 'chat.titleBar.signIn.enabled',
-	AccountsPanel = 'chat.experimental.accountsPanel.enabled',
+	CopilotEntryPoint = 'chat.experimental.copilotEntryPoint',
 	WelcomePageSignInEnabled = 'chat.welcomePage.signIn.enabled',
 	WelcomePageSignInStyle = 'chat.welcomePage.signIn.style',
 	WelcomePageAgentsWindowGraphic = 'chat.welcomePage.agentsWindowGraphic',

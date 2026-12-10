@@ -16,7 +16,7 @@ import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { hasSignedInCodexChatGPTAccount, ICodexAccountService, shouldShowCodexAccount } from '../../../../services/agentHost/browser/codexAccountService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, ShowTooltipCommand, StatusbarAlignment, StatusbarEntryKind } from '../../../../services/statusbar/browser/statusbar.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID, isAccountsPanelEnabled } from './chatStatus.js';
+import { INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID, isCopilotStatusBarItemReplaced } from './chatStatus.js';
 import { CodexStatusDashboard, getCodexRateLimits } from './codexStatusDashboard.js';
 
 export const CODEX_STATUS_BAR_ENTRY_ID = 'codex.statusBarEntry';
@@ -58,13 +58,13 @@ export class CodexStatusBarEntry extends Disposable implements IWorkbenchContrib
 		this.update();
 		this._register(this.codexAccountService.onDidChangeAccount(() => this.update()));
 		this._register(this.configurationService.onDidChangeConfiguration(event => {
-			if (event.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+			if (event.affectsConfiguration(ChatConfiguration.CopilotEntryPoint)) {
 				this.entry.clear(); // its location follows the item it sits next to
 			}
 			if (event.affectsConfiguration(AgentHostCodexAgentEnabledSettingId)
 				|| event.affectsConfiguration(CodexPreferAgentHostEditorSettingId)
 				|| event.affectsConfiguration(ChatAIDisabledSettingId)
-				|| event.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+				|| event.affectsConfiguration(ChatConfiguration.CopilotEntryPoint)) {
 				this.update();
 			}
 		}));
@@ -82,8 +82,8 @@ export class CodexStatusBarEntry extends Disposable implements IWorkbenchContrib
 		if (this.entry.value) {
 			this.entry.value.update(properties);
 		} else {
-			// Next to Copilot, or to inline suggestions while Copilot's plan lives in the Accounts panel
-			const anchorId = isAccountsPanelEnabled(this.configurationService) ? INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID : 'chat.statusBarEntry';
+			// Next to Copilot, or to inline suggestions while Copilot's plan lives away from the status bar
+			const anchorId = isCopilotStatusBarItemReplaced(this.configurationService) ? INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID : 'chat.statusBarEntry';
 			this.entry.value = this.statusbarService.addEntry(properties, CODEX_STATUS_BAR_ENTRY_ID, StatusbarAlignment.RIGHT, {
 				location: { id: anchorId, priority: 100.1 },
 				alignment: StatusbarAlignment.RIGHT,

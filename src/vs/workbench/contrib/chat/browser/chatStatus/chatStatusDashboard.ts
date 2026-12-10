@@ -42,8 +42,9 @@ import { EditorResourceAccessor, SideBySideEditor } from '../../../../common/edi
 import { IChatEntitlementService, ChatEntitlementService, ChatEntitlement, IQuotaSnapshot, getChatPlanName, getQuotaReset, getQuotaUsage, QuotaUsageKind } from '../../../../services/chat/common/chatEntitlementService.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
-import { isNewUser } from './chatStatus.js';
+import { CopilotEntryPoint, isNewUser } from './chatStatus.js';
 import { IChatStatusItemService, ChatStatusEntry } from './chatStatusItemService.js';
+import { CopilotEntryPointAction, logCopilotEntryPointAction } from './copilotEntryPointTelemetry.js';
 import { GitHubPaths, IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import product from '../../../../../platform/product/common/product.js';
 import { isCompletionsEnabled } from '../../../../../editor/common/services/completionsEnablement.js';
@@ -114,6 +115,10 @@ export interface IChatStatusDashboardOptions {
 	title?: string;
 	/** When provided, which contributed entries to show, such as the Codebase Semantic Index. All by default. */
 	contributedEntryFilter?: (entry: ChatStatusEntry) => boolean;
+	/** When provided, the ids of contributed entries that show first, in this order. The others follow in the order they came. */
+	contributedEntryOrder?: readonly string[];
+	/** When provided, the entry point of the chat.experimental.copilotEntryPoint experiment that tells telemetry which of the plan's actions run. */
+	telemetryEntryPoint?: CopilotEntryPoint;
 }
 
 /** Whether the dashboard has a plan and its usage to show, which takes quotas or an anonymous user. */
@@ -189,6 +194,11 @@ export class ChatStatusDashboard extends DomWidget {
 			isAnonymousWithSentiment ||
 			isPooledQuotaDepleted);
 		const contributedEntries = [...this.chatStatusItemService.getEntries()].filter(entry => this.options?.contributedEntryFilter?.(entry) ?? true);
+		const order = this.options?.contributedEntryOrder;
+		if (order) {
+			const rank = (entry: ChatStatusEntry) => order.includes(entry.id) ? order.indexOf(entry.id) : order.length;
+			contributedEntries.sort((a, b) => rank(a) - rank(b));
+		}
 		const hasQuickSettingsContent =
 			!this.options?.disableInlineSuggestionsSettings ||
 			!this.options?.disableModelSelection ||
@@ -212,7 +222,10 @@ export class ChatStatusDashboard extends DomWidget {
 				label: localize('quotaLabel', "Manage Copilot Settings"),
 				tooltip: localize('quotaTooltip', "Manage Copilot Settings"),
 				class: ThemeIcon.asClassName(Codicon.settings),
-				run: () => this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.copilotSettings)),
+				run: () => {
+					this.logEntryPointAction('manageSettings');
+					this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.copilotSettings));
+				},
 			}));
 
 			// Add Additional Spend / Upgrade buttons to the header
@@ -227,6 +240,7 @@ export class ChatStatusDashboard extends DomWidget {
 				headerAdditionalSpendButton.label = localize('manageBudget', "Manage Budget");
 				this._store.add(headerAdditionalSpendButton.onDidClick(() => {
 					this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.action.chat.manageAdditionalSpend', from: 'chat-status' });
+					this.logEntryPointAction('manageBudget');
 					this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.billingBudgets));
 				}));
 				if (actionBarElement) {
@@ -238,7 +252,10 @@ export class ChatStatusDashboard extends DomWidget {
 				headerUpgradeButton = this._store.add(new Button(header, { ...defaultButtonStyles, hoverDelegate: nativeHoverDelegate }));
 				headerUpgradeButton.element.classList.add('header-cta-button');
 				headerUpgradeButton.label = localize('upgrade', "Upgrade");
-				this._store.add(headerUpgradeButton.onDidClick(() => this.runCommandAndClose('workbench.action.chat.upgradePlan')));
+				this._store.add(headerUpgradeButton.onDidClick(() => {
+					this.logEntryPointAction('upgrade');
+					this.runCommandAndClose('workbench.action.chat.upgradePlan');
+				}));
 				if (actionBarElement) {
 					header.insertBefore(headerUpgradeButton.element, actionBarElement);
 				}
@@ -256,6 +273,7 @@ export class ChatStatusDashboard extends DomWidget {
 				headerAdditionalSpendButton.label = localize('manageBudget', "Manage Budget");
 				this._store.add(headerAdditionalSpendButton.onDidClick(() => {
 					this.telemetryService.publicLog2<WorkbenchActionExecutedEvent, WorkbenchActionExecutedClassification>('workbenchActionExecuted', { id: 'workbench.action.chat.manageAdditionalSpend', from: 'chat-status' });
+					this.logEntryPointAction('manageBudget');
 					this.runCommandAndClose(() => this.openGitHubUrl(GitHubPaths.billingBudgets));
 				}));
 			}
@@ -263,7 +281,10 @@ export class ChatStatusDashboard extends DomWidget {
 			if (showUpgrade) {
 				headerUpgradeButton = this._store.add(new Button(ctaContainer, { ...defaultButtonStyles, hoverDelegate: nativeHoverDelegate }));
 				headerUpgradeButton.label = localize('upgrade', "Upgrade");
-				this._store.add(headerUpgradeButton.onDidClick(() => this.runCommandAndClose('workbench.action.chat.upgradePlan')));
+				this._store.add(headerUpgradeButton.onDidClick(() => {
+					this.logEntryPointAction('upgrade');
+					this.runCommandAndClose('workbench.action.chat.upgradePlan');
+				}));
 			}
 		}
 
@@ -676,7 +697,10 @@ export class ChatStatusDashboard extends DomWidget {
 
 		const button = this._store.add(new Button(this.element, { ...defaultButtonStyles, hoverDelegate: nativeHoverDelegate }));
 		button.label = buttonLabel;
-		this._store.add(button.onDidClick(() => this.runCommandAndClose(commandId)));
+		this._store.add(button.onDidClick(() => {
+			this.logEntryPointAction(newUser ? 'setUp' : anonymousUser ? 'signIn' : disabled ? 'enable' : 'signIn');
+			this.runCommandAndClose(commandId);
+		}));
 	}
 
 	private renderInlineSuggestionsContent(container: HTMLElement): void {
@@ -796,6 +820,12 @@ export class ChatStatusDashboard extends DomWidget {
 			return;
 		}
 		this.openerService.open(URI.parse(url));
+	}
+
+	private logEntryPointAction(action: CopilotEntryPointAction): void {
+		if (this.options?.telemetryEntryPoint) {
+			logCopilotEntryPointAction(this.telemetryService, this.options.telemetryEntryPoint, action);
+		}
 	}
 
 	private runCommandAndClose(commandOrFn: string | ((...args: unknown[]) => void), ...args: unknown[]): void {

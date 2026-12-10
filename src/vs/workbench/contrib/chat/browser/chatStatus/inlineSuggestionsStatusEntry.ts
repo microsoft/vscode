@@ -23,7 +23,7 @@ import { ChatEntitlement, IChatEntitlementService } from '../../../../services/c
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IStatusbarEntry, IStatusbarEntryAccessor, IStatusbarService, StatusbarAlignment, ToggleTooltipCommand } from '../../../../services/statusbar/browser/statusbar.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID, INLINE_SUGGESTIONS_STATUS_ENTRY_IDS, isAccountsPanelEnabled, isNewUser } from './chatStatus.js';
+import { INLINE_SUGGESTIONS_STATUS_BAR_ENTRY_ID, isCopilotStatusBarItemReplaced, isNewUser } from './chatStatus.js';
 import { ChatStatusDashboard, IChatStatusDashboardOptions } from './chatStatusDashboard.js';
 
 // Prototype-only: there is no slashed keyboard-tab-above codicon yet, so media/inlineSuggestionsStatus.css draws it
@@ -72,31 +72,31 @@ export function getInlineSuggestionsIcon(state: InlineSuggestionsState): string 
 	return state === 'off' ? INLINE_SUGGESTIONS_OFF_ICON : Codicon.keyboardTabAbove.id;
 }
 
-/** The inline suggestions item shows once Copilot is set up, while its plan and usage live in the Accounts panel. */
-export function isInlineSuggestionsEntryVisible(accountsPanelEnabled: boolean, chatEntitlementService: IChatEntitlementService): boolean {
+/** The inline suggestions item shows once Copilot is set up, while its plan and usage live away from the status bar. */
+export function isInlineSuggestionsEntryVisible(statusBarItemReplaced: boolean, chatEntitlementService: IChatEntitlementService): boolean {
 	const { sentiment, entitlement } = chatEntitlementService;
-	if (!accountsPanelEnabled || sentiment.hidden || sentiment.disabled || sentiment.untrusted) {
+	if (!statusBarItemReplaced || sentiment.hidden || sentiment.disabled || sentiment.untrusted) {
 		return false;
 	}
 	return !isNewUser(chatEntitlementService) && entitlement !== ChatEntitlement.Unknown;
 }
 
-/** The inline suggestion settings, then Session Sync and the Codebase Semantic Index, without the plan. */
+/** Only the inline suggestion settings: no plan, and no contributed status, which shows next to the plan or in the Chat view. */
 export function getInlineSuggestionsDashboardOptions(): IChatStatusDashboardOptions {
 	return {
 		disableUsage: true,
 		disableSetup: true,
 		disableQuickSettingsCollapsible: true,
 		title: localize('inlineSuggestionsTitle', "Inline Suggestions"),
-		contributedEntryFilter: entry => INLINE_SUGGESTIONS_STATUS_ENTRY_IDS.has(entry.id),
+		contributedEntryFilter: () => false,
 	};
 }
 
 /**
- * The status bar item of inline suggestions while {@link ChatConfiguration.AccountsPanel} moves Copilot's
- * plan and usage out of the Copilot status bar item. Its icon is slashed while inline suggestions are
- * off for the active file, and its hover holds the inline suggestion settings, Session Sync and the
- * Codebase Semantic Index. While the setting is off, it only waits for the setting.
+ * The status bar item of inline suggestions while {@link ChatConfiguration.CopilotEntryPoint} moves Copilot's
+ * plan and usage out of the Copilot status bar item. Its icon is slashed while inline suggestions are off for
+ * the active file, and its hover holds only the inline suggestion settings. While the plan and usage stay in
+ * the status bar, it only waits for the setting.
  */
 export class InlineSuggestionsStatusBarEntry extends Disposable implements IWorkbenchContribution {
 
@@ -135,7 +135,7 @@ export class InlineSuggestionsStatusBarEntry extends Disposable implements IWork
 		};
 
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(ChatConfiguration.AccountsPanel)) {
+			if (e.affectsConfiguration(ChatConfiguration.CopilotEntryPoint)) {
 				this.update();
 			}
 		}));
@@ -177,7 +177,7 @@ export class InlineSuggestionsStatusBarEntry extends Disposable implements IWork
 	}
 
 	private update(): void {
-		const enabled = isAccountsPanelEnabled(this.configurationService);
+		const enabled = isCopilotStatusBarItemReplaced(this.configurationService);
 		if (!enabled) {
 			this.listeners.clear();
 		} else if (!this.listeners.value) {
