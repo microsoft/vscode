@@ -1124,7 +1124,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual(provider.getSessions(), []);
 	});
 
-	test('Automation drafts on Copilot-vocabulary hosts capture a native session template', async () => {
+	test('Automation drafts on Copilot-vocabulary local hosts keep the host vocabulary', async () => {
 		agentHost.resolveSessionConfigResult = {
 			schema: {
 				type: 'object', properties: {
@@ -1140,8 +1140,8 @@ suite('LocalAgentHostSessionsProvider', () => {
 		await waitForSessionConfig(provider, session, config => config?.values.approvalMode === 'allow-all');
 		const draft = provider.getDraftSessionConfiguration(session.sessionId);
 		assert.deepStrictEqual({ config: draft?.sessionTemplate?.config, permissionLevel: draft?.permissionLevel, isolation: draft?.isolationMode, branch: draft?.branch }, {
-			config: { autoApprove: 'autoApprove' },
-			permissionLevel: 'autoApprove',
+			config: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+			permissionLevel: undefined,
 			isolation: 'worktree',
 			branch: 'main',
 		});

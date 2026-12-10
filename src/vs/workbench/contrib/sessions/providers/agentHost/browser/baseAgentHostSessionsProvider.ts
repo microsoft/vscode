@@ -5882,6 +5882,13 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	/** Optional event fired when the underlying connection is lost; used to short-circuit `_waitForNewSession`. */
 	protected get onConnectionLost(): Event<void> { return Event.None; }
 
+	/** Whether captured Automation templates are converted to the native configuration vocabulary (GitHub environments only). */
+	protected get usesNativeAutomationTemplateConfig(): boolean { return false; }
+
+	private _toAutomationTemplateConfig(schema: SessionConfigSchema | undefined, values: Record<string, unknown>): Record<string, unknown> {
+		return omitAutomationSessionTemplateConfigValues(this.usesNativeAutomationTemplateConfig ? toNativeAutomationTemplateConfig(schema, values) : values);
+	}
+
 	/** Maps a host working-directory URI into the owning connection's client space. */
 	protected mapWorkingDirectoryUri(uri: URI): URI { return this.connection?.resourceUris.fromAgentHost(uri) ?? uri; }
 
@@ -6969,7 +6976,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 						modelId,
 						...(modelId && modelConfiguration ? { modelConfiguration: deepClone(modelConfiguration) } : {}),
 						...(agentUri ? { agent: { uri: agentUri } } : {}),
-						config: omitAutomationSessionTemplateConfigValues(toNativeAutomationTemplateConfig(config.schema, deepClone(config.values))),
+						config: this._toAutomationTemplateConfig(config.schema, deepClone(config.values)),
 					},
 				};
 			} finally {
@@ -7001,7 +7008,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				config[key] = value;
 			}
 		}
-		const templateConfig = omitAutomationSessionTemplateConfigValues(toNativeAutomationTemplateConfig(resolvedConfig?.schema, config));
+		const templateConfig = this._toAutomationTemplateConfig(resolvedConfig?.schema, config);
 		const modelId = newSession.getSelectedModelId();
 		const modelConfiguration = newSession.modelConfiguration.captureModelConfiguration(modelId);
 		const agent = newSession.getSelectedAgent();

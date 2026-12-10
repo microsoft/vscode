@@ -1804,6 +1804,24 @@ suite('ProtocolServerHandler', () => {
 		assert.strictEqual(action?.channel, AUTOMATION_CATALOG_URI);
 	});
 
+	test('non-relay Automation runs and deletes reach the host service in the order they arrive', () => {
+		stateManager.setAutomationCatalogState({ entries: [] });
+		agentService.automationCapabilities = { create: {}, schedules: {}, runCancellation: {} };
+		agentService.automationRunResult = { resource: 'ahp-automation-run:/run-1' };
+		const transport = connectClient('automation-order');
+
+		transport.simulateMessage(request(2, 'runAutomation', { channel: AUTOMATION_CATALOG_URI, automation: 'ahp-automation:/run', requestId: 'run-1' }));
+		transport.simulateMessage(request(3, 'vscode/deleteAutomation', { automation: 'ahp-automation:/delete', deleteHistory: false }));
+
+		assert.deepStrictEqual({
+			runs: agentService.automationRunRequests.map(run => run.automation),
+			deletes: agentService.deletedAutomations.map(deletion => deletion.resource),
+		}, {
+			runs: ['ahp-automation:/run'],
+			deletes: ['ahp-automation:/delete'],
+		});
+	});
+
 	const automationModelConfigs: Record<string, JsonPrimitive>[] = [
 		{ reasoningEffort: 'high', autoTier: 'intelligence' },
 		{ thinkingLevel: 'high', tier: 'intelligence' },

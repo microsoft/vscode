@@ -2919,6 +2919,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			return this._agentService.listAutomationTriggerDefinitions(params);
 		},
 		runAutomation: async (_client, params) => {
+			if (!this._config.scopedRelayCredentials) {
+				return this._agentService.runAutomation(params);
+			}
 			const precondition = await this._checkRelayAutomation(_client, params.automation);
 			return this._agentService.runAutomation(params, precondition);
 		},
@@ -4927,7 +4930,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		if (method === ImportSessionExtensionMethod) {
 			return this._handleImportSessionRequest(params);
 		}
-		if (method === DeleteAutomationExtensionMethod && this._agentService.deleteAutomation) {
+		if (method === DeleteAutomationExtensionMethod && this._config.scopedRelayCredentials && this._agentService.deleteAutomation) {
 			const { automation, legacySessions } = params && typeof params === 'object' ? params as { automation?: unknown; legacySessions?: unknown } : {};
 			// The host cannot verify that client-supplied legacy sessions belong to the Automation.
 			if (this._config.scopedRelayCredentials && Array.isArray(legacySessions) && legacySessions.length > 0) {

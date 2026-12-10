@@ -658,6 +658,33 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		]);
 	});
 
+	test('only GitHub environment Automation drafts convert Copilot-vocabulary config to native keys', async () => {
+		connection.resolveSessionConfigResult = {
+			schema: {
+				type: 'object', properties: {
+					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'], default: 'workspace', sessionMutable: false },
+					baseBranch: { type: 'string', title: 'Base branch', enumDynamic: true, sessionMutable: false },
+				}
+			},
+			values: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+		};
+		const capture = async (config?: Partial<IRemoteAgentHostSessionsProviderConfig>) => {
+			const provider = createProvider(disposables, connection, undefined, config);
+			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+			await waitForSessionConfig(provider, session, value => value?.values.approvalMode === 'allow-all');
+			const draft = provider.getDraftSessionConfiguration(session.sessionId);
+			return { config: draft?.sessionTemplate?.config, permissionLevel: draft?.permissionLevel };
+		};
+		assert.deepStrictEqual({
+			direct: await capture(),
+			environment: await capture({ name: 'GitHub environment', automationEnablementSetting: 'chat.automations.githubEnvironments.enabled' }),
+		}, {
+			direct: { config: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' }, permissionLevel: undefined },
+			environment: { config: { autoApprove: 'autoApprove' }, permissionLevel: 'autoApprove' },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
