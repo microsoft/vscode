@@ -140,7 +140,7 @@ async function tuneDecisionModelRouter(accessor: ServicesAccessor, target: IMode
 		return;
 	}
 	if (!router.inEditor) {
-		notificationService.info(localize('modelRouterDecision.cannotTune', "{0} can't be tuned from this window. Use Edit Router to open it.", router.name));
+		notificationService.info(localize('modelRouterDecision.cannotTune', "{0} can't be tuned from this window. Use Edit Manually to open it.", router.name));
 		return;
 	}
 	try {

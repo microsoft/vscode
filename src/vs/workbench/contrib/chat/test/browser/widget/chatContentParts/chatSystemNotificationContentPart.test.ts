@@ -213,8 +213,8 @@ suite('ChatSystemNotificationContentPart', () => {
 			routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', model: 'Opus', percent: 0 }, { route: 'write', model: 'Sonnet', percent: 0 }],
 			usedRoute: 'quick', previousRoute: 'feature', matchDecided: true,
 			details: new MarkdownString('Decided by decider in 1s.'), detailsTitle: 'What the router was sent',
-			primaryCommand: { id: 'tune', title: '$(sparkle) Tune Router', tooltip: 'Tune Router: start a chat', arguments: ['target'] },
-			commands: [{ id: 'edit', title: '$(edit) Edit Router', tooltip: 'Edit Router: open it', arguments: ['target'] }],
+			primaryCommand: { id: 'tune', title: '$(sparkle) Tune with AI', tooltip: 'Tune with AI: start a chat', arguments: ['target'] },
+			commands: [{ id: 'edit', title: '$(edit) Edit Manually', tooltip: 'Edit Manually: open it', arguments: ['target'] }],
 		};
 		const notification: IChatSystemNotificationPart = { kind: 'systemNotification', presentation: 'modelRouterDecision', alwaysVisible: true, content: new MarkdownString('Switched to Haiku'), modelRouterDecision: decision };
 		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, notification, renderer, { commandsEnabled: true }));
@@ -270,9 +270,9 @@ suite('ChatSystemNotificationContentPart', () => {
 			after: [false, true],
 			details: ['Decided by decider in 1s.'],
 			prompt: ['Not what you wanted?'],
-			buttons: ['Tune Router / Tune Router: start a chat / primary', 'Edit Router / Edit Router: open it / secondary'],
+			buttons: ['Tune with AI / Tune with AI: start a chat / primary', 'Edit Manually / Edit Manually: open it / secondary'],
 			calls: ['tune ["target"]', 'edit ["target"]'],
-			restoredButtons: ['Tune Router / Button not available in restored chat / true', 'Edit Router / Button not available in restored chat / true'],
+			restoredButtons: ['Tune with AI / Button not available in restored chat / true', 'Edit Manually / Button not available in restored chat / true'],
 			restoredCalls: [],
 			findText: 'Switched to Haiku\nMedium effort\nIt matches the quick route.\nHow well each route matched\nquick\nHaiku\n90%\nUsed\nfeature\nOpus\n0%\nWas here',
 			found: ['Haiku: 2 indexed, 2 in the card', 'quick: 2 indexed, 2 in the card', 'e: 15 indexed, 15 in the card', 'Sonnet: 0 indexed, 0 in the card', 'Router: 0 indexed, 0 in the card', '\\bquick\\b: 2 indexed, 2 in the card'],

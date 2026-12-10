@@ -324,9 +324,9 @@ suite('stateToProgressAdapter', () => {
 			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
 			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
 		], [
-			[true, `$(sparkle) Tune Router true ${target('noClearFit', true)}`, `$(edit) Edit Router true ${target('noClearFit', true)}`],
-			[true, `$(sparkle) Tune Router true ${target('carriedOn')}`, `$(edit) Edit Router true ${target('carriedOn')}`],
-			[true, `$(edit) Edit Router true ${target('noAnswer')}`],
+			[true, `$(sparkle) Tune with AI true ${target('noClearFit', true)}`, `$(edit) Edit Manually true ${target('noClearFit', true)}`],
+			[true, `$(sparkle) Tune with AI true ${target('carriedOn')}`, `$(edit) Edit Manually true ${target('carriedOn')}`],
+			[true, `$(edit) Edit Manually true ${target('noAnswer')}`],
 			undefined,
 			undefined,
 		]);
