@@ -98,7 +98,10 @@ export class SessionWorkspaceFile {
 			const names = new Map<string, string>();
 			for (const folder of existing ? toWorkspaceFolders(existing.folders, uri, this.extUri) : []) {
 				if (folder.raw?.name) {
-					names.set(this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder.uri)), folder.raw.name);
+					const key = this.extUri.getComparisonKey(this.extUri.removeTrailingPathSeparator(folder.uri));
+					if (!names.has(key)) {
+						names.set(key, folder.raw.name);
+					}
 				}
 			}
 			const seen = new Set<string>();

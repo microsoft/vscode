@@ -109,15 +109,23 @@ suite('SessionWorkspaceFile', () => {
 		);
 	});
 
-	test('deduplicates folders when writing a workspace file, including trailing slashes, while keeping existing folder names', () => {
-		const existing = '{ "folders": [{ "path": "vscode", "name": "Code" }] }';
+	test('deduplicates folders when writing a workspace file, including trailing slashes, while keeping the first existing folder name', () => {
+		const docsUri = localFile('/work/docs').toString(true);
+		const existing = JSON.stringify({
+			folders: [
+				{ path: 'vscode', name: 'Code' },
+				{ uri: docsUri, name: 'Docs' },
+				{ uri: `${docsUri}/`, name: 'Alias' },
+			],
+		});
 		const written = workspaceFile.stringify(file, {
-			folders: [localFile('/work/vscode/'), localFile('/work/vscode'), localFile('/work/docs'), localFile('/work/docs/')],
+			folders: [localFile('/work/vscode/'), localFile('/work/vscode'), localFile('/work/docs'), localFile('/work/docs/'), localFile('/work/chat')],
 		}, { existing });
 
 		assert.deepStrictEqual(JSON.parse(written).folders, [
 			{ name: 'Code', path: 'vscode' },
-			{ path: 'docs' },
+			{ name: 'Docs', path: 'docs' },
+			{ path: 'chat' },
 		]);
 	});
 
