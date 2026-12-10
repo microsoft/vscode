@@ -422,7 +422,7 @@ class MobileChatPhoneInputPresenter extends Disposable implements IChatPhonePres
 		// sets and the check always reflects the current state.
 		if (config) {
 			for (const [property, schema] of Object.entries(config.schema.properties)) {
-				if (!isGenericPhoneSessionConfigProperty(property, schema, isNewSession) || property === getSessionApprovalProperty(config.schema)?.key || property === SessionConfigKey.SandboxEnabled || property === SessionConfigKey.SandboxSource) {
+				if (!isGenericPhoneSessionConfigProperty(property, schema, isNewSession) || property === getSessionApprovalProperty(config.schema)?.key || property === SessionConfigKey.SandboxEnabled) {
 					continue;
 				}
 				const current = config.values[property] ?? schema.default;

@@ -334,7 +334,7 @@ function isRenderableSessionConfigProperty(property: string, schema: SessionConf
 		|| (schema.readOnly && ['effectiveApprovalMode', 'availableApprovalModes', 'effectiveAutoTier'].includes(property))) {
 		return false;
 	}
-	if (property === SessionConfigKey.SandboxEnabled || property === SessionConfigKey.SandboxSource) {
+	if (property === SessionConfigKey.SandboxEnabled) {
 		return false;
 	}
 	// TODO: Consolidate timeout configuration UI with other clients.
