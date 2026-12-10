@@ -107,6 +107,8 @@ export interface IMissionControlSharingService {
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;
+	/** The ID of the GitHub account this computer is shared with as a GitHub environment, once that sharing was set up. */
+	readonly accountId: string | undefined;
 	/** Machine-local name override used when registering this environment. */
 	readonly environmentName: IObservable<string | undefined>;
 	setEnvironmentName(name: string): Promise<void>;

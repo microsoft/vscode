@@ -115,7 +115,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			const sessions = await this._authenticationService.getSessions(GITHUB_PROVIDER_ID, scopes, undefined, true);
 			const session = sessions.find(session => session.account.id === accountId);
 			if (!session) {
-				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access once with that account, then try again."));
+				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again."));
 			}
 			if (Date.now() >= deadline) {
 				// Don't share the computer for a request that the agent host gave up on.
@@ -153,7 +153,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			return tunnel;
 		}
 		if (status.type === 'disconnected' && status.onTokenFailed) {
-			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again."));
+			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry."));
 		}
 		throw new AgentHostDevTunnelError('failed', localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details."));
 	}

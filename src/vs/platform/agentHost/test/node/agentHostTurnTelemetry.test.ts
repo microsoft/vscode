@@ -1450,7 +1450,11 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 				const data = event.data as Record<string, unknown>;
 				return { isSubagentSession: data.isSubagentSession, subagentKind: data.subagentKind, interactionMode: data.interactionMode, modelCallCount: data.modelCallCount, subagentTaskModelSource: data.subagentTaskModelSource };
 			}),
-			correlations: agent.modelCallTurnCorrelationCalls.map(({ chat, ...correlation }) => ({ chat: chat.toString(), ...correlation })),
+			correlations: agent.modelCallTurnCorrelationCalls.map(({ chat, executingChat, ...correlation }) => ({
+				chat: chat.toString(),
+				...(executingChat ? { executingChat: executingChat.toString() } : {}),
+				...correlation,
+			})),
 		}, {
 			completed: [
 				{ isSubagentSession: true, subagentKind: 'task', interactionMode: 'plan', modelCallCount: 1, subagentTaskModelSource: 'task_argument' },
@@ -1458,6 +1462,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 			],
 			correlations: [{
 				chat: defaultChatUri,
+				executingChat: subagentChatUri,
 				modelCallId: 'subagent-model-call',
 				turnId: subagentTurnId,
 			}],
