@@ -25,7 +25,7 @@ import { NativeWorkbenchStorageService } from '../services/storage/electron-brow
 import { WillShutdownJoinerOrder } from '../services/lifecycle/common/lifecycle.js';
 import { IWorkspaceContextService, isSingleFolderWorkspaceIdentifier, isWorkspaceIdentifier, IAnyWorkspaceIdentifier, reviveIdentifier, toWorkspaceIdentifier } from '../../platform/workspace/common/workspace.js';
 import { IWorkbenchConfigurationService } from '../services/configuration/common/configuration.js';
-import { IStorageService } from '../../platform/storage/common/storage.js';
+import { IStorageService, WillSaveStateReason } from '../../platform/storage/common/storage.js';
 import { Disposable } from '../../base/common/lifecycle.js';
 import { ISharedProcessService } from '../../platform/ipc/electron-browser/services.js';
 import { IMainProcessService } from '../../platform/ipc/common/mainProcessService.js';
@@ -176,10 +176,16 @@ export class DesktopMain extends Disposable {
 	private registerListeners(workbench: Workbench, storageService: NativeWorkbenchStorageService): void {
 
 		// Workbench Lifecycle
-		// Storage closes after the other joiners are done, because they may still store state: an
-		// extension host that stops lets the tasks that hold an extension lock finish, and those
-		// tasks store secrets.
-		this._register(workbench.onWillShutdown(event => event.join(() => storageService.close(), { id: 'join.closeStorage', label: localize('join.closeStorage', "Saving UI state"), order: WillShutdownJoinerOrder.Last })));
+		this._register(workbench.onWillShutdown(event => {
+
+			// State is saved right away, so that it is not lost when the shutdown gets forced
+			event.join(storageService.flush(WillSaveStateReason.SHUTDOWN), { id: 'join.saveState', label: localize('join.saveState', "Saving UI state") });
+
+			// Storage closes after the other joiners are done, because they may still store state:
+			// an extension host that stops lets the tasks that hold an extension lock finish, and
+			// those tasks store secrets.
+			event.join(() => storageService.close(), { id: 'join.closeStorage', label: localize('join.closeStorage', "Saving UI state"), order: WillShutdownJoinerOrder.Last });
+		}));
 		this._register(workbench.onDidShutdown(() => this.dispose()));
 	}
 
