@@ -893,9 +893,10 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 /**
  * The buttons under a routing decision, from the marker on its details. Tune with AI opens a new chat with the
  * model router skill about the decision, and Edit Manually opens the router to change by hand. They are named as
- * other such pairs are: Generate with AI for a customization, and Create Manually for an automation. A decision the model
- * gave no answer for says nothing about the router, so it has Edit Manually alone. A click finds the router among the models as they
- * are then, and says so when it is gone. A chat drawn without its models has no buttons.
+ * other such pairs are: Generate with AI for a customization, and Create Manually for an automation. A decision
+ * the model gave no answer for says nothing about the router, so it has Edit Manually alone. A click finds the
+ * router among the models as they are then, and says so when it is gone. A chat drawn without its models has no
+ * buttons.
  */
 export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | undefined, text: string, lookup: TurnModelLookup | undefined): IChatCommandButton | undefined {
 	const decision = _meta && readAgentSystemNotificationMeta({ _meta }).modelRouterDecision;
