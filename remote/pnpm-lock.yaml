@@ -229,8 +229,8 @@ importers:
         specifier: ^1.4.6
         version: 1.4.6
       '@vscode/proxy-agent':
-        specifier: ^0.46.0
-        version: 0.46.0
+        specifier: ^0.47.0
+        version: 0.47.0
       '@vscode/ripgrep-universal':
         specifier: ^1.18.0
         version: 1.18.0
@@ -610,8 +610,8 @@ packages:
   '@vscode/native-watchdog@1.4.6':
     resolution: {integrity: sha512-C2hsQFVYF2hBv7sa7OztRBimrMsEofGNh/lYs7MIPpKdhyJpYSpDb5iu/bilgLqSO61PLBCJ5xw6iFI21LI+9Q==}
 
-  '@vscode/proxy-agent@0.46.0':
-    resolution: {integrity: sha512-d0xcQk+gYcZtkdKz3FL4XLdVEA1VPa2XsHvRFtChx5rSPHY0OGajwhrbhZw2gp0+KhUvyD6dRNvDyge6FUVSrg==}
+  '@vscode/proxy-agent@0.47.0':
+    resolution: {integrity: sha512-TEIpPCMoJ76sguNFW62d3b+8KPyU00UqZQhQDUQ7vk23Nbc5TJkIGfkpJXxnDmu72WdWnHylO3wUg4bNHXfUgA==}
     engines: {node: '>=22.15.0'}
 
   '@vscode/ripgrep-universal@1.18.0':
@@ -1192,7 +1192,7 @@ snapshots:
 
   '@vscode/native-watchdog@1.4.6': {}
 
-  '@vscode/proxy-agent@0.46.0':
+  '@vscode/proxy-agent@0.47.0':
     dependencies:
       '@tootallnate/once': 3.0.1
       agent-base: 7.1.1
