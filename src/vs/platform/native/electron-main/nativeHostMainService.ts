@@ -19,6 +19,7 @@ import { URI, UriComponents } from '../../../base/common/uri.js';
 import { virtualMachineHint } from '../../../base/node/id.js';
 import { Promises, SymlinkSupport } from '../../../base/node/pfs.js';
 import { findFreePort, isPortFree } from '../../../base/node/ports.js';
+import { writeElevatedFileArgs } from '../node/elevatedFileWrite.js';
 import { localize } from '../../../nls.js';
 import { ISerializableCommandAction } from '../../action/common/action.js';
 import { INativeOpenDialogOptions } from '../../dialogs/common/dialogs.js';
@@ -1055,7 +1056,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		const sudoPrompt = await import('@vscode/sudo-prompt');
 
 		const argsFile = randomPath(this.environmentMainService.userDataPath, 'code-elevated');
-		await Promises.writeFile(argsFile, JSON.stringify({ source: source.fsPath, target: target.fsPath }));
+		await writeElevatedFileArgs(argsFile, { source: source.fsPath, target: target.fsPath });
 
 		try {
 			await new Promise<void>((resolve, reject) => {
