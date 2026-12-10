@@ -13,7 +13,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { ExtensionLockQueue, IExtensionLockService } from '../../../../platform/extensions/common/extensionLock.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { MainThreadExtensionLocks } from '../../browser/mainThreadExtensionLocks.js';
-import { MainThreadExtensionServiceShape } from '../../common/extHost.protocol.js';
+import { ExtHostExtensionServiceShape, MainThreadExtensionServiceShape } from '../../common/extHost.protocol.js';
 import { ExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
 import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
@@ -43,16 +43,23 @@ suite('ExtensionLocks', () => {
 
 	/**
 	 * An extension host and the main thread side of the window it belongs to.
+	 *
+	 * @param log Is told when the extension host is asked to drain its locks.
 	 */
-	function createExtensionHost(lockService: IExtensionLockService) {
+	function createExtensionHost(lockService: IExtensionLockService, log: string[] = []) {
 		const isConnected = observableValue('isConnected', true);
-		const mainThreadLocks = store.add(new MainThreadExtensionLocks(isConnected, lockService));
+		const mainThreadLocks = store.add(new MainThreadExtensionLocks(isConnected, new class extends mock<ExtHostExtensionServiceShape>() {
+			override $drainExtensionLocks(): Promise<void> {
+				log.push('the extension host is asked to drain its locks');
+				return extHostLocks.closeAll();
+			}
+		}, lockService));
 
 		const extHostLocks = new ExtHostExtensionLocks(SingleProxyRPCProtocol(new class extends mock<MainThreadExtensionServiceShape>() {
 			override $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
 				return mainThreadLocks.acquire(callId, extensionId);
 			}
-			override $releaseExtensionLock(callId: string): void {
+			override async $releaseExtensionLock(callId: string): Promise<void> {
 				mainThreadLocks.release(callId);
 			}
 		}));
@@ -147,24 +154,18 @@ suite('ExtensionLocks', () => {
 	});
 
 	test('a task that fails passes its error on and releases the lock', async () => {
-		const { lock, mainThreadLocks } = createExtensionHost(store.add(new TestExtensionLockService()));
+		const { lock } = createExtensionHost(store.add(new TestExtensionLockService()));
 		const log: string[] = [];
 
 		logOutcome(log, 'rejecting', lock.withLock(async () => { throw new Error('rejected'); }));
 		logOutcome(log, 'throwing', lock.withLock(() => { throw new Error('thrown'); }));
-		logOutcome(log, 'succeeding', lock.withLock(async () => {
-			log.push(`holds a lock: ${mainThreadLocks.holdsLock}`);
-			return 'done';
-		}));
+		logOutcome(log, 'succeeding', lock.withLock(async () => 'done'));
 		await settle();
-		log.push(`holds a lock: ${mainThreadLocks.holdsLock}`);
 
 		assert.deepStrictEqual(log, [
 			'rejecting call rejects: rejected',
 			'throwing call rejects: thrown',
-			'holds a lock: true',
 			`succeeding call resolves with 'done'`,
-			'holds a lock: false',
 		]);
 	});
 
@@ -304,11 +305,11 @@ suite('ExtensionLocks', () => {
 		]);
 	});
 
-	test('an extension host that is about to be stopped keeps its lock, but is granted nothing more', async () => {
+	test('an extension host that is about to be stopped keeps its lock until its task has settled, but is granted nothing more', async () => {
 		const lockService = store.add(new TestExtensionLockService());
-		const stopping = createExtensionHost(lockService);
-		const other = createExtensionHost(lockService);
 		const log: string[] = [];
+		const stopping = createExtensionHost(lockService, log);
+		const other = createExtensionHost(lockService);
 		const held = createTask(log, 'held');
 		const waiting = createTask(log, 'waiting');
 		const late = createTask(log, 'late');
@@ -319,24 +320,58 @@ suite('ExtensionLocks', () => {
 		logOutcome(log, 'other window', other.lock.withLock(otherWindow.run));
 		await settle();
 		log.push('--- the extension host is about to be stopped');
-		stopping.mainThreadLocks.close();
+		stopping.mainThreadLocks.drain().then(() => log.push('the extension host is drained'));
 		logOutcome(log, 'late', stopping.lock.withLock(late.run));
 		await settle();
-		log.push(`still holds a lock: ${stopping.mainThreadLocks.holdsLock}`);
+		log.push('--- the task that holds the lock finishes');
 		held.finish();
 		await settle();
 		otherWindow.finish();
 		await settle();
 
+		const closed = `The lock of extension 'publisher.extension' is no longer available because the extension is being deactivated.`;
 		assert.deepStrictEqual(log, [
 			'held starts',
 			'--- the extension host is about to be stopped',
-			'waiting call rejects: Canceled',
-			'late call rejects: Canceled',
-			'still holds a lock: true',
+			'the extension host is asked to drain its locks',
+			'held is told to wrap up',
+			`late call rejects: ${closed}`,
+			`waiting call rejects: ${closed}`,
+			'--- the task that holds the lock finishes',
 			'held ends',
 			`held call resolves with 'held'`,
+			'the extension host is drained',
 			'other window starts',
+			'other window ends',
+			`other window call resolves with 'other window'`,
+		]);
+	});
+
+	test('an extension host that holds no lock is not asked to drain when it is about to be stopped, and is granted nothing more', async () => {
+		const lockService = store.add(new TestExtensionLockService());
+		const log: string[] = [];
+		const other = createExtensionHost(lockService);
+		const stopping = createExtensionHost(lockService, log);
+		const otherWindow = createTask(log, 'other window');
+		const waiting = createTask(log, 'waiting');
+		const late = createTask(log, 'late');
+
+		logOutcome(log, 'other window', other.lock.withLock(otherWindow.run));
+		logOutcome(log, 'waiting', stopping.lock.withLock(waiting.run));
+		await settle();
+		log.push('--- the extension host is about to be stopped');
+		stopping.mainThreadLocks.drain().then(() => log.push('the extension host is drained'));
+		logOutcome(log, 'late', stopping.lock.withLock(late.run));
+		await settle();
+		otherWindow.finish();
+		await settle();
+
+		assert.deepStrictEqual(log, [
+			'other window starts',
+			'--- the extension host is about to be stopped',
+			'the extension host is drained',
+			'waiting call rejects: Canceled',
+			'late call rejects: Canceled',
 			'other window ends',
 			`other window call resolves with 'other window'`,
 		]);

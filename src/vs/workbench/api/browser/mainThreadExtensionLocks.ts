@@ -10,6 +10,7 @@ import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDispos
 import { autorun, IObservable } from '../../../base/common/observable.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IExtensionLockService } from '../../../platform/extensions/common/extensionLock.js';
+import { ExtHostExtensionServiceShape } from '../common/extHost.protocol.js';
 
 /**
  * A call of the extension host that waits for the lock or holds it. Disposing it gives up the
@@ -44,10 +45,11 @@ class LockRequest extends Disposable {
 export class MainThreadExtensionLocks extends Disposable {
 
 	private readonly _requests = this._register(new DisposableMap<string, LockRequest>());
-	private _isClosed = false;
+	private _isDraining = false;
 
 	constructor(
 		isConnected: IObservable<boolean>,
+		private readonly _extHostExtensionService: ExtHostExtensionServiceShape,
 		private readonly _extensionLockService: IExtensionLockService,
 	) {
 		super();
@@ -62,17 +64,10 @@ export class MainThreadExtensionLocks extends Disposable {
 	}
 
 	/**
-	 * Whether the extension host holds a lock.
-	 */
-	get holdsLock(): boolean {
-		return Iterable.some(this._requests.values(), request => request.granted.isResolved);
-	}
-
-	/**
 	 * @returns A promise that resolves once the extension host holds the lock of the extension.
 	 */
 	acquire(callId: string, extensionId: string): Promise<void> {
-		if (this._isClosed) {
+		if (this._isDraining) {
 			return Promise.reject(new CancellationError());
 		}
 		const request = new LockRequest(extensionId);
@@ -91,13 +86,22 @@ export class MainThreadExtensionLocks extends Disposable {
 	/**
 	 * The extension host is about to be stopped. It keeps what it holds, but it is granted
 	 * nothing more: a task that starts now could not finish.
+	 *
+	 * @returns A promise that resolves once the extension host has no task left that holds a
+	 * lock, or has given up waiting for those tasks.
 	 */
-	close(): void {
-		this._isClosed = true;
+	async drain(): Promise<void> {
+		this._isDraining = true;
 		for (const [callId, request] of this._requests) {
 			if (!request.granted.isSettled) {
 				this.release(callId);
 			}
+		}
+		// Only an extension host that holds a lock is asked to wait for its tasks. One that hangs
+		// never answers, and every window would then take the whole termination budget to close,
+		// whether or not an extension uses a lock.
+		if (Iterable.some(this._requests.values(), request => request.granted.isResolved)) {
+			await this._extHostExtensionService.$drainExtensionLocks();
 		}
 	}
 

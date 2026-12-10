@@ -2142,7 +2142,7 @@ export interface MainThreadExtensionServiceShape extends IDisposable {
 	/**
 	 * Gives up the lock when it is held, and stops waiting for it otherwise.
 	 */
-	$releaseExtensionLock(callId: string): void;
+	$releaseExtensionLock(callId: string): Promise<void>;
 }
 
 export interface SCMProviderFeatures {

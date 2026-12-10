@@ -6,6 +6,7 @@
 import type * as vscode from 'vscode';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
+import { onUnexpectedError } from '../../../base/common/errors.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ExtensionIdentifier, ExtensionIdentifierMap } from '../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
@@ -126,7 +127,7 @@ export class ExtensionLock {
 		} finally {
 			this._running.delete(running);
 			cancellation.dispose();
-			this._proxy.$releaseExtensionLock(callId);
+			this._release(callId);
 			void done.complete();
 		}
 	}
@@ -137,7 +138,7 @@ export class ExtensionLock {
 	async close(): Promise<void> {
 		this._isClosed = true;
 		for (const callId of this._waiting) {
-			this._proxy.$releaseExtensionLock(callId); // makes the call that waits fail
+			this._release(callId); // makes the call that waits fail
 		}
 		this.cancelTasks();
 		await Promise.all([...this._running].map(running => running.done));
@@ -159,6 +160,15 @@ export class ExtensionLock {
 		} finally {
 			this._waiting.delete(callId);
 		}
+	}
+
+	/**
+	 * The answer of the main thread is not awaited. It can take hours when the connection to a
+	 * remote window is lost, and it never comes once this extension host is told to terminate.
+	 * Neither the result of a task nor the shutdown should wait for that.
+	 */
+	private _release(callId: string): void {
+		this._proxy.$releaseExtensionLock(callId).catch(onUnexpectedError);
 	}
 
 	private _assertOpen(): void {

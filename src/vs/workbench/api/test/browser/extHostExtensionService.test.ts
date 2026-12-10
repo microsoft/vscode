@@ -95,7 +95,7 @@ suite('ExtHostExtensionService - extension locks on termination', () => {
 		const rpcProtocol = {
 			...AnyCallRPCProtocol<Pick<MainThreadExtensionServiceShape, '$acquireExtensionLock' | '$releaseExtensionLock'> & Pick<MainThreadSecretStateShape, '$setPassword'>>({
 				$acquireExtensionLock: (callId, extensionId) => lockQueue.acquire(callId, extensionId),
-				$releaseExtensionLock: callId => lockQueue.release(callId),
+				$releaseExtensionLock: async callId => lockQueue.release(callId),
 				$setPassword: async (_extensionId, key) => { log.push(areProxiesValid ? `secret '${key}' is stored` : `secret '${key}' is lost`); },
 			}),
 			dispose: () => {

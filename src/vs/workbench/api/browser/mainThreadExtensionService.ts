@@ -55,10 +55,9 @@ export class MainThreadExtensionService implements MainThreadExtensionServiceSha
 
 		const internalExtHostContext = (<IInternalExtHostContext>extHostContext);
 		this._internalExtensionService = internalExtHostContext.internalExtensionService;
-		this._extensionLocks = new MainThreadExtensionLocks(internalExtHostContext.isConnected, extensionLockService);
-		internalExtHostContext._setExtensionHostProxy(
-			new ExtensionHostProxy(extHostContext.getProxy(ExtHostContext.ExtHostExtensionService), this._extensionLocks)
-		);
+		const extHostExtensionService = extHostContext.getProxy(ExtHostContext.ExtHostExtensionService);
+		this._extensionLocks = new MainThreadExtensionLocks(internalExtHostContext.isConnected, extHostExtensionService, extensionLockService);
+		internalExtHostContext._setExtensionHostProxy(new ExtensionHostProxy(extHostExtensionService, this._extensionLocks));
 		// eslint-disable-next-line local/code-no-any-casts, @typescript-eslint/no-explicit-any
 		internalExtHostContext._setAllMainProxyIdentifiers(Object.keys(MainContext).map((key) => (<any>MainContext)[key]));
 	}
@@ -203,7 +202,7 @@ export class MainThreadExtensionService implements MainThreadExtensionServiceSha
 		return this._extensionLocks.acquire(callId, extensionId);
 	}
 
-	$releaseExtensionLock(callId: string): void {
+	async $releaseExtensionLock(callId: string): Promise<void> {
 		this._extensionLocks.release(callId);
 	}
 }
@@ -243,13 +242,8 @@ class ExtensionHostProxy implements IExtensionHostProxy {
 	deltaExtensions(extensionsDelta: IExtensionDescriptionDelta): Promise<void> {
 		return this._actual.$deltaExtensions(extensionsDelta);
 	}
-	async drainExtensionLocks(): Promise<void> {
-		this._extensionLocks.close();
-		// Asking takes a round trip to the extension host. That is only worth it when there is
-		// something to wait for, and a window that is closing cannot always afford it.
-		if (this._extensionLocks.holdsLock) {
-			await this._actual.$drainExtensionLocks();
-		}
+	drainExtensionLocks(): Promise<void> {
+		return this._extensionLocks.drain();
 	}
 	test_latency(n: number): Promise<number> {
 		return this._actual.$test_latency(n);
