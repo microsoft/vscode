@@ -56,6 +56,15 @@ suite('cliFileWrite', () => {
 		return attributes.split(/\s+/).includes('H');
 	}
 
+	function tryCreateSymlink(target: string, path: string): boolean {
+		try {
+			symlinkSync(target, path);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	suite('readFileWriteArguments', () => {
 
 		test('reads source and target from the arguments file', () => {
@@ -90,10 +99,13 @@ suite('cliFileWrite', () => {
 			assertInvalidArguments(() => readFileWriteArguments(argsFile));
 		});
 
-		test('rejects a symbolic link as arguments file', () => {
+		test('rejects a symbolic link as arguments file', function () {
 			const real = createArgsFile('real.json', { source: 'a', target: 'b' });
 			const link = join(dir, 'args-link.json');
-			symlinkSync(real, link);
+			if (!tryCreateSymlink(real, link)) {
+				this.skip();
+				return;
+			}
 
 			assertInvalidArguments(() => readFileWriteArguments(link));
 		});
@@ -165,18 +177,24 @@ suite('cliFileWrite', () => {
 			assertInvalidArguments(() => validateFileWriteArguments(source, dir));
 		});
 
-		test('rejects a symbolic link as source', () => {
+		test('rejects a symbolic link as source', function () {
 			const real = createFile('real.txt', 'new contents');
 			const link = join(dir, 'source-link.txt');
-			symlinkSync(real, link);
+			if (!tryCreateSymlink(real, link)) {
+				this.skip();
+				return;
+			}
 
 			assertInvalidArguments(() => validateFileWriteArguments(link, createFile('target.txt', 'old contents')));
 		});
 
-		test('rejects a symbolic link as target', () => {
+		test('rejects a symbolic link as target', function () {
 			const real = createFile('real.txt', 'old contents');
 			const link = join(dir, 'target-link.txt');
-			symlinkSync(real, link);
+			if (!tryCreateSymlink(real, link)) {
+				this.skip();
+				return;
+			}
 
 			assertInvalidArguments(() => validateFileWriteArguments(createFile('source.txt', 'new contents'), link));
 		});
