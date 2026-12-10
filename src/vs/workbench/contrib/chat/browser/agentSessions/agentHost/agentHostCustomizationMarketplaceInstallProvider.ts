@@ -65,7 +65,7 @@ interface IInventoryRead<T> {
 
 export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable implements IAgentHostCustomizationManagement, ICustomizationPluginUpdateProvider {
 	private readonly agentHostService: MarketplaceConnection;
-	private readonly _onDidChange = this._register(new Emitter<void>());
+	private readonly _onDidChange = this._register(new Emitter<boolean | void>());
 	private readonly _onDidChangeMarketplaces = this._register(new Emitter<void>());
 	private inventoryGeneration = 0;
 	private readonly marketplaceReads = new Map<string, IInventoryRead<readonly IAgentPluginMarketplace[]>>();
@@ -107,12 +107,12 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 			this._onDidChange.fire();
 		}));
 		const hostChanged = target?.onDidChange ?? Event.any(agentHostService.onAgentHostStart, Event.map(agentHostService.onAgentHostExit, () => undefined));
-		this.onDidChange = Event.any(
-			this._onDidChange.event,
+		const externalChange = Event.any(
 			this.agentHostCustomizationService.onDidChangeCustomizations,
 			hostChanged,
 		);
-		this._register(this.onDidChange(() => this.inventoryGeneration++));
+		this._register(Event.any(externalChange, Event.signal(Event.filter(this._onDidChange.event, marketplaceChange => !marketplaceChange)))(() => this.inventoryGeneration++));
+		this.onDidChange = Event.any(Event.signal(this._onDidChange.event), externalChange);
 		this.onDidChangeMarketplaces = Event.any(
 			this._onDidChangeMarketplaces.event,
 			...(target ? [] : [hostChanged]),
@@ -136,8 +136,9 @@ export class AgentHostCustomizationMarketplaceInstallProvider extends Disposable
 	}
 
 	private fireMarketplacesChanged(): void {
-		this._onDidChange.fire();
+		this.inventoryGeneration++;
 		this._onDidChangeMarketplaces.fire();
+		this._onDidChange.fire(true);
 	}
 
 	getInstallUnavailableMessage(resource: ICustomizationMarketplaceResource): string | undefined {
