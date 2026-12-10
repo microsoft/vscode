@@ -128,9 +128,15 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 	if (!chosen) {
 		return `${declinedResultPrefix} the user did not choose a handoff, so nothing changed. Finish your turn normally.`;
 	}
+	if (stateManager.getActiveTurnId(context.chatUri) !== turnId) {
+		throw new CancellationError();
+	}
 	const agent = chosen.target.agent && { uri: chosen.target.agent.uri };
 	// The draft carries the agent into later turns; the queued message runs the prompt with it once this turn ends.
 	await accessor.setDraftAgent(context.chatUri, agent);
+	if (stateManager.getActiveTurnId(context.chatUri) !== turnId) {
+		throw new CancellationError();
+	}
 	stateManager.dispatchServerAction(context.chatUri, {
 		type: ActionType.ChatPendingMessageSet,
 		kind: PendingMessageKind.Queued,
