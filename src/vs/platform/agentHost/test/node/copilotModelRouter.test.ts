@@ -139,7 +139,7 @@ suite('CopilotModelRouter', () => {
 			stayed: [{
 				label: 'daily', outcome: 'Stayed on opus', failed: undefined, message: 'rename this variable',
 				reply: [
-					'**Stayed on OPUS** · Medium effort\n\nThis message continues the **opus** work, so the chat stayed on the same model. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t switch.',
+					'**Stayed on OPUS** · Medium effort\n\nThis message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
 					[
 						'What the router was sent, and how long it took',
 						'Decided by decider in 1.2s.',
@@ -168,18 +168,25 @@ suite('CopilotModelRouter', () => {
 		});
 	});
 
-	test('a decision leads with the model, quotes the start of the route\'s wording, and counts the routes that did not match', async () => {
+	test('a decision leads with the model, quotes the start of the route\'s wording, and folds away the routes that did not match', async () => {
 		const call: IModelRouterPickCall = { decisionModel: 'decider', durationMs: 1, text: 'fix the crash', facts: [], recentTurns: [], routes: [], questions: [] };
 		const long = 'Something is broken and needs investigating or fixing, such as a reported issue, a crash, a failing test or failing checks on a pull request.';
 		const content = `version: 1\ndescription: Test.\nswitching: auto\nroutes:\n  - name: feature\n    model: opus\n    effort: high\n    when: Building.\n  - name: bug-fix\n    model: opus\n    when: '${long} Examples: "why is this test failing?"'\n  - name: quick\n    model: haiku\n    when: Lookups.\n  - name: write\n    model: haiku\n    when: Prose.\n`;
 		const file: IModelRouterFile = { ...routerFile(), router: parseModelRouter(content, 'daily.model-router.yaml').router };
 		const picker = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97, quick: 0.03, feature: 0.004, write: 0 }, call });
-		const answer = async (previousTurns: Turn[]) => {
-			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker });
-			const reply = decisions?.[0].turn.responseParts[0];
-			return reply?.kind === ResponsePartKind.Markdown ? reply.content.split('\n') : [];
+		const answer = async (previousTurns: Turn[], asked: IModelRouterPicker = picker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			// The decision itself is the last part, which a client's buttons go by.
+			return (decisions?.[0].turn.responseParts.slice(0, -1) ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n') : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? ['(folded)', ...part.content.markdown.split('\n')] : []);
 		};
-		assert.deepStrictEqual({ first: await answer([]), moved: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })])).slice(0, 1) }, {
+		// A chat stays on a named route by its name, and the route can by now run on another model.
+		const continues = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'bug-fix', probability: 0.9 }, call });
+		assert.deepStrictEqual({
+			first: await answer([]),
+			moved: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })])).slice(0, 1),
+			stayed: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			stayedOnAnotherModel: (await answer([routedTurn({ router: 'daily', chosenModel: 'haiku', routeName: 'bug-fix' })], continues)).slice(0, 1),
+		}, {
 			first: [
 				'**Sent to OPUS**',
 				'',
@@ -191,10 +198,17 @@ suite('CopilotModelRouter', () => {
 				'| --- | --- | --- | --- |',
 				'| **bug-fix** | OPUS | `██████████`\u00a097% | Used |',
 				'| quick | HAIKU | `░░░░░░░░░░`\u00a03% |  |',
+				'(folded)',
+				'2 other routes didn\'t match',
 				'',
-				'2 other routes didn\'t match.',
+				'| Route | Model | Match |  |',
+				'| --- | --- | --- | --- |',
+				'| feature | OPUS | `░░░░░░░░░░`\u00a00% |  |',
+				'| write | HAIKU | `░░░░░░░░░░`\u00a00% |  |',
 			],
 			moved: ['**Moved to the bug-fix route, still on OPUS**'],
+			stayed: ['**Stayed on OPUS**'],
+			stayedOnAnotherModel: ['**Stayed on the bug-fix route, now on OPUS**'],
 		});
 	});
 
@@ -227,13 +241,13 @@ suite('CopilotModelRouter', () => {
 		], [
 			'model-router:daily opus: picked, freshPick. Your message matched the **opus** route: "Planning."',
 			'model-router:daily haiku: usedFirst, noClearFit. No route clearly matched this message, so the router used the first route in your list, **haiku**.',
-			'model-router:daily haiku: usedFirst, noRouteWon. No route matched this message, so the router used the first route in your list, **haiku**.',
+			'model-router:daily haiku: usedFirst, noRouteWon. No single route stood out for this message, so the router used the first route in your list, **haiku**.',
 			'model-router:daily haiku: usedFirst, noAnswer. The router got no answer from decider after 1ms, so it used the first route in your list, **haiku**.',
-			'model-router:daily opus: stayed, carriedOn. This message continues the **opus** work, so the chat stayed on the same model. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t switch.',
+			'model-router:daily opus: stayed, carriedOn. This message continues the **opus** work, so the chat stayed on that route. On its own it fits **haiku** best, but a message that continues earlier work doesn\'t move.',
 			'model-router:daily haiku: moved, wentBack. This message continues earlier **haiku** work, so the chat went back to it.',
 			'model-router:daily haiku: moved, newWork. This message starts new work, and it matches the **haiku** route: "Small edits."',
 			'model-router:daily opus: stayed, sameRouteWon. This message starts new work, and it matches the route the chat is already on, **opus**.',
-			'model-router:daily opus: stayed, noRouteWon. No route matched this message, so the chat stayed on **opus**.',
+			'model-router:daily opus: stayed, noRouteWon. No single route stood out for this message, so the chat stayed on **opus**.',
 			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**. **haiku** came closest.',
 			'model-router:daily opus: stayed, noClearFit. No route clearly matched this message, so the chat stayed on **opus**.',
 			'model-router:daily opus: stayed, routeUnavailable. The route this message matched can\'t be used, so the chat stayed on **opus**.',

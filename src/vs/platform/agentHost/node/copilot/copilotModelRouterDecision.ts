@@ -28,6 +28,8 @@ export interface IModelRouterDecisionInput {
 	readonly route: string;
 	/** The name of the model the turn runs on. */
 	readonly model: string;
+	/** The id of the model the chat's last turn ran on, when it had one. */
+	readonly lastModel: string | undefined;
 	/** Which requests that route is for, in the router file's words. */
 	readonly when: string | undefined;
 	/** The name of each route's model, by the route as the decision names it. */
@@ -45,11 +47,13 @@ const MAX_QUOTED_WHEN_LENGTH = 120;
 
 /**
  * A decision model call as a chat shows it: the message is what was sent, and the reply is the model the
- * turn runs on and why, how well each route matched, and the rest folded away as its details.
+ * turn runs on and why, and how well each route matched. The routes that did not match and the rest of the
+ * decision are each folded away under a line of their own.
  */
 export function describeModelRouterDecision(input: IModelRouterDecisionInput): IAgentTurnModelDecision {
 	const { call, pick, routed, reason } = input;
 	const action = actionOf(input);
+	const scores = usedScores(reason) ? describeScores(input) : undefined;
 	return {
 		decider: input.router,
 		label: input.routerLabel,
@@ -59,7 +63,12 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 			id: generateUuid(),
 			message: { text: call.text, origin: { kind: MessageKind.Tool } },
 			responseParts: [
-				{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: describeAnswer(input, action) },
+				{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: describeAnswer(input, action, scores?.matched) },
+				...(scores?.others ? [{
+					kind: ResponsePartKind.SystemNotification as const,
+					content: { markdown: scores.others },
+					_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }),
+				}] : []),
 				{
 					kind: ResponsePartKind.SystemNotification,
 					content: { markdown: describeDetails(input) },
@@ -102,21 +111,25 @@ function describeAction(action: ModelRouterDecisionAction, route: string): strin
 }
 
 /** The model the turn runs on and its effort, which is what a reader looks for first. */
-function describeModel(action: ModelRouterDecisionAction, { model, route, routed }: IModelRouterDecisionInput): string {
-	const heading = `**${inline(describeModelChange(action, model, route, routed))}**`;
+function describeModel(action: ModelRouterDecisionAction, { model, lastModel, route, routed }: IModelRouterDecisionInput): string {
+	const heading = `**${inline(describeModelChange(action, model, route, lastModel === routed.chosenModel))}**`;
 	return routed.effort ? localize('modelRouterDecision.heading.withEffort', "{0} · {1} effort", heading, getReasoningEffortLabel(routed.effort)) : heading;
 }
 
-function describeModelChange(action: ModelRouterDecisionAction, model: string, route: string, routed: IModelRoutedInfo): string {
+/**
+ * What became of the chat's model. A route and its model change apart: two routes can run on one model, and
+ * a route a chat stays on can by now run on another, when its `model` was edited or a model stopped being available.
+ */
+function describeModelChange(action: ModelRouterDecisionAction, model: string, route: string, sameModel: boolean): string {
 	switch (action) {
-		case 'stayed': return localize('modelRouterDecision.heading.stayed', "Stayed on {0}", model);
 		case 'usedFirst': return localize('modelRouterDecision.heading.usedFirst', "Sent to {0}, your first route", model);
 		case 'picked': return localize('modelRouterDecision.heading.picked', "Sent to {0}", model);
-		case 'moved':
-			// Two routes can run on one model, and a chat that moves between them changes its instructions and effort only.
-			return routed.switchedFrom === routed.chosenModel
-				? localize('modelRouterDecision.heading.movedRoute', "Moved to the {0} route, still on {1}", route, model)
-				: localize('modelRouterDecision.heading.moved', "Switched to {0}", model);
+		case 'stayed': return sameModel
+			? localize('modelRouterDecision.heading.stayed', "Stayed on {0}", model)
+			: localize('modelRouterDecision.heading.stayedRoute', "Stayed on the {0} route, now on {1}", route, model);
+		case 'moved': return sameModel
+			? localize('modelRouterDecision.heading.movedRoute', "Moved to the {0} route, still on {1}", route, model)
+			: localize('modelRouterDecision.heading.moved', "Switched to {0}", model);
 	}
 }
 
@@ -151,13 +164,13 @@ function describeReason(input: IModelRouterDecisionInput, action: ModelRouterDec
 		case 'sameRouteWon': return localize('modelRouterDecision.why.sameRoute', "This message starts new work, and it matches the route the chat is already on, {0}.", name);
 		case 'carriedOn': {
 			return pick?.model && pick.model !== route
-				? localize('modelRouterDecision.why.continues.other', "This message continues the {0} work, so the chat stayed on the same model. On its own it fits {1} best, but a message that continues earlier work doesn't switch.", name, `**${inline(pick.model)}**`)
-				: localize('modelRouterDecision.why.continues', "This message continues the {0} work, so the chat stayed on the same model.", name);
+				? localize('modelRouterDecision.why.continues.other', "This message continues the {0} work, so the chat stayed on that route. On its own it fits {1} best, but a message that continues earlier work doesn't move.", name, `**${inline(pick.model)}**`)
+				: localize('modelRouterDecision.why.continues', "This message continues the {0} work, so the chat stayed on that route.", name);
 		}
 		case 'wentBack': return localize('modelRouterDecision.why.returned', "This message continues earlier {0} work, so the chat went back to it.", name);
 		case 'noRouteWon': return first
-			? localize('modelRouterDecision.why.noMatch.first', "No route matched this message, so the router used the first route in your list, {0}.", name)
-			: localize('modelRouterDecision.why.noMatch.stayed', "No route matched this message, so the chat stayed on {0}.", name);
+			? localize('modelRouterDecision.why.noWinner.first', "No single route stood out for this message, so the router used the first route in your list, {0}.", name)
+			: localize('modelRouterDecision.why.noWinner.stayed', "No single route stood out for this message, so the chat stayed on {0}.", name);
 		case 'routeUnavailable': return localize('modelRouterDecision.why.cannotUse', "The route this message matched can't be used, so the chat stayed on {0}.", name);
 		case 'noAnswer': return first
 			? localize('modelRouterDecision.noAnswer.first', "The router got no answer from {0} after {1}, so it used the first route in your list, {2}.", inline(call.decisionModel), getDurationString(call.durationMs), name)
@@ -182,10 +195,9 @@ function usedScores(reason: ModelRouterDecisionReason): boolean {
 	return reason !== 'carriedOn' && reason !== 'wentBack';
 }
 
-/** The model the turn runs on, why, and how well each route matched when that decided. */
-function describeAnswer(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
-	const scores = usedScores(input.reason) ? describeScores(input) : undefined;
-	return [describeModel(action, input), '', describeReason(input, action), ...(scores ? ['', localize('modelRouterDecision.scores', "How well each route matched:"), '', scores] : [])].join('\n');
+/** The model the turn runs on, why, and how well the routes that matched did, when that decided. */
+function describeAnswer(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction, matched: string | undefined): string {
+	return [describeModel(action, input), '', describeReason(input, action), ...(matched ? ['', localize('modelRouterDecision.scores', "How well each route matched:"), '', matched] : [])].join('\n');
 }
 
 /** A score as a share, which reads as how sure the router was. */
@@ -193,16 +205,23 @@ function percent(probability: number): string {
 	return `${Math.round(Math.max(0, Math.min(1, probability)) * 100)}%`;
 }
 
-/** How well each route matched, with the route the turn runs on marked. Routes that did not match are counted, not listed. */
-function describeScores({ pick, request, route, routed, routeModels }: IModelRouterDecisionInput): string | undefined {
+interface IRouteScores {
+	/** The routes that matched, with the route the turn runs on and the one the chat was on. */
+	readonly matched: string;
+	/** The routes that did not match, under a line that counts them, which a chat folds them under. */
+	readonly others: string | undefined;
+	/** Every route. */
+	readonly all: string;
+}
+
+/** How well each route matched, with the route the turn runs on marked. */
+function describeScores({ pick, request, route, routed, routeModels }: IModelRouterDecisionInput): IRouteScores | undefined {
 	const scores = Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a);
 	if (!scores.length) {
 		return undefined;
 	}
 	const previous = routed.kept ? undefined : request.followUp?.currentModel;
-	const listed = scores.filter(([name, probability]) => percent(probability) !== percent(0) || name === route || name === previous);
-	const unlisted = scores.length - listed.length;
-	const rows = table(
+	const rows = (listed: typeof scores) => table(
 		[localize('modelRouterDecision.route', "Route"), localize('modelRouterDecision.model', "Model"), localize('modelRouterDecision.match', "Match"), ''],
 		listed.map(([name, probability]) => {
 			const filled = Math.round(Math.max(0, Math.min(1, probability)) * BAR_CELLS);
@@ -215,12 +234,12 @@ function describeScores({ pick, request, route, routed, routeModels }: IModelRou
 			];
 		}),
 	);
-	if (!unlisted) {
-		return rows;
-	}
-	return `${rows}\n\n${unlisted === 1
-		? localize('modelRouterDecision.unlisted.one', "1 other route didn't match.")
-		: localize('modelRouterDecision.unlisted', "{0} other routes didn't match.", unlisted)}`;
+	const matched = scores.filter(([name, probability]) => percent(probability) !== percent(0) || name === route || name === previous);
+	const others = scores.filter(score => !matched.includes(score));
+	const count = others.length === 1
+		? localize('modelRouterDecision.others.one', "1 other route didn't match")
+		: localize('modelRouterDecision.others', "{0} other routes didn't match", others.length);
+	return { matched: rows(matched), others: others.length ? `${count}\n\n${rows(others)}` : undefined, all: rows(scores) };
 }
 
 /** The rest of the decision. A chat shows the first line, and the others folded under it. */
@@ -235,7 +254,7 @@ function describeDetails(input: IModelRouterDecisionInput): string {
 			? localize('modelRouterDecision.continues.yes', "Does it continue earlier work? Yes, the {0} work ({1}).", `**${inline(pick.carriesOn.route)}**`, percent(pick.carriesOn.probability))
 			: localize('modelRouterDecision.continues.no', "Does it continue earlier work? No, it is new work ({0}).", percent(pick.carriesOn.probability)));
 	}
-	const unusedScores = usedScores(input.reason) ? undefined : describeScores(input);
+	const unusedScores = usedScores(input.reason) ? undefined : describeScores(input)?.all;
 	if (unusedScores) {
 		blocks.push(localize('modelRouterDecision.matchNotUsed', "How well each route matched the message on its own, which was not used because the message continues earlier work:"), unusedScores);
 	}
