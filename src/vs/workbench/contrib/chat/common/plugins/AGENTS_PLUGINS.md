@@ -165,7 +165,7 @@ Orchestrates install and update workflows:
 
 ### Plugin Source Strategies (IPluginSource)
 
-Each `PluginSourceKind` has a strategy that knows how to compute cache paths, provision files, update, and clean up:
+Supported `PluginSourceKind` values have a strategy that knows how to compute cache paths, provision files, update, and clean up. Archive entries are retained for discovery so that Local harness install and content-resolution attempts can report that installation requires the Copilot harness; update detection ignores them and keeps the installed version. The workbench does not download or extract archives.
 
 | Kind | Provisioning | Cache path |
 |------|-------------|------------|

@@ -991,6 +991,30 @@ suite('PluginMarketplaceService - Agent Plugin direct install probes', () => {
 		]);
 	});
 
+	test('retains archive entries so installation can report the unsupported source', async () => {
+		const fileService = new ProbeFileService();
+		const repoDir = URI.file('/repos/catalog');
+		fileService.files.set(joinPath(repoDir, 'marketplace.json').toString(), JSON.stringify({
+			name: 'catalog',
+			plugins: [
+				{ name: 'archive-plugin', source: { source: 'archive', url: 'https://example.com/plugin.zip', sha256: 'a'.repeat(64) } },
+				{ name: 'git-plugin', source: { source: 'github', repo: 'owner/plugin' } },
+			],
+		}));
+		const service = createService(fileService);
+
+		const plugins = await service.readPluginsFromDirectory(repoDir, parseMarketplaceReference('owner/catalog')!);
+
+		assert.deepStrictEqual(plugins.map(plugin => ({
+			name: plugin.name,
+			sourceDescriptor: plugin.sourceDescriptor,
+			readmeUri: plugin.readmeUri?.toString(),
+		})), [
+			{ name: 'archive-plugin', sourceDescriptor: { kind: PluginSourceKind.Archive }, readmeUri: undefined },
+			{ name: 'git-plugin', sourceDescriptor: { kind: PluginSourceKind.GitHub, repo: 'owner/plugin', ref: undefined, sha: undefined, path: undefined }, readmeUri: 'https://github.com/owner/plugin/blob/main/README.md' },
+		]);
+	});
+
 	test('reads a Git direct-source manifest with a compatible schema revision', async () => {
 		const fileService = new ProbeFileService();
 		const repoDir = URI.file('/repos/compatible');
@@ -1980,6 +2004,27 @@ suite('PluginMarketplaceService - hydration after restart', () => {
 
 		assert.strictEqual(service.installedPlugins.get().length, 1, 'single-plugin repo should survive a restart');
 		assert.strictEqual(service.installedPlugins.get()[0].plugin.name, 'vscode-corpus');
+	});
+
+	test('does not hydrate an installed plugin using an archive descriptor', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const fileService = new TestFileService();
+		const reference = parseMarketplaceReference('github/awesome-copilot#marketplace')!;
+		const plugin = makeAzurePlugin(reference);
+		storeMarketplaceCache(storageService, reference, { ...plugin, sourceDescriptor: { kind: PluginSourceKind.Archive } });
+		fileService.setFile(URI.joinPath(CACHE_ROOT, 'installed.json'), JSON.stringify({
+			version: 1,
+			installed: [{
+				pluginUri: URI.joinPath(CACHE_ROOT, 'github.com', 'microsoft', 'azure-skills', '.github', 'plugins', 'azure-skills').toString(),
+				marketplace: reference.rawValue,
+				name: plugin.name,
+			}],
+		}));
+
+		const service = createPersistedService(fileService, storageService);
+		await timeout(100);
+
+		assert.deepStrictEqual(service.installedPlugins.get(), []);
 	});
 
 	test('does not reclassify a marketplace plugin that the marketplace no longer lists', async () => {
