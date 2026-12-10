@@ -52,7 +52,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 		}
 		this._register(this._agentHostService.registerDevTunnelSharingHandler({
 			share: accountId => this._share(accountId),
-			stop: () => this._stop(),
+			stop: () => this._remoteTunnelService.stopSecondaryTunnel(),
 		}));
 		this._register(this._remoteTunnelService.onDidChangeMode(mode => {
 			this._hasReceivedMode = true;
@@ -121,9 +121,10 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			try {
 				return this._toDevTunnel(final);
 			} catch (error) {
-				// Don't leave the computer shared through a tunnel the client didn't get.
+				// Don't leave the computer shared through a tunnel the client didn't get, unless the user shares it through
+				// that tunnel by now.
 				try {
-					await this._stop();
+					await this._remoteTunnelService.stopSecondaryTunnel();
 				} catch (stopError) {
 					this._logService.error('Failed to stop the Dev Tunnel that did not start', stopError);
 				}
@@ -147,13 +148,5 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			throw new AgentHostDevTunnelError('signInRejected', localize('gitHubEnvironmentDevTunnel.signInRejected', "Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again."));
 		}
 		throw new AgentHostDevTunnelError('failed', localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details."));
-	}
-
-	private async _stop(): Promise<void> {
-		const mode = await this._remoteTunnelService.getMode();
-		// Only the tunnel shared next to the GitHub environment, not one the user shares this computer through.
-		if (mode.active && mode.secondary) {
-			await this._remoteTunnelService.stopTunnel();
-		}
 	}
 }

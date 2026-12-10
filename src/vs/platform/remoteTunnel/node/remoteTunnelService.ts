@@ -156,6 +156,13 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		return this._mode;
 	}
 
+	async stopSecondaryTunnel(): Promise<void> {
+		// Decided on the current mode, so a promotion that arrived before keeps the tunnel running.
+		if (this._mode.active && this._mode.secondary) {
+			await this.stopTunnel();
+		}
+	}
+
 	async getTunnelName(): Promise<string | undefined> {
 		// Callers in a window may have just written the host name setting. This
 		// process otherwise only sees that write after its file watcher fires.

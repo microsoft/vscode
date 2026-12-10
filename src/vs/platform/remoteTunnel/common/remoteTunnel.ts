@@ -34,6 +34,11 @@ export interface IRemoteTunnelService {
 	 * still is one, without restarting it. Resolves to the resulting mode.
 	 */
 	promoteSecondaryTunnel(): Promise<TunnelMode>;
+	/**
+	 * Stops a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}), if it still is one, so
+	 * that a tunnel promoted to the sharing method in the meantime keeps running.
+	 */
+	stopSecondaryTunnel(): Promise<void>;
 	getTunnelName(): Promise<string | undefined>;
 
 }

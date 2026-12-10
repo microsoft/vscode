@@ -300,7 +300,7 @@ suite('Remote tunnel', () => {
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
 	});
 
-	test('restores whether the tunnel is shared next to the GitHub environment, and promotes it only while it still is', async () => {
+	test('restores whether the tunnel is shared next to the GitHub environment, and promotes or stops it only while it still is', async () => {
 		const loggerService = new NullLoggerService();
 		const storageService = new InMemoryStorageService();
 		const coordinators: TestTunnelProcessCoordinator[] = [];
@@ -342,12 +342,23 @@ suite('Remote tunnel', () => {
 		const promotedAfterStop = await promoted.promoteSecondaryTunnel();
 		const reloadedAfterStop = createService();
 		services.push(reloadedAfterStop);
+		const reloadedAfterStopMode = await reloadedAfterStop.getMode();
+		// A promotion that arrives before a request to stop the tunnel shared next to the GitHub environment keeps it running.
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.promoteSecondaryTunnel();
+		await promoted.stopSecondaryTunnel();
+		const keptAfterPromotion = await promoted.getMode();
+		await promoted.stopTunnel();
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.stopSecondaryTunnel();
 
-		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: await reloadedAfterStop.getMode() }, {
+		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: reloadedAfterStopMode, keptAfterPromotion, stoppedSecondary: await promoted.getMode() }, {
 			restored: { active: true, asService: false, secondary: true, session },
 			promoted: { active: true, asService: false, session },
 			promotedAfterStop: { active: false },
 			reloadedAfterStop: { active: false },
+			keptAfterPromotion: { active: true, asService: false, secondary: false, session: { ...session, token: 'token' } },
+			stoppedSecondary: { active: false },
 		});
 	});
 });
