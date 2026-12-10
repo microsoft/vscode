@@ -21861,7 +21861,7 @@ suite('AgentHostChatContribution', () => {
 			assert.strictEqual(mode?.channel, chat);
 			assert.ok(mode!.clientSeq < turn.clientSeq);
 			agentHostService.fireAction({ channel: turn.channel.toString(), action: turn.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turn.clientSeq } });
-			agentHostService.fireAction({ channel: turn.channel.toString(), action: { type: ActionType.ChatTurnComplete, turnId: (turn.action as ITurnStartedAction).turnId, endedAt: new Date().toISOString(), duration: 1 }, serverSeq: 2 });
+			agentHostService.fireAction({ channel: turn.channel.toString(), action: { type: ActionType.ChatTurnComplete, turnId: (turn.action as ITurnStartedAction).turnId, duration: 1 }, serverSeq: 2, origin: undefined });
 			await sending;
 		}));
 
