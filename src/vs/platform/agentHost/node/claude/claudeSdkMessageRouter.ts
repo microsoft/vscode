@@ -101,6 +101,11 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		}
 	}
 
+	/** Whether `toolUseId` is a client tool call whose `tool_result` has not arrived yet. */
+	isPendingClientToolCall(toolUseId: string): boolean {
+		return this._mapperState.lookupToolCall(toolUseId)?.isClientTool ?? false;
+	}
+
 	private _getEditChatUri(parentToolUseId: string | null): string {
 		return parentToolUseId
 			? subagentChatUri(this._owner.getSubagentChatUriFormat(), this._owner.get().toString(), this._chatChannelUri.toString(), parentToolUseId)

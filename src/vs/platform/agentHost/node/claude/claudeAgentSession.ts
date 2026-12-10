@@ -1491,14 +1491,22 @@ export class ClaudeAgentSession extends Disposable implements IRematerializer {
 
 	/**
 	 * Resolve a parked client-tool MCP handler with the workbench-supplied
-	 * result. Returns `true` if a matching deferred was found and settled.
+	 * result. Returns `true` if the result was delivered or buffered.
 	 * Unknown ids are a benign no-op — `agentSideEffects.ts` forwards every
 	 * `ChatToolCallComplete` envelope, so SDK-owned tool completions land
 	 * here too and must NOT throw.
+	 *
+	 * The workbench runs a client tool as soon as `content_block_stop` marks
+	 * it ready, but the SDK only invokes the MCP handler after the message
+	 * finishes streaming and `canUseTool` resolves. A result for an in-flight
+	 * client tool call is buffered so the handler resolves when it registers.
 	 */
 	completeClientToolCall(toolCallId: string, result: ToolCallResult): boolean {
-		const converted = convertToolCallResult(result, toolCallId);
-		return this._pendingClientToolCalls.respond(toolCallId, converted);
+		if (!this._pendingClientToolCalls.has(toolCallId) && !this._pipeline?.isPendingClientToolCall(toolCallId)) {
+			return false;
+		}
+		this._pendingClientToolCalls.respondOrBuffer(toolCallId, convertToolCallResult(result, toolCallId));
+		return true;
 	}
 
 	// #endregion

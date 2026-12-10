@@ -296,6 +296,11 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	get hasActiveTurn(): boolean { return !this._queue.isEmpty; }
 
+	/** Whether `toolUseId` is a client tool call whose `tool_result` has not arrived yet. */
+	isPendingClientToolCall(toolUseId: string): boolean {
+		return this._router.isPendingClientToolCall(toolUseId);
+	}
+
 	/**
 	 * Abort the live SDK subprocess and **await its actual exit**.
 	 *
