@@ -9,7 +9,7 @@ import { isHighSurrogate } from '../../../../base/common/strings.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../common/agent.js';
-import { AgentSystemNotificationKind, toAgentSystemNotificationMeta, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type IAgentModelRouterDecisionMatch, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { getReasoningEffortLabel } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo } from '../../common/state/sessionState.js';
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
@@ -56,6 +56,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 	const { call, pick, routed, reason } = input;
 	const action = actionOf(input);
 	const scores = usedScores(reason) ? describeScores(input) : undefined;
+	const matches = matchesOf(input);
 	return {
 		decider: input.router,
 		label: input.routerLabel,
@@ -80,6 +81,7 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 							router: input.routerModelId, action, reason, route: input.route,
 							...(routed.routeName ? { routeName: routed.routeName } : {}),
 							...(routed.routeReference ? { routeReference: routed.routeReference } : {}),
+							...(matches.length ? { matches } : {}),
 						},
 					}),
 				},
@@ -89,6 +91,15 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 			state: TurnState.Complete,
 		},
 	};
+}
+
+/** The routes that matched the message best on its own, best first, which a client says to whoever is asked to change the router. */
+function matchesOf({ pick }: IModelRouterDecisionInput): IAgentModelRouterDecisionMatch[] {
+	return Object.entries(pick?.probabilities ?? {})
+		.map(([route, probability]) => ({ route, percent: Math.round(Math.max(0, Math.min(1, probability)) * 100) }))
+		.filter(match => match.percent > 0)
+		.sort((a, b) => b.percent - a.percent)
+		.slice(0, MAX_MODEL_ROUTER_DECISION_MATCHES);
 }
 
 /** What the router did with the turn, from how it was routed. */

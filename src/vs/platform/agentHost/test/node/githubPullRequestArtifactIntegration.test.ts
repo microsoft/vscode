@@ -30,7 +30,6 @@ import { IPullRequestResources } from '../../../github/common/pullRequestResourc
 import { NullLogService } from '../../../log/common/log.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
-import { IAgentHostGitService } from '../../common/agentHostGitService.js';
 import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { arePullRequestArtifactChecksReady, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
@@ -46,6 +45,7 @@ import { AgentHostArtifactEventService } from '../../node/artifactIntegrations/a
 import { GitHubPullRequestArtifactIntegration, getPullRequestGroupPresentation } from '../../node/artifactIntegrations/githubPullRequestArtifactIntegration.js';
 import { createPullRequestArtifactSnapshot } from '../common/githubPullRequestArtifactTestUtils.js';
 import { createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 /** Records the log lines of pull request artifacts and their runs, with generated IDs replaced so that tests can compare them. */
 class PullRequestLogService extends NullLogService {
@@ -105,7 +105,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 	const mutations: string[] = [];
 	const prompts: ArtifactPromptRequest[] = [];
 	const checkoutRequests: string[] = [];
-	const git = new class extends mock<IAgentHostGitService>() {
+	const git = new class extends TestAgentHostGitService {
 		override async getRepositoryRoot(root: URI): Promise<URI> {
 			checkoutRequests.push(root.toString());
 			await checkoutHook?.();
