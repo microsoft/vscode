@@ -448,11 +448,11 @@ export function takeAutomationCatalogueRefreshHandOff(): boolean {
 	return until !== undefined && Date.now() <= until;
 }
 
-export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService): void {
+export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService, refreshCatalogue: () => Promise<unknown> = () => refreshAutomations(automationService, logService, undefined, { background: true })): void {
 	const scheduler = store.add(new RunOnceScheduler(() => void refresh(), 60_000));
 	const refresh = async () => {
 		scheduler.cancel();
-		await refreshAutomations(automationService, logService, undefined, { background: true });
+		await refreshCatalogue();
 		if (!store.isDisposed && !automationService.isRefreshing?.get()) {
 			scheduler.schedule();
 		}

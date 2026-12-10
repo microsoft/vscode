@@ -79,16 +79,14 @@ export interface IAutomationHeaderSplitButtonActionViewItemOptions extends IActi
 export class AutomationHeaderSplitButtonActionViewItem extends BaseActionViewItem {
 
 	private button: ButtonWithDropdown | undefined;
-	private readonly dropdownActionRunner: IActionRunner | undefined;
 
 	constructor(
 		action: IAction,
-		options: IAutomationHeaderSplitButtonActionViewItemOptions,
+		protected override readonly options: IAutomationHeaderSplitButtonActionViewItemOptions,
 		private readonly dropdownActions: readonly IAction[],
 		@IContextMenuService private readonly contextMenuService: IContextMenuService,
 	) {
 		super(undefined, action, options);
-		this.dropdownActionRunner = options.dropdownActionRunner;
 	}
 
 	override render(container: HTMLElement): void {
@@ -99,7 +97,7 @@ export class AutomationHeaderSplitButtonActionViewItem extends BaseActionViewIte
 			title: this._action.label,
 			contextMenuProvider: this.contextMenuService,
 			actions: this.dropdownActions,
-			actionRunner: this.dropdownActionRunner,
+			actionRunner: this.options.dropdownActionRunner,
 			addPrimaryActionToDropdown: false,
 		}));
 		button.label = this._action.label;

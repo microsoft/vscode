@@ -353,10 +353,6 @@ export interface IAutomationSortItem {
 	readonly nextRunTime: number | undefined;
 }
 
-function compareText(a: string, b: string): number {
-	return collator.value.compare(a, b);
-}
-
 /** Times first, in the requested order; items without one last, by name, in either direction. */
 function compareOptionalTimes(a: number | undefined, b: number | undefined, descending: boolean): number {
 	if (a === undefined || b === undefined) {
@@ -374,10 +370,8 @@ export function compareAutomationSortItems(a: IAutomationSortItem, b: IAutomatio
 	let order = 0;
 	switch (column) {
 		case 'name':
-			order = (descending ? -1 : 1) * compareText(a.name, b.name);
-			break;
 		case 'target':
-			order = (descending ? -1 : 1) * compareText(a.target, b.target);
+			order = (descending ? -1 : 1) * collator.value.compare(a[column], b[column]);
 			break;
 		case 'schedule':
 			order = compareOptionalTimes(a.nextRunTime, b.nextRunTime, descending);
@@ -386,5 +380,5 @@ export function compareAutomationSortItems(a: IAutomationSortItem, b: IAutomatio
 			order = compareOptionalTimes(parseTime(a.lastRunTime), parseTime(b.lastRunTime), descending);
 			break;
 	}
-	return order || compareText(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+	return order || collator.value.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }

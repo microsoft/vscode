@@ -1103,13 +1103,7 @@
 	outline-color: var(--vscode-contrastActiveBorder);
 }
 /* Inline: the form inside a surface that is already modal (the Automations modal), not a dialog on top. */
-.automation-dialog.automation-dialog-inline {
-	display: flex;
-	flex: 1 1 auto;
-	flex-direction: column;
-	min-height: 0;
-}
-
+.automation-dialog.automation-dialog-inline,
 .automation-dialog-inline > .automation-dialog-inline-body {
 	display: flex;
 	flex: 1 1 auto;

@@ -78,7 +78,24 @@ export class AutomationsModalHistory extends Disposable {
 		const message = dom.append(notice, dom.$('span.automations-modal-history-message', { role: 'status' }));
 		const recoverable = observableValue(this, false);
 		if (recovery) {
-			this.renderRecovery(notice, recovery, recoverable);
+			// Refresh, busy while a refresh runs, and Manage Remotes when a remote can be reconnected.
+			const actions = dom.append(notice, dom.$('span.automations-modal-history-recovery'));
+			const refresh = this._register(new Button(actions, managementModalIconButtonStyles));
+			const manageRemotes = this._register(new Button(actions, managementModalIconButtonStyles));
+			manageRemotes.label = localize('automations.modal.historyManageRemotes', "Manage Remotes");
+			for (const button of [refresh, manageRemotes]) {
+				button.element.classList.add('automations-modal-link');
+			}
+			this._register(refresh.onDidClick(() => void recovery.refresh()));
+			this._register(manageRemotes.onDidClick(() => void recovery.manageRemotes()));
+			this._register(autorun(reader => {
+				const busy = recovery.refreshing.read(reader);
+				actions.hidden = !recoverable.read(reader);
+				refresh.enabled = !busy;
+				refresh.label = busy ? localize('automations.modal.historyRefreshing', "Refreshing...") : localize('automations.modal.historyRefresh', "Refresh");
+				refresh.element.setAttribute('aria-busy', String(busy));
+				manageRemotes.element.hidden = !recovery.canManageRemotes.read(reader);
+			}));
 		}
 		this.history = this._register(instantiationService.createInstance(AutomationHistorySection, root, focusFallback, observableValue(this, false), {
 			toolbarMenuId: AgentsWindowMenus.AutomationsModalHistoryItem,
@@ -155,27 +172,6 @@ export class AutomationsModalHistory extends Disposable {
 				}),
 			].filter(Boolean).join('\n');
 			this.history.layout();
-		}));
-	}
-
-	/** Refresh, busy while a refresh runs, and Manage Remotes when a remote can be reconnected. */
-	private renderRecovery(container: HTMLElement, recovery: IAutomationsModalHistoryRecovery, recoverable: IObservable<boolean>): void {
-		const actions = dom.append(container, dom.$('span.automations-modal-history-recovery'));
-		const refresh = this._register(new Button(actions, managementModalIconButtonStyles));
-		const manageRemotes = this._register(new Button(actions, managementModalIconButtonStyles));
-		manageRemotes.label = localize('automations.modal.historyManageRemotes', "Manage Remotes");
-		for (const button of [refresh, manageRemotes]) {
-			button.element.classList.add('automations-modal-link');
-		}
-		this._register(refresh.onDidClick(() => void recovery.refresh()));
-		this._register(manageRemotes.onDidClick(() => void recovery.manageRemotes()));
-		this._register(autorun(reader => {
-			const busy = recovery.refreshing.read(reader);
-			actions.hidden = !recoverable.read(reader);
-			refresh.enabled = !busy;
-			refresh.label = busy ? localize('automations.modal.historyRefreshing', "Refreshing...") : localize('automations.modal.historyRefresh', "Refresh");
-			refresh.element.setAttribute('aria-busy', String(busy));
-			manageRemotes.element.hidden = !recovery.canManageRemotes.read(reader);
 		}));
 	}
 

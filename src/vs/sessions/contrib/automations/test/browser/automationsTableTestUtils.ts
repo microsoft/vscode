@@ -23,6 +23,7 @@ import { IWSLCachedDistro, IWSLRemoteAgentHostService } from '../../../../../pla
 import { IAutomationDescriptor, IAutomationRun } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationCatalogueState, IAutomationProviderConfiguration, IAutomationProviderDescriptor, IAutomationRefreshOptions, IAutomationService } from '../../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
+import { IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IVoicePlaybackService } from '../../../../../workbench/contrib/chat/common/voicePlaybackService.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
@@ -54,6 +55,7 @@ export function setupModalHistoryServices(instantiationService: TestInstantiatio
 		override async resolveSessionResource(resource: URI): Promise<URI> { return resource; }
 	}([]);
 	instantiationService.stub(ISessionsManagementService, sessions);
+	instantiationService.stub(IAgentPluginService, upcastPartial<IAgentPluginService>({ plugins: constObservable([]) }));
 	stubSessionsService(instantiationService, new class extends mock<ISessionsService>() {
 		override readonly slotPanes = constObservable([]);
 		readonly activeSession = constObservable<ISession | undefined>(undefined);

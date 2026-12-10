@@ -31,18 +31,17 @@
 	white-space: nowrap;
 }
 
-.automations-modal-widget .monaco-button.automations-modal-remotes:hover {
-	background: var(--vscode-toolbar-hoverBackground);
-	color: var(--vscode-foreground);
-}
-
-.automations-modal-widget .monaco-button.automations-modal-remotes[hidden] {
-	display: none;
-}
-
+.automations-modal-widget .monaco-button.automations-modal-remotes:hover,
 .automations-modal-widget .monaco-button.automations-modal-remotes.active {
 	background: var(--vscode-toolbar-hoverBackground);
 	color: var(--vscode-foreground);
+}
+
+.automations-modal-widget .monaco-button.automations-modal-remotes[hidden],
+:where(.automations-modal-widget) .automations-modal-history-notice[hidden],
+:where(.automations-modal-widget) .automations-modal-history-recovery[hidden],
+:where(.automations-modal-widget) .monaco-button.automations-modal-link[hidden] {
+	display: none;
 }
 
 /* Table cells */
@@ -54,11 +53,8 @@
 	gap: var(--vscode-spacing-size60);
 }
 
-:where(.automations-modal-widget) .management-modal-cell.muted {
-	color: var(--vscode-descriptionForeground);
-}
-
-/* A one-time automation that already ran has no On state to switch. */
+/* Muted cells, and the mark a one-time automation that already ran shows instead of a switch. */
+:where(.automations-modal-widget) .management-modal-cell.muted,
 :where(.automations-modal-widget) .automations-modal-cell-none {
 	color: var(--vscode-descriptionForeground);
 }
@@ -69,8 +65,11 @@
 	text-overflow: ellipsis;
 }
 
-/* Last run opens the latest session in one click. */
-:where(.automations-modal-widget) .management-modal-cell.status-cell.can-open {
+/* Last run opens the latest session in one click; status rows, results and GitHub runs open too. */
+:where(.automations-modal-widget) .management-modal-cell.status-cell.can-open,
+:where(.automations-modal-widget) .automations-modal-status-row:not(:disabled),
+:where(.automations-modal-widget) .automations-modal-result,
+:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open {
 	cursor: pointer;
 }
 
@@ -136,11 +135,18 @@
 	background-color: var(--vscode-tree-tableOddRowsBackground);
 }
 
-:where(.automations-modal-widget) .automations-modal-template:hover {
+:where(.automations-modal-widget) .automations-modal-template:hover,
+:where(.automations-modal-widget) .automations-modal-status-row:not(:disabled):hover,
+:where(.automations-modal-widget) .automations-modal-result:hover,
+:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open:hover {
 	background-color: var(--vscode-list-hoverBackground);
 }
 
-:where(.automations-modal-widget) .automations-modal-template:focus-visible {
+:where(.automations-modal-widget) .automations-modal-template:focus-visible,
+:where(.automations-modal-widget) .automations-modal-prompt-toggle:focus-visible,
+:where(.automations-modal-widget) .automations-modal-status-row:focus-visible,
+:where(.automations-modal-widget) .automations-modal-result:focus-visible,
+:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open:focus-within {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: -1px;
 }
@@ -245,11 +251,6 @@
 	text-decoration: underline;
 }
 
-:where(.automations-modal-widget) .automations-modal-prompt-toggle:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: -1px;
-}
-
 :where(.automations-modal-widget) .automations-modal-detail-actions {
 	display: flex;
 	flex-wrap: wrap;
@@ -309,22 +310,6 @@
 
 :where(.automations-modal-widget) .automations-modal-status-row {
 	margin-top: var(--vscode-spacing-size60);
-}
-
-:where(.automations-modal-widget) .automations-modal-status-row:not(:disabled),
-:where(.automations-modal-widget) .automations-modal-result {
-	cursor: pointer;
-}
-
-:where(.automations-modal-widget) .automations-modal-status-row:not(:disabled):hover,
-:where(.automations-modal-widget) .automations-modal-result:hover {
-	background-color: var(--vscode-list-hoverBackground);
-}
-
-:where(.automations-modal-widget) .automations-modal-status-row:focus-visible,
-:where(.automations-modal-widget) .automations-modal-result:focus-visible {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: -1px;
 }
 
 :where(.automations-modal-widget) .automations-modal-status-text,
@@ -408,20 +393,11 @@
 	margin: var(--vscode-spacing-size80) 0;
 }
 
-:where(.automations-modal-widget) .automations-modal-history-notice[hidden] {
-	display: none;
-}
-
 /* Refresh and Manage Remotes follow the notice on its line. */
 :where(.automations-modal-widget) .automations-modal-history-recovery {
 	display: inline-flex;
 	gap: var(--vscode-spacing-size20);
 	margin-left: var(--vscode-spacing-size40);
-}
-
-:where(.automations-modal-widget) .automations-modal-history-recovery[hidden],
-:where(.automations-modal-widget) .monaco-button.automations-modal-link[hidden] {
-	display: none;
 }
 
 :where(.automations-modal-widget) .automations-modal-history .automations-history-group {
@@ -452,19 +428,6 @@
 :where(.automations-modal-widget) .automations-modal-history .automations-temporary-run {
 	height: 54px;
 	width: 100%;
-}
-
-:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open {
-	cursor: pointer;
-}
-
-:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open:hover {
-	background-color: var(--vscode-list-hoverBackground);
-}
-
-:where(.automations-modal-widget) .automations-modal-history .automations-temporary-run.can-open:focus-within {
-	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
-	outline-offset: -1px;
 }
 
 :where(.automations-modal-widget) .automations-modal-history .automations-run-actions {

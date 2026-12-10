@@ -65,7 +65,7 @@ export interface IAutomationRunHistoryOptions {
 	readonly toolbarTelemetrySource?: string;
 	readonly showHeader?: boolean;
 	readonly openSession?: (resource: URI) => Promise<void>;
-	/** Context keys the owning surface adds to a row's menus for the run it shows. */
+	/** Context keys the owning surface adds to a row's menus for the run it shows; the same keys for every run. */
 	readonly getRunContextKeys?: (run: IAutomationRun, reader: IReader | undefined) => [string, ContextKeyValue][];
 	/**
 	 * Runs an action the owning surface contributes for the exact run of a row; returns whether it handled it. A row
@@ -935,15 +935,8 @@ export class AutomationHistorySection extends Disposable {
 		const contextKeyService = disposables.add(this.contextKeyService.createScoped(row));
 		const contextKeys = new Map<string, IContextKey<ContextKeyValue>>();
 		disposables.add(autorun(reader => {
-			const values = new Map(this.options.getRunContextKeys?.(run.read(reader), reader));
 			contextKeyService.bufferChangeEvents(() => {
-				for (const [key, contextKey] of contextKeys) {
-					if (!values.has(key)) {
-						contextKey.reset();
-						contextKeys.delete(key);
-					}
-				}
-				for (const [key, value] of values) {
+				for (const [key, value] of this.options.getRunContextKeys?.(run.read(reader), reader) ?? []) {
 					let contextKey = contextKeys.get(key);
 					if (!contextKey) {
 						contextKey = contextKeyService.createKey<ContextKeyValue>(key, undefined);

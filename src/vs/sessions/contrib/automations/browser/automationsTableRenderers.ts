@@ -14,15 +14,12 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
-import { ManagementModalRowControls, type IManagementModalRowAction } from '../../../../workbench/browser/managementModal/managementModal.js';
+import { ManagementModalRowControls } from '../../../../workbench/browser/managementModal/managementModal.js';
 import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
 import { AutomationActivity, AutomationSortColumn } from './automationsModalPresentation.js';
 
 export type AutomationCategory = 'all' | 'personal' | 'cloud' | 'repository';
 export type AutomationColumn = AutomationSortColumn;
-
-/** Rows are a little taller than list rows so the catalogue scans comfortably. */
-export const AUTOMATION_TABLE_ROW_HEIGHT = 32;
 
 export interface AutomationRow {
 	readonly automation: IAutomationDescriptor;
@@ -35,9 +32,8 @@ export interface AutomationRow {
 	/** When it next runs on its own, for sorting by Schedule. */
 	readonly nextRunTime: number | undefined;
 	readonly target: string;
-	/** The folder, host and harness the automation runs with, for the top bar's filters. */
+	/** The folder and harness the automation runs with, for the top bar's filters. */
 	readonly workspace?: string;
-	readonly environment?: string;
 	readonly harness?: string;
 	readonly lastRun: string;
 	readonly lastRunTime: string;
@@ -65,12 +61,7 @@ export function getAutomationEnablementText(row: AutomationRow): string {
 /** What the latest run of an automation did. */
 export type AutomationRunState = 'none' | 'unknown' | 'starting' | 'running' | 'needsInput' | 'succeeded' | 'failed';
 
-export interface IAutomationRunStatePresentation {
-	readonly icon: ThemeIcon | undefined;
-	readonly label: string;
-}
-
-export function getAutomationRunStatePresentation(state: AutomationRunState): IAutomationRunStatePresentation {
+export function getAutomationRunStatePresentation(state: AutomationRunState): { readonly icon: ThemeIcon | undefined; readonly label: string } {
 	switch (state) {
 		case 'none': return { icon: undefined, label: localize('automations.modal.state.none', "Never") };
 		case 'unknown': return { icon: undefined, label: localize('automations.modal.state.unknown', "Unknown") };
@@ -185,30 +176,6 @@ export class AutomationCellRenderer implements ITableRenderer<AutomationRow, Cel
 	disposeTemplate(template: CellTemplate): void {
 		template.disposables.dispose();
 	}
-}
-
-/** What a row's trailing actions do. */
-export interface IAutomationRowActions {
-	run(automation: IAutomationDescriptor): void;
-	edit(automation: IAutomationDescriptor): void;
-	showMenu(automation: IAutomationDescriptor, anchor: HTMLElement): void;
-	canRun(automation: IAutomationDescriptor): boolean;
-}
-
-/** Room for the three row actions, so the column never squeezes them. */
-export const AUTOMATION_ACTIONS_COLUMN_WIDTH = 88;
-
-/**
- * Run now, Edit and More at the end of a row, so the common actions take one click. They show when the row is pointed
- * at, selected or focused; the row's context menu offers the same actions from the keyboard.
- */
-export function getAutomationRowActions(row: AutomationRow, actions: IAutomationRowActions): IManagementModalRowAction[] {
-	const automation = row.automation;
-	return [
-		{ id: 'run', icon: Codicon.play, label: localize('automations.modal.rowRun', "Run Now"), ariaLabel: localize('automations.modal.rowRunLabel', "Run {0} now", row.name), enabled: actions.canRun(automation), run: () => actions.run(automation) },
-		{ id: 'edit', icon: Codicon.edit, label: localize('automations.modal.rowEdit', "Edit"), ariaLabel: localize('automations.modal.rowEditLabel', "Edit {0}", row.name), enabled: row.canUpdate, run: () => actions.edit(automation) },
-		{ id: 'more', icon: Codicon.ellipsis, label: localize('automations.modal.rowMore', "More Actions"), ariaLabel: localize('automations.modal.rowMoreLabel', "More actions for {0}", row.name), enabled: true, run: anchor => actions.showMenu(automation, anchor) },
-	];
 }
 
 interface AutomationColumnDefinition {
