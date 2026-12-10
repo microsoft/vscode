@@ -20,9 +20,14 @@ export class CommandCenterLabel extends Disposable {
 
 	private readonly hovers = this._register(new MutableDisposable());
 
+	/**
+	 * @param tooltip the hover of the command center the label is in, which a session's workspace title shows over its
+	 * names while they fit
+	 */
 	constructor(
 		private readonly labelElement: HTMLElement,
 		private readonly hoverDelegate: IHoverDelegate,
+		private readonly tooltip: (() => string | undefined) | undefined,
 		@IHoverService private readonly hoverService: IHoverService
 	) {
 		super();
@@ -36,7 +41,7 @@ export class CommandCenterLabel extends Disposable {
 		labelElement.removeAttribute('aria-label');
 		if (sessionWorkspaceTitle) {
 			labelElement.replaceChildren();
-			this.hovers.value = renderSessionWorkspaceTitle(labelElement, sessionWorkspaceTitle, this.hoverService, this.hoverDelegate);
+			this.hovers.value = renderSessionWorkspaceTitle(labelElement, sessionWorkspaceTitle, this.hoverService, this.hoverDelegate, this.tooltip);
 			labelElement.setAttribute('aria-label', getSessionWorkspaceTitleAriaLabel(sessionWorkspaceTitle));
 			return;
 		}

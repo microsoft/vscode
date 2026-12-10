@@ -219,22 +219,22 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 	async showDetails(row: ICustomizationsPanelRow): Promise<void> {
 		await this._run(async () => {
 			const target = this._getTarget(row);
-			const pane = await this._openEditor();
+			const pane = await this._openEditor(target.session);
 			await pane?.revealInstalledCustomization({ section: AICustomizationManagementSection.McpServers, name: target.server.name, mcpServerId: target.localId ?? target.server.id, mcpConnectorName: target.server.connectorName });
 		});
 	}
 
 	async manage(row: ICustomizationsPanelRow): Promise<void> {
 		await this._run(async () => {
-			this._getTarget(row);
-			const pane = await this._openEditor();
+			const target = this._getTarget(row);
+			const pane = await this._openEditor(target.session);
 			pane?.selectSectionById(AICustomizationManagementSection.McpServers);
 		});
 	}
 
-	private async _openEditor(): Promise<AICustomizationManagementEditor | undefined> {
-		this._workspaceService.setActiveSessionResource?.(undefined);
+	private async _openEditor(session: URI): Promise<AICustomizationManagementEditor | undefined> {
 		const input = AICustomizationManagementEditorInput.getOrCreate();
+		input.bindSession(session, this._harnessService, this._workspaceService);
 		const targetLabels = this._workspaceService.activeTargetLabels?.get();
 		input.setTargetLabels(
 			targetLabels?.harness ?? this._harnessService.getActiveDescriptor().label,

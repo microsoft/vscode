@@ -42,6 +42,14 @@ export interface ISessionsListingScope {
 	readonly folders: IObservable<readonly URI[]>;
 	/** The GitHub repositories, as `owner/repo`, of the {@link folders}' `origin`, whose sessions on GitHub are in the scope. */
 	readonly gitHubRepositories?: IObservable<readonly string[]>;
+	/**
+	 * The `.code-workspace` file of the scope, such as an editor window's, while it has {@link folders}: only the sessions
+	 * recorded in that file are in the scope. Without one, the scope is of single folders: no session recorded in a
+	 * workspace file is in it.
+	 */
+	readonly workspaceFile?: IObservable<URI | undefined>;
+	/** The former locations of {@link workspaceFile}, such as before a rename: the sessions recorded in them are in the scope too. */
+	readonly previousWorkspaceFiles?: IObservable<readonly URI[]>;
 }
 
 export interface ISessionChangeEvent {
@@ -93,6 +101,11 @@ export interface ISessionChangesetOperationInvokedEvent {
 	readonly operationId: string;
 	/** The operation-specific request metadata the operation was invoked with. */
 	readonly metadata?: Record<string, unknown>;
+	/**
+	 * Whether the operation ran on one repository's own changeset (see `ISession.getRepositoryChangeset`) rather than the
+	 * session's, which spans all its repositories.
+	 */
+	readonly isRepositoryChangeset?: boolean;
 }
 
 /**
@@ -544,6 +557,8 @@ export interface ISessionsProvider {
 	 * own latency budget; it carries no provider-specific policy.
 	 */
 	resolveSessionResource?(resource: URI, reason?: SessionResourceResolveReason): Promise<URI | undefined>;
+	/** Optionally selects the conversation for an explicit open from Automations History. */
+	resolveAutomationHistoryResource?(resource: URI): Promise<URI | undefined>;
 	/**
 	 * Optional. Prepares a known session for opening or restoration; it may already be visible.
 	 * Startup restoration invokes this only for the active session.
@@ -630,6 +645,9 @@ export interface ISessionsProvider {
 
 	/** An alternate creation context for New Session gestures from an existing session. */
 	getNewSessionTarget?(sessionResource: URI): ISessionCreationTarget | undefined;
+
+	/** Creation targets from cached sessions, most recently active first, without refreshing or connecting. */
+	getRecentSessionTargets?(): readonly ISessionCreationTarget[];
 
 	/**
 	 * Returns the canonical URI for a workspace represented by this provider.

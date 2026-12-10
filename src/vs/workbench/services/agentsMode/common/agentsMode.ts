@@ -6,7 +6,7 @@
 import { Event } from '../../../../base/common/event.js';
 import { URI } from '../../../../base/common/uri.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
-import { IAnyWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
+import { IAnyWorkspaceIdentifier, isWorkspaceIdentifier } from '../../../../platform/workspace/common/workspace.js';
 
 export const IAgentsModeService = createDecorator<IAgentsModeService>('agentsModeService');
 
@@ -133,4 +133,14 @@ export class NullAgentsModeService implements IAgentsModeService {
 	async showWorkspace(): Promise<boolean> { return false; }
 	getShownWorkspace(): IAgentsModeWorkspace | undefined { return undefined; }
 	getWindowWorkspace(): IAnyWorkspaceIdentifier | undefined { return undefined; }
+}
+
+/**
+ * The `.code-workspace` file of the window's own workspace while the window is in Agents mode: what its composers create
+ * sessions in and what its Sessions list shows the sessions of. `undefined` outside the mode, and for a window of a single
+ * folder or of no folder.
+ */
+export function getAgentsModeWindowWorkspaceFile(agentsModeService: Pick<IAgentsModeService, 'getWindowWorkspace'>): URI | undefined {
+	const workspace = agentsModeService.getWindowWorkspace();
+	return isWorkspaceIdentifier(workspace) ? workspace.configPath : undefined;
 }

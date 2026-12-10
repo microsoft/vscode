@@ -377,6 +377,27 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 		assert.deepStrictEqual([list?.getAttribute('role'), titleLabel, list?.getAttribute('aria-label')], ['listbox', 'When to Send', 'Delivery options']);
 	});
 
+	test('opening a picker after quick navigation focuses the caret without selecting the prefix', () => {
+		const navigation = store.add(controller.createQuickPick());
+		navigation.hideInput = true;
+		navigation.show();
+		navigation.hide();
+
+		const input = fixture.querySelector<HTMLInputElement>('.quick-input-box input')!;
+		const selectAll = sinon.spy(input, 'select');
+		const picker = store.add(controller.createQuickPick());
+		picker.value = '>';
+		picker.valueSelection = [1, 1];
+		picker.show();
+
+		// A temporary select-all replaces X11 PRIMARY even if the final selection is collapsed.
+		assert.deepStrictEqual({
+			selectedAll: selectAll.called,
+			focused: mainWindow.document.activeElement === input,
+			selection: picker.valueSelection,
+		}, { selectedAll: false, focused: true, selection: [1, 1] });
+	});
+
 	test('removes its widget from the container when disposed', () => {
 		const pick = store.add(controller.createQuickPick());
 		pick.show();
@@ -428,6 +449,22 @@ suite('QuickInput', () => { // https://github.com/microsoft/vscode/issues/147543
 			focused: tree.getFocus()[0] === replacement,
 			selected: tree.getSelection()[0] === replacement,
 		}, { checked: ['second'], focused: true, selected: true });
+	});
+
+	test('quick tree active items follow the tree focus when the focused item is removed', () => {
+		controller.layout({ height: 500, width: 600 }, 0);
+		const picker = store.add(controller.createQuickTree());
+		picker.sortByLabel = false;
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'update', label: 'Update' }] },
+		]);
+		picker.show();
+		picker.focus(QuickPickFocus.Last);
+		const before = picker.activeItems.map(item => item.id);
+		picker.setItemTree([
+			{ id: 'server', label: 'Server', children: [{ id: 'first', label: 'First' }, { id: 'second', label: 'Second' }] },
+		]);
+		assert.deepStrictEqual({ before, after: picker.activeItems.map(item => item.id) }, { before: ['update'], after: [] });
 	});
 
 	test('quick widgets retain their content when shown again without disturbing focus on updates', () => {

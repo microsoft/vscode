@@ -13,7 +13,7 @@ import { IContextMenuService, IContextViewService } from '../../../../platform/c
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { IThemeService, Themable } from '../../../../platform/theme/common/themeService.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
-import { switchTerminalShowTabsTitle } from './terminalActions.js';
+import { ITerminalAppearanceCustomization, switchTerminalShowTabsTitle } from './terminalActions.js';
 import { INotificationService, IPromptChoice, Severity } from '../../../../platform/notification/common/notification.js';
 import { ICreateTerminalOptions, ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, TerminalConnectionState, TerminalDataTransfers } from './terminal.js';
 import { ViewPane, IViewPaneOptions } from '../../../browser/parts/views/viewPane.js';
@@ -48,7 +48,7 @@ import { Event } from '../../../../base/common/event.js';
 import { IHoverDelegate, IHoverDelegateOptions } from '../../../../base/browser/ui/hover/hoverDelegate.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
 import { IAccessibilityService } from '../../../../platform/accessibility/common/accessibility.js';
-import { InstanceContext, TerminalContextActionRunner } from './terminalContextMenu.js';
+import { InstanceContext, TerminalContextActionRunner, withTerminalAppearanceActions } from './terminalContextMenu.js';
 import { MicrotaskDelay } from '../../../../base/common/symbols.js';
 import { IStorageService } from '../../../../platform/storage/common/storage.js';
 import { hasNativeContextMenu } from '../../../../platform/window/common/window.js';
@@ -421,7 +421,8 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		@IContextMenuService contextMenuService: IContextMenuService,
 		@ICommandService private readonly _commandService: ICommandService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
-		@IAccessibilityService _accessibilityService: IAccessibilityService
+		@IAccessibilityService _accessibilityService: IAccessibilityService,
+		@ITerminalAppearanceCustomization private readonly _appearanceCustomization: ITerminalAppearanceCustomization,
 	) {
 		super(action, {
 			draggable: true,
@@ -458,7 +459,7 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		if (event.altKey && this._menuItemAction.alt) {
 			this._commandService.executeCommand(this._menuItemAction.alt.id, { location: TerminalLocation.Panel } satisfies ICreateTerminalOptions);
 		} else {
-			this._openContextMenu();
+			this._openContextMenu('pointerContext');
 		}
 	}
 
@@ -473,7 +474,7 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 			// Right click opens context menu
 			this._elementDisposables.push(dom.addDisposableListener(this.element, dom.EventType.CONTEXT_MENU, e => {
 				if (e.button === 2) {
-					this._openContextMenu();
+					this._openContextMenu('pointerContext');
 					e.stopPropagation();
 					e.preventDefault();
 				}
@@ -549,18 +550,28 @@ class SingleTerminalTabActionViewItem extends MenuEntryActionViewItem {
 		}
 	}
 
-	private _openContextMenu() {
+	private _openContextMenu(entryPoint: 'pointerContext' | 'keyboardContext' = 'keyboardContext') {
+		const instance = this._terminalGroupService.activeInstance;
+		let appearanceActions: Action[] | undefined;
+		if (this._appearanceCustomization.enabled) {
+			// The appearance items act on the menu's terminal even when the menu opened by right-click
+			this._terminalGroupService.lastAccessedMenu = 'inline-tab';
+			appearanceActions = instance && this.element ? this._appearanceCustomization.createMenuActions([instance], this.element, entryPoint) : undefined;
+		}
 		const actionRunner = new TerminalContextActionRunner();
 		this._contextMenuService.showContextMenu({
 			actionRunner,
 			getAnchor: () => this.element!,
-			getActions: () => this._actions,
+			getActions: () => appearanceActions ? withTerminalAppearanceActions(this._actions, appearanceActions) : this._actions,
 			// The context is always the active instance in the terminal view
 			getActionsContext: () => {
 				const instance = this._terminalGroupService.activeInstance;
 				return instance ? [new InstanceContext(instance)] : [];
 			},
-			onHide: () => actionRunner.dispose()
+			onHide: () => {
+				actionRunner.dispose();
+				dispose(appearanceActions ?? []);
+			}
 		});
 	}
 }

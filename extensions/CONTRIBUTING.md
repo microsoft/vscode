@@ -18,6 +18,11 @@ TypeScript-based extensions have the following output structure:
 - `dist`: Output directory for production builds.
 
 
+## Extension Tests
+
+The shared extension test runners provide Mocha's `suite`, `test`, and hook globals before loading test files. For extensions that only use these globals, declare `@types/mocha` as a dev dependency and include `mocha` in the test project's `compilerOptions.types`. The extension does not need to import or install the Mocha runtime itself.
+
+
 ## Enabling an Extension in the Browser
 
 By default extensions will only target desktop. To enable an extension in browsers as well:

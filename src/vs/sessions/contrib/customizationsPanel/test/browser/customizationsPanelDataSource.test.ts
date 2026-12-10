@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -44,6 +45,7 @@ suite('CustomizationsPanelDataSource', () => {
 		installations?: readonly IRecordedCustomizationMarketplaceResource[];
 		customizations?: Partial<IAgentHostCustomizationService>;
 		editorService?: Partial<IEditorService>;
+		bindSession?: (session: URI) => void;
 	} = {}) {
 		const services = store.add(new TestInstantiationService());
 		const session = observableValue('session', URI.from({ scheme: options.sessionType ?? 'agent-host-copilotcli', path: '/session' }));
@@ -51,6 +53,7 @@ suite('CustomizationsPanelDataSource', () => {
 		services.stub(ICustomizationHarnessService, {
 			activeSessionResource: session,
 			getActiveDescriptor: () => upcastPartial<IHarnessDescriptor>({ hiddenMcpServerCollectionIds: [] }),
+			bindSession: resource => { options.bindSession?.(resource); return Disposable.None; },
 		});
 		services.stub(IAgentHostCustomizationService, {
 			onDidChangeCustomizations: options.changed ?? Event.None,
@@ -153,6 +156,7 @@ suite('CustomizationsPanelDataSource', () => {
 				showMcpServerLog: async (session, id) => { calls.push(`output ${session} ${id}`); },
 			},
 			editorService: { openEditor: (async (input: EditorInput) => { store.add(input); return pane; }) as unknown as IEditorService['openEditor'] },
+			bindSession: session => calls.push(`bind ${session}`),
 		});
 		const row = getCustomizationsPanelRows(source.input.get())[0];
 
@@ -165,7 +169,9 @@ suite('CustomizationsPanelDataSource', () => {
 			calls: [
 				'signIn agent-host-copilotcli:/session connector-mail',
 				'output agent-host-copilotcli:/session connector-mail',
+				'bind agent-host-copilotcli:/session',
 				{ section: AICustomizationManagementSection.McpServers, name: 'connector-mail', mcpServerId: 'connector-mail', mcpConnectorName: 'mail' },
+				'bind agent-host-copilotcli:/session',
 				AICustomizationManagementSection.McpServers,
 			],
 			errors: [],

@@ -180,7 +180,7 @@ export class NodeAgentHostStarter extends Disposable implements IAgentHostStarte
 			client,
 			store,
 			onDidProcessExit: client.onDidProcessExit,
-			shutdown: () => ProxyChannel.toService<IAgentHostManagementService>(client.getChannel(AgentHostIpcChannels.Management)).shutdown(),
+			shutdown: options => ProxyChannel.toService<IAgentHostManagementService>(client.getChannel(AgentHostIpcChannels.Management)).shutdown(options),
 		};
 	}
 

@@ -55,6 +55,8 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { threadHasMeaningfulComments } from './commentsModel.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 
 export const ID = 'editor.contrib.review';
 
@@ -128,6 +130,9 @@ class CommentingRangeDecorator {
 	private _lastSelectionCursor: number | undefined;
 	private _onDidChangeDecorationsCount: Emitter<number> = new Emitter();
 	public readonly onDidChangeDecorationsCount = this._onDidChangeDecorationsCount.event;
+	private readonly _onDidUpdate = new Emitter<void>();
+	/** Fires when the commenting ranges are computed again, rather than when only the lines they emphasize change. */
+	public readonly onDidUpdate = this._onDidUpdate.event;
 
 	constructor() {
 		const decorationOptions: IModelDecorationOptions = {
@@ -185,11 +190,20 @@ class CommentingRangeDecorator {
 			this._editor = editor;
 			this._infos = commentInfos;
 			this._doUpdate(editor, commentInfos, cursorLine, range);
+			this._onDidUpdate.fire();
 		}
 	}
 
 	private _lineHasThread(editor: ICodeEditor, lineRange: Range) {
 		return editor.getDecorationsInRange(lineRange)?.find(decoration => decoration.options.description === CommentGlyphWidget.description);
+	}
+
+	/**
+	 * A line with a comment doesn't offer to add another, but stays in the decorations, which make up the commenting
+	 * ranges that a new comment is matched against and clipped to.
+	 */
+	private _getEmphasisDecorationOptions(editor: ICodeEditor, lineRange: Range): ModelDecorationOptions {
+		return this._lineHasThread(editor, lineRange) ? this.hiddenDecorationOptions : this.hoverDecorationOptions;
 	}
 
 	private _doUpdate(editor: ICodeEditor, commentInfos: ICommentInfo[], emphasisLine: number = -1, selectionRange: Range | undefined = this._lastSelection) {
@@ -224,10 +238,7 @@ class CommentingRangeDecorator {
 						intersectingSelectionRange = new Range(intersectingSelectionRange.startLineNumber, 1, intersectingSelectionRange.endLineNumber - 1, 1);
 					}
 					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingSelectionRange, multilineDecorationOptions, info.commentingRanges, true));
-
-					if (!this._lineHasThread(editor, intersectingEmphasisRange)) {
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingEmphasisRange, this.hoverDecorationOptions, info.commentingRanges, true));
-					}
+					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, intersectingEmphasisRange, this._getEmphasisDecorationOptions(editor, intersectingEmphasisRange), info.commentingRanges, true));
 
 					const beforeRangeEndLine = Math.min(intersectingEmphasisRange.startLineNumber, intersectingSelectionRange.startLineNumber) - 1;
 					const hasBeforeRange = rangeObject.startLineNumber <= beforeRangeEndLine;
@@ -247,9 +258,7 @@ class CommentingRangeDecorator {
 						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, beforeRange, decorationOptions, info.commentingRanges, true));
 					}
 					const emphasisRange = new Range(emphasisLine, 1, emphasisLine, 1);
-					if (!this._lineHasThread(editor, emphasisRange)) {
-						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, emphasisRange, this.hoverDecorationOptions, info.commentingRanges, true));
-					}
+					commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, emphasisRange, this._getEmphasisDecorationOptions(editor, emphasisRange), info.commentingRanges, true));
 					if (emphasisLine < rangeObject.endLineNumber) {
 						const afterRange = new Range(emphasisLine + 1, 1, range.endLineNumber, 1);
 						commentingRangeDecorations.push(new CommentingRangeDecoration(editor, info.uniqueOwner, info.extensionId, info.label, afterRange, decorationOptions, info.commentingRanges, true));
@@ -383,6 +392,7 @@ class CommentingRangeDecorator {
 
 	public dispose(): void {
 		this._onDidChangeDecorationsCount.dispose();
+		this._onDidUpdate.dispose();
 		this.commentingRangeDecorations = [];
 	}
 }
@@ -511,6 +521,9 @@ export class CommentController extends Disposable implements IEditorContribution
 	private _hasRespondedToEditorChange: boolean = false;
 	private readonly _floatingWidgets = new Set<ReviewFloatingWidget>();
 	private _floatingWidgetRoom: FloatingWidgetRoom | undefined;
+	private readonly _onDidUpdateCommentingRanges = this._register(new Emitter<void>());
+	/** Fires when the commenting ranges that {@link getCommentingOwners} matches against are computed again. */
+	public readonly onDidUpdateCommentingRanges = this._onDidUpdateCommentingRanges.event;
 	private readonly _floatingWidgetHost: ICommentThreadFloatingWidgetHost = {
 		getLayout: widget => CommentController._floatingWidgetLayouts.get(this._getFloatingWidgetLayoutKey(widget)),
 		setLayout: (widget, layout) => CommentController._floatingWidgetLayouts.set(this._getFloatingWidgetLayoutKey(widget), layout),
@@ -525,6 +538,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		getOtherWidgets: widget => Array.from(this._floatingWidgets).filter(other => other !== widget),
 		getRoom: () => this._floatingWidgetRoom
 	};
+	private readonly _isEditorWindow: boolean;
 
 	constructor(
 		editor: ICodeEditor,
@@ -540,9 +554,11 @@ export class CommentController extends Disposable implements IEditorContribution
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super();
+		this._isEditorWindow = !IsSessionsWindowContext.getValue(contextKeyService);
 		this._commentInfos = [];
 		this._commentWidgets = [];
 		this._pendingNewCommentCache = {};
@@ -589,6 +605,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		}
 
 		this._commentingRangeDecorator = store.add(new CommentingRangeDecorator());
+		store.add(this._commentingRangeDecorator.onDidUpdate(() => this._onDidUpdateCommentingRanges.fire()));
 		store.add(this._commentingRangeDecorator.onDidChangeDecorationsCount(count => {
 			if (count === 0) {
 				this.clearEditorListeners();
@@ -1136,7 +1153,7 @@ export class CommentController extends Disposable implements IEditorContribution
 			} else if (existingPendingComment.body.includes(thread.comment.body)) {
 				pendingComment = existingPendingComment;
 			} else {
-				pendingComment = { body: `${existingPendingComment}\n${thread.comment.body}`, cursor: thread.comment.cursor };
+				pendingComment = { body: `${existingPendingComment.body}\n${thread.comment.body}`, cursor: thread.comment.cursor };
 			}
 			matchedZones[0].setPendingComment(pendingComment);
 		} else if (!thread.isReply) {
@@ -1206,6 +1223,7 @@ export class CommentController extends Disposable implements IEditorContribution
 			continueOnCommentReply = this.commentService.removeContinueOnComment({ uniqueOwner, uri: editor.uri, range: thread.range, isReply: true });
 		}
 		const threadStyle = this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		this.logThreadStyleTrigger();
 		const pending = pendingComment ?? continueOnCommentReply?.comment;
 		const commentWidget: ICommentThreadEditorWidget = threadStyle === 'floating'
 			? this.instantiationService.createInstance(ReviewFloatingWidget, this.editor, uniqueOwner, thread, pending, pendingEdits, this._floatingWidgetHost)
@@ -1239,6 +1257,17 @@ export class CommentController extends Disposable implements IEditorContribution
 
 	private _getFloatingWidgetLayoutKey(widget: ReviewFloatingWidget): string {
 		return JSON.stringify([widget.editor.getModel()?.uri.toString(), widget.uniqueOwner, widget.commentThread.threadId]);
+	}
+
+	/**
+	 * Logs the experiment trigger of the thread style once an editor shows a comment thread, whose widget the style
+	 * decides. Commenting ranges look the same in either style. The Agents window shows comment widgets only while another
+	 * experiment-controlled setting opts in, so its windows don't log it.
+	 */
+	private logThreadStyleTrigger(): void {
+		if (this._isEditorWindow) {
+			logUnconfiguredSettingExperimentTrigger(this.telemetryService, this.configurationService, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		}
 	}
 
 	/**
@@ -1432,6 +1461,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		if (!this.editor) {
 			return;
 		}
+		this.commentService.logCommentAction(ownerId, 'startThread', 0);
 		this.commentService.createCommentThreadTemplate(ownerId, this.editor.getModel()!.uri, range, this.editor.getId());
 		this.processNextThreadToAdd();
 		return;
