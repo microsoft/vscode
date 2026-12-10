@@ -21838,33 +21838,62 @@ suite('AgentHostChatContribution', () => {
 			});
 		});
 
-		test('routes the first draft mode to the already-created chat before the turn', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
-			const sessionUri = AgentSession.uri('copilot', 'draft-mode');
-			const chat = buildDefaultChatUri(sessionUri.toString());
-			agentHostService.sessionStates.set(sessionUri.toString(), {
-				...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Draft', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), defaultChat: chat }),
-				lifecycle: SessionLifecycle.Ready,
-				turns: [],
-				config: {
+		for (const chatOnly of [false, true]) {
+			test(`routes the first draft mode to the already-created chat before the turn (chat-only catalog: ${chatOnly})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const { sessionHandler, agentHostService, chatAgentService } = createContribution(disposables);
+				const sessionUri = AgentSession.uri('copilot', 'draft-mode');
+				const chat = buildDefaultChatUri(sessionUri.toString());
+				const config: NonNullable<SessionState['config']> = {
 					schema: { type: 'object', properties: { mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], sessionMutable: true, chatMutable: true } } },
 					values: { mode: 'interactive' },
-				},
-			});
-			const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/draft-mode' });
-			const content = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
-			disposables.add(toDisposable(() => content.dispose()));
-			const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
-			const sending = registered.impl.invoke(makeRequest({ message: 'Plan first', sessionResource, agentHostSessionConfig: { mode: 'plan' } }), () => { }, [], CancellationToken.None);
-			await timeout(10);
-			const turn = agentHostService.turnActions[0];
-			const mode = agentHostService.dispatchedActions.find(item => item.action.type === ActionType.ChatConfigChanged && item.action.config.mode === 'plan');
-			assert.strictEqual(mode?.channel, chat);
-			assert.ok(mode!.clientSeq < turn.clientSeq);
-			agentHostService.fireAction({ channel: turn.channel.toString(), action: turn.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turn.clientSeq } });
-			agentHostService.fireAction({ channel: turn.channel.toString(), action: { type: ActionType.ChatTurnComplete, turnId: (turn.action as ITurnStartedAction).turnId, duration: 1 }, serverSeq: 2, origin: undefined });
-			await sending;
-		}));
+				};
+				agentHostService.sessionStates.set(sessionUri.toString(), {
+					...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Draft', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), defaultChat: chat }),
+					lifecycle: SessionLifecycle.Ready,
+					turns: [],
+					config: chatOnly ? undefined : config,
+				});
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: '/draft-mode' });
+				const content = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => content.dispose()));
+				const registered = chatAgentService.registeredAgents.get('agent-host-copilot')!;
+				const rejected = registered.impl.invoke(makeRequest({ message: 'Withdrawn mode', sessionResource, agentHostSessionConfig: { mode: 'review' } }), () => { }, [], CancellationToken.None);
+				const rejection = assert.rejects(rejected, /(?:does not offer 'review'|selected mode 'review' is not available)/);
+				await timeout(10);
+				assert.strictEqual(agentHostService.turnActions.length, 0, 'an unavailable draft mode must not send in the previous mode');
+				await rejection;
+				if (chatOnly) {
+					const current = agentHostService.getSubscriptionUnmanaged<ChatState>(StateComponents.Chat, URI.parse(chat))!.value;
+					assert.ok(current && !(current instanceof Error));
+					agentHostService.applyChatSnapshot({ ...current, config });
+				}
+				const acknowledge = new DeferredPromise<void>();
+				let rejectionReason: string | undefined = 'mode retired';
+				agentHostService.dispatchConfirmed = async (channel, _subscription, action) => {
+					assert.strictEqual(action.type, ActionType.ChatConfigChanged);
+					agentHostService.dispatch(channel, action);
+					await acknowledge.p;
+					return { channel, action, serverSeq: 1, origin: undefined, rejectionReason };
+				};
+				const pending = registered.impl.invoke(makeRequest({ message: 'Changed on host', sessionResource, agentHostSessionConfig: { mode: 'plan' } }), () => { }, [], CancellationToken.None);
+				const refused = assert.rejects(pending, /mode retired/);
+				await timeout(10);
+				assert.strictEqual(agentHostService.turnActions.length, 0, 'no turn before the host confirms the write');
+				await acknowledge.complete();
+				await refused;
+				assert.strictEqual(agentHostService.turnActions.length, 0);
+				rejectionReason = undefined;
+				const sending = registered.impl.invoke(makeRequest({ message: 'Plan first', sessionResource, agentHostSessionConfig: { mode: 'plan' } }), () => { }, [], CancellationToken.None);
+				await timeout(10);
+				const turn = agentHostService.turnActions[0];
+				const mode = agentHostService.dispatchedActions.findLast(item => item.action.type === ActionType.ChatConfigChanged && item.action.config.mode === 'plan');
+				assert.strictEqual(mode?.channel, chat);
+				assert.ok(mode!.clientSeq < turn.clientSeq);
+				agentHostService.fireAction({ channel: turn.channel.toString(), action: turn.action, serverSeq: 1, origin: { clientId: agentHostService.clientId, clientSeq: turn.clientSeq } });
+				agentHostService.fireAction({ channel: turn.channel.toString(), action: { type: ActionType.ChatTurnComplete, turnId: (turn.action as ITurnStartedAction).turnId, duration: 1 }, serverSeq: 2, origin: undefined });
+				await sending;
+			}));
+		}
 
 		test('handler authenticates a follow-up without a model selection for the chat\'s current model', async () => {
 			const authenticatedSessions: string[] = [];

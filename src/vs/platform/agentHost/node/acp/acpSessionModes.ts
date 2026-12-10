@@ -10,8 +10,6 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { ResolveSessionConfigResult } from '../../common/state/protocol/commands.js';
 import type { IAcpSessionMode, IAcpSessionSetup } from './acpProtocol.js';
 
-const nativeModeKey = 'acpMode';
-
 export interface IAcpModes {
 	readonly choices: readonly IAcpSessionMode[];
 	readonly current?: string;
@@ -57,7 +55,7 @@ function roleMapping(choices: readonly IAcpSessionMode[], hints: readonly IAcpMo
 }
 
 export function selectedAcpMode(config: Readonly<Record<string, unknown>> | undefined, hints: readonly IAcpModeHint[]): string | undefined {
-	const native = config?.[nativeModeKey];
+	const native = config?.[SessionConfigKey.AcpMode];
 	if (typeof native === 'string') {
 		return native;
 	}
@@ -68,13 +66,13 @@ export function selectedAcpMode(config: Readonly<Record<string, unknown>> | unde
 export function acpModeConfig(modes: IAcpModes | undefined, hints: readonly IAcpModeHint[], base?: ResolveSessionConfigResult): ResolveSessionConfigResult {
 	const properties = { ...base?.schema.properties };
 	const values = { ...base?.values };
-	delete properties[nativeModeKey];
+	delete properties[SessionConfigKey.AcpMode];
 	delete properties[SessionConfigKey.Mode];
-	delete values[nativeModeKey];
+	delete values[SessionConfigKey.AcpMode];
 	delete values[SessionConfigKey.Mode];
 	if (modes?.choices.length && modes.choices.some(choice => choice.id === modes.current)) {
 		const roles = roleMapping(modes.choices, hints);
-		const key = roles ? SessionConfigKey.Mode : nativeModeKey;
+		const key = roles ? SessionConfigKey.Mode : SessionConfigKey.AcpMode;
 		const ids = roles ? [...roles.keys()] : modes.choices.map(mode => mode.id);
 		const current = modes.choices.findIndex(mode => mode.id === modes.current);
 		properties[key] = {

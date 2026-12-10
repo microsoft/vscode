@@ -8,7 +8,7 @@ import { IConfigurationService } from '../../../../../../platform/configuration/
 import { IWorkspaceContextService } from '../../../../../../platform/workspace/common/workspace.js';
 import { IAgentHostService, type IAgentConnection } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { ActionType } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
+import { ActionType, type ChatConfigChangedAction, type SessionConfigChangedAction } from '../../../../../../platform/agentHost/common/state/protocol/actions.js';
 import { getSessionChatResource, StateComponents, type ChatConfigState, type ChatState, type RootState, type SessionConfigState, type SessionState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ResolveSessionConfigResult } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import { readChatSandboxState, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
@@ -100,7 +100,10 @@ export function getAgentHostChatConfig(state: SessionState, backendChat: string 
 	if (!sameAgent && !chat?.schema) {
 		return undefined;
 	}
-	return state.config && getAgentHostEffectiveChatConfig(state.config, chat, completeValues, sameAgent);
+	if (state.config) {
+		return getAgentHostEffectiveChatConfig(state.config, chat, completeValues, sameAgent);
+	}
+	return chat?.schema ? { schema: chat.schema, values: chat.values } : undefined;
 }
 
 /**
@@ -121,8 +124,13 @@ export function hostAppliesSessionConfigToDefaultChat(rootState: RootState | Err
 	return hostPublishesCompleteChatConfig(rootState);
 }
 
+interface IAgentHostConfigChange {
+	readonly channel: string;
+	readonly action: ChatConfigChangedAction | SessionConfigChangedAction;
+}
+
 /**
- * Sends a config change for a chat: the properties the session's schema lets a
+ * Routes a config change for a chat: the properties the session's schema lets a
  * chat set go to the chat (for a subagent, to its nearest spawning chat that is
  * not one, as the host does), everything else to its session, in that order.
  * The session's config is its default chat's: on a host that applies session
@@ -136,7 +144,8 @@ export function hostAppliesSessionConfigToDefaultChat(rootState: RootState | Err
  * dependency between them (validation of either reads only the effective
  * values already applied), and pickers send one property at a time.
  */
-export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection, 'dispatch' | 'rootState'>, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): void {
+export function getAgentHostConfigChanges(root: RootState | Error | undefined, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): IAgentHostConfigChange[] {
+	const changes: IAgentHostConfigChange[] = [];
 	const target = backendChat !== undefined ? getChatConfigWriteTarget(state?.chats, backendChat) : undefined;
 	if (target !== undefined && chatConfig) {
 		for (const [key, value] of Object.entries(partial)) {
@@ -149,12 +158,12 @@ export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection,
 		// A chat on another agent than its session's sets only its agent's chat-settable properties; nothing reaches the session.
 		const own = Object.fromEntries(Object.entries(partial).filter(([key]) => isChatConfigProperty(chatConfig?.schema, key)));
 		if (target !== undefined && Object.keys(own).length > 0) {
-			connection.dispatch(target, { type: ActionType.ChatConfigChanged, config: own });
+			changes.push({ channel: target, action: { type: ActionType.ChatConfigChanged, config: own } });
 		}
-		return;
+		return changes;
 	}
 	const { chat, session } = target !== undefined ? splitChatConfigPatch(chatConfig?.schema ?? state?.config?.schema, partial) : { chat: {}, session: partial };
-	if (target !== undefined && target === state?.defaultChat && hostAppliesSessionConfigToDefaultChat(connection.rootState.value)) {
+	if (target !== undefined && target === state?.defaultChat && hostAppliesSessionConfigToDefaultChat(root)) {
 		// What the session may set too goes to the session, which the host applies to its default chat.
 		for (const key of Object.keys(chat)) {
 			if (state.config?.schema.properties[key]?.sessionMutable) {
@@ -164,7 +173,7 @@ export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection,
 		}
 	}
 	if (target !== undefined && Object.keys(chat).length > 0) {
-		connection.dispatch(target, { type: ActionType.ChatConfigChanged, config: chat });
+		changes.push({ channel: target, action: { type: ActionType.ChatConfigChanged, config: chat } });
 	}
 	// A key owned by the default chat but absent from a sibling's own schema is not a session-wide setting.
 	if (target !== undefined && target !== state?.defaultChat && chatConfig) {
@@ -175,7 +184,14 @@ export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection,
 		}
 	}
 	if (Object.keys(session).length > 0) {
-		connection.dispatch(backendSession.toString(), { type: ActionType.SessionConfigChanged, config: session });
+		changes.push({ channel: backendSession.toString(), action: { type: ActionType.SessionConfigChanged, config: session } });
+	}
+	return changes;
+}
+
+export function dispatchAgentHostConfigChange(connection: Pick<IAgentConnection, 'dispatch' | 'rootState'>, backendSession: URI, backendChat: string | undefined, state: SessionState | undefined, partial: Record<string, unknown>, chatConfig?: SessionConfigState): void {
+	for (const { channel, action } of getAgentHostConfigChanges(connection.rootState.value, backendSession, backendChat, state, partial, chatConfig)) {
+		connection.dispatch(channel, action);
 	}
 }
 

@@ -69,7 +69,7 @@ suite('AcpAgent', () => {
 		await fs.promises.rm(workspace, { recursive: true, force: true });
 	});
 
-	ensureNoDisposablesAreLeakedInTestSuite();
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	async function createChat() {
 		return agent.chats.createChat(chat, session, { workingDirectories: [URI.file(workspace)] });
@@ -266,6 +266,17 @@ suite('AcpAgent', () => {
 		} finally {
 			provider.dispose();
 		}
+	});
+
+	test('id and name hints offer native modes without assuming semantic roles or selecting the first hint', async () => {
+		const modes = [{ id: 'audit-2', name: 'Review changes' }, { id: 'make-1', name: 'Make changes' }];
+		const provider = disposables.add(new AcpAgent({ id: 'example', command: 'wrapper', modes }, () => agentProcess.transport, new NullLogService(),
+			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({ getWorkingDirectoryState: () => ({ kind: 'workspaceless' }) })));
+		const draft = await provider.resolveChatConfig({});
+		assert.deepStrictEqual({ keys: Object.keys(draft.schema.properties), labels: draft.schema.properties.acpMode.enumLabels, values: draft.values }, {
+			keys: ['acpMode'], labels: ['Review changes', 'Make changes'], values: {},
+		});
+		assert.deepStrictEqual((await provider.resolveChatConfig({ config: { acpMode: 'make-1' } })).values, { acpMode: 'make-1' });
 	});
 
 	test('a rejected or unconfirmed mode never sends the prompt or changes the confirmed value', async () => {

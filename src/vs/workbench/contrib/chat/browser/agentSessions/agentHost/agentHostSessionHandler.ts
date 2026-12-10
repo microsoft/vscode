@@ -201,7 +201,7 @@ import { buildHostLocalEventsPath } from '../../copilotCliEventsUri.js';
 import { ICopilotHomeService } from '../../../../../services/environment/common/copilotHomeService.js';
 import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
-import { dispatchAgentHostConfigChange } from './applyAgentHostSessionConfig.js';
+import { getAgentHostChatConfig, getAgentHostConfigChanges, hostPublishesCompleteChatConfig } from './applyAgentHostSessionConfig.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
@@ -2340,6 +2340,42 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		this._register(this._chatAgentService.registerDynamicAgent(agentData, agentImpl));
 	}
 
+	/** Do not start a turn in the previous mode when the host rejects the draft's selection. */
+	private async _applyConfigBeforeTurn(session: URI, chat: string, partial: Record<string, unknown>, token: CancellationToken): Promise<void> {
+		const connection = this._config.connection;
+		const sessionKey = session.toString();
+		const state = this._getRawSessionState(sessionKey);
+		const config = state && getAgentHostChatConfig(state, chat, resource => connection.getSubscriptionUnmanaged(StateComponents.Chat, URI.parse(resource))?.value, hostPublishesCompleteChatConfig(connection.rootState.value));
+		const modeKeys = [SessionConfigKey.Mode, SessionConfigKey.AcpMode].filter(key => typeof partial[key] === 'string');
+		const changes = getAgentHostConfigChanges(connection.rootState.value, session, chat, state, partial, config);
+		for (const key of modeKeys) {
+			if (!config?.schema.properties[key] || !changes.some(({ action }) => Object.hasOwn(action.config, key))) {
+				throw new Error(localize('agentHost.draftModeUnavailable', "The selected mode '{0}' is not available in this chat. Choose another mode and try again.", String(partial[key])));
+			}
+		}
+
+		for (const { channel, action } of changes) {
+			if (!modeKeys.some(key => Object.hasOwn(action.config, key))) {
+				connection.dispatch(channel, action);
+				continue;
+			}
+			// The catalog can change after local validation. An optimistic write is not an acknowledgement.
+			const sub: IAgentSubscription<ChatState | SessionState> = action.type === ActionType.ChatConfigChanged
+				? this._ensureChatSubscription(sessionKey, channel) : this._ensureSessionSubscription(sessionKey);
+			const source = new CancellationTokenSource(token);
+			const listener = this._lifetime.token.onCancellationRequested(() => source.cancel());
+			try {
+				const ack = await connection.dispatchConfirmed(channel, sub, action, source.token);
+				if (ack.rejectionReason) {
+					throw new Error(localize('agentHost.draftModeRejected', "The selected mode could not be applied: {0}", ack.rejectionReason));
+				}
+			} finally {
+				listener.dispose();
+				source.dispose();
+			}
+		}
+	}
+
 	private async _invokeAgent(
 		request: IChatAgentRequest,
 		progress: (parts: IChatProgress[]) => void,
@@ -2485,11 +2521,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					}
 				}
 				if (Object.keys(sessionConfig).length > 0) {
-					// An eager-created chat already owns its mode. Route the draft selection
-					// exactly as the running picker would, before dispatching this turn.
-					const own = chatSub.value instanceof Error ? undefined : chatSub.value?.config;
-					dispatchAgentHostConfigChange(this._config.connection, resolvedSession, chatURI, this._getRawSessionState(sessionKey),
-						sessionConfig, own?.schema ? { schema: own.schema, values: own.values } : undefined);
+					await this._applyConfigBeforeTurn(resolvedSession, chatURI, sessionConfig, cancellationToken);
 				}
 			}
 

@@ -263,6 +263,31 @@ suite('AgentHostModePicker', () => {
 		});
 	});
 
+	for (const draft of [true, false]) {
+		test(`renders native mode labels and writes the selected ID to the owning chat (draft=${draft})`, async () => {
+			const { config, configChanged, trigger, actionWidget, chatWrites, activeChat } = setup(true, true, false, false, 'linux', draft);
+			const resource = URI.parse('agent-host-fixture:/session#sibling');
+			activeChat.set(upcastPartial<IChat>({ resource }), undefined);
+			delete config.schema.properties.mode;
+			config.schema.properties.acpMode = { type: 'string', title: 'Mode', enum: ['review-v2', 'edit-v1'], enumLabels: ['Review only', 'Make edits'], chatMutable: true, sessionMutable: true };
+			config.values = { acpMode: 'review-v2' };
+			configChanged.fire('test-session');
+			assert.strictEqual(trigger.textContent, 'Review only');
+			trigger.click();
+			assert.deepStrictEqual(actionWidget.items.map(i => i.label), ['Review only', 'Make edits']);
+			await actionWidget.select('Make edits');
+			assert.deepStrictEqual(chatWrites, [{ chat: resource.toString(), property: 'acpMode', value: 'edit-v1' }]);
+			trigger.click();
+			config.schema.properties.acpMode = { ...config.schema.properties.acpMode, enum: ['edit-v1'], enumLabels: ['Make edits'] };
+			configChanged.fire('test-session');
+			await actionWidget.select('Review only');
+			assert.strictEqual(chatWrites.length, 1, 'a withdrawn choice in an open menu cannot write');
+			delete config.schema.properties.acpMode;
+			configChanged.fire('test-session');
+			assert.strictEqual(trigger.parentElement?.style.display, 'none');
+		});
+	}
+
 	test('uses one shared tooltip for the combined label', () => {
 		const { trigger, hoverTargets } = setup();
 		assert.deepStrictEqual(hoverTargets.map(target => target === trigger), [true]);

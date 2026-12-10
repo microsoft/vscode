@@ -31,6 +31,8 @@ export const enum SessionConfigKey {
 	Branch = 'branch',
 	/** `'mode'` — agent execution mode (interactive / plan / autopilot). */
 	Mode = 'mode',
+	/** Native ACP mode IDs without a one-to-one mapping to VS Code execution modes. */
+	AcpMode = 'acpMode',
 	/** `'worktreeBranchPrefix'` — host-owned prefix for the worktree branch name. */
 	WorktreeBranchPrefix = 'worktreeBranchPrefix',
 	/** `'worktreeIncludeFiles'` — host-owned `.gitignore`-syntax patterns for git-ignored files copied into a new worktree. */

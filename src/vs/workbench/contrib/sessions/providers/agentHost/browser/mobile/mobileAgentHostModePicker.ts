@@ -57,7 +57,8 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		if (this._isCurrentlyResolvingConfig()) {
 			return false;
 		}
-		if (this._phonePresenter.enabled.get()) {
+		// The combined sheet presents semantic VS Code modes; native IDs use the schema-backed list.
+		if (this._phonePresenter.enabled.get() && this._getActiveContext()?.property === this._property) {
 			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',
