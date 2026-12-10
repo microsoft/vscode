@@ -74,6 +74,12 @@ registerAction2(class InstallAppleContainerAction extends Action2 {
 				notificationService.notify({ severity: Severity.Warning, telemetry: NotificationTelemetryId.AppleContainerInstallError, message: unsupported });
 				return;
 			}
+			if (installation.otherExecutable) {
+				notifyResult(installation.installedVersion
+					? localize('installAppleContainer.otherExecutableVersion', "Dev Containers use Apple container {0} at {1}, which Apple's installer package doesn't update. Update it the way you installed it, for example with Homebrew.", installation.installedVersion, installation.otherExecutable)
+					: localize('installAppleContainer.otherExecutable', "Dev Containers use Apple container at {0}, which Apple's installer package doesn't update. Update it the way you installed it, for example with Homebrew.", installation.otherExecutable));
+				return;
+			}
 			latest = await progressService.withProgress({
 				location: ProgressLocation.Notification,
 				telemetry: NotificationTelemetryId.AppleContainerInstall,

@@ -16,8 +16,10 @@ export interface IAppleContainerInstallation {
 	readonly unsupported?: AppleContainerUnsupportedReason;
 	/** The macOS version, e.g. `26.1`, when known. */
 	readonly macOSVersion?: string;
-	/** The version of the installed `container` CLI. */
+	/** The version of the `container` CLI that Dev Containers use. */
 	readonly installedVersion?: string;
+	/** The `container` CLI that Dev Containers use, when it is not the one that Apple's installer package installs, e.g. one from Homebrew. */
+	readonly otherExecutable?: string;
 }
 
 /** A release of Apple's container that has a signed installer package. */
@@ -52,8 +54,10 @@ export interface IAppleContainerInstallerService {
 	/**
 	 * Downloads a release's signed installer package to a temporary folder, verifies that Apple signed and notarized it,
 	 * stops Apple's container services when they run, and opens the package with macOS Installer, which asks for an
-	 * administrator password. Resolves with the installation once Installer quits, also when the user cancelled it there.
-	 * Rejects with a cancellation error after {@link cancelInstall}.
+	 * administrator password. Resolves with the installation once Installer quits, also when the user cancelled it there,
+	 * or right away when the CLI that Dev Containers use has the version or a newer one. Rejects when that CLI is an
+	 * {@link IAppleContainerInstallation.otherExecutable}, and with a cancellation error after {@link cancelInstall}, which
+	 * leaves Installer open; other installations are rejected until it quits.
 	 */
 	install(installId: string, version: string): Promise<IAppleContainerInstallation>;
 	cancelInstall(installId: string): Promise<void>;

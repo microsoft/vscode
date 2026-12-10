@@ -16,9 +16,13 @@ import { Disposable } from '../../../base/common/lifecycle.js';
 import { join } from '../../../base/common/path.js';
 import { vArray, vNumber, vObj, vOptionalProp, vString, vUnknown } from '../../../base/common/validation.js';
 import { localize } from '../../../nls.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { ILogService } from '../../log/common/log.js';
 import { asJson, IRequestService, isSuccess } from '../../request/common/request.js';
-import { AppleContainerUnsupportedReason, IAppleContainerInstallation, IAppleContainerInstallerService, IAppleContainerInstallProgress, IAppleContainerRelease } from '../common/appleContainerInstaller.js';
+import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
+import { AppleContainerUnsupportedReason, compareAppleContainerVersions, IAppleContainerInstallation, IAppleContainerInstallerService, IAppleContainerInstallProgress, IAppleContainerRelease } from '../common/appleContainerInstaller.js';
+import { findContainerExecutable } from './containerWrapper/appleContainerCli.js';
 
 const LOG_PREFIX = '[AppleContainerInstaller]';
 const releasesApiUrl = 'https://api.github.com/repos/apple/container/releases';
@@ -96,7 +100,7 @@ export function parseAppleContainerVersion(output: string): string | undefined {
 	return /\bversion\s+v?(?<version>\d+(?:\.\d+)+)/.exec(output)?.groups?.version;
 }
 
-interface ICommandResult {
+export interface ICommandResult {
 	readonly code: number;
 	readonly stdout: string;
 	readonly stderr: string;
@@ -136,25 +140,31 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 	readonly onDidChangeInstallProgress = this._onDidChangeInstallProgress.event;
 
 	private readonly _installs = new Map<string, CancellationTokenSource>();
+	/** Until macOS Installer quits, which it doesn't when the installation that opened it is cancelled. */
+	private _installerRunning: Promise<void> | undefined;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
 		@IRequestService private readonly _requestService: IRequestService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@INativeEnvironmentService private readonly _environmentService: INativeEnvironmentService,
 	) {
 		super();
 	}
 
 	async getInstallation(): Promise<IAppleContainerInstallation> {
-		if (process.platform !== 'darwin') {
+		const darwinVersion = this._getDarwinVersion();
+		if (darwinVersion === undefined) {
 			return { unsupported: 'platform' };
 		}
-		const [macOSVersion, appleSilicon, installedVersion] = await Promise.all([this._getMacOSVersion(), this._isAppleSilicon(), this._getInstalledVersion()]);
+		const [macOSVersion, appleSilicon, cli] = await Promise.all([this._getMacOSVersion(), this._isAppleSilicon(), this._getInstalledCli()]);
 		// macOS 26 is Darwin 25.
-		const unsupported: AppleContainerUnsupportedReason | undefined = !appleSilicon ? 'architecture' : parseInt(release(), 10) < 25 ? 'macOSVersion' : undefined;
+		const unsupported: AppleContainerUnsupportedReason | undefined = !appleSilicon ? 'architecture' : darwinVersion < 25 ? 'macOSVersion' : undefined;
 		return {
 			...(unsupported ? { unsupported } : {}),
 			...(macOSVersion ? { macOSVersion } : {}),
-			...(installedVersion ? { installedVersion } : {}),
+			...(cli?.version ? { installedVersion: cli.version } : {}),
+			...(cli && cli.executable !== containerCliPath ? { otherExecutable: cli.executable } : {}),
 		};
 	}
 
@@ -164,7 +174,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 	}
 
 	async install(installId: string, version: string): Promise<IAppleContainerInstallation> {
-		if (this._installs.size > 0) {
+		if (this._installs.size > 0 || this._installerRunning) {
 			throw new Error(localize('appleContainerInstaller.busy', "Apple container is already being installed."));
 		}
 		const tokenSource = new CancellationTokenSource();
@@ -189,6 +199,14 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 		if (!versionPattern.test(version)) {
 			throw new Error(`Invalid Apple container version: ${version}`);
 		}
+		if (installation.otherExecutable) {
+			throw new Error(localize('appleContainerInstaller.otherExecutable', "Dev Containers use Apple container at {0}, which its installer package doesn't update.", installation.otherExecutable));
+		}
+		// Another window may have installed it since the user confirmed, or the user installed a newer version.
+		if (installation.installedVersion && compareAppleContainerVersions(installation.installedVersion, version) >= 0) {
+			this._logService.info(`${LOG_PREFIX} Apple container ${installation.installedVersion} is installed, not installing ${version}`);
+			return installation;
+		}
 		const installerPackage = await this._fetchRelease(`${releasesApiUrl}/tags/${version}`, token);
 		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-'));
 		let removeFolder = true;
@@ -200,9 +218,9 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 			await this._verify(file, token);
 
 			// Apple's update script refuses to replace a version whose services run.
-			if (installation.installedVersion && (await runCommand(containerCliPath, ['system', 'status'], token)).code === 0) {
+			if (installation.installedVersion && (await this._runCommand(containerCliPath, ['system', 'status'], token)).code === 0) {
 				this._onDidChangeInstallProgress.fire({ installId, step: 'stopServices' });
-				const result = await runCommand(containerCliPath, ['system', 'stop'], token);
+				const result = await this._runCommand(containerCliPath, ['system', 'stop'], token);
 				if (result.code !== 0) {
 					throw new Error(localize('appleContainerInstaller.stopFailed', "Could not stop Apple container's services (exit {0}): {1}", result.code, (result.stderr || result.stdout).trim()));
 				}
@@ -210,7 +228,14 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 
 			this._onDidChangeInstallProgress.fire({ installId, step: 'installer' });
 			this._logService.info(`${LOG_PREFIX} Opening the installer package of Apple container ${installerPackage.version} with macOS Installer`);
-			const installer = runCommand('/usr/bin/open', ['-W', '-b', 'com.apple.installer', file], CancellationToken.None);
+			const installer = this._runCommand('/usr/bin/open', ['-W', '-b', 'com.apple.installer', file], CancellationToken.None);
+			// Cancelling leaves Installer open, so no other installation starts until it quits.
+			const installerRunning = this._installerRunning = installer.then(() => undefined, () => undefined);
+			void installerRunning.then(() => {
+				if (this._installerRunning === installerRunning) {
+					this._installerRunning = undefined;
+				}
+			});
 			let result: ICommandResult;
 			try {
 				result = await raceCancellationError(installer, token);
@@ -218,7 +243,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 				if (isCancellationError(error)) {
 					// Installer may still read the package, so the folder is removed once Installer quits.
 					removeFolder = false;
-					void installer.then(() => this._removeFolder(folder), () => this._removeFolder(folder));
+					void installerRunning.then(() => this._removeFolder(folder));
 				}
 				throw error;
 			}
@@ -235,7 +260,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 		}
 	}
 
-	private async _fetchRelease(url: string, token: CancellationToken): Promise<IAppleContainerInstallerPackage> {
+	protected async _fetchRelease(url: string, token: CancellationToken): Promise<IAppleContainerInstallerPackage> {
 		const context = await this._requestService.request({
 			type: 'GET',
 			url,
@@ -253,7 +278,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 		return installerPackage;
 	}
 
-	private async _download(installId: string, installerPackage: IAppleContainerInstallerPackage, file: string, token: CancellationToken): Promise<void> {
+	protected async _download(installId: string, installerPackage: IAppleContainerInstallerPackage, file: string, token: CancellationToken): Promise<void> {
 		this._onDidChangeInstallProgress.fire({ installId, step: 'download', receivedBytes: 0, totalBytes: installerPackage.size });
 		// GitHub redirects to a signed URL, which the request log must not show.
 		const context = await this._requestService.request({ type: 'GET', url: installerPackage.url, logUrl: false, callSite: 'appleContainerInstaller.download' }, token);
@@ -308,13 +333,13 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 
 	/** Refuses packages that the Developer ID of Apple's container team didn't sign or that Apple didn't notarize. */
 	private async _verify(file: string, token: CancellationToken): Promise<void> {
-		const signature = await runCommand('/usr/sbin/pkgutil', ['--check-signature', file], token);
+		const signature = await this._runCommand('/usr/sbin/pkgutil', ['--check-signature', file], token);
 		if (signature.code !== 0 || !isAppleContainerPackageSignature(signature.stdout)) {
 			this._logService.error(`${LOG_PREFIX} Unexpected signature of the installer package (exit ${signature.code}):\n${signature.stdout}${signature.stderr}`);
 			throw new Error(localize('appleContainerInstaller.signature', "The downloaded installer package of Apple container is not signed by Apple's Developer ID or not notarized. It was not installed."));
 		}
 		// spctl writes its assessment to stderr.
-		const assessment = await runCommand('/usr/sbin/spctl', ['--assess', '--type', 'install', '-vv', file], token);
+		const assessment = await this._runCommand('/usr/sbin/spctl', ['--assess', '--type', 'install', '-vv', file], token);
 		if (assessment.code !== 0 || !isAppleContainerPackageAssessment(assessment.stdout + assessment.stderr)) {
 			this._logService.error(`${LOG_PREFIX} macOS rejected the installer package (exit ${assessment.code}):\n${assessment.stdout}${assessment.stderr}`);
 			throw new Error(localize('appleContainerInstaller.assessment', "macOS did not accept the downloaded installer package of Apple container as notarized software. It was not installed."));
@@ -323,7 +348,7 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 
 	private async _getMacOSVersion(): Promise<string | undefined> {
 		try {
-			const result = await runCommand('/usr/bin/sw_vers', ['-productVersion'], CancellationToken.None);
+			const result = await this._runCommand('/usr/bin/sw_vers', ['-productVersion'], CancellationToken.None);
 			return result.code === 0 && result.stdout.trim() || undefined;
 		} catch (error) {
 			this._logService.warn(`${LOG_PREFIX} Could not read the macOS version`, getErrorMessage(error));
@@ -337,21 +362,46 @@ export class AppleContainerInstallerService extends Disposable implements IApple
 			return true;
 		}
 		try {
-			const result = await runCommand('/usr/sbin/sysctl', ['-n', 'hw.optional.arm64'], CancellationToken.None);
+			const result = await this._runCommand('/usr/sbin/sysctl', ['-n', 'hw.optional.arm64'], CancellationToken.None);
 			return result.code === 0 && result.stdout.trim() === '1';
 		} catch {
 			return false;
 		}
 	}
 
-	private async _getInstalledVersion(): Promise<string | undefined> {
-		try {
-			const result = await runCommand(containerCliPath, ['--version'], CancellationToken.None);
-			return result.code === 0 ? parseAppleContainerVersion(result.stdout) : undefined;
-		} catch {
-			// Not installed.
+	/** The `container` CLI that Dev Containers use, see `DevContainerAgentHostService._resolveEngineExecutable`, and its version. */
+	private async _getInstalledCli(): Promise<{ readonly executable: string; readonly version?: string } | undefined> {
+		const executable = await this._findContainerExecutable();
+		if (!executable) {
 			return undefined;
 		}
+		try {
+			const result = await this._runCommand(executable, ['--version'], CancellationToken.None);
+			return { executable, version: result.code === 0 ? parseAppleContainerVersion(result.stdout) : undefined };
+		} catch (error) {
+			this._logService.warn(`${LOG_PREFIX} Could not read the version of ${executable}`, getErrorMessage(error));
+			return { executable };
+		}
+	}
+
+	/** Finds the CLI in the user's shell environment, as Dev Containers do. */
+	protected async _findContainerExecutable(): Promise<string | undefined> {
+		let environment = process.env;
+		try {
+			environment = { ...process.env, ...await getResolvedShellEnv(this._configurationService, this._logService, { ...this._environmentService.args, 'force-user-env': true }, process.env) };
+		} catch (error) {
+			this._logService.warn(`${LOG_PREFIX} Could not resolve the shell environment`, getErrorMessage(error));
+		}
+		return findContainerExecutable(environment);
+	}
+
+	/** The major version of Darwin, on macOS. */
+	protected _getDarwinVersion(): number | undefined {
+		return process.platform === 'darwin' ? parseInt(release(), 10) : undefined;
+	}
+
+	protected _runCommand(command: string, args: readonly string[], token: CancellationToken): Promise<ICommandResult> {
+		return runCommand(command, args, token);
 	}
 
 	private async _removeFolder(folder: string): Promise<void> {
