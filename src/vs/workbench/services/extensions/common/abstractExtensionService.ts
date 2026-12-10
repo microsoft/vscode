@@ -209,9 +209,10 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		}));
 
 		this._register(this._lifecycleService.onWillShutdown(event => {
-			// Tasks that hold an extension lock store state, so they finish before the window can no
-			// longer store it. This is a joiner of its own so that a window that takes long to
-			// close says what it is waiting for.
+			// Tasks that hold an extension lock get to finish before their extension host is stopped.
+			// This is a joiner of its own so that a window that takes long to close says what it is
+			// waiting for. Known gap: the storage of the window closes as soon as the shutdown starts,
+			// so what such a task stores after that, a secret for example, is not saved.
 			event.join(this._extensionHostManagers.drainExtensionLocks(), {
 				id: 'join.drainExtensionLocks',
 				label: nls.localize('drainExtensionLocks', "Waiting for extensions to finish their work"),
