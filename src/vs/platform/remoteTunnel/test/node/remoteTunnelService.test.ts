@@ -300,7 +300,7 @@ suite('Remote tunnel', () => {
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
 	});
 
-	test('restores whether the tunnel is shared next to the GitHub environment, promotes or stops it only while it still is, and demotes a tunnel to share it next to the GitHub environment', async () => {
+	test('restores whether the tunnel is shared next to the GitHub environment, and promotes or stops it only while it still is', async () => {
 		const loggerService = new NullLoggerService();
 		const storageService = new InMemoryStorageService();
 		const coordinators: TestTunnelProcessCoordinator[] = [];
@@ -351,26 +351,14 @@ suite('Remote tunnel', () => {
 		await promoted.stopTunnel();
 		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
 		await promoted.stopSecondaryTunnel();
-		const stoppedSecondary = await promoted.getMode();
-		// Sharing this computer as a GitHub environment can keep its tunnel running next to it.
-		await promoted.startTunnel({ active: true, asService: false, session: { ...session, token: 'token' } });
-		const demoted = await promoted.demoteTunnel();
-		const reloadedAfterDemotion = createService();
-		services.push(reloadedAfterDemotion);
-		const reloadedAfterDemotionMode = await reloadedAfterDemotion.getMode();
-		await promoted.stopSecondaryTunnel();
-		const demotedAfterStop = await promoted.demoteTunnel();
 
-		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: reloadedAfterStopMode, keptAfterPromotion, stoppedSecondary, demoted, reloadedAfterDemotion: reloadedAfterDemotionMode, demotedAfterStop }, {
+		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: reloadedAfterStopMode, keptAfterPromotion, stoppedSecondary: await promoted.getMode() }, {
 			restored: { active: true, asService: false, secondary: true, session },
 			promoted: { active: true, asService: false, session },
 			promotedAfterStop: { active: false },
 			reloadedAfterStop: { active: false },
 			keptAfterPromotion: { active: true, asService: false, secondary: false, session: { ...session, token: 'token' } },
 			stoppedSecondary: { active: false },
-			demoted: { active: true, asService: false, secondary: true, session: { ...session, token: 'token' } },
-			reloadedAfterDemotion: { active: true, asService: false, secondary: true, session },
-			demotedAfterStop: { active: false },
 		});
 	});
 

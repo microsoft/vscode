@@ -29,7 +29,7 @@ import { ILogService, NullLogService } from '../../../../../platform/log/common/
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
 import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
 import { TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { FileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -100,13 +100,6 @@ class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
 		return this.mode;
 	}
 
-	override async demoteTunnel(): Promise<TunnelMode> {
-		if (this.mode.active && !this.mode.secondary && !this.mode.asService) {
-			this.fireMode({ ...this.mode, secondary: true });
-		}
-		return this.mode;
-	}
-
 	deferInitialState(): void {
 		this._deferInitialState = true;
 	}
@@ -135,6 +128,7 @@ class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
 class TestMissionControlSharingService extends mock<IMissionControlSharingService>() {
 	override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 	override readonly enabled = observableValue<boolean>(this, false);
+	override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 	override readonly environmentName = observableValue<string | undefined>(this, undefined);
 	readonly calls: boolean[] = [];
 
@@ -142,10 +136,11 @@ class TestMissionControlSharingService extends mock<IMissionControlSharingServic
 		this.environmentName.set(name.trim(), undefined);
 	}
 
-	override async setEnabled(enabled: boolean): Promise<void> {
+	override async setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void> {
 		this.calls.push(enabled);
 		transaction(tx => {
 			this.enabled.set(enabled, tx);
+			this.nextToDevTunnel.set(enabled && !!options?.nextToDevTunnel, tx);
 			this.state.set(enabled ? 'enabled' : 'disabled', tx);
 		});
 	}
@@ -224,7 +219,12 @@ suite('RemoteConnectionsActionViewItem', () => {
 		const sharing = new TestMissionControlSharingService();
 		store.add(configuration.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)) {
-				void sharing.setEnabled(false);
+				// Like the sharing service, which keeps a GitHub environment shared next to the Dev Tunnel as GitHub Environments become the method.
+				if (sharing.nextToDevTunnel.get() && isGitHubEnvironmentBackend(configuration.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId) ?? 'devTunnel')) {
+					sharing.nextToDevTunnel.set(false, undefined);
+				} else {
+					void sharing.setEnabled(false);
+				}
 			}
 		}));
 		const notifications = new TestNotificationService();
@@ -899,26 +899,6 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	for (const source of ['continueOn', 'remotesEditor'] as const) {
-		test(`choosing GitHub Environments from ${source} while a Dev Tunnel shares this computer ${source === 'continueOn' ? 'keeps the tunnel running next to the GitHub environment' : 'stops the tunnel'}`, async () => {
-			const { instantiation, run, sharing, remoteTunnel } = fixture();
-			await timeout(0);
-			remoteTunnel.fireMode({ active: true, asService: false, session: { providerId: 'github', sessionId: 'session', accountLabel: 'Account' } });
-			remoteTunnel.fireStatus({ type: 'connected', info: { tunnelName: 'laptop', isAttached: false }, serviceInstallFailed: false });
-			const state = store.add(instantiation.createInstance(RemoteConnectionsState));
-			const sharingChoice = store.add(instantiation.createInstance(RemoteConnectionsSharing, state, () => run(), source));
-			await sharingChoice.selectMethod('githubEnvironment');
-			await timeout(0);
-			assert.deepStrictEqual({
-				sharing: sharing.state.get(),
-				tunnel: remoteTunnel.mode.active ? { secondary: !!remoteTunnel.mode.secondary } : 'off',
-			}, {
-				sharing: 'enabled',
-				tunnel: source === 'continueOn' ? { secondary: true } : 'off',
-			});
-		});
-	}
-
 	test('applies GitHub Environments chosen while Dev Tunnels is still being saved as the connection method', async () => {
 		const { openMenu, closeMenu, update, configuration, sharing, remoteTunnel, selectMethodEvents } = fixture('githubEnvironment');
 		const saved = new DeferredPromise<void>();
@@ -1008,6 +988,41 @@ suite('RemoteConnectionsActionViewItem', () => {
 			],
 		});
 	});
+
+	for (const method of ['githubEnvironment', 'devTunnel', 'off'] as const) {
+		test(`choosing ${method} with a GitHub environment shared next to the Dev Tunnel`, async () => {
+			const { instantiation, run, sharing, remoteTunnel, configuration, selectMethodEvents } = fixture();
+			const state = store.add(instantiation.createInstance(RemoteConnectionsState));
+			const editor = store.add(instantiation.createInstance(RemoteConnectionsSharing, state, () => run(), 'remotesEditor'));
+			await editor.selectMethod('devTunnel');
+			remoteTunnel.fireMode({ active: true, asService: false, session: { providerId: 'github', sessionId: 'session', accountLabel: 'Account' } });
+			await sharing.setEnabled(true, { nextToDevTunnel: true });
+			const before = editor.sharesGitHubEnvironmentNextToDevTunnel;
+			await editor.selectMethod(method);
+			await timeout(0);
+			assert.deepStrictEqual({
+				before,
+				after: editor.sharesGitHubEnvironmentNextToDevTunnel,
+				preference: configuration.getValue(AgentHostRemoteConnectionsSettingId),
+				sharing: sharing.state.get(),
+				tunnel: remoteTunnel.status.type,
+				toggles: run.callCount,
+				event: selectMethodEvents()[1],
+			}, {
+				before: true,
+				after: method === 'devTunnel',
+				preference: method === 'githubEnvironment' ? 'githubEnvironment' : 'devTunnel',
+				sharing: method === 'off' ? 'disabled' : 'enabled',
+				tunnel: method === 'devTunnel' ? 'connected' : 'disconnected',
+				toggles: method === 'off' ? 2 : 1,
+				event: {
+					githubEnvironment: { source: 'remotesEditor', method, previousMethod: 'devTunnel', activeMethod: 'githubEnvironment', result: 'applied', gitHubEnvironments: 'enabled' },
+					devTunnel: { source: 'remotesEditor', method, previousMethod: 'devTunnel', activeMethod: 'devTunnel', result: 'unchanged', gitHubEnvironments: 'enabled' },
+					off: { source: 'remotesEditor', method, previousMethod: 'devTunnel', activeMethod: 'off', result: 'applied', gitHubEnvironments: 'enabled' },
+				}[method],
+			});
+		});
+	}
 
 	test('reflects changes made directly to the setting in the toggle and method menu', async () => {
 		const { configuration, primary, openMenu, closeMenu, sharing, run } = fixture();
@@ -1803,6 +1818,42 @@ suite('ToggleRemoteConnectionsActionViewItem', () => {
 				'Dev Tunnels chosen in another window, read after its other changes': { secondary: false },
 				'sharing turned off before this window applies Dev Tunnels': 'off',
 				'GitHub environment off at startup': 'off',
+			}[change]);
+		});
+	}
+
+	for (const change of ['Dev Tunnel stopped', 'Dev Tunnel off at startup', 'Dev Tunnel restored late at startup', 'Dev Tunnel stopped after another window chose GitHub Environments'] as const) {
+		test(`a GitHub environment shared next to the Dev Tunnel and the ${change}`, async () => {
+			const remoteTunnel = store.add(new TestRemoteTunnelService());
+			const configuration = backendConfiguration();
+			const sharing = new TestMissionControlSharingService();
+			await sharing.setEnabled(true, { nextToDevTunnel: true });
+			const active: ActiveTunnelMode = { active: true, asService: false, session: { providerId: 'github', sessionId: 'session', accountLabel: 'Account' } };
+			if (change === 'Dev Tunnel restored late at startup') {
+				remoteTunnel.deferInitialState();
+			} else if (change !== 'Dev Tunnel off at startup') {
+				remoteTunnel.mode = active;
+			}
+			store.add(new TunnelHostContribution(
+				new MockContextKeyService(), remoteTunnel, new NullActionViewItemService(), configuration,
+				sharing, store.add(new NullLogService()), new TestNotificationService(),
+			));
+			await timeout(0);
+			if (change === 'Dev Tunnel stopped') {
+				await remoteTunnel.stopTunnel();
+			} else if (change === 'Dev Tunnel restored late at startup') {
+				remoteTunnel.completeInitialState(active, { type: 'connecting' });
+			} else if (change === 'Dev Tunnel stopped after another window chose GitHub Environments') {
+				// That window keeps the GitHub environment and stops the tunnel before this window reads the method.
+				configuration.writeElsewhere(AgentHostRemoteConnectionsSettingId, 'githubEnvironment');
+				await remoteTunnel.stopTunnel();
+			}
+			await timeout(0);
+			assert.deepStrictEqual(sharing.calls, {
+				'Dev Tunnel stopped': [true, false],
+				'Dev Tunnel off at startup': [true, false],
+				'Dev Tunnel restored late at startup': [true],
+				'Dev Tunnel stopped after another window chose GitHub Environments': [true],
 			}[change]);
 		});
 	}

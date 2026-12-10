@@ -41,12 +41,6 @@ export interface IRemoteTunnelService {
 	 */
 	promoteSecondaryTunnel(): Promise<TunnelMode>;
 	/**
-	 * Keeps a tunnel that is the sharing method running next to the GitHub environment ({@link ActiveTunnelMode.secondary}),
-	 * without restarting it, before the GitHub environment becomes the sharing method. A tunnel that runs as a service
-	 * stays unchanged. Resolves to the resulting mode.
-	 */
-	demoteTunnel(): Promise<TunnelMode>;
-	/**
 	 * Stops a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}), if it still is one, so
 	 * that a tunnel promoted to the sharing method in the meantime keeps running. With `unlessConnected`, a tunnel that
 	 * connected by now keeps running too, e.g. because a client got it in the meantime. With `onlyIfDisconnected`, also

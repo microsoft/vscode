@@ -241,7 +241,6 @@ class StubRemoteTunnelService extends Disposable implements IRemoteTunnelService
 
 	async stopTunnel(): Promise<void> { }
 	async promoteSecondaryTunnel(): Promise<TunnelMode> { return INACTIVE_TUNNEL_MODE; }
-	async demoteTunnel(): Promise<TunnelMode> { return INACTIVE_TUNNEL_MODE; }
 	async stopSecondaryTunnel(): Promise<void> { }
 
 	async getTunnelName(): Promise<string | undefined> {

@@ -45,10 +45,6 @@ export class BrowserRemoteTunnelService implements IRemoteTunnelService {
 		return INACTIVE_TUNNEL_MODE;
 	}
 
-	async demoteTunnel(): Promise<TunnelMode> {
-		return INACTIVE_TUNNEL_MODE;
-	}
-
 	async stopSecondaryTunnel(): Promise<void> { }
 
 	async getTunnelName(): Promise<string | undefined> {
