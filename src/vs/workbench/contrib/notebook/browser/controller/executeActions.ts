@@ -215,7 +215,11 @@ registerAction2(class RenderMarkdownCellAction extends NotebookCellAction {
 		if (context.cell.cellKind !== CellKind.Markup) {
 			return;
 		}
+		const textModel = context.notebookEditor.textModel;
 		await context.notebookEditor.executeNotebookCells([context.cell]);
+		if (!context.notebookEditor.hasModel() || context.notebookEditor.textModel !== textModel) {
+			return;
+		}
 		await context.notebookEditor.focusNotebookCell(context.cell, 'container', { skipReveal: true });
 	}
 });
@@ -579,8 +583,12 @@ registerAction2(class ExecuteCellSelectBelow extends NotebookCellAction {
 		}
 
 		if (context.cell.cellKind === CellKind.Markup) {
+			const textModel = context.notebookEditor.textModel;
 			const nextCell = context.notebookEditor.cellAt(idx + 1);
 			await context.notebookEditor.executeNotebookCells([context.cell]);
+			if (!context.notebookEditor.hasModel() || context.notebookEditor.textModel !== textModel) {
+				return;
+			}
 			if (nextCell) {
 				await context.notebookEditor.focusNotebookCell(nextCell, 'container', focusOptions);
 			} else {
@@ -623,6 +631,7 @@ registerAction2(class ExecuteCellInsertBelow extends NotebookCellAction {
 	}
 
 	async runWithContext(accessor: ServicesAccessor, context: INotebookCellActionContext): Promise<void> {
+		const textModel = context.notebookEditor.textModel;
 		const editorGroupsService = accessor.get(IEditorGroupsService);
 		const editorService = accessor.get(IEditorService);
 		const idx = context.notebookEditor.getCellIndex(context.cell);
@@ -632,6 +641,9 @@ registerAction2(class ExecuteCellInsertBelow extends NotebookCellAction {
 		const newCell = insertCell(languageService, context.notebookEditor, idx, context.cell.cellKind, 'below');
 		if (newCell) {
 			await context.notebookEditor.focusNotebookCell(newCell, newFocusMode);
+		}
+		if (!context.notebookEditor.hasModel() || context.notebookEditor.textModel !== textModel) {
+			return;
 		}
 
 		if (context.cell.cellKind === CellKind.Markup) {
