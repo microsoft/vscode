@@ -629,8 +629,8 @@ export function unwrappedProposedEditMotif(options: IUnwrappedProposedEditOption
 			actions.classList.toggle('waiting', started);
 		};
 		context.store.add(toDisposable(() => targetWindow.clearTimeout(handle)));
-		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.POINTER_ENTER, () => { pointerInside = true; hold(); }));
-		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.POINTER_LEAVE, () => { pointerInside = false; run(); }));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.MOUSE_ENTER, () => { pointerInside = true; hold(); }));
+		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.MOUSE_LEAVE, () => { pointerInside = false; run(); }));
 		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.FOCUS_IN, () => { focusInside = true; hold(); }));
 		context.store.add(DOM.addDisposableListener(actions, DOM.EventType.FOCUS_OUT, () => { focusInside = false; run(); }));
 		context.after(900, () => {
