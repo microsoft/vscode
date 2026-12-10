@@ -169,12 +169,12 @@ class BrowserChatAgentToolsContribution extends Disposable implements IWorkbench
 			prepareToolInvocation: (context, token) => withScopedTool(context.sandboxNetworkRestrictions,
 				tool => tool.prepareToolInvocation?.(context, token)),
 			invoke: async (invocation, countTokens, progress, token) => {
+				const sessionId = getSessionId(invocation);
 				const restrictions = invocation.context?.sandboxNetworkRestrictions;
 				if (restrictions) {
-					await this.playwrightService.setSessionNetworkRestrictions(getSessionId(invocation), restrictions);
+					await this.playwrightService.setSessionNetworkRestrictions(sessionId, restrictions);
 				}
-				// Calls without a chat context use their originating chat.
-				await this._updateSessionNetwork(getSessionId(invocation));
+				await this._updateSessionNetwork(sessionId);
 				return withScopedTool(restrictions, tool => tool.invoke(invocation, countTokens, progress, token));
 			},
 		};
