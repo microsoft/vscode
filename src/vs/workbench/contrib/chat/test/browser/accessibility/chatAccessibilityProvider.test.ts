@@ -19,7 +19,7 @@ import { Response } from '../../../common/model/chatModel.js';
 import { IChatResponseIdentity } from '../../../browser/chat.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { ChatToolInvocation } from '../../../common/model/chatProgressTypes/chatToolInvocation.js';
-import { IChatDraftRequestViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
+import { IChatSuggestedRequestViewModel, IChatRequestViewModel, IChatResponseViewModel } from '../../../common/model/chatViewModel.js';
 import { ToolDataSource } from '../../../common/tools/languageModelToolsService.js';
 
 suite('ChatAccessibilityProvider', () => {
@@ -53,7 +53,7 @@ suite('ChatAccessibilityProvider', () => {
 
 	test('distinguishes unsent drafts, with their warning, and assistant steers', () => {
 		const request = upcastPartial<IChatRequestViewModel>({ message: { text: 'Run tests', parts: [] }, messageText: 'Run tests', variables: [] });
-		const draft = upcastPartial<IChatDraftRequestViewModel>({ kind: 'draftRequest', text: 'Run tests', label: 'Suggested', warning: 'Review first' });
+		const draft = upcastPartial<IChatSuggestedRequestViewModel>({ kind: 'suggestedRequest', text: 'Run tests', label: 'Suggested', warning: 'Review first' });
 		const steer = upcastPartial<IChatRequestViewModel>({ ...request, agentHostMetadata: withNextActionPredictionSteer(undefined) });
 		assert.deepStrictEqual([provider.getAriaLabel(request), provider.getAriaLabel(draft), provider.getAriaLabel(steer)], [
 			'Run tests', 'Suggested draft, not sent: Run tests, Review first', 'Steered by your assistant: Run tests',

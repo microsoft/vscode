@@ -162,7 +162,7 @@ export class ChatInputSuggestionService extends Disposable implements IChatInput
 				return;
 			}
 			const session = e.chatSessionResource;
-			// Only what the user sends from a composer uses (and consumes) its suggestion: not a suggested draft sent from its row.
+			// Only what the user sends from a composer uses (and consumes) its suggestion: not a suggested request sent from its row.
 			const text = e.text;
 			if (!this.widgetsOf(session).some(w => w.getInput() === text)) {
 				return;

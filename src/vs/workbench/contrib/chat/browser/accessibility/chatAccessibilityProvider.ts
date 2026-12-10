@@ -17,7 +17,7 @@ import { AccessibilityVerbositySettingId } from '../../../accessibility/browser/
 import { getTerminalExecutionTargetDescription, migrateLegacyTerminalToolSpecificData } from '../../common/chat.js';
 import { getExplicitFileOrImageAttachmentSummary } from '../../common/attachments/chatVariableEntries.js';
 import { IChatToolInvocation } from '../../common/chatService/chatService.js';
-import { IChatResponseViewModel, isDraftRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
+import { IChatResponseViewModel, isSuggestedRequestVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../common/model/chatViewModel.js';
 import { isToolResultInputOutputDetails, isToolResultOutputDetails, toolContentToA11yString } from '../../common/tools/languageModelToolsService.js';
 import { CancelChatActionId } from '../actions/chatExecuteActions.js';
 import { AcceptToolConfirmationActionId } from '../actions/chatToolActions.js';
@@ -121,8 +121,8 @@ export class ChatAccessibilityProvider implements IListAccessibilityProvider<Cha
 		if (isScheduledRequestVM(element)) {
 			return getChatScheduledRequestAccessibleText(element);
 		}
-		if (isDraftRequestVM(element)) {
-			return [localize('suggestedDraftRequestAria', "Suggested draft, not sent: {0}", element.text), element.warning].filter(isDefined).join(', ');
+		if (isSuggestedRequestVM(element)) {
+			return [localize('suggestedRequestAria', "Suggested draft, not sent: {0}", element.text), element.warning].filter(isDefined).join(', ');
 		}
 		if (isRequestVM(element)) {
 			const text = getChatRequestText(element).trim()

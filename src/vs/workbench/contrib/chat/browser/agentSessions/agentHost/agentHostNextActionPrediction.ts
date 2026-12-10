@@ -28,7 +28,7 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { Registry } from '../../../../../../platform/registry/common/platform.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IHostService } from '../../../../../services/host/browser/host.js';
-import { IChatDraftRequestService, IChatInputSuggestionService, IChatSessionAttentionService, type IChatDraftRequest, type IChatDraftResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { IChatSuggestedRequestService, IChatInputSuggestionService, IChatSessionAttentionService, type IChatSuggestedRequest, type IChatSuggestedRequestResolution, type IChatInputSuggestion, type IChatInputSuggestionEvent, type IChatInputSuggestionQuestionAnswer, NextActionPredictionEnabledSettingId, NextActionPredictionNotificationsSettingId } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { ChatSessionObserver } from '../../sessionObserver/chatSessionObserver.js';
 
 const PRESENCE_DEBOUNCE_MS = 50;
@@ -75,7 +75,7 @@ export function toInputSuggestion(s: IAgentHostNextActionSuggestion): IChatInput
 	return { id: s.id, answer: { questionId: requestId, questions: order.map(name => one(byField.get(name))) } };
 }
 
-export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatDraftRequest {
+export function toSuggestedRequest(s: IAgentHostNextActionSuggestion, session: URI): IChatSuggestedRequest {
 	return {
 		id: s.id,
 		session,
@@ -87,7 +87,7 @@ export function toDraft(s: IAgentHostNextActionSuggestion, session: URI): IChatD
 	};
 }
 
-export function reportForDraftResolution(resolution: Pick<IChatDraftResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
+export function reportForSuggestedRequestResolution(resolution: Pick<IChatSuggestedRequestResolution, 'draft' | 'outcome' | 'reason'>): IAgentHostNextActionPredictionReport | undefined {
 	if (resolution.outcome === 'expired' && resolution.reason === 'cleared') {
 		return { suggestionId: resolution.draft.id, action: 'dismissed' };
 	}
@@ -195,7 +195,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 	constructor(
 		private readonly _connection: IAgentConnection,
 		@IChatInputSuggestionService private readonly _suggestions: IChatInputSuggestionService,
-		@IChatDraftRequestService private readonly _drafts: IChatDraftRequestService,
+		@IChatSuggestedRequestService private readonly _drafts: IChatSuggestedRequestService,
 		@IChatSessionAttentionService private readonly _attention: IChatSessionAttentionService,
 		@IHostService private readonly _hostService: IHostService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
@@ -231,7 +231,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 				this._submissions.push({ entry, resource: s.session, text: s.text, take: { id }, at: Date.now() });
 			}
 		}));
-		this._register(this._drafts.onDidChangeDraftState(({ draft, state }) => {
+		this._register(this._drafts.onDidChangeSuggestedRequestState(({ draft, state }) => {
 			const entry = this._entryForResource(draft.session);
 			const suggestionId = entry?.suggestionId(draft.id);
 			if (entry && suggestionId !== undefined) {
@@ -242,9 +242,9 @@ export class AgentHostNextActionPrediction extends Disposable {
 				this._updateMark(draft.session);
 			}
 		}));
-		this._register(this._drafts.onDidResolveDraft(resolution => {
+		this._register(this._drafts.onDidResolveSuggestedRequest(resolution => {
 			const entry = this._entryForResource(resolution.draft.session);
-			const report = entry && reportForDraftResolution(resolution);
+			const report = entry && reportForSuggestedRequestResolution(resolution);
 			const suggestionId = entry?.suggestionId(resolution.draft.id);
 			if (entry && report && suggestionId !== undefined) {
 				this._report(entry, { ...report, suggestionId }, true);
@@ -280,9 +280,9 @@ export class AgentHostNextActionPrediction extends Disposable {
 					this._updateServed(entry, resource);
 					if (aiChanged && resource) {
 						this._render(entry, resource);
-						const editing = this._drafts.editingDraft(resource);
+						const editing = this._drafts.editingSuggestedRequest(resource);
 						if (!this._aiFeaturesEnabled() && editing && entry.suggestionId(editing.id) !== undefined) {
-							this._drafts.resolveDraft(editing.id, 'expired', { reason: 'withdrawn' });
+							this._drafts.resolveSuggestedRequest(editing.id, 'expired', { reason: 'withdrawn' });
 						}
 					}
 				}
@@ -332,9 +332,9 @@ export class AgentHostNextActionPrediction extends Disposable {
 		const entry = this._entries.get(chat);
 		if (entry) {
 			this._render(entry, resource);
-			const draft = this._drafts.editingDraft(resource);
+			const draft = this._drafts.editingSuggestedRequest(resource);
 			if (draft && entry.suggestionId(draft.id) !== undefined) {
-				this._drafts.resolveDraft(draft.id, 'expired', { reason: 'withdrawn' });
+				this._drafts.resolveSuggestedRequest(draft.id, 'expired', { reason: 'withdrawn' });
 			}
 			entry.servedResource = undefined;
 			this._sendPresence();
@@ -595,14 +595,14 @@ export class AgentHostNextActionPrediction extends Disposable {
 		}
 
 		if (steer && steer.id !== entry.steerId) {
-			this._drafts.setDraft({ ...toDraft(steer, resource), id: entry.localId(steer.id) });
+			this._drafts.setSuggestedRequest({ ...toSuggestedRequest(steer, resource), id: entry.localId(steer.id) });
 			entry.steerId = steer.id;
 		} else if (!steer && entry.steerId) {
 			const id = entry.localId(entry.steerId);
 			entry.steerId = undefined;
 			// One the user took to edit here stays theirs, with its id, until they send or clear it.
-			if (this._drafts.editingDraft(resource)?.id !== id && this._drafts.getDraft(id)) {
-				this._drafts.resolveDraft(id, 'expired', { reason: 'withdrawn' });
+			if (this._drafts.editingSuggestedRequest(resource)?.id !== id && this._drafts.getSuggestedRequest(id)) {
+				this._drafts.resolveSuggestedRequest(id, 'expired', { reason: 'withdrawn' });
 			}
 		}
 		this._updateMark(resource);
@@ -639,7 +639,7 @@ export class AgentHostNextActionPrediction extends Disposable {
 	private _updateMark(resource: URI): void {
 		const entry = this._entryForResource(resource);
 		const steer = entry?.steer;
-		const waiting = entry && steer && this._drafts.getDraft(entry.localId(steer.id)) ? steer.text : undefined;
+		const waiting = entry && steer && this._drafts.getSuggestedRequest(entry.localId(steer.id)) ? steer.text : undefined;
 		this._attention.setAttention(resource, waiting ? { icon: Codicon.commentDraft, tooltip: waiting } : undefined);
 	}
 

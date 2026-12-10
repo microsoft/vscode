@@ -54,7 +54,7 @@ import { IChatAttachmentResolveService } from '../../../browser/attachments/chat
 import { IChatAttachmentChangeEvent } from '../../../browser/attachments/chatAttachmentModel.js';
 import { ChatSubmitRequestOutcome, IChatSubmitRequestHandlerService, IChatSubmitRequestResult } from '../../../browser/chatSubmitRequestHandlerService.js';
 import { IChatTipService } from '../../../browser/chatTipService.js';
-import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
+import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
 import { ChatUserInteraction, ChatUserInteractionTimingResult, IChatUserInteractionOptions } from '../../../browser/chatUserInteractionTelemetry.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
 import { acceptAndAwaitSentRequest, ChatWidget, computeChatSessionStateIndicatorState, getImmediateSilentSlashCommandPart, IChatWidgetRequestAcceptedEvent, layoutChatWidgetForInputHeight, saveAllBeforeChatSend, shouldShowChatTip, shouldShowChatWelcome, shouldUnlockChatPetQueueOrSteeringMessage, shouldUnlockChatPetRequestRevision } from '../../../browser/widget/chatWidget.js';
@@ -3561,14 +3561,14 @@ suite('ChatWidget - acceptInput submission', () => {
 
 	test('a suggested row cannot overwrite the composer and its provenance is confined to the accepted request', async () => {
 		const fixture = createSubmissionWidget(undefined, 'My unsent message');
-		const drafts = store.add(new ChatDraftRequestService());
+		const drafts = store.add(new ChatSuggestedRequestService());
 		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
-		drafts.setDraft(draft);
+		drafts.setSuggestedRequest(draft);
 		const resolved: string[] = [];
-		store.add(drafts.onDidResolveDraft(r => resolved.push(`${r.draft.id}:${r.outcome}`)));
-		Object.defineProperty(fixture.widget, 'draftRequests', { value: drafts });
-		fixture.widget.takeDraftIntoInput(draft.id);
-		const options = { suggestedDraftId: draft.id, queue: ChatRequestQueueKind.Queued, preserveInput: true };
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(`${r.draft.id}:${r.outcome}`)));
+		Object.defineProperty(fixture.widget, 'suggestedRequests', { value: drafts });
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
+		const options = { suggestedRequestId: draft.id, queue: ChatRequestQueueKind.Queued, preserveInput: true };
 		fixture.original.isInputBlocked.set(true, undefined);
 		await fixture.widget.acceptInput(draft.text, options);
 		fixture.original.isInputBlocked.set(false, undefined);
@@ -3578,7 +3578,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		await fixture.widget.acceptInput(draft.text, options);
 		assert.deepStrictEqual({
 			edits: fixture.input.setValue.callCount,
-			pending: drafts.getDraft(draft.id)?.id,
+			pending: drafts.getSuggestedRequest(draft.id)?.id,
 			resolved,
 			requests: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, send] }) => [text, send.metadata]),
 			acceptedInputs: fixture.input.acceptInput.getCalls().map(call => call.args),
@@ -3594,41 +3594,41 @@ suite('ChatWidget - acceptInput submission', () => {
 
 	test('a rejected edit keeps its draft, but replacing the composer removes its provenance', async () => {
 		const fixture = createSubmissionWidget(undefined, '');
-		const drafts = store.add(new ChatDraftRequestService());
+		const drafts = store.add(new ChatSuggestedRequestService());
 		const draft = { id: 'd1', session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { source: 'suggestion' } };
-		drafts.setDraft(draft);
+		drafts.setSuggestedRequest(draft);
 		Object.defineProperties(fixture.widget, {
-			draftRequests: { value: drafts },
+			suggestedRequests: { value: drafts },
 			refreshParsedInput: { value: () => { } },
 			focusInput: { value: () => { } },
 		});
 		fixture.input.setValue.callsFake((text: string) => { fixture.parsedInput.text = text; });
-		fixture.widget.takeDraftIntoInput(draft.id);
+		fixture.widget.takeSuggestedRequestIntoInput(draft.id);
 		fixture.parsedInput.text += ' now';
 		await fixture.widget.acceptInput('Background', { preserveInput: true });
 		fixture.chatService.sendRequest.onSecondCall().resolves({ kind: 'rejected', reason: 'Busy' });
 		await fixture.widget.acceptInput();
-		const retained = drafts.editingDraft(draft.session);
+		const retained = drafts.editingSuggestedRequest(draft.session);
 		fixture.widget.setInput('Something else');
 		await fixture.widget.acceptInput();
 		assert.deepStrictEqual({
-			retained, editing: drafts.editingDraft(draft.session),
+			retained, editing: drafts.editingSuggestedRequest(draft.session),
 			sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, text, options] }) => [text, options.metadata]),
 		}, { retained: draft, editing: undefined, sends: [['Background', undefined], ['Run tests now', draft.requestMetadata], ['Something else', undefined]] });
 	});
 
-	test('a suggested draft goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {
+	test('a suggested request goes out once when sent again while it goes out, not at all when discarded meanwhile, and stays out of the input while sent', async () => {
 		const fixture = createSubmissionWidget(undefined, '');
-		const drafts = store.add(new ChatDraftRequestService());
+		const drafts = store.add(new ChatSuggestedRequestService());
 		Object.defineProperties(fixture.widget, {
-			draftRequests: { value: drafts },
+			suggestedRequests: { value: drafts },
 			refreshParsedInput: { value: () => { } },
 			focusInput: { value: () => { } },
 		});
 		const offer = (id: string) => {
 			const draft = { id, session: fixture.original.model.sessionResource, text: 'Run tests', label: 'Suggested', createdAt: 0, requestMetadata: { id } };
-			drafts.setDraft(draft);
-			return { suggestedDraftId: id, queue: ChatRequestQueueKind.Steering, preserveInput: true };
+			drafts.setSuggestedRequest(draft);
+			return { suggestedRequestId: id, queue: ChatRequestQueueKind.Steering, preserveInput: true };
 		};
 		// The first send waits for the editors to save, as a slow save would.
 		const save = (saved: DeferredPromise<void>) => fixture.editorService.saveAll.onCall(fixture.editorService.saveAll.callCount).callsFake(() => saved.p.then(() => ({ success: true, editors: [] })));
@@ -3645,7 +3645,7 @@ suite('ChatWidget - acceptInput submission', () => {
 		save(discarding);
 		const sending = fixture.widget.acceptInput('Run tests', discarded);
 		await timeout(0);
-		drafts.resolveDraft('discarded', 'discarded', { reason: 'escape' });
+		drafts.resolveSuggestedRequest('discarded', 'discarded', { reason: 'escape' });
 		await discarding.complete();
 		await sending;
 		const taken = offer('taken');
@@ -3653,8 +3653,8 @@ suite('ChatWidget - acceptInput submission', () => {
 		fixture.chatService.sendRequest.onCall(fixture.chatService.sendRequest.callCount).returns(sent.p);
 		const steering = fixture.widget.acceptInput('Run tests', taken);
 		await timeout(0);
-		fixture.widget.takeDraftIntoInput('taken');
-		const editing = drafts.editingDraft(fixture.original.model.sessionResource)?.id;
+		fixture.widget.takeSuggestedRequestIntoInput('taken');
+		const editing = drafts.editingSuggestedRequest(fixture.original.model.sessionResource)?.id;
 		await sent.complete(fixture.sent);
 		await steering;
 		assert.deepStrictEqual({ sends: fixture.chatService.sendRequest.getCalls().map(({ args: [, , send] }) => send.metadata), editing }, { sends: [{ id: 'twice' }, { id: 'taken' }], editing: undefined });

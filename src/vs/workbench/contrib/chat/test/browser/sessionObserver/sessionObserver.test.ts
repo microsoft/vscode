@@ -6,8 +6,8 @@
 import assert from 'assert';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
-import { ChatDraftRequestService } from '../../../browser/sessionObserver/chatDraftRequestService.js';
-import { IChatDraftResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
+import { ChatSuggestedRequestService } from '../../../browser/sessionObserver/chatSuggestedRequestService.js';
+import { IChatSuggestedRequestResolution, IChatInputAnswerSurface, IChatInputSuggestionEvent, IChatRequestSubmission } from '../../../common/sessionObserver/chatSessionObserver.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { Schemas } from '../../../../../../base/common/network.js';
@@ -106,22 +106,22 @@ suite('chatSessionObserver', () => {
 	});
 
 	test('drafts: one per session, edit then send resolves with the edit', () => {
-		const drafts = store.add(new ChatDraftRequestService());
-		const resolved: IChatDraftResolution[] = [];
-		store.add(drafts.onDidResolveDraft(r => resolved.push(r)));
+		const drafts = store.add(new ChatSuggestedRequestService());
+		const resolved: IChatSuggestedRequestResolution[] = [];
+		store.add(drafts.onDidResolveSuggestedRequest(r => resolved.push(r)));
 		const session = URI.parse('copilotcli:/s1');
-		drafts.setDraft({ id: 'd1', session, text: 'Stop retrying the same test', label: 'Suggested', createdAt: 1 });
-		drafts.setDraft({ id: 'd2', session, text: 'Run the full suite', label: 'Suggested', createdAt: 2 });
-		assert.deepStrictEqual(drafts.getDrafts(session).map(d => d.id), ['d2']);
+		drafts.setSuggestedRequest({ id: 'd1', session, text: 'Stop retrying the same test', label: 'Suggested', createdAt: 1 });
+		drafts.setSuggestedRequest({ id: 'd2', session, text: 'Run the full suite', label: 'Suggested', createdAt: 2 });
+		assert.deepStrictEqual(drafts.getSuggestedRequests(session).map(d => d.id), ['d2']);
 		assert.deepStrictEqual(resolved.map(r => [r.draft.id, r.outcome]), [['d1', 'expired']]);
 
 		const composer = URI.parse('vscode-chat-input:input-1');
 		drafts.takeForEditing('d2', composer);
-		assert.strictEqual(drafts.getDrafts(session).length, 0);
-		assert.deepStrictEqual([composer, URI.parse('vscode-chat-input:input-2')].map(input => drafts.editingDraft(session, input)?.id), ['d2', undefined]);
-		drafts.resolveDraft('d2', 'steered');
+		assert.strictEqual(drafts.getSuggestedRequests(session).length, 0);
+		assert.deepStrictEqual([composer, URI.parse('vscode-chat-input:input-2')].map(input => drafts.editingSuggestedRequest(session, input)?.id), ['d2', undefined]);
+		drafts.resolveSuggestedRequest('d2', 'steered');
 		assert.deepStrictEqual(resolved.at(-1), { draft: resolved.at(-1)!.draft, outcome: 'steered' });
-		assert.strictEqual(drafts.editingDraft(session), undefined);
+		assert.strictEqual(drafts.editingSuggestedRequest(session), undefined);
 	});
 
 	test('input suggestions: ghost text on an empty input or a prefix, and a submission tied to the accept', async () => {
@@ -165,7 +165,7 @@ suite('chatSessionObserver', () => {
 		provider.handleEndOfLifetime?.({ items: [shown] }, shown, { kind: InlineCompletionEndOfLifeReasonKind.Accepted, alternativeAction: false }, undefined as never);
 		assert.deepStrictEqual(states.map(s => s.state), ['shown', 'accepted']);
 
-		// A suggested draft sent from its row, while the composer holds something else, neither uses nor consumes it.
+		// A suggested request sent from its row, while the composer holds something else, neither uses nor consumes it.
 		accepted.fire({ chatSessionResource: session, isNewSession: false, text: 'Check the CHANGELOG', queue: ChatRequestQueueKind.Queued });
 		assert.deepStrictEqual([submissions, service.getSuggestion(session)?.id], [[], 'r1']);
 		model.setValue('Run the full suite, then commit.');

@@ -795,26 +795,26 @@ suite('ChatListWidget', () => {
 		return { disposables, instantiationService, configurationService, model, viewModel, container, widget, contextKeyService: instantiationService.get(IContextKeyService) };
 	}
 
-	test('renders a suggested draft as a row of its own, not a pending request, and updates it when its contents change', async () => {
+	test('renders a suggested request as a row of its own, not a pending request, and updates it when its contents change', async () => {
 		const { model, viewModel, container, widget, disposables } = createWidget();
 		const changed = disposables.add(new Emitter<URI>());
 		let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before text', label: 'Before label', warning: 'Before warning', createdAt: 0 }];
-		viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
+		viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
 		widget.layout(300, 500);
 		widget.refresh();
 		await waitForStableLayout(widget);
-		const row = () => container.querySelector('.interactive-item-container.draft-request');
+		const row = () => container.querySelector('.interactive-item-container.suggested-request');
 		assert.deepStrictEqual({
-			text: row()?.querySelector('.draft-request-text')?.textContent, label: row()?.querySelector('.draft-request-label')?.textContent,
+			text: row()?.querySelector('.suggested-request-text')?.textContent, label: row()?.querySelector('.suggested-request-label')?.textContent,
 			pending: row()?.classList.contains('pending-request'), dividers: container.querySelectorAll('.pending-divider').length,
-			actionsInRow: !!row()?.querySelector('.draft-request-header .draft-request-actions'),
+			actionsInRow: !!row()?.querySelector('.suggested-request-header .suggested-request-actions'),
 		}, { text: 'Before text', label: 'Before label', pending: false, dividers: 0, actionsInRow: true });
 
 		drafts = [{ ...drafts[0], text: 'After text', label: 'After label', warning: 'After warning' }];
 		changed.fire(model.sessionResource);
 		widget.refresh();
 		await waitForStableLayout(widget);
-		assert.deepStrictEqual([row()?.querySelector('.draft-request-text')?.textContent, row()?.querySelector('.draft-request-label')?.textContent, row()?.querySelector('.draft-request-warning')?.getAttribute('aria-label')],
+		assert.deepStrictEqual([row()?.querySelector('.suggested-request-text')?.textContent, row()?.querySelector('.suggested-request-label')?.textContent, row()?.querySelector('.suggested-request-warning')?.getAttribute('aria-label')],
 			['After text', 'After label', 'After warning']);
 	});
 

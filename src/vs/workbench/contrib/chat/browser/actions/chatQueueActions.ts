@@ -20,9 +20,9 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { isDraftRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
-import { ChatDraftRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
-import { IChatDraftRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { isSuggestedRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
+import { ChatSuggestedRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
@@ -378,12 +378,12 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 	}
 }
 
-function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
+function suggestedRequestTarget(accessor: ServicesAccessor, args: unknown[]) {
 	const [context] = args;
-	if (!isDraftRequestVM(context)) {
+	if (!isSuggestedRequestVM(context)) {
 		return undefined;
 	}
-	const draft = accessor.get(IChatDraftRequestService).getDraft(context.id);
+	const draft = accessor.get(IChatSuggestedRequestService).getSuggestedRequest(context.id);
 	if (!draft) {
 		return undefined;
 	}
@@ -393,92 +393,92 @@ function draftTarget(accessor: ServicesAccessor, args: unknown[]) {
 	return { draft, widget };
 }
 
-const draftMenu = (order: number) => [{ id: ChatDraftRequestMenu, group: 'navigation', order }];
+const suggestedRequestMenu = (order: number) => [{ id: ChatSuggestedRequestMenu, group: 'navigation', order }];
 
-export class ChatEditDraftRequestAction extends Action2 {
-	static readonly ID = 'workbench.action.chat.editDraftRequest';
+export class ChatEditSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.editSuggestedRequest';
 	constructor() {
-		super({ id: ChatEditDraftRequestAction.ID, title: localize2('chat.editDraftRequest', "Edit"), icon: Codicon.edit, f1: false, category: CHAT_CATEGORY, menu: draftMenu(1) });
+		super({ id: ChatEditSuggestedRequestAction.ID, title: localize2('chat.editSuggestedRequest', "Edit"), icon: Codicon.edit, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(1) });
 	}
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
-		const t = draftTarget(accessor, args);
-		t?.widget?.takeDraftIntoInput(t.draft.id);
+		const t = suggestedRequestTarget(accessor, args);
+		t?.widget?.takeSuggestedRequestIntoInput(t.draft.id);
 	}
 }
 
-abstract class ChatSendDraftAction extends Action2 {
+abstract class ChatSendSuggestedRequestAction extends Action2 {
 	protected abstract readonly queue: ChatRequestQueueKind;
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const t = draftTarget(accessor, args);
+		const t = suggestedRequestTarget(accessor, args);
 		if (t?.widget) {
-			await t.widget.acceptInput(t.draft.text, { queue: this.queue, suggestedDraftId: t.draft.id, preserveInput: true });
+			await t.widget.acceptInput(t.draft.text, { queue: this.queue, suggestedRequestId: t.draft.id, preserveInput: true });
 		}
 	}
 }
 
-export class ChatSteerWithDraftAction extends ChatSendDraftAction {
-	static readonly ID = 'workbench.action.chat.steerWithDraft';
+export class ChatSteerWithSuggestedRequestAction extends ChatSendSuggestedRequestAction {
+	static readonly ID = 'workbench.action.chat.steerWithSuggestedRequest';
 	protected readonly queue = ChatRequestQueueKind.Steering;
 	constructor() {
-		super({ id: ChatSteerWithDraftAction.ID, title: localize2('chat.steerWithDraft', "Steer Now"), icon: Codicon.send, f1: false, category: CHAT_CATEGORY, menu: draftMenu(2) });
+		super({ id: ChatSteerWithSuggestedRequestAction.ID, title: localize2('chat.steerWithSuggestedRequest', "Steer Now"), icon: Codicon.send, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(2) });
 	}
 }
 
-export class ChatQueueDraftAction extends ChatSendDraftAction {
-	static readonly ID = 'workbench.action.chat.queueDraft';
+export class ChatQueueSuggestedRequestAction extends ChatSendSuggestedRequestAction {
+	static readonly ID = 'workbench.action.chat.queueSuggestedRequest';
 	protected readonly queue = ChatRequestQueueKind.Queued;
 	constructor() {
-		super({ id: ChatQueueDraftAction.ID, title: localize2('chat.queueDraft', "Queue"), icon: Codicon.listOrdered, f1: false, category: CHAT_CATEGORY, menu: draftMenu(3) });
+		super({ id: ChatQueueSuggestedRequestAction.ID, title: localize2('chat.queueSuggestedRequest', "Queue"), icon: Codicon.listOrdered, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(3) });
 	}
 }
 
-export class ChatDiscardDraftAction extends Action2 {
-	static readonly ID = 'workbench.action.chat.discardDraft';
+export class ChatDiscardSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.discardSuggestedRequest';
 	constructor() {
-		super({ id: ChatDiscardDraftAction.ID, title: localize2('chat.discardDraft', "Discard"), icon: Codicon.closeSmall, f1: false, category: CHAT_CATEGORY, menu: draftMenu(4) });
+		super({ id: ChatDiscardSuggestedRequestAction.ID, title: localize2('chat.discardSuggestedRequest', "Discard"), icon: Codicon.closeSmall, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(4) });
 	}
 	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
-		const t = draftTarget(accessor, args);
+		const t = suggestedRequestTarget(accessor, args);
 		if (t) {
-			accessor.get(IChatDraftRequestService).resolveDraft(t.draft.id, 'discarded', { reason: 'escape' });
+			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(t.draft.id, 'discarded', { reason: 'escape' });
 		}
 	}
 }
 
-export class ChatDiscardDraftWithReasonAction extends Action2 {
-	static readonly ID = 'workbench.action.chat.discardDraftWithReason';
+export class ChatDiscardSuggestedRequestWithReasonAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.discardSuggestedRequestWithReason';
 	constructor() {
-		super({ id: ChatDiscardDraftWithReasonAction.ID, title: localize2('chat.discardDraftWithReason', "Discard With Reason..."), icon: Codicon.feedback, f1: false, category: CHAT_CATEGORY, menu: draftMenu(5) });
+		super({ id: ChatDiscardSuggestedRequestWithReasonAction.ID, title: localize2('chat.discardSuggestedRequestWithReason', "Discard With Reason..."), icon: Codicon.feedback, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(5) });
 	}
 	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
-		const t = draftTarget(accessor, args);
+		const t = suggestedRequestTarget(accessor, args);
 		if (!t) {
 			return;
 		}
-		const drafts = accessor.get(IChatDraftRequestService);
+		const drafts = accessor.get(IChatSuggestedRequestService);
 		const pick = await accessor.get(IQuickInputService).pick([
 			{ id: 'wrong', label: localize('draftWrong', "Wrong") },
 			{ id: 'not_now', label: localize('draftNotNow', "Not now") },
 			{ id: 'already_handled', label: localize('draftHandled', "Already handled") },
 			{ id: 'too_pushy', label: localize('draftPushy', "Too pushy") },
-		], { placeHolder: localize('draftDiscardReason', "Why discard this suggestion?") });
+		], { placeHolder: localize('suggestedRequestDiscardReason', "Why discard this suggestion?") });
 		if (pick) {
-			drafts.resolveDraft(t.draft.id, 'discarded', { reason: pick.id });
+			drafts.resolveSuggestedRequest(t.draft.id, 'discarded', { reason: pick.id });
 		}
 	}
 }
 
-function focusedDraft(accessor: ServicesAccessor): { widget: IChatWidget; id: string } | undefined {
+function focusedSuggestedRequest(accessor: ServicesAccessor): { widget: IChatWidget; id: string } | undefined {
 	const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
 	const session = widget?.viewModel?.sessionResource;
-	const draft = session ? accessor.get(IChatDraftRequestService).getDrafts(session).at(-1) : undefined;
+	const draft = session ? accessor.get(IChatSuggestedRequestService).getSuggestedRequests(session).at(-1) : undefined;
 	return widget && draft ? { widget, id: draft.id } : undefined;
 }
 
 /** Draft keys act only from an empty, focused chat input with no ghost text or suggest widget showing. */
-const draftKeyWhen = ContextKeyExpr.and(
+const suggestedRequestKeyWhen = ContextKeyExpr.and(
 	ChatContextKeys.inChatInput,
-	ChatContextKeys.hasDraftRequest,
+	ChatContextKeys.hasSuggestedRequest,
 	ChatContextKeys.inputHasText.negate(),
 	InlineCompletionContextKeys.inlineSuggestionVisible.negate(),
 	SuggestContext.Visible.negate(),
@@ -486,46 +486,46 @@ const draftKeyWhen = ContextKeyExpr.and(
 	ChatContextKeys.currentlyEditingInput.negate(),
 );
 
-export class ChatTakeDraftIntoInputAction extends Action2 {
-	static readonly ID = 'workbench.action.chat.takeDraftIntoInput';
+export class ChatTakeSuggestedRequestIntoInputAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.takeSuggestedRequestIntoInput';
 	constructor() {
 		super({
-			id: ChatTakeDraftIntoInputAction.ID, title: localize2('chat.takeDraftIntoInput', "Edit Suggested Draft"), f1: false, category: CHAT_CATEGORY,
-			precondition: ChatContextKeys.hasDraftRequest,
-			keybinding: { primary: KeyCode.Tab, when: ContextKeyExpr.and(draftKeyWhen, ChatContextKeys.inputHasSendableContent.negate(), EditorContextKeys.tabMovesFocus.negate()), weight: KeybindingWeight.WorkbenchContrib },
+			id: ChatTakeSuggestedRequestIntoInputAction.ID, title: localize2('chat.takeSuggestedRequestIntoInput', "Edit Suggested Draft"), f1: false, category: CHAT_CATEGORY,
+			precondition: ChatContextKeys.hasSuggestedRequest,
+			keybinding: { primary: KeyCode.Tab, when: ContextKeyExpr.and(suggestedRequestKeyWhen, ChatContextKeys.inputHasSendableContent.negate(), EditorContextKeys.tabMovesFocus.negate()), weight: KeybindingWeight.WorkbenchContrib },
 		});
 	}
 	override run(accessor: ServicesAccessor): void {
-		const d = focusedDraft(accessor);
-		d?.widget.takeDraftIntoInput(d.id);
+		const d = focusedSuggestedRequest(accessor);
+		d?.widget.takeSuggestedRequestIntoInput(d.id);
 	}
 }
 
-export class ChatDismissDraftAction extends Action2 {
-	static readonly ID = 'workbench.action.chat.dismissDraft';
+export class ChatDismissSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.dismissSuggestedRequest';
 	constructor() {
 		super({
-			id: ChatDismissDraftAction.ID, title: localize2('chat.dismissDraft', "Discard Suggested Draft"), f1: false, category: CHAT_CATEGORY,
-			precondition: ChatContextKeys.hasDraftRequest,
-			keybinding: { primary: KeyCode.Escape, when: draftKeyWhen, weight: KeybindingWeight.WorkbenchContrib },
+			id: ChatDismissSuggestedRequestAction.ID, title: localize2('chat.dismissSuggestedRequest', "Discard Suggested Draft"), f1: false, category: CHAT_CATEGORY,
+			precondition: ChatContextKeys.hasSuggestedRequest,
+			keybinding: { primary: KeyCode.Escape, when: suggestedRequestKeyWhen, weight: KeybindingWeight.WorkbenchContrib },
 		});
 	}
 	override run(accessor: ServicesAccessor): void {
-		const d = focusedDraft(accessor);
+		const d = focusedSuggestedRequest(accessor);
 		if (d) {
-			accessor.get(IChatDraftRequestService).resolveDraft(d.id, 'discarded', { reason: 'escape' });
+			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(d.id, 'discarded', { reason: 'escape' });
 		}
 	}
 }
 
 export function registerChatQueueActions(): void {
-	registerAction2(ChatEditDraftRequestAction);
-	registerAction2(ChatSteerWithDraftAction);
-	registerAction2(ChatQueueDraftAction);
-	registerAction2(ChatDiscardDraftAction);
-	registerAction2(ChatDiscardDraftWithReasonAction);
-	registerAction2(ChatTakeDraftIntoInputAction);
-	registerAction2(ChatDismissDraftAction);
+	registerAction2(ChatEditSuggestedRequestAction);
+	registerAction2(ChatSteerWithSuggestedRequestAction);
+	registerAction2(ChatQueueSuggestedRequestAction);
+	registerAction2(ChatDiscardSuggestedRequestAction);
+	registerAction2(ChatDiscardSuggestedRequestWithReasonAction);
+	registerAction2(ChatTakeSuggestedRequestIntoInputAction);
+	registerAction2(ChatDismissSuggestedRequestAction);
 	registerAction2(ChatQueueMessageAction);
 	registerAction2(ChatSteerWithMessageAction);
 	registerAction2(ChatAskInSideChatAction);

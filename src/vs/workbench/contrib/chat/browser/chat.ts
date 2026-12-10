@@ -239,8 +239,8 @@ export interface IChatFileTreeInfo {
 
 export type ChatTreeItem = ChatViewModelItem;
 
-/** The actions of a suggested draft's row in the chat list. */
-export const ChatDraftRequestMenu = new MenuId('ChatDraftRequest');
+/** The actions of a suggested request's row in the chat list. */
+export const ChatSuggestedRequestMenu = new MenuId('ChatSuggestedRequest');
 
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
@@ -497,7 +497,7 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
-	suggestedDraftId?: string;
+	suggestedRequestId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.
 	 */
@@ -611,7 +611,7 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
-	takeDraftIntoInput(id: string): void;
+	takeSuggestedRequestIntoInput(id: string): void;
 	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
 	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;

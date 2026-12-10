@@ -5743,35 +5743,35 @@ have to be updated for changes to the rules above, or to support more deeply nes
 	}
 }
 
-.interactive-item-container.draft-request {
+.interactive-item-container.suggested-request {
 	.value > .rendered-markdown {
 		border: 1px dashed var(--vscode-focusBorder);
 		color: var(--vscode-descriptionForeground);
 	}
 
-	.draft-request-header {
+	.suggested-request-header {
 		display: flex;
 		align-items: center;
 		gap: var(--vscode-spacing-size40);
 		font-size: var(--vscode-chat-font-size-body-xs);
 	}
 
-	.draft-request-actions {
+	.suggested-request-actions {
 		margin-inline-start: auto;
 	}
 
-	.draft-request-warning {
+	.suggested-request-warning {
 		color: var(--vscode-editorWarning-foreground);
 		font-size: 12px;
 	}
 
-	.draft-request-text {
+	.suggested-request-text {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
 }
 
-.interactive-item-container.draft-request .draft-request-header > .codicon-sparkle,
+.interactive-item-container.suggested-request .suggested-request-header > .codicon-sparkle,
 .interactive-item-container .chat-request-steered-by-assistant > .codicon-sparkle {
 	color: var(--vscode-focusBorder);
 	font-size: 12px;

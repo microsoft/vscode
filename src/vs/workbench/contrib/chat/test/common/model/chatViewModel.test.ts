@@ -27,7 +27,7 @@ import { ChatRequestQueueKind, IChatSendRequestOptions, IChatService } from '../
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { MockChatEditingSession } from '../mockChatEditingSession.js';
 import { ChatModel, ChatRequestModel, ChatResponseModelChangeReason, IChatRequestDisablement, IChatResponseModel } from '../../../common/model/chatModel.js';
-import { ChatResponseViewModel, ChatViewModel, getStickyScrollTargetItem, IChatViewModel, isDraftRequestVM, isPendingDividerVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
+import { ChatResponseViewModel, ChatViewModel, getStickyScrollTargetItem, IChatViewModel, isSuggestedRequestVM, isPendingDividerVM, isRequestVM, isResponseVM, isScheduledRequestVM } from '../../../common/model/chatViewModel.js';
 
 interface ITestChatViewModelItem {
 	readonly id: string;
@@ -300,54 +300,54 @@ suite('ChatViewModel', () => {
 			});
 		});
 
-		test('a suggested draft the source no longer offers is dropped from the cache', () => {
+		test('a suggested request the source no longer offers is dropped from the cache', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
-			const onDidChangeDrafts = store.add(new Emitter<URI>());
+			const onDidChangeSuggestedRequests = store.add(new Emitter<URI>());
 			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
-			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: onDidChangeDrafts.event });
-			const draftMessage = () => viewModel.getItems().filter(isDraftRequestVM).find(item => item.id === 'd');
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: onDidChangeSuggestedRequests.event });
+			const draftMessage = () => viewModel.getItems().filter(isSuggestedRequestVM).find(item => item.id === 'd');
 			const offered = draftMessage();
 			drafts = [];
-			onDidChangeDrafts.fire(model.sessionResource);
+			onDidChangeSuggestedRequests.fire(model.sessionResource);
 			const withdrawn = draftMessage();
 			drafts = [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', createdAt: 0 }];
-			onDidChangeDrafts.fire(model.sessionResource);
+			onDidChangeSuggestedRequests.fire(model.sessionResource);
 			const reoffered = draftMessage();
 
 			assert.deepStrictEqual({ offered: !!offered, withdrawn, reofferedIsFresh: !!reoffered && reoffered !== offered }, { offered: true, withdrawn: undefined, reofferedIsFresh: true });
 		});
 
-		test('a suggested draft is an item of its own after the queue, never a request, a queued one or the response that streams', () => {
+		test('a suggested request is an item of its own after the queue, never a request, a queued one or the response that streams', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const request = add(model, 'a');
 			model.addPendingRequest(new ChatRequestModel({ session: model, message: { text: 'queued', parts: [] }, variableData: { variables: [] }, restoredId: 'queued' }), ChatRequestQueueKind.Queued, {});
 			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
 			const changed = store.add(new Emitter<URI>());
-			viewModel.setDraftSource({ getDrafts: () => [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', warning: 'Check it', createdAt: 0 }], onDidChangeDrafts: changed.event });
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => [{ id: 'd', session: model.sessionResource, text: 'Run the tests', label: 'Suggested', warning: 'Check it', createdAt: 0 }], onDidChangeSuggestedRequests: changed.event });
 			const items = viewModel.getItems();
 			const draft = items.at(-1);
 			assert.deepStrictEqual({
-				draft: isDraftRequestVM(draft) && { kind: draft.kind, id: draft.id, text: draft.text, label: draft.label, warning: draft.warning },
+				draft: isSuggestedRequestVM(draft) && { kind: draft.kind, id: draft.id, text: draft.text, label: draft.label, warning: draft.warning },
 				requests: items.filter(isRequestVM).map(item => [item.id, item.pendingKind]),
 				sticky: getStickyScrollTargetItem(items)?.id,
 			}, {
-				draft: { kind: 'draftRequest', id: 'd', text: 'Run the tests', label: 'Suggested', warning: 'Check it' },
+				draft: { kind: 'suggestedRequest', id: 'd', text: 'Run the tests', label: 'Suggested', warning: 'Check it' },
 				requests: [['a', undefined], ['queued', ChatRequestQueueKind.Queued]],
 				sticky: request.response!.id,
 			});
 		});
 
-		test('changing a suggested draft text changes its render identity', () => {
+		test('changing a suggested request text changes its render identity', () => {
 			const model = store.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
 			const viewModel = store.add(instantiationService.createInstance(ChatViewModel, model, undefined));
 			const changed = store.add(new Emitter<URI>());
 			let drafts = [{ id: 'd', session: model.sessionResource, text: 'Before', label: 'Suggested', createdAt: 0 }];
-			viewModel.setDraftSource({ getDrafts: () => drafts, onDidChangeDrafts: changed.event });
-			const before = viewModel.getItems().find(isDraftRequestVM);
+			viewModel.setSuggestedRequestSource({ getSuggestedRequests: () => drafts, onDidChangeSuggestedRequests: changed.event });
+			const before = viewModel.getItems().find(isSuggestedRequestVM);
 			drafts = [{ ...drafts[0], text: 'After' }];
 			changed.fire(model.sessionResource);
-			const after = viewModel.getItems().find(isDraftRequestVM);
+			const after = viewModel.getItems().find(isSuggestedRequestVM);
 			assert.strictEqual(after?.text, 'After');
 			assert.notStrictEqual(after?.dataId, before?.dataId);
 		});

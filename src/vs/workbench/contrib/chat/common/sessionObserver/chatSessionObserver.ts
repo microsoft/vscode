@@ -120,7 +120,7 @@ export interface IChatSessionAttentionService {
 	clear(): void;
 }
 
-export interface IChatDraftRequest {
+export interface IChatSuggestedRequest {
 	readonly id: string;
 	readonly session: URI;
 	readonly text: string;
@@ -130,29 +130,29 @@ export interface IChatDraftRequest {
 	readonly createdAt: number;
 }
 
-export type ChatDraftOutcome = 'steered' | 'queued' | 'sent' | 'discarded' | 'expired';
+export type ChatSuggestedRequestOutcome = 'steered' | 'queued' | 'sent' | 'discarded' | 'expired';
 
-export interface IChatDraftResolution {
-	readonly draft: IChatDraftRequest;
-	readonly outcome: ChatDraftOutcome;
+export interface IChatSuggestedRequestResolution {
+	readonly draft: IChatSuggestedRequest;
+	readonly outcome: ChatSuggestedRequestOutcome;
 	readonly reason?: string;
 }
 
-export const IChatDraftRequestService = createDecorator<IChatDraftRequestService>('chatDraftRequestService');
+export const IChatSuggestedRequestService = createDecorator<IChatSuggestedRequestService>('chatSuggestedRequestService');
 
-export interface IChatDraftRequestService {
+export interface IChatSuggestedRequestService {
 	readonly _serviceBrand: undefined;
-	setDraft(draft: IChatDraftRequest): void;
-	resolveDraft(id: string, outcome: ChatDraftOutcome, details?: { reason?: string }): void;
-	getDrafts(session: URI): readonly IChatDraftRequest[];
-	getDraft(id: string): IChatDraftRequest | undefined;
-	readonly onDidChangeDrafts: Event<URI>;
-	readonly onDidChangeDraftState: Event<{ readonly draft: IChatDraftRequest; readonly state: 'shown' | 'editing' }>;
-	readonly onDidResolveDraft: Event<IChatDraftResolution>;
-	reportDraftShown(id: string): void;
-	takeForEditing(id: string, inputUri: URI): IChatDraftRequest | undefined;
+	setSuggestedRequest(draft: IChatSuggestedRequest): void;
+	resolveSuggestedRequest(id: string, outcome: ChatSuggestedRequestOutcome, details?: { reason?: string }): void;
+	getSuggestedRequests(session: URI): readonly IChatSuggestedRequest[];
+	getSuggestedRequest(id: string): IChatSuggestedRequest | undefined;
+	readonly onDidChangeSuggestedRequests: Event<URI>;
+	readonly onDidChangeSuggestedRequestState: Event<{ readonly draft: IChatSuggestedRequest; readonly state: 'shown' | 'editing' }>;
+	readonly onDidResolveSuggestedRequest: Event<IChatSuggestedRequestResolution>;
+	reportSuggestedRequestShown(id: string): void;
+	takeForEditing(id: string, inputUri: URI): IChatSuggestedRequest | undefined;
 	releaseInput(inputUri: URI): void;
-	editingDraft(session: URI, inputUri?: URI): IChatDraftRequest | undefined;
+	editingSuggestedRequest(session: URI, inputUri?: URI): IChatSuggestedRequest | undefined;
 }
 
 export const NextActionPredictionEnabledSettingId = 'chat.nextActionPrediction.enabled';
