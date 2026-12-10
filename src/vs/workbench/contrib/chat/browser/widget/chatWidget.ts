@@ -76,6 +76,9 @@ import { ChatWidgetPasteTarget } from '../attachments/chatWidgetPasteTarget.js';
 import { ChatRequestQueueKind, ChatSendResult, ChatSendResultSent, IChatLocationData, IChatSendRequestOptions, IChatService, isChatFollowup } from '../../common/chatService/chatService.js';
 import { getChatSessionTelemetryContext } from '../../common/chatService/chatServiceTelemetry.js';
 import { getAgentHostProviderForTelemetry, IChatSessionsService, isAgentHostTarget, localChatSessionType } from '../../common/chatSessionsService.js';
+import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { resolveSessionTitleReferencesInText } from '../chatSessionTitleResolution.js';
+import { sessionReferenceTokenPrefix } from './input/editor/sessionTitleMatcher.js';
 import { IChatSessionHistoryStatus } from '../../../../../platform/chat/common/chatSessionHistory.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, getChatSessionArchiveActionWording } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAgentHostPolicyContinuationService } from '../agentSessions/agentHost/agentHostPolicyContinuation.js';
@@ -745,6 +748,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		@ICommandService private readonly commandService: ICommandService,
 		@IAgentHostPolicyContinuationService private readonly policyContinuationService: IAgentHostPolicyContinuationService,
 		@IChatOpenDiagnosticsService private readonly chatOpenDiagnosticsService: IChatOpenDiagnosticsService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) {
 		super();
 		this.requestParser = instantiationService.createInstance(ChatRequestParser);
@@ -4336,7 +4340,8 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				}
 				savedBeforeSend = true;
 				const attachedContext = this.input.getAttachedContext().asArray();
-				const handled = await this.viewOptions.submitHandler(inputValue, this.input.currentModeKind, attachedContext, options.isVoiceModeInput);
+				const resolvedAttachments = await this._resolveTypedSessionTitleAttachments(inputValue, attachedContext);
+				attachedContext.push(...resolvedAttachments);				const handled = await this.viewOptions.submitHandler(inputValue, this.input.currentModeKind, attachedContext, options.isVoiceModeInput);
 				if (handled) {
 					return;
 				}
@@ -4424,6 +4429,7 @@ export class ChatWidget extends Disposable implements IChatWidget {
 				? new ChatRequestVariableSet()
 				: options?.enableImplicitContext === false ? this.input.getAttachedContext() : this.input.getAttachedAndImplicitContext(),
 		};
+		requestInputs.attachedContext?.add(...await this._resolveTypedSessionTitleAttachments(inputValue, requestInputs.attachedContext?.asArray() ?? []));
 
 		const attachedContext = this._getAttachedContextForConcurrentSlashCommand(options.preserveInput);
 		if (await this._executeSlashCommandDuringRequest(requestInputs.input, { attachedContext }, isUserQuery, options.preserveFocus, forkPromptSourceInput?.clear)) {
@@ -4717,8 +4723,31 @@ export class ChatWidget extends Disposable implements IChatWidget {
 		return sent.data.responseCreatedPromise;
 	}
 
-	private _getAttachedContextForConcurrentSlashCommand(preserveInput: boolean | undefined): IChatRequestVariableEntry[] {
-		return preserveInput ? [] : this.input.getAttachedContext().asArray();
+	/**
+	 * Resolve fully typed `#session:<title>` tokens of a submitted message into
+	 * `sessionReference` entries. Tokens resolving to a single session attach
+	 * its stable resource, deduped against the entries already attached; the
+	 * current session is never attached. Tokens matching zero or several
+	 * sessions keep their plain text and only raise a non-blocking
+	 * notification, so a guess is never sent to the model.
+	 */
+	private async _resolveTypedSessionTitleAttachments(inputValue: string, alreadyAttached: readonly IChatRequestVariableEntry[]): Promise<IChatRequestVariableEntry[]> {
+		if (!inputValue.toLowerCase().includes(sessionReferenceTokenPrefix)) {
+			return [];
+		}
+		const { attachments, unresolvedTitles } = await resolveSessionTitleReferencesInText(
+			inputValue,
+			alreadyAttached,
+			this.viewModel?.sessionResource,
+			CancellationToken.None
+		);
+		if (unresolvedTitles.length) {
+			this._notificationService.warn(localize('chat.sessionReferenceUnresolved', "A '#session:' reference was sent as plain text: no single chat session matches '{0}'.", unresolvedTitles[0]));
+		}
+		return attachments;
+	}
+
+	private _getAttachedContextForConcurrentSlashCommand(preserveInput: boolean | undefined): IChatRequestVariableEntry[] {		return preserveInput ? [] : this.input.getAttachedContext().asArray();
 	}
 
 	private async _executeSlashCommandDuringRequest(input: string, requestOptions: IChatSendRequestOptions, storeToHistory: boolean, preserveFocus: boolean | undefined, clearOwnedForkPromptInput?: () => void): Promise<boolean> {
