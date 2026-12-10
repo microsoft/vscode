@@ -54,9 +54,13 @@
 .unwrapped-celebration {
 	position: relative;
 	overflow: hidden;
-	outline: none;
 	color: var(--vscode-editor-foreground);
 	background: var(--vscode-editor-background);
+}
+
+/* The root only holds focus while the year loads; the celebration shows its own focus. */
+.monaco-workbench section.unwrapped-celebration:focus {
+	outline: none;
 }
 
 .unwrapped-celebration-stage,
