@@ -4246,6 +4246,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return plugins.map(plugin => ({
 			name: plugin.name,
 			description: plugin.description,
+			...(plugin.managedDesiredEnabled !== undefined ? { managedDesiredEnabled: plugin.managedDesiredEnabled } : {}),
+			...(plugin.assignment ? { assignment: { state: plugin.assignment.state, ...(plugin.assignment.reason ? { reason: plugin.assignment.reason } : {}) } } : {}),
 		}));
 	}
 

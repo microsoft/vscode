@@ -120,8 +120,9 @@ suite('Nested session status', () => {
 		if (options.configuration) {
 			harness.store.add(options.configuration.onDidChangeConfigurationEmitter);
 			harness.instantiationService.stub(IConfigurationService, options.configuration);
-		} else if (options.enableDrag || options.showHeaderStatus) {
+		} else if (options.enabled || options.enableDrag || options.showHeaderStatus) {
 			const configuration = new TestConfigurationService({
+				[SESSIONS_LIST_NESTED_STATUS_SETTING]: !!options.enabled,
 				[ChatMoveSettingId.Enabled]: !!options.enableDrag,
 				[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING]: !!options.showHeaderStatus,
 			});
@@ -733,12 +734,12 @@ suite('Nested session status', () => {
 		});
 	});
 
-	test('follows its setting live, including Compact\'s trailing status', async () => {
+	test('stays off without an assignment and follows the experiment live, including Compact\'s trailing status', async () => {
 		const fixture = buildTestSession({
 			id: 'setting', title: 'Parent', workspace: 'project', mainChatIsRead: true,
 			chats: [{ id: 'child', title: 'Child', status: SessionStatus.NeedsInput, isRead: true }],
 		});
-		const configuration = new TestConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: false });
+		const configuration = new TestExperimentConfigurationService({});
 		const { list, context, container } = createList([fixture.session], { enabled: true, collapsed: [fixture.session], configuration });
 		const snapshot = () => ({
 			enabled: list.statusConfig?.enabled.get(),

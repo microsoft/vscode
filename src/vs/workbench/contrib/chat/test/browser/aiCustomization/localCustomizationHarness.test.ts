@@ -8,7 +8,7 @@ import { timeout } from '../../../../../../base/common/async.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { isCancellationError } from '../../../../../../base/common/errors.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, observableValue } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -29,7 +29,7 @@ import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPlug
 import { parseAutomationBlueprint } from '../../../common/automations/automationBlueprint.js';
 import { IMarketplaceReference, parseMarketplaceReference } from '../../../common/plugins/marketplaceReference.js';
 import { IInstallPluginFromSourceResult, IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
-import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
+import { IFetchMarketplacePluginsOptions, IMarketplaceInstalledPlugin, IMarketplacePlugin, IPluginMarketplaceService, MarketplaceType, PluginSourceKind } from '../../../common/plugins/pluginMarketplaceService.js';
 import { createCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService, IRecordedCustomizationMarketplaceResource } from '../../../common/customizationMarketplaceInstallService.js';
 import { HookType } from '../../../common/promptSyntax/hookTypes.js';
 import { VSBuffer } from '../../../../../../base/common/buffer.js';
@@ -290,6 +290,7 @@ suite('LocalCustomizationHarness', () => {
 			configurationService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() {
 					return false;
 				}
@@ -308,6 +309,51 @@ suite('LocalCustomizationHarness', () => {
 		assert.deepStrictEqual({ configured: configurationService.getValue(ChatConfiguration.PluginMarketplaces), listed }, {
 			configured: ['owner/one', 'owner/two'],
 			listed: ['owner/one', 'owner/two', 'workspace/marketplace (workspace)'],
+		});
+	});
+
+	test('marks the marketplace plugins the workspace recommends by the label they were fetched with, and reports a new inventory when the recommendations change', async () => {
+		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
+		// The workspace's `extraKnownMarketplaces` also lists the configured marketplace, as `team`.
+		const createMarketplacePlugin = (name: string): IMarketplacePlugin => ({
+			name,
+			description: '',
+			version: '1.0.0',
+			source: name,
+			sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
+			marketplace: 'team',
+			marketplaceReference,
+			marketplaceType: MarketplaceType.Copilot,
+		});
+		const recommendedPlugins = observableValue<ReadonlySet<string>>('recommendedPlugins', new Set(['tools@team', 'docs@other']));
+		const reference = createHarness({
+			configurationService: new TestConfigurationService({ [ChatConfiguration.PluginMarketplaces]: ['owner/marketplace'] }),
+			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
+				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = recommendedPlugins;
+				override isStrictMarketplacePolicyActive() { return false; }
+				override getMarketplaceReferences() { return [marketplaceReference]; }
+				override async queryMarketplacePlugins() { return { items: [createMarketplacePlugin('tools'), createMarketplacePlugin('docs')], errors: [] }; }
+			}(),
+		}).acquire(URI.parse('vscode-chat-session://local/session'));
+		const marketplaces = reference.object.marketplaces.get()!;
+		const queryRecommended = async () => (await marketplaces.query(marketplaceReference.canonicalId, {}, CancellationToken.None)).items.map(item => `${item.displayName}: ${item.recommendation?.source ?? 'none'}`);
+		let reportedInventories = 0;
+		const observer = autorun(reader => {
+			marketplaces.marketplaces.read(reader);
+			reportedInventories++;
+		});
+
+		const before = await queryRecommended();
+		recommendedPlugins.set(new Set(['docs@team']), undefined);
+		const after = await queryRecommended();
+		observer.dispose();
+		reference.dispose();
+
+		assert.deepStrictEqual({ before, reportedInventories, after }, {
+			before: ['tools: workspace', 'docs: none'],
+			reportedInventories: 2,
+			after: ['tools: none', 'docs: workspace'],
 		});
 	});
 
@@ -413,6 +459,7 @@ suite('LocalCustomizationHarness', () => {
 			fileService,
 			marketplaceService: new class extends mock<IPluginMarketplaceService>() {
 				override readonly onDidChangeMarketplaces = Event.None;
+				override readonly recommendedPlugins = constObservable(new Set<string>());
 				override isStrictMarketplacePolicyActive() { return false; }
 				override getMarketplaceReferences() { return [marketplaceReference]; }
 				override async fetchMarketplacePlugins() { return [marketplacePlugin]; }

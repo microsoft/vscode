@@ -453,6 +453,29 @@ suite('Workbench layout chat part', () => {
 		assert.doesNotThrow(() => layout.setPartHidden(true, Parts.SIDEBAR_PART));
 	});
 
+	test('a setting that hides the status bar or the activity bar or moves the side bar before the grid exists, as a named layout applies its settings while the window starts, changes nothing but the state, which the grid is created from', () => {
+		const { layout } = createLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center' });
+		// The keys of the layout state, as the layout passes them to its state model
+		const stateModel = Reflect.get(layout, 'stateModel') as { getRuntimeValue(key: { readonly name: string }): unknown };
+		const getRuntimeValue = stateModel.getRuntimeValue;
+		const keys = new Map<string, { readonly name: string }>();
+		stateModel.getRuntimeValue = key => {
+			keys.set(key.name, key);
+			return getRuntimeValue(key);
+		};
+		layout.isVisible(Parts.STATUSBAR_PART);
+		layout.isVisible(Parts.ACTIVITYBAR_PART);
+		layout.getSideBarPosition();
+		stateModel.getRuntimeValue = getRuntimeValue;
+		const onDidChangeLayoutState = Reflect.get(layout, 'onDidChangeLayoutState') as (change: { readonly key: unknown; readonly value: unknown }) => void;
+
+		assert.doesNotThrow(() => {
+			onDidChangeLayoutState.call(layout, { key: keys.get('statusBar.hidden'), value: true });
+			onDidChangeLayoutState.call(layout, { key: keys.get('activityBar.hidden'), value: true });
+			onDidChangeLayoutState.call(layout, { key: keys.get('sideBar.position'), value: Position.RIGHT });
+		});
+	});
+
 	test('the grid without a chat part is as before it existed', () => {
 		const { layout, descriptor } = createLayout({ sideBar: Position.LEFT, panel: Position.BOTTOM, alignment: 'center' });
 		const bannerFirst = (Reflect.get(layout, 'shouldShowBannerFirst') as () => boolean).call(layout);
