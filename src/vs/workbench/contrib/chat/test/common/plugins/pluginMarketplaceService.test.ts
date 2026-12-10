@@ -16,12 +16,15 @@ import { isWeb, isWindows } from '../../../../../../base/common/platform.js';
 import { basename, joinPath } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../../base/test/common/timeTravelScheduler.js';
+import { mock } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { AGENT_PLUGIN_SCHEMA } from '../../../../../../platform/agentPlugins/common/agentPluginParser.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IEnvironmentService } from '../../../../../../platform/environment/common/environment.js';
+import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { FileOperationError, FileOperationResult, IFileService, IFileSystemWatcher } from '../../../../../../platform/files/common/files.js';
+import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { GitHubService } from '../../../../../../platform/github/common/githubService.js';
 import { RequestFetch } from '../../../../../../platform/github/common/types.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -33,14 +36,17 @@ import { IStorageService, InMemoryStorageService, StorageScope, StorageTarget } 
 import { NullTelemetryService } from '../../../../../../platform/telemetry/common/telemetryUtils.js';
 import { IWorkspaceTrustManagementService } from '../../../../../../platform/workspace/common/workspaceTrust.js';
 import { IWorkbenchGitHubService } from '../../../../../services/github/common/githubService.js';
-import { TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
+import { IPathService } from '../../../../../services/path/common/pathService.js';
+import { TestContextService, TestUserDataProfileService } from '../../../../../test/common/workbenchTestServices.js';
 import { AutoUpdateConfigurationValue, IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
 import { ChatConfiguration } from '../../../common/constants.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
 import { AgentPluginEnablementService } from '../../../common/plugins/agentPluginEnablement.js';
 import { IAgentPluginRepositoryService } from '../../../common/plugins/agentPluginRepositoryService.js';
 import { IAgentPluginEnablementService } from '../../../common/plugins/agentPluginService.js';
+import { MarketplaceAgentPluginDiscovery } from '../../../common/plugins/agentPluginServiceImpl.js';
 import { getPluginCacheUri, parseMarketplaceObjectEntry, validatePluginCacheUri } from '../../../common/plugins/marketplaceReference.js';
+import { IPluginInstallService } from '../../../common/plugins/pluginInstallService.js';
 import { IMarketplacePlugin, IMarketplaceReference, IPluginSourceDescriptor, MarketplaceReferenceKind, MarketplaceType, PluginMarketplaceService, PluginSourceKind, extraKnownMarketplacesToConfigDict, getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, parseMarketplaceReference, parseMarketplaceReferences, parsePluginSource, readConfiguredMarketplaces } from '../../../common/plugins/pluginMarketplaceService.js';
 import { StrictKnownMarketplaces } from '../../../common/plugins/strictKnownMarketplaces.js';
 import { IWorkspacePluginSettingsService } from '../../../common/plugins/workspacePluginSettingsService.js';
@@ -1805,7 +1811,7 @@ suite('PluginMarketplaceService - hydration after restart', () => {
 		}), StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
-	function createPersistedService(fileService: TestFileService, storageService: IStorageService, cacheRoot: URI = CACHE_ROOT): PluginMarketplaceService {
+	function createPersistedService(fileService: TestFileService | IFileService, storageService: IStorageService, cacheRoot: URI = CACHE_ROOT): PluginMarketplaceService {
 		const instantiationService = store.add(new TestInstantiationService());
 		instantiationService.stub(IConfigurationService, new TestConfigurationService({
 			[ChatConfiguration.PluginMarketplaces]: ['github/awesome-copilot#marketplace'],
@@ -2025,6 +2031,70 @@ suite('PluginMarketplaceService - hydration after restart', () => {
 		await timeout(100);
 
 		assert.deepStrictEqual(service.installedPlugins.get(), []);
+	});
+
+	test('loads installed skills after restart when the sole marketplace entry switches to an archive', async () => {
+		const storageService = store.add(new InMemoryStorageService());
+		const logService = new NullLogService();
+		const fileService = store.add(new FileService(logService));
+		store.add(fileService.registerProvider(Schemas.file, store.add(new InMemoryFileSystemProvider())));
+		const reference = parseMarketplaceReference('github/awesome-copilot#marketplace')!;
+		const pluginUri = URI.joinPath(CACHE_ROOT, 'github.com', 'github', 'awesome-copilot');
+		await fileService.writeFile(URI.joinPath(pluginUri, 'plugin.json'), VSBuffer.fromString(JSON.stringify({
+			$schema: AGENT_PLUGIN_SCHEMA,
+			name: 'demo',
+			version: '1.0.0',
+		})));
+		await fileService.writeFile(URI.joinPath(pluginUri, 'skills', 'demo-skill', 'SKILL.md'), VSBuffer.fromString('---\nname: demo-skill\ndescription: Demo skill\n---\nDemo instructions.'));
+		await fileService.writeFile(URI.joinPath(CACHE_ROOT, 'installed.json'), VSBuffer.fromString(JSON.stringify({
+			version: 1,
+			installed: [{ pluginUri: pluginUri.toString(), marketplace: reference.rawValue, name: 'demo' }],
+		})));
+		storeMarketplaceCache(storageService, reference, {
+			...makeAzurePlugin(reference),
+			name: 'demo',
+			version: '2.0.0',
+			sourceDescriptor: { kind: PluginSourceKind.Archive },
+		});
+
+		const marketplace = createPersistedService(fileService, storageService);
+		const discovery = store.add(new MarketplaceAgentPluginDiscovery(
+			marketplace,
+			new class extends mock<IPluginInstallService>() { }(),
+			createPluginRepositoryStub(),
+			fileService,
+			new class extends mock<IPathService>() {
+				override userHome(options: { preferLocal: true }): URI;
+				override userHome(options?: { preferLocal: boolean }): Promise<URI>;
+				override userHome(options?: { preferLocal: boolean }): URI | Promise<URI> {
+					const home = URI.file('/home');
+					return options?.preferLocal ? home : Promise.resolve(home);
+				}
+				override async getOperatingSystem(): Promise<undefined> { return undefined; }
+			}(),
+			logService,
+			new TestContextService(),
+		));
+		discovery.start({
+			readEnabled: () => ContributionEnablementState.EnabledProfile,
+			readProfileEnabled: () => true,
+			setEnabled: () => { },
+			remove: () => { },
+		});
+		const [plugin] = (await waitForState(discovery.plugins, plugins => plugins?.length === 1))!;
+		const skills = await waitForState(plugin.skills, skills => skills.length === 1);
+
+		assert.deepStrictEqual({
+			uri: plugin.uri.toString(),
+			source: plugin.fromMarketplace?.sourceDescriptor,
+			version: plugin.fromMarketplace?.version,
+			skills: skills.map(skill => skill.name),
+		}, {
+			uri: pluginUri.toString(),
+			source: { kind: PluginSourceKind.GitHub, repo: 'github/awesome-copilot', ref: 'marketplace' },
+			version: '1.0.0',
+			skills: ['demo-skill'],
+		});
 	});
 
 	test('does not reclassify a marketplace plugin that the marketplace no longer lists', async () => {

@@ -999,15 +999,10 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 			try {
 				const plugins = await this._readPluginsForInstalledEntry(reference, CancellationToken.None);
-				// A marketplace that resolves but no longer lists the entry (a renamed or
-				// removed plugin) must not fall back: marketplace plugin directories
-				// usually hold a manifest too, and reading it would reclassify the entry
-				// as a direct source rooted at the marketplace repository, sending later
-				// updates to the wrong place. Only an absent marketplace index means the
-				// entry came from a single-plugin repo installed via
-				// `installPluginFromSource`, whose descriptor lives in the recorded
-				// install directory.
-				const match = plugins.length === 0
+				// Preserve the manifest fallback for single-plugin sources without reclassifying removed or renamed entries.
+				const onlyPlugin = plugins.length === 1 ? plugins[0] : undefined;
+				const useInstalledManifest = plugins.length === 0 || (onlyPlugin?.sourceDescriptor.kind === PluginSourceKind.Archive && (!entry.name || onlyPlugin.name === entry.name));
+				const match = useInstalledManifest
 					? await this.readSinglePluginManifest(entry.pluginUri, reference)
 					: plugins.find(p => isPluginSourceSupported(p.sourceDescriptor.kind) && (entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri)));
 				if (match) {
