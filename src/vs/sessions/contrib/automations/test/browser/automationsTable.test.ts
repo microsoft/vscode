@@ -29,7 +29,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../../platf
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING, CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -55,6 +55,7 @@ import { AutomationDisableConditionKind } from '../../../../../platform/agentHos
 import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { TestContextViewService } from '../../../../test/browser/testContextViewService.js';
 
 suite('Automations modal table', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -83,6 +84,10 @@ suite('Automations modal table', () => {
 			automations.automations.set(initialAutomations, undefined);
 		}
 		const commands: { id: string; args: readonly unknown[] }[] = [];
+		const connect: { result: Promise<boolean> } = { result: Promise.resolve(false) };
+		const contextView = new TestContextViewService();
+		services.stub(IContextViewService, contextView);
+		store.add(toDisposable(() => contextView.hideContextView()));
 		const contextMenus: IContextMenuMenuDelegate[] = [];
 		services.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
 			override showContextMenu(delegate: IContextMenuMenuDelegate): void { contextMenus.push(delegate); }
@@ -131,6 +136,9 @@ suite('Automations modal table', () => {
 			override readonly onDidExecuteCommand = BaseEvent.None;
 			override async executeCommand<T>(id: string, ...args: readonly unknown[]): Promise<T> {
 				commands.push({ id, args });
+				if (id === 'sessions.connectRemote') {
+					return await connect.result as T;
+				}
 				if ([AutomationsModalCommands.createWithAgent.id, AutomationsModalCommands.run.id, AutomationCommands.createManually.id, AutomationCommands.edit.id, AutomationCommands.run.id, AutomationCommands.showSharedByOthers.id].includes(id)) {
 					const result: unknown = await services.invokeFunction(CommandsRegistry.getCommand(id)!.handler, ...args);
 					return result as T;
@@ -186,7 +194,7 @@ suite('Automations modal table', () => {
 				getActions: () => getFlatActionBarActions(menuService.getMenuActions(contextMenu.menuId!, contextMenu.contextKeyService!, contextMenu.menuActionOptions)),
 			};
 		};
-		return { container, widget, automations, commands, configurationService, contextKeyService, menuService, contextMenus, editDialogs, form, updates, errors, runs, click, clickCategory, names, filter, sortBy, openContextMenu, historyServices, openedRuns, runOpened: runOpened.p, failures, dispatch, agentDrafts: () => agentDrafts };
+		return { container, widget, automations, commands, configurationService, contextKeyService, contextView, connect, menuService, contextMenus, editDialogs, form, updates, errors, runs, click, clickCategory, names, filter, sortBy, openContextMenu, historyServices, openedRuns, runOpened: runOpened.p, failures, dispatch, agentDrafts: () => agentDrafts };
 	}
 
 	/** The modal with its table open, the way a person gets there: All automations in the sidebar. */
@@ -964,6 +972,38 @@ suite('Automations modal table', () => {
 			informational: { environments: '0/1', items: [] },
 			mixed: { environments: '0/1', items: ['warning: Old host needs an update'] },
 			disconnectedAgain: { environments: '0/1', items: [] },
+		});
+	});
+
+	test('environment connect shows progress, falls back when missing, and restores retry after failure', async () => {
+		store.add(CommandsRegistry.registerCommand('sessions.connectRemote', () => true));
+		const entry: IRemoteAgentHostEntry = { name: 'Remote', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'remote', clusterId: 'use' } };
+		const { container, configurationService, automations, contextView, commands, connect } = setup(false, undefined, new TableRemoteService([entry]));
+		await enableRemoteManagement(configurationService);
+		const providerId = `agenthost-${agentHostAuthority(getEntryAddress(entry))}`;
+		automations.unavailableProviders.set([{ id: providerId, label: entry.name, unavailableReasonCode: 'disconnected' }], undefined);
+		const show = () => container.querySelector<HTMLElement>('.automations-modal-remotes')!.click();
+		const button = () => contextView.container?.querySelector<HTMLElement>('.automations-modal-environment-connect');
+		const first = new DeferredPromise<boolean>();
+		connect.result = first.p;
+		show();
+		button()!.click();
+		const pending = { text: contextView.container?.textContent?.includes('Connecting...'), button: !!button() };
+		await first.complete(false);
+		await timeout(0);
+		const fallback = { closed: !contextView.container, commands: commands.map(command => command.id).slice(-3) };
+		show();
+		const retry = !!button();
+		const second = new DeferredPromise<boolean>();
+		connect.result = second.p;
+		button()!.click();
+		await second.complete(true);
+		await timeout(0);
+		assert.deepStrictEqual({ pending, fallback, retry, success: { open: !!contextView.container, retry: !!button(), lastCommand: commands.at(-1)?.id } }, {
+			pending: { text: true, button: false },
+			fallback: { closed: true, commands: ['sessions.connectRemote', 'workbench.action.closeModalEditor', 'sessions.openRemotes'] },
+			retry: true,
+			success: { open: true, retry: true, lastCommand: 'sessions.connectRemote' },
 		});
 	});
 

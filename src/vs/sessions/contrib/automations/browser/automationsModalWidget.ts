@@ -130,6 +130,7 @@ export class AutomationsModalWidget extends Disposable {
 	private readonly refreshError = observableValue<string | undefined>(this, undefined);
 	/** Recomputes what depends on the clock, such as computed next runs and passed end dates. */
 	private readonly clock = observableSignal(this);
+	private readonly environmentChanges = observableSignal(this);
 	private remoteStatus: {
 		readonly managementEnabled: boolean;
 		readonly tunnels: number;
@@ -429,6 +430,7 @@ export class AutomationsModalWidget extends Disposable {
 			configurationChanged.read(reader);
 			remotesChanged.read(reader);
 			sessionsChanged.read(reader);
+			this.environmentChanges.read(reader);
 			showOthersContext.set(showSharedByOthers.read(reader));
 			hasOthersContext.set(automationService.automations.read(reader).some(automation => automation.ownership === 'repository' && automation.isCreatedByCurrentUser !== true));
 			const { automations, runs } = getAutomationsViewContent(
@@ -873,7 +875,7 @@ export class AutomationsModalWidget extends Disposable {
 			}
 		} finally {
 			this.connectingEnvironments.delete(environment.id);
-			this.renderEnvironmentsPopover?.();
+			this.environmentChanges.trigger(undefined);
 		}
 	}
 
