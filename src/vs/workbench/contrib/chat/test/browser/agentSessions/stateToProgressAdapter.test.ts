@@ -310,21 +310,23 @@ suite('stateToProgressAdapter', () => {
 		assert.deepStrictEqual(detail?.kind === 'systemNotification' ? { collapsible: detail.collapsible, alwaysVisible: detail.alwaysVisible } : detail, { collapsible: true, alwaysVisible: true });
 	});
 
-	test('a model router decision has buttons for its router, and one for a route when a route\'s wording decided', () => {
+	test('a model router decision has a button to tune its router with AI and one to edit it, and only the second when the decision got no answer', () => {
 		const lookup = makeLookup('agent-host:', {});
-		const marked = (reason: ModelRouterDecisionReason, router = 'model-router:daily') => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router, action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus' } });
-		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${JSON.stringify(command.arguments)}` : command);
-		const target = '[{"model":"agent-host:model-router:daily","text":"fix it","routeModel":"claude-opus"}]';
+		const matches = [{ route: 'haiku', percent: 30 }, { route: 'opus', percent: 20 }];
+		const marked = (reason: ModelRouterDecisionReason, matched = false) => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router: 'model-router:daily', action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus', ...(matched ? { matches } : {}) } });
+		// A button is named by its tooltip, so the tooltip starts with the button's label.
+		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${command.tooltip?.startsWith(`${command.title.replace(/^\$\(\w+\) /, '')}: `)} ${JSON.stringify(command.arguments)}` : command);
+		const target = (reason: ModelRouterDecisionReason, matched = false) => JSON.stringify([{ model: 'agent-host:model-router:daily', action: 'stayed', reason, route: 'opus', ...(matched ? { matches } : {}), text: 'fix it' }]);
 		assert.deepStrictEqual([
-			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', lookup)),
+			buttons(modelRouterDecisionToCommands(marked('noClearFit', true), 'fix it', lookup)),
 			buttons(modelRouterDecisionToCommands(marked('carriedOn'), 'fix it', lookup)),
-			buttons(modelRouterDecisionToCommands(marked('noClearFit'), ' ', lookup))?.length,
+			buttons(modelRouterDecisionToCommands(marked('noAnswer'), 'fix it', lookup)),
 			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
 			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
 		], [
-			[true, `Edit Router ${target}`, `Add as Example... ${target}`],
-			[true, `Edit Router ${target}`],
-			2,
+			[true, `$(sparkle) Tune Router true ${target('noClearFit', true)}`, `$(edit) Edit Router true ${target('noClearFit', true)}`],
+			[true, `$(sparkle) Tune Router true ${target('carriedOn')}`, `$(edit) Edit Router true ${target('carriedOn')}`],
+			[true, `$(edit) Edit Router true ${target('noAnswer')}`],
 			undefined,
 			undefined,
 		]);
