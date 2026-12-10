@@ -332,14 +332,11 @@ suite('Local Agent Host Endpoint Metadata', () => {
 		});
 	});
 
-	test('ends shareable automation-only hosts of other servers instead of sharing them', async () => {
+	test('ends shareable automation-only hosts of other servers when no other host can be shared', async () => {
 		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
 		const childExit = new Promise<void>(resolve => child.once('exit', () => resolve()));
 		try {
 			const replaced = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'replaced' }, 'other-server-token'), automationOnly: true as const };
-			const own = { ...makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'own' }, 'own-token'), automationOnly: true as const };
-			await publishLocalAgentHostEndpointMetadata(userDataPath, own);
-			await fs.promises.utimes(join(entriesDirectory, entryFileName(own)), 1000, 1000);
 			await publishLocalAgentHostEndpointMetadata(userDataPath, replaced);
 
 			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
@@ -350,10 +347,27 @@ suite('Local Agent Host Endpoint Metadata', () => {
 				replacedAlive: isPidAlive(child.pid!),
 				remaining: (await readLocalAgentHostEndpointRegistry(userDataPath)).map(entry => entry.instanceId),
 			}, {
-				selected: own.instanceId,
+				selected: undefined,
 				replacedAlive: false,
-				remaining: [own.instanceId],
+				remaining: [],
 			});
+		} finally {
+			child.kill();
+		}
+	});
+
+	test('shares another live host instead of ending an automation-only host', async () => {
+		const child = spawn(process.execPath, ['-e', 'setInterval(() => { }, 1000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'ignore' });
+		try {
+			const automationOnly = { ...makeEntry({ type: 'standalone', pid: child.pid!, instanceId: 'automation-only' }, 'other-server-token'), automationOnly: true as const };
+			const shared = makeEntry({ type: 'standalone', pid: process.pid, instanceId: 'shared' }, 'shared-token');
+			await publishLocalAgentHostEndpointMetadata(userDataPath, shared);
+			await fs.promises.utimes(join(entriesDirectory, entryFileName(shared)), 1000, 1000);
+			await publishLocalAgentHostEndpointMetadata(userDataPath, automationOnly);
+
+			const selected = await readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath, undefined, 'own-token');
+
+			assert.deepStrictEqual({ selected: selected?.instanceId, automationOnlyAlive: isPidAlive(child.pid!) }, { selected: shared.instanceId, automationOnlyAlive: true });
 		} finally {
 			child.kill();
 		}

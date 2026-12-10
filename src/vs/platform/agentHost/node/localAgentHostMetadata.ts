@@ -174,14 +174,19 @@ const automationOnlyHostExitPollMs = 50;
 
 /**
  * Like {@link readLocalAgentHostEndpoint}, for a VS Code server about to share
- * or start an agent host. Shareable hosts that stay alive only for scheduled
- * Automations (other than `ownConnectionToken`'s) are ended rather than shared,
- * so the caller starts a fresh host that takes over their persisted schedules.
+ * or start an agent host. Hosts that stay alive only for scheduled Automations
+ * (other than `ownConnectionToken`'s) are not shared: another live host is
+ * preferred, and only without one are they ended, so the caller starts a fresh
+ * host that takes over their persisted schedules.
  */
 export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(userDataPath: string, quality: string | undefined, ownConnectionToken: string, preference?: RemoteAgentHostLocationPreference, logService?: ILogService): Promise<IAgentHostEndpointMetadata | undefined> {
 	const entries = await readLocalAgentHostEndpointRegistry(userDataPath, logService);
-	const replaced = entries.filter(entry => entry.automationOnly && entry.connectionToken !== ownConnectionToken && isShareableAgentHostEndpoint(entry, quality));
-	for (const entry of replaced) {
+	const replaceable = entries.filter(entry => entry.automationOnly && entry.connectionToken !== ownConnectionToken && isShareableAgentHostEndpoint(entry, quality));
+	const preferred = selectAgentHostEndpoint(entries.filter(entry => !replaceable.includes(entry)), quality, preference);
+	if (preferred) {
+		return preferred;
+	}
+	for (const entry of replaceable) {
 		logService?.info(`[AgentHost] Replacing agent host PID ${entry.pid} (instance ${entry.instanceId}) that stays alive only for scheduled Automations`);
 		try {
 			process.kill(entry.pid);
@@ -191,7 +196,7 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
 			}
 		}
 	}
-	for (const entry of replaced) {
+	for (const entry of replaceable) {
 		const deadline = Date.now() + automationOnlyHostExitTimeoutMs;
 		while (isPidAlive(entry.pid) && Date.now() < deadline) {
 			await timeout(automationOnlyHostExitPollMs);
@@ -200,7 +205,7 @@ export async function readLocalAgentHostEndpointReplacingAutomationOnlyHosts(use
 			logService?.warn(`[AgentHost] Agent host PID ${entry.pid} is still running after it was asked to end`);
 		}
 	}
-	return selectAgentHostEndpoint(entries.filter(entry => !replaced.includes(entry)), quality, preference);
+	return undefined;
 }
 
 /**
