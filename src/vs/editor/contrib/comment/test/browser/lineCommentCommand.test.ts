@@ -732,6 +732,32 @@ suite('Editor Contrib - Line Comment Command', () => {
 			],
 			new Selection(1, 1, 1, 1)
 		);
+
+		testLineCommentCommand(
+			[
+				'echo first',
+				'    echo second'
+			],
+			new Selection(1, 1, 2, 16),
+			[
+				'@REM echo first',
+				'@REM     echo second'
+			],
+			new Selection(1, 6, 2, 21)
+		);
+
+		testLineCommentCommand(
+			[
+				'@REM echo first',
+				'@REM     echo second'
+			],
+			new Selection(1, 1, 2, 21),
+			[
+				'echo first',
+				'    echo second'
+			],
+			new Selection(1, 1, 2, 16)
+		);
 	});
 });
 

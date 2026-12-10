@@ -163,8 +163,8 @@ export class LineCommentCommand implements ICommand {
 				}
 			}
 
-			if (shouldRemoveComments && insertSpace) {
-				// Remove a following space if present
+			if (shouldRemoveComments && insertSpace && !lineData.commentStr.endsWith(' ')) {
+				// Remove a following space if present, unless the comment token brings its own (e.g. `@REM `)
 				const commentStrEndOffset = lineContentStartOffset + lineData.commentStrLength;
 				if (commentStrEndOffset < lineContent.length && lineContent.charCodeAt(commentStrEndOffset) === CharCode.Space) {
 					lineData.commentStrLength += 1;
