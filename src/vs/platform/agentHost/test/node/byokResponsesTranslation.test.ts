@@ -70,6 +70,27 @@ suite('byokResponsesTranslation', () => {
 		});
 	});
 
+	test('drops tool types the bridge cannot carry instead of failing the turn', () => {
+		const request = responsesRequestToBridge('acme', {
+			model: 'm',
+			tools: [
+				{ type: 'tool_search' },
+				{ type: 'function', name: 'getWeather', description: 'weather', parameters: { type: 'object' } },
+				{ type: 'web_search' },
+				{ type: 'custom', name: 'apply_patch', description: 'patch files' },
+			],
+		});
+
+		assert.deepStrictEqual(request.tools, [
+			{ type: 'function', name: 'getWeather', description: 'weather', parametersSchema: { type: 'object' } },
+			{ type: 'custom', name: 'apply_patch', description: 'patch files' },
+		]);
+	});
+
+	test('omits tools when every tool is one the bridge cannot carry', () => {
+		assert.strictEqual(responsesRequestToBridge('acme', { model: 'm', tools: [{ type: 'tool_search' }] }).tools, undefined);
+	});
+
 	test('maps string input to a user message', () => {
 		assert.deepStrictEqual(responsesRequestToBridge('acme', { model: 'm', input: 'hello' }).input, [
 			{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hello' }] },

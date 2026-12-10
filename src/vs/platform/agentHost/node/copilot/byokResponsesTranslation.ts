@@ -223,29 +223,41 @@ function toBridgeInputItem(item: IResponsesInputItem, index: number): IByokLmInp
 	}
 }
 
+/**
+ * Maps the runtime's Responses tools to bridge tools. Only `function` and
+ * `custom` tools can cross the bridge; every other type is a tool the runtime
+ * executes itself, so it is dropped instead of failing the whole request.
+ */
 function toBridgeTools(tools: IResponsesTool[] | undefined): IByokLmTool[] | undefined {
 	if (!tools?.length) {
 		return undefined;
 	}
-	return tools.map((tool, index) => {
+	const mapped = tools.flatMap((tool, index): IByokLmTool[] => {
 		switch (tool.type) {
 			case 'function':
-				return {
+				return [{
 					type: 'function',
 					name: requiredString(tool.name, `tools[${index}].name`),
 					description: tool.description,
 					parametersSchema: tool.parameters,
-				};
+				}];
 			case 'custom':
-				return {
+				return [{
 					type: 'custom',
 					name: requiredString(tool.name, `tools[${index}].name`),
 					description: tool.description,
-				};
+				}];
 			default:
-				throw new ResponsesTranslationError(`Unsupported tools[${index}] type '${tool.type ?? ''}'`);
+				// The Copilot runtime advertises tools it executes itself — tool
+				// search, web search and similar Responses built-ins — to models it
+				// serves natively. A BYOK model cannot run them through the bridge,
+				// and every tool it does get is already sent with its full
+				// definition, so dropping them is the eager-loading fallback rather
+				// than a hard failure.
+				return [];
 		}
 	});
+	return mapped.length ? mapped : undefined;
 }
 
 /**
