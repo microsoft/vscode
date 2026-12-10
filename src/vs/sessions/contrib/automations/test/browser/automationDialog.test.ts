@@ -3895,23 +3895,42 @@ suite('Automation dialog layout', () => {
 		});
 	});
 
-	test('inline keyboard navigation leaves keys from outside the form alone', () => {
+	test('inline keyboard navigation leaves keys from outside the form alone, and Tab past its first or last control to the surface', () => {
 		const host = DOM.append(DOM.getActiveDocument().body, DOM.$('div'));
 		disposables.add(toDisposable(() => host.remove()));
 		const outside = DOM.append(host, DOM.$<HTMLButtonElement>('button'));
 		const form = DOM.append(host, DOM.$('div'));
 		const first = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
 		const last = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
-		disposables.add(registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false, undefined, undefined, target => form.contains(target)));
+		const inline = registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false, undefined, undefined, target => form.contains(target));
 		outside.focus();
 		const fromOutside = dispatchKey(outside, 'keydown', 'Tab');
+		first.focus();
+		const forward = dispatchKey(first, 'keydown', 'Tab');
+		const movedToLast = DOM.getActiveElement() === last;
+		const backward = dispatchKey(last, 'keydown', 'Tab', true);
+		const movedToFirst = DOM.getActiveElement() === first;
+		// Unhandled, the browser moves focus out of the form, on to the rest of the surface.
+		const beforeFirst = dispatchKey(first, 'keydown', 'Tab', true);
 		last.focus();
-		const fromInside = dispatchKey(last, 'keydown', 'Tab');
+		const pastLast = dispatchKey(last, 'keydown', 'Tab');
+		// Escape stays with the surface, which closes the form as before.
+		const escape = dispatchKey(last, 'keydown', 'Escape');
+		inline.dispose();
+		// A dialog keeps focus within the form.
+		disposables.add(registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false));
+		const dialogPastLast = dispatchKey(last, 'keydown', 'Tab');
 		assert.deepStrictEqual({
 			outsideHandled: fromOutside.defaultPrevented,
-			insideHandled: fromInside.defaultPrevented,
-			wrappedToFirst: DOM.getActiveElement() === first,
-		}, { outsideHandled: false, insideHandled: true, wrappedToFirst: true });
+			within: { forward: forward.defaultPrevented, movedToLast, backward: backward.defaultPrevented, movedToFirst },
+			edges: { beforeFirst: beforeFirst.defaultPrevented, pastLast: pastLast.defaultPrevented, escape: escape.defaultPrevented },
+			dialog: { handled: dialogPastLast.defaultPrevented, wrappedToFirst: DOM.getActiveElement() === first },
+		}, {
+			outsideHandled: false,
+			within: { forward: true, movedToLast: true, backward: true, movedToFirst: true },
+			edges: { beforeFirst: false, pastLast: false, escape: false },
+			dialog: { handled: true, wrappedToFirst: true },
+		});
 	});
 
 	test('editing honors Update without create capability and reacts when update authority is lost', () => {

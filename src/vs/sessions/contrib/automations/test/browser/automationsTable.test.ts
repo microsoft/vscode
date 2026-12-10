@@ -1057,29 +1057,44 @@ suite('Automations modal table', () => {
 		});
 	});
 
-	test('Session history says when sessions couldn\'t be refreshed or aren\'t available yet, says nothing when some may be missing, and offers no Refresh or Manage Remotes of its own', async () => {
+	test('Session history says when sessions may be missing or couldn\'t be refreshed, and offers Refresh and Manage Remotes there', async () => {
 		const devBox: IRemoteAgentHostEntry = { name: 'Dev Box', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'dev-box', clusterId: 'test' } };
-		const { container, automations, configurationService } = setup(false, undefined, new TableRemoteService([devBox]));
-		await enableRemoteManagement(configurationService);
+		const { container, automations, configurationService, commands } = setup(false, undefined, new TableRemoteService([devBox]));
+		const requests: DeferredPromise<void>[] = [];
+		automations.foregroundRefresh = () => {
+			const request = new DeferredPromise<void>();
+			requests.push(request);
+			return request.p;
+		};
 		container.querySelector<HTMLElement>('.management-modal-nav-item[data-id="runs"]')!.click();
 		const page = container.querySelector<HTMLElement>('.automations-modal-runs-page')!;
-		// Refresh, and the environments button that offers Manage Remotes, stay in the automations page's top bar.
+		const actions = () => [...page.querySelectorAll<HTMLElement>('.automations-modal-history-recovery:not([hidden]) .monaco-button:not([hidden])')];
+		// The page hides the top bar, so the list's notice carries the way to recover.
 		const sessions = () => ({
 			message: page.querySelector('.automations-modal-history-message')?.textContent,
-			actions: [...page.querySelectorAll<HTMLElement>('.automations-modal-history-notice .monaco-button')].map(button => button.textContent),
+			actions: actions().map(button => `${button.textContent}${button.classList.contains('disabled') ? ' (disabled)' : ''}`),
 		});
 		const settled = sessions();
+		automations.catalogueState.set('unavailable', undefined);
+		const partial = sessions();
+		await enableRemoteManagement(configurationService);
+		const reconnectable = sessions();
 		automations.historyState.set('error', undefined);
 		const failed = sessions();
-		automations.historyState.set('ready', undefined);
-		const recovered = sessions();
-		automations.catalogueState.set('unavailable', undefined);
-		const incomplete = sessions();
-		assert.deepStrictEqual({ settled, failed, recovered, incomplete, topbarHidden: container.querySelector<HTMLElement>('.management-modal-filters')!.hidden }, {
+		actions()[0].click();
+		const refreshing = sessions();
+		await requests[0].complete();
+		await timeout(0);
+		actions()[1].click();
+		await timeout(0);
+		assert.deepStrictEqual({ settled, partial, reconnectable, failed, refreshing, refreshed: sessions().actions, opened: commands.map(command => command.id).slice(-2), topbarHidden: container.querySelector<HTMLElement>('.management-modal-filters')!.hidden }, {
 			settled: { message: 'These sessions aren\'t available yet.', actions: [] },
-			failed: { message: 'Sessions couldn\'t be refreshed. Showing the sessions available.', actions: [] },
-			recovered: { message: 'These sessions aren\'t available yet.', actions: [] },
-			incomplete: { message: '', actions: [] },
+			partial: { message: 'Some sessions may be unavailable.', actions: ['Refresh'] },
+			reconnectable: { message: 'Some sessions may be unavailable.', actions: ['Refresh', 'Manage Remotes'] },
+			failed: { message: 'Sessions couldn\'t be refreshed. Showing the sessions available.', actions: ['Refresh', 'Manage Remotes'] },
+			refreshing: { message: 'Sessions couldn\'t be refreshed. Showing the sessions available.', actions: ['Refreshing... (disabled)', 'Manage Remotes'] },
+			refreshed: ['Refresh', 'Manage Remotes'],
+			opened: ['workbench.action.closeModalEditor', 'sessions.openRemotes'],
 			topbarHidden: true,
 		});
 	});

@@ -646,7 +646,8 @@ export abstract class AutomationDialogService implements IAutomationDialogServic
 					isAutomationDialogPopupTarget,
 					() => !saveInProgress && handle.acceptPromptSuggestion(),
 					() => !saveInProgress && handle.cancelInputPopup(),
-					// Inline, the rest of the surface stays usable, so only keys from inside the form are handled.
+					// Inline, the rest of the surface stays usable: only keys from inside the form are handled, and Tab past
+					// the form's first or last control continues in the surface's order.
 					inline ? target => surface.element.contains(target) : undefined,
 				));
 				focusFirst = keyboardNavigation.focusFirst;

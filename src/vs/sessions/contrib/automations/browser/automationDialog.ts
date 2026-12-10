@@ -147,7 +147,11 @@ interface IAutomationDialogKeyboardNavigation extends IDisposable {
 	focusFirst(): void;
 }
 
-/** Keeps keyboard focus within the Automations form while allowing owned popups to handle Escape first. */
+/**
+ * Orders Tab through the Automations form and lets owned popups handle Escape first. A dialog keeps focus within the
+ * form. Inline, with `isInScope`, the form is part of its surface, so Tab past its first or last control continues
+ * in the surface's order.
+ */
 export function registerAutomationDialogKeyboardNavigation(
 	targetWindow: Window & typeof globalThis,
 	getFocusableElements: () => readonly HTMLElement[],
@@ -215,12 +219,13 @@ export function registerAutomationDialogKeyboardNavigation(
 		if (focusedIndex < 0) {
 			focusedIndex = event.shiftKey ? 0 : -1;
 		}
-		const nextIndex = event.shiftKey
-			? (focusedIndex - 1 + focusableElements.length) % focusableElements.length
-			: (focusedIndex + 1) % focusableElements.length;
+		const nextIndex = event.shiftKey ? focusedIndex - 1 : focusedIndex + 1;
+		if (isInScope && (nextIndex < 0 || nextIndex >= focusableElements.length)) {
+			return;
+		}
 		event.preventDefault();
 		event.stopImmediatePropagation();
-		focusableElements[nextIndex].focus();
+		focusableElements[(nextIndex + focusableElements.length) % focusableElements.length].focus();
 	}, true));
 
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_UP, (event: KeyboardEvent) => {

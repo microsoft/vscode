@@ -412,6 +412,18 @@
 	display: none;
 }
 
+/* Refresh and Manage Remotes follow the notice on its line. */
+:where(.automations-modal-widget) .automations-modal-history-recovery {
+	display: inline-flex;
+	gap: var(--vscode-spacing-size20);
+	margin-left: var(--vscode-spacing-size40);
+}
+
+:where(.automations-modal-widget) .automations-modal-history-recovery[hidden],
+:where(.automations-modal-widget) .monaco-button.automations-modal-link[hidden] {
+	display: none;
+}
+
 :where(.automations-modal-widget) .automations-modal-history .automations-history-group {
 	margin-bottom: var(--vscode-spacing-size160);
 }
@@ -575,7 +587,8 @@
 	border-top: var(--vscode-strokeThickness) solid var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent));
 }
 
-:where(.automations-modal-environments) .monaco-button.automations-modal-environments-manage {
+/* Manage Remotes and the Session history's Refresh read as links. */
+:where(.automations-modal-widget, .automations-modal-environments) .monaco-button.automations-modal-link {
 	width: auto;
 	height: 24px;
 	padding: 0 var(--vscode-spacing-size40);
@@ -585,7 +598,7 @@
 	font-size: var(--vscode-fontSize-label1);
 }
 
-:where(.automations-modal-environments) .monaco-button.automations-modal-environments-manage:hover {
+:where(.automations-modal-widget, .automations-modal-environments) .monaco-button.automations-modal-link:hover {
 	background: transparent;
 	color: var(--vscode-textLink-activeForeground);
 	text-decoration: underline;

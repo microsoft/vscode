@@ -69,7 +69,7 @@ import { ISessionsManagementService } from '../../../../workbench/contrib/sessio
 import { GITHUB_REMOTE_FILE_SCHEME, SessionArtifactKind, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { AutomationModalRowCloudContext, AutomationModalRowEventContext, AutomationModalRowExternalContext, AutomationModalRowHasLatestSessionContext, AutomationModalRowHasLimitsContext, AutomationModalRowCanDeleteContext, AutomationModalRowCanRunContext, AutomationModalRowCanUpdateContext, AutomationModalRowEnabledContext, AutomationModalMenuInPanelContext, AutomationsModalContext, AutomationsModalHasOthersContext, createAutomationsModalActionViewItem, IAutomationsModalActionContext } from './automationsModalActions.js';
 import { AUTOMATION_ACTIONS_COLUMN_WIDTH, AUTOMATION_TABLE_ROW_HEIGHT, AutomationCategory, AutomationCellRenderer, AutomationRow, AutomationRunState, automationTableColumns, formatAutomationRunTime, getAutomationEnablementText, getAutomationRowActions, getAutomationRunStatePresentation, renderAutomationRunStateIcon } from './automationsTableRenderers.js';
-import { AutomationsModalHistory, IAutomationsModalRerun } from './automationsModalHistory.js';
+import { AutomationsModalHistory, IAutomationsModalHistoryRecovery, IAutomationsModalRerun } from './automationsModalHistory.js';
 import { compareAutomationSortItems, formatAutomationFullDateTime, getAutomationActivity, getAutomationEnablement, getAutomationRerunState, getAutomationScheduleSummary } from './automationsModalPresentation.js';
 import './media/automationsModal.css';
 
@@ -143,6 +143,15 @@ export class AutomationsModalWidget extends Disposable {
 	/** A refresh the person asked for, so a second request waits for it instead of repeating it. */
 	private userRefresh: Promise<void> | undefined;
 	private readonly refreshing = observableValue(this, false);
+	/** Remote management is on and a remote is disconnected or unavailable, so Manage Remotes can reconnect it. */
+	private readonly canManageRemotes = observableValue(this, false);
+	/** Session history hides the top bar, so its list offers the modal's own Refresh and Manage Remotes. */
+	private readonly historyRecovery: IAutomationsModalHistoryRecovery = {
+		refreshing: this.refreshing,
+		canManageRemotes: this.canManageRemotes,
+		refresh: () => this.refreshNow(),
+		manageRemotes: () => this.openRemotes(),
+	};
 	private readonly refreshError = observableValue<string | undefined>(this, undefined);
 	/** Recomputes what depends on the clock, such as computed next runs and passed end dates. */
 	private readonly clock = observableSignal(this);
@@ -553,6 +562,7 @@ export class AutomationsModalWidget extends Disposable {
 				remoteUnavailable: unavailableProviders.some(provider => remoteProviderIds.has(provider.id) && !remoteStatus.replacedTunnelProviderIds.has(provider.id)),
 				cloudDisabled: configurationService.getValue<boolean>(CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING) === false,
 			};
+			this.canManageRemotes.set(managementEnabled && (this.remoteStatus.connected < this.remoteStatus.tunnels || this.remoteStatus.remoteUnavailable), undefined);
 			const tunnelProviderIds = new Set(remoteStatus.tunnelEntries.map(entry => `agenthost-${agentHostAuthority(getEntryAddress(entry))}`));
 			// GitHub Environments start on demand, so the environments list leaves out the ones that aren't connected.
 			const githubEnvironmentProviderIds = new Set(missionControlEnvironmentService.hosts.read(reader).map(host => `agenthost-${agentHostAuthority(cloudSandboxAddress(host.id))}`));
@@ -632,7 +642,7 @@ export class AutomationsModalWidget extends Disposable {
 		if (id === 'runs') {
 			// The page hides the search box, so focus falls back to its sidebar item when a session row goes away.
 			const focusFallback = this.widget.getNavigationElement('runs') ?? this.widget.searchInputElement ?? this.domNode;
-			this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, page, focusFallback, this.openRunSession, this.rerun);
+			this.runsHistory.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, page, focusFallback, this.openRunSession, this.rerun, this.historyRecovery);
 			this.runsHistory.value.showAllAutomations();
 			store.add(toDisposable(() => this.runsHistory.clear()));
 		} else if (id === 'templates') {
@@ -920,7 +930,7 @@ export class AutomationsModalWidget extends Disposable {
 		}
 		const footer = dom.append(content, dom.$('.automations-modal-environments-footer'));
 		const manage = store.add(new Button(footer, { ...managementModalIconButtonStyles }));
-		manage.element.classList.add('automations-modal-environments-manage');
+		manage.element.classList.add('automations-modal-link');
 		manage.element.dataset.environmentFocus = 'manage';
 		focusTargets.set('manage', manage.element);
 		manage.label = localize('automations.modal.manageRemotes', "Manage Remotes");
@@ -1407,7 +1417,7 @@ export class AutomationsModalWidget extends Disposable {
 			dom.append(this.detailFacts, dom.$('p.automations-modal-detail-note')).textContent = note;
 		}
 		if (!this.history.value) {
-			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.widget.searchInputElement ?? this.domNode, this.openRunSession, this.rerun);
+			this.history.value = this.scopedInstantiationService.createInstance(AutomationsModalHistory, this.historyHost, this.widget.searchInputElement ?? this.domNode, this.openRunSession, this.rerun, undefined);
 		}
 		this.history.value.setAutomation(automation.id);
 	}
