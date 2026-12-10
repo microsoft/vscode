@@ -1711,7 +1711,7 @@ export class AutomationsCustomViewContribution extends Disposable {
 				// current. The modal can only open while automations are on and AI features aren't turned off.
 				if (showing && configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true && !configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
 					status(localize('automationsSwitchedToModal', "Switched to the Automations modal."));
-					void handOffAutomationCatalogueRefresh(automationService, 'modal', () => commandService.executeCommand('sessionsView.manageAutomations', { replacingCardsView: true }));
+					void handOffAutomationCatalogueRefresh(automationService, 'modal', () => commandService.executeCommand('sessionsView.manageAutomations', { switchingLayout: true }));
 				}
 			} else if (!this.viewRegistration.value) {
 				this.viewRegistration.value = customViewService.registerCustomView({

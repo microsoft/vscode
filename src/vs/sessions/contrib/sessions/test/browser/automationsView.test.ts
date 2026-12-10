@@ -8189,7 +8189,7 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		}, { results: ['cards', 'cards', 'hide', 'modal'], requiresModal: true, singleton: true });
 	});
 
-	test('opening Automations logs the modal experiment trigger in every arm, unless the setting is the user\'s own, and starting a window or switching to the modal doesn\'t', async () => {
+	test('opening Automations logs the modal experiment trigger in every arm, even when the setting is the user\'s own, and starting a window or switching layouts doesn\'t', async () => {
 		const triggers = async (modal: boolean, configured: boolean, open: (services: TestInstantiationService) => unknown) => {
 			const fixture = contributionServices(modal, { configured });
 			await open(fixture.services);
@@ -8225,7 +8225,7 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		const trigger = ['config.chat.automations.modal'];
 		assert.deepStrictEqual(result, {
 			startup: { cards: [], modal: [], configured: [] },
-			command: { cards: trigger, modal: trigger, configured: [] },
+			command: { cards: trigger, modal: trigger, configured: trigger },
 			switchToModal: [],
 		});
 	});
