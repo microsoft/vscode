@@ -55,12 +55,6 @@ export interface ICodeWindow extends IBaseWindow {
 	readonly onDidSignalReady: Event<void>;
 	readonly onDidDestroy: Event<void>;
 
-	/**
-	 * The renderer process of the window is gone, for example because it crashed. The window is
-	 * still there and is only destroyed once the user answered a dialog.
-	 */
-	readonly onDidRenderProcessGone: Event<void>;
-
 	readonly whenClosedOrLoaded: Promise<void>;
 
 	readonly config: INativeWindowConfiguration | undefined;

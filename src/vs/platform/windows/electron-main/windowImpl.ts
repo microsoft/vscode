@@ -746,9 +746,6 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 	private readonly _onDidDestroy = this._register(new Emitter<void>());
 	readonly onDidDestroy = this._onDidDestroy.event;
 
-	private readonly _onDidRenderProcessGone = this._register(new Emitter<void>());
-	readonly onDidRenderProcessGone = this._onDidRenderProcessGone.event;
-
 	//#endregion
 
 
@@ -1064,7 +1061,6 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 		switch (type) {
 			case WindowError.PROCESS_GONE:
 				this.logService.error(`CodeWindow: renderer process gone (reason: ${details?.reason || '<unknown>'}, code: ${details?.exitCode || '<unknown>'})`);
-				this._onDidRenderProcessGone.fire();
 				break;
 			case WindowError.UNRESPONSIVE:
 				this.logService.error('CodeWindow: detected unresponsive');

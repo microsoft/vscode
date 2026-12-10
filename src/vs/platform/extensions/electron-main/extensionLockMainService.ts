@@ -44,11 +44,11 @@ export class ExtensionLockMainService extends Disposable implements IExtensionLo
 	) {
 		super();
 
-		// The extension hosts a window asked for are gone when the window closes, when its
-		// renderer process is gone, and when it loads again. A window whose renderer crashed
-		// stays until the user answered a dialog, which nobody else should have to wait for.
+		// The extension hosts a window asked for are gone when the window closes, when it is
+		// destroyed after a crash, and when it loads again. A window whose renderer crashed is
+		// only destroyed once the user answered the crash dialog, and keeps what it holds until
+		// then, like the other state the main process keeps for a window.
 		this._register(lifecycleMainService.onBeforeCloseWindow(window => this.releaseWindow(window.id)));
-		this._register(windowsMainService.onDidRenderProcessGone(window => this.releaseWindow(window.id)));
 		this._register(windowsMainService.onDidDestroyWindow(window => this.releaseWindow(window.id)));
 		this._register(lifecycleMainService.onWillLoadWindow(e => this.releaseWindow(e.window.id)));
 	}
