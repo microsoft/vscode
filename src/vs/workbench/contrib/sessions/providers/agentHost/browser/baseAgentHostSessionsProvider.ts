@@ -1218,7 +1218,7 @@ class AdditionalChat extends Disposable {
 		return this._movable;
 	}
 
-	constructor(resource: URI, summary: AgentHostChatSummary, createdAtFallback: Date, createChangesets: (workspace: IObservable<ISessionWorkspace | undefined>) => IObservable<readonly ISessionChangeset[] | undefined>, backgroundShells: IObservable<readonly IChatBackgroundShell[]>, private readonly _acquireDetails: () => IDisposable, sessionWorkspace: IObservable<ISessionWorkspace | undefined>, mapWorkingDirectoryUri: AgentHostUriMapper, isNew: boolean = false, parentChat?: URI, sessionIsArchived: IObservable<boolean> = constObservable(false), canArchive: IObservable<boolean> = constObservable(false), output?: IChatOutputObs, sessionIsReadOnly: IObservable<boolean> = constObservable(false), connectionStatus?: IObservable<RemoteAgentHostConnectionStatus>, allowOfflineDrafts: IObservable<boolean> = constObservable(false), sessionAgentProvider?: string) {
+	constructor(resource: URI, summary: AgentHostChatSummary, createdAtFallback: Date, createChangesets: (workspace: IObservable<ISessionWorkspace | undefined>) => IObservable<readonly ISessionChangeset[] | undefined>, backgroundShells: IObservable<readonly IChatBackgroundShell[]>, private readonly _acquireDetails: () => IDisposable, sessionWorkspace: IObservable<ISessionWorkspace | undefined>, workingDirectoryUris: IAgentHostResourceUriMapper, isNew: boolean = false, parentChat?: URI, sessionIsArchived: IObservable<boolean> = constObservable(false), canArchive: IObservable<boolean> = constObservable(false), output?: IChatOutputObs, sessionIsReadOnly: IObservable<boolean> = constObservable(false), connectionStatus?: IObservable<RemoteAgentHostConnectionStatus>, allowOfflineDrafts: IObservable<boolean> = constObservable(false), sessionAgentProvider?: string) {
 		super();
 		this.backendUri = URI.parse(summary.resource);
 		this._origin = summary.origin;
@@ -1246,7 +1246,7 @@ class AdditionalChat extends Disposable {
 			const gitState = output?.getScopeGitState(reader, workingDirectories);
 			return buildAgentHostChatWorkspaceWithScratchFolders(
 				sessionWorkspace.read(reader),
-				workingDirectories?.map(directory => mapWorkingDirectoryUri(URI.parse(directory))),
+				workingDirectories?.map(directory => workingDirectoryUris.fromAgentHost(URI.parse(directory))),
 				output?.scratchFolders.read(reader),
 				folders => output?.buildOwnWorkspace(folders, gitState),
 				output?.getFolderGitHubInfo(reader),
@@ -1263,7 +1263,7 @@ class AdditionalChat extends Disposable {
 			: derived<IChatCapabilities>(reader => ({ ...DEFAULT_CHAT_CAPABILITIES, canArchive: canArchive.read(reader) }));
 		const ownWorkingDirectories = derived(this, reader => {
 			const workingDirectories = this._workingDirectories.read(reader);
-			return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => mapWorkingDirectoryUri(URI.parse(directory))), output?.scratchFolders.read(reader));
+			return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => workingDirectoryUris.fromAgentHost(URI.parse(directory))), output?.scratchFolders.read(reader));
 		});
 		this.chat = {
 			resource,
@@ -1796,7 +1796,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		const scratchFolders = derivedOpts<readonly string[]>({ owner: this, equalsFn: arrayEquals }, reader => readSessionScratchFolders(this._metaObs.read(reader)));
 		this._scratchFolders = derived(this, reader => {
 			const folders = scratchFolders.read(reader);
-			return folders.length > 0 ? new ResourceSet(folders.map(folder => this._mapWorkingDirectory(URI.parse(folder)))) : undefined;
+			return folders.length > 0 ? new ResourceSet(this._workingDirectoriesFromAgentHost(folders)) : undefined;
 		});
 		this.isExternal = _options.externalSessionState?.(this.resource, this._store)
 			?? derived(this, reader => readSessionExternal(this._metaObs.read(reader)));
@@ -1929,7 +1929,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			const gitState = this._getChatScopeGitState(reader, workingDirectories);
 			return buildAgentHostChatWorkspaceWithScratchFolders(
 				this.workspace.read(reader),
-				workingDirectories?.map(directory => this._mapWorkingDirectory(URI.parse(directory))),
+				workingDirectories && this._workingDirectoriesFromAgentHost(workingDirectories),
 				this._scratchFolders.read(reader),
 				folders => this._buildOwnWorkspace(folders, gitState),
 				this._getFolderGitHubInfoResolver(reader),
@@ -1968,7 +1968,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			workspace: defaultChatWorkspace,
 			ownWorkingDirectories: derived(this, reader => {
 				const workingDirectories = this._defaultChatWorkingDirectories.read(reader);
-				return workingDirectories && withoutScratchFolders(workingDirectories.map(directory => this._mapWorkingDirectory(URI.parse(directory))), this._scratchFolders.read(reader));
+				return workingDirectories && withoutScratchFolders(this._workingDirectoriesFromAgentHost(workingDirectories), this._scratchFolders.read(reader));
 			}),
 			title: this._options.useSessionTitleForDefaultChat ? this.title : derived(this, reader => this._defaultChatTitleOverride.read(reader) ?? this.title.read(reader)),
 			updatedAt: this._withChatDetails(this._defaultChatUpdatedAt),
@@ -2472,7 +2472,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 			this._createChatBackgroundShellsObservable(constObservable(backendUri)),
 			() => this._acquireChatDetails(this.sessionId),
 			this.workspace,
-			uri => this._mapWorkingDirectory(uri),
+			this._workingDirectoryUris,
 			this._newChatIds.has(chatId),
 			this._resolveParentChatResource(summary.origin),
 			this.isArchived,
@@ -2593,7 +2593,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		}
 		// A chat without folders of its own works in its session's: only the scratch primary of a quick chat.
 		const foldersOf = (directories: readonly string[] | undefined): readonly URI[] => directories
-			? directories.map(directory => this._mapWorkingDirectory(URI.parse(directory)))
+			? this._workingDirectoriesFromAgentHost(directories)
 			: this.isQuickChat.get() ? this.workingDirectories.slice(0, 1) : this.workingDirectories;
 		const movedScratch = foldersOf(moved.ownWorkingDirectories).filter(folder => scratch.has(folder));
 		if (movedScratch.length === 0) {
@@ -2617,7 +2617,7 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		}
 		const scratch = this._scratchFolders.read(reader);
 		const directories = this._defaultChatWorkingDirectories.read(reader);
-		const folders = directories ? directories.map(directory => this._mapWorkingDirectory(URI.parse(directory))) : this.workingDirectories;
+		const folders = directories ? this._workingDirectoriesFromAgentHost(directories) : this.workingDirectories;
 		return folders.find(folder => !scratch?.has(folder));
 	}
 
@@ -3226,8 +3226,8 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return this._options.workingDirectoryUris ?? identityAgentHostResourceUriMapper;
 	}
 
-	private _mapWorkingDirectory(uri: URI): URI {
-		return this._workingDirectoryUris.fromAgentHost(uri);
+	private _workingDirectoriesFromAgentHost(directories: readonly string[]): URI[] {
+		return directories.map(directory => this._workingDirectoryUris.fromAgentHost(URI.parse(directory)));
 	}
 
 	/** A workspace of a chat's own folders, for a chat with folders of its own in a session without a workspace. */
