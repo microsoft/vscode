@@ -267,9 +267,9 @@ function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGro
 	const languageModelsService = new class extends mock<ILanguageModelsService>() {
 		override readonly onDidChangeLanguageModels = Event.None;
 		override readonly onDidChangeLanguageModelVendors = onDidChangeVendors;
-		override getVendors(): ILanguageModelProviderDescriptor[] {
+		override getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
 			// The descriptor's type is derived from the contribution schema, which can't express the configuration schema.
-			return (models.contributedVendors ?? BYOK_VENDORS).map(vendor => ({ vendor, displayName: vendor, configuration: { properties: {} } as unknown as undefined, managementCommand: undefined, when: undefined, isDefault: false }));
+			return (models.contributedVendors ?? BYOK_VENDORS).includes(vendor) ? { vendor, displayName: vendor, configuration: { properties: {} } as unknown as undefined, managementCommand: undefined, when: undefined, isDefault: false } : undefined;
 		}
 		override hasResolvedVendor(vendor: string): boolean {
 			return models.resolvedVendors.has(vendor);
@@ -1514,6 +1514,9 @@ suite('getByokModelSources', () => {
 				],
 			},
 			{ name: 'Foundry', vendor: 'azure', apiKey: '${input:chat.lm.secret.azure}', models: [{ id: 'gpt-4o', name: 'GPT-4o', url: 'https://r.openai.azure.com', maxInputTokens: 128000, maxOutputTokens: 16000 }] },
+			// Both groups list a model as `customendpoint/Team/preview/gpt-x`, which the window has as the first.
+			{ name: 'Team', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.team}', models: [{ id: 'preview/gpt-x', name: 'Preview', url: PUBLIC_URL, maxOutputTokens: 20 }] },
+			{ name: 'Team/preview', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.preview}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] },
 		];
 		const sourcesOf = (models: IFakeLanguageModels) => {
 			const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
@@ -1529,6 +1532,7 @@ suite('getByokModelSources', () => {
 				['customendpoint/Example/reasoner', metadataOf('customendpoint', 'reasoner', { name: 'Reasoner', maxInputTokens: 0, maxOutputTokens: 3000, maxContextWindowTokens: 3000, configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: ['minimal', 'low'], default: 'low' } } } })],
 				['customendpoint/Example/unnamed', metadataOf('customendpoint', 'unnamed', { name: '', maxInputTokens: 0, maxOutputTokens: 20, maxContextWindowTokens: 20 })],
 				['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o', { name: 'GPT-4o', maxInputTokens: 128000, maxOutputTokens: 16000, maxContextWindowTokens: 144000 })],
+				['customendpoint/Team/preview/gpt-x', metadataOf('customendpoint', 'preview/gpt-x', { name: 'Preview', maxInputTokens: 0, maxOutputTokens: 20, maxContextWindowTokens: 20 })],
 			]),
 		});
 
@@ -1546,6 +1550,13 @@ suite('getByokModelSources', () => {
 					requiresCredential: true,
 				},
 				modelIdentifiers: [['gpt-x', 'customendpoint/Example/gpt-x'], ['claude-x', 'customendpoint/Example/claude-x'], ['reasoner', 'customendpoint/Example/reasoner']],
+			},
+			{
+				definition: {
+					models: [{ id: 'preview/gpt-x', name: 'Preview', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 20, maxContextWindowTokens: 20, aliases: ['customendpoint/Team/preview/gpt-x'] }],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['preview/gpt-x', 'customendpoint/Team/preview/gpt-x']],
 			},
 			{
 				definition: {

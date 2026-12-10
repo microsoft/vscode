@@ -665,6 +665,12 @@ export interface ILanguageModelsService {
 
 	getVendors(): ILanguageModelProviderDescriptor[];
 
+	/**
+	 * The descriptor an extension contributes for `vendor`, also while its `when` clause hides the vendor from
+	 * {@link getVendors}.
+	 */
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined;
+
 	lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined;
 
 	/**
@@ -1452,6 +1458,10 @@ export class LanguageModelsService implements ILanguageModelsService {
 				}
 				return whenClause ? this._contextKeyService.contextMatchesRules(whenClause) : false;
 			});
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this._vendors.get(vendor);
 	}
 
 	getLanguageModelIds(): string[] {

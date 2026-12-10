@@ -357,10 +357,13 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 	const keepPrevious = (vendor: string, group: string) => previous.filter(source => source.vendor === vendor && source.group === group
 		&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
 	const sources: IByokModelSource[] = [];
+	// The metadata of each model identifier as the window first lists it: the model cache keeps the first model of a
+	// vendor with an identifier, as group `a` with model `b/c` and group `a/b` with model `c` share `<vendor>/a/b/c`.
+	const listedMetadata = new Map<string, IByokModelMetadata>();
 	for (const vendorSources of byokVendorModelSources) {
 		const { vendor } = vendorSources;
 		// The provider gets a group's settings only while the extension contributes the vendor with a configuration schema.
-		const listsConfiguredModel = languageModelsService.getVendors().find(descriptor => descriptor.vendor === vendor)?.configuration ? vendorSources.listsConfiguredModel : undefined;
+		const listsConfiguredModel = languageModelsService.getVendor(vendor)?.configuration ? vendorSources.listsConfiguredModel : undefined;
 		const providerGroups = languageModelsService.hasResolvedVendor(vendor) ? languageModelsService.getLanguageModelGroups(vendor) : undefined;
 		const groupNames = new Set<string>();
 		// The configuration file has each group's current settings, including a replaced key.
@@ -388,7 +391,9 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 			const uniqueModels = new Map<string, IByokModelMetadata>();
 			for (const { identifier, metadata } of listedModels) {
 				if (!uniqueModels.has(identifier)) {
-					uniqueModels.set(identifier, metadata);
+					const first = listedMetadata.get(identifier) ?? metadata;
+					listedMetadata.set(identifier, first);
+					uniqueModels.set(identifier, first);
 				}
 			}
 			const secretKey = getLanguageModelSecretStorageKey(configured.apiKey);
