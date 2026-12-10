@@ -192,6 +192,7 @@ export class RemotesEditor extends EditorPane {
 	private layoutContents(): void {
 		if (this.thisComputerContainer) {
 			this.thisComputerContainer.hidden = !this.thisComputer.value || !!this.widget.value?.detailsVisible.get();
+			this.thisComputer.value?.setVisible(!this.thisComputerContainer.hidden);
 		}
 		this.widget.value?.layout();
 		this.scrollable?.scanDomNode();

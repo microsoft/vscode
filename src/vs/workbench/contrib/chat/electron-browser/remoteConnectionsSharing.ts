@@ -460,19 +460,27 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	/**
-	 * Whether to offer Dev Tunnel as a connection method, to call as the methods or the sharing name are shown. Where GitHub
-	 * Environments can be chosen, {@link RemoteConnectionsOfferDevTunnelSettingId} can leave it out, since Open in Editor
-	 * shares a Dev Tunnel next to the GitHub environment when one is needed. It is still offered while it shares this
-	 * computer or is being chosen.
+	 * Whether to offer Dev Tunnel as a connection method. Where GitHub Environments can be chosen,
+	 * {@link RemoteConnectionsOfferDevTunnelSettingId} can leave it out of the Agents window's Remote Connections menu and
+	 * the Remote Environments editor, since Open in Editor shares a Dev Tunnel next to the GitHub environment when one is
+	 * needed. It is still offered while it shares this computer or is being chosen. Surfaces that show the methods or the
+	 * sharing name call {@link logOfferDevTunnelExperimentTrigger} as they do.
 	 */
 	offersDevTunnel(): boolean {
-		// Until the Dev Tunnel state is known, sharing through a Dev Tunnel reads as off.
-		if (this.activeMethod === 'devTunnel' || this.pendingMethod === 'devTunnel' || this.gitHubEnvironmentsAvailability !== 'enabled'
-			|| !this.usesGitHubEnvironment && !this._state.isDevTunnelStateLoaded) {
-			return true;
+		return this._alwaysOffersDevTunnel() || this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) !== false;
+	}
+
+	/** Logs the experiment trigger if {@link offersDevTunnel} depends on the experiment, to call as the methods or the sharing name are shown. */
+	logOfferDevTunnelExperimentTrigger(): void {
+		if (!this._alwaysOffersDevTunnel()) {
+			logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsOfferDevTunnelSettingId);
 		}
-		logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsOfferDevTunnelSettingId);
-		return this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) !== false;
+	}
+
+	private _alwaysOffersDevTunnel(): boolean {
+		// Until the Dev Tunnel state is known, sharing through a Dev Tunnel reads as off.
+		return this._source === 'chatInput' || this.activeMethod === 'devTunnel' || this.pendingMethod === 'devTunnel' || this.gitHubEnvironmentsAvailability !== 'enabled'
+			|| !this.usesGitHubEnvironment && !this._state.isDevTunnelStateLoaded;
 	}
 
 	/**

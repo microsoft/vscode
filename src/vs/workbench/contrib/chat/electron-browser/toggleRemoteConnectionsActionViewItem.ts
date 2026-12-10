@@ -13,6 +13,7 @@ import { Action, IAction, IActionRunner, toAction } from '../../../../base/commo
 import { Codicon } from '../../../../base/common/codicons.js';
 import { Emitter } from '../../../../base/common/event.js';
 import { MarkdownString } from '../../../../base/common/htmlContent.js';
+import { MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../base/common/observable.js';
 import { localize } from '../../../../nls.js';
 import { ActionWidgetDropdownActionViewItem } from '../../../../platform/actions/browser/actionWidgetDropdownActionViewItem.js';
@@ -48,6 +49,8 @@ function getConnectedDevicesLabel(count: number): string {
 class RemoteConnectionsDropdownActionViewItem extends ActionWidgetDropdownActionViewItem {
 	private _badge: HTMLElement | undefined;
 	private _badgeCount = 0;
+	/** Fires as the menu opens and closes. */
+	readonly onDidChangeMenuVisibility = this.onDidChangeDropdownVisibility;
 
 	protected override renderLabel(element: HTMLElement) {
 		element.classList.add('tunnel-host-toggle');
@@ -128,6 +131,17 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 			if (this._policyFooterSupportUrl && getManagedSupportUrl(this._managedSettingsService) !== this._policyFooterSupportUrl.url) {
 				this._dropdown.hide();
 			}
+		}));
+		// The offered methods and the rename target are also resolved when the menu opens, e.g. while the Dev Tunnel state loads.
+		const openMenu = this._register(new MutableDisposable());
+		const getOffer = () => `${this._sharing.offersDevTunnel()}:${this._sharing.nameMethod}`;
+		this._register(this._dropdown.onDidChangeMenuVisibility(visible => {
+			const shown = visible ? getOffer() : undefined;
+			openMenu.value = shown !== undefined ? this._sharing.onDidChange(() => {
+				if (getOffer() !== shown) {
+					this._dropdown.hide();
+				}
+			}) : undefined;
 		}));
 	}
 
@@ -297,6 +311,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	private _getConnectionMethods(): IActionWidgetDropdownAction[] {
 		// The menu is opening, in every experiment arm, before the arms render it differently.
 		logSettingExperimentTrigger(this._telemetryService, RemoteConnectionsCompactMenuSettingId);
+		this._sharing.logOfferDevTunnelExperimentTrigger();
 		const compact = this._isCompactMenu();
 		// The compact menu moves each method's explanation from a second line to a hover and the accessible description.
 		const explain = (explanation: string): Pick<IActionWidgetDropdownAction, 'detail' | 'hover' | 'ariaDescription'> => compact

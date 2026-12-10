@@ -874,8 +874,8 @@ suite('RemotesEditor', () => {
 	});
 
 	for (const describeMethods of [false, true]) {
-		test(`stops offering Dev Tunnels once they no longer share this computer and keeps focus on the options (described: ${describeMethods})`, async () => {
-			const { editor, container, input, instantiation, tunnel, telemetry, configuration } = createEditor({
+		test(`stops offering Dev Tunnels once they no longer share this computer and keeps focus on the focused option (described: ${describeMethods})`, async () => {
+			const { editor, container, input, tunnel, telemetry, configuration } = createEditor({
 				[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: describeMethods,
 				[GitHubEnvironmentsEnabledSettingId]: true,
 				[RemoteConnectionsOfferDevTunnelSettingId]: false,
@@ -883,12 +883,6 @@ suite('RemotesEditor', () => {
 			// Assigned by the experiment rather than set by the user.
 			const inspect = configuration.inspect.bind(configuration);
 			configuration.inspect = <T>(key: string) => key === RemoteConnectionsOfferDevTunnelSettingId ? { ...inspect<T>(key), userValue: undefined, userLocalValue: undefined } : inspect<T>(key);
-			instantiation.stub(ICommandService, {
-				executeCommand: async () => {
-					tunnel.fireStatus({ type: 'disconnected' });
-					return undefined;
-				},
-			});
 			tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
@@ -902,24 +896,13 @@ suite('RemotesEditor', () => {
 				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
 			});
 			const sharing = read();
-			// Off shows as selected while it is applied, before Dev Tunnels stop sharing.
-			const devTunnelRemoved = new Promise<void>(resolve => {
-				const observer = new MutationObserver(() => {
-					if (!read().options.includes('devTunnel')) {
-						observer.disconnect();
-						resolve();
-					}
-				});
-				observer.observe(container, { childList: true, subtree: true });
-				store.add(toDisposable(() => observer.disconnect()));
-			});
-			const off = options()[0];
-			off.focus();
-			off.click();
-			await devTunnelRemoved;
-			assert.deepStrictEqual({ sharing, off: read() }, {
+			// Moves focus without choosing GitHub Environments, as the arrow keys do.
+			options().find(button => method(button) === 'githubEnvironment')!.focus();
+			// Another window stops sharing through the Dev Tunnel.
+			tunnel.fireStatus({ type: 'disconnected' });
+			assert.deepStrictEqual({ sharing, stopped: read() }, {
 				sharing: { options: 'off, githubEnvironment, devTunnel', selected: 'devTunnel', focused: undefined, triggered: false },
-				off: { options: 'off, githubEnvironment', selected: 'off', focused: 'off', triggered: true },
+				stopped: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: true },
 			});
 		});
 	}

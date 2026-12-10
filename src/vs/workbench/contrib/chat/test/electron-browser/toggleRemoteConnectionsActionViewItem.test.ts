@@ -552,11 +552,12 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	for (const arm of [{ offerDevTunnel: true }, { offerDevTunnel: false }, { offerDevTunnel: true, userValue: false }]) {
+	for (const arm of [{ offerDevTunnel: true }, { offerDevTunnel: false }, { offerDevTunnel: true, userValue: false }, { offerDevTunnel: false, isChatInput: true }]) {
 		test(`offers Dev Tunnels next to GitHub Environments only while they share, or in their place (${JSON.stringify(arm)})`, async () => {
 			const open = async (scenario: 'off' | 'sharingDevTunnel' | 'switchedFromDevTunnel' | 'policyDisabled' | 'unavailable') => {
 				const { openMenu, closeMenu, listOptions, remoteTunnel, configuration, availability, experimentTriggers } = fixture('devTunnel', {
 					quality: 'insider',
+					isChatInput: arm.isChatInput,
 					offerDevTunnel: arm.offerDevTunnel,
 					userSettings: arm.userValue === undefined ? undefined : { [RemoteConnectionsOfferDevTunnelSettingId]: arm.userValue },
 				});
@@ -578,9 +579,10 @@ suite('RemoteConnectionsActionViewItem', () => {
 				const triggered = experimentTriggers().some(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` }));
 				return `${methods}${triggered ? ' (triggered)' : ''} | ${listOptions()?.headerText}`;
 			};
-			const offered = arm.userValue ?? arm.offerDevTunnel;
+			// The Chat input in editor windows isn't part of the experiment.
+			const offered = arm.isChatInput || (arm.userValue ?? arm.offerDevTunnel);
 			const choosable = offered ? 'off, githubEnvironment, devTunnel' : 'off, githubEnvironment';
-			const trigger = arm.userValue === undefined ? ' (triggered)' : '';
+			const trigger = arm.userValue === undefined && !arm.isChatInput ? ' (triggered)' : '';
 			assert.deepStrictEqual({
 				off: await open('off'),
 				sharingDevTunnel: await open('sharingDevTunnel'),
@@ -597,17 +599,18 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	test('offers Dev Tunnels until their sharing state loads', async () => {
-		const { openMenu, closeMenu, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+	test('offers Dev Tunnels until their sharing state loads, closing a menu opened before then', async () => {
+		const { openMenu, isMenuOpen, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
 		const read = () => ({
 			methods: openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', '),
 			triggers: experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length,
 		});
 		const loading = read();
-		closeMenu();
 		await timeout(0);
-		assert.deepStrictEqual({ loading, loaded: read() }, {
+		const open = isMenuOpen();
+		assert.deepStrictEqual({ loading, open, loaded: read() }, {
 			loading: { methods: 'off, githubEnvironment, devTunnel', triggers: 0 },
+			open: false,
 			loaded: { methods: 'off, githubEnvironment', triggers: 1 },
 		});
 	});
