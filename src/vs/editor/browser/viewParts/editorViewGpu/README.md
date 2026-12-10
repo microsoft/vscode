@@ -49,8 +49,11 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   cannot be recovered: make `editorView` validate to `off` in that renderer
   window (`disableEditorView()`), so its editors switch to the DOM renderer in
   place, keeping their view zones, folded regions and widgets, and report the
-  window's first failure; its editors often fail together. User settings are
-  not rewritten; reloading the window tries the renderer again.
+  window's first failure; its editors often fail together. Unless the package
+  is missing, that first failure also shows a notice that the window's editors
+  render without GPU acceleration until a reload, with **Turn Off GPU
+  Acceleration** and **Don't Show Again**. Only that button rewrites user
+  settings; reloading the window tries the renderer again.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
   package error and returns to DOM rendering instead of hiding the guides.
@@ -377,8 +380,10 @@ and notebook cell scrolled into view acquired a device and filled an atlas of
 its own. After a device loss every editor of the window reports it, and they
 recover onto one new device. A group needs WebGPU: if it fails to give an
 editor a renderer, the window's later editors create devices of their own,
-which can fall back to WebGL2. Packages without `EditorViewGroup` (npm 0.0.1)
-give every editor its own device.
+which can fall back to WebGL2. From 0.0.8 they also do where `navigator.gpu`
+exists but finds no adapter, as in Chromium on Linux; earlier packages fail
+there. Packages without `EditorViewGroup` (npm 0.0.1) give every editor its
+own device.
 
 ## Decorations that follow focus
 

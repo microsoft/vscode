@@ -38,6 +38,8 @@ import { EditorViewModelSync } from './editorViewModelSync.js';
 import type { IEditorViewLineWidthProvider } from '../viewLines/viewLines.js';
 import type { IViewLineHitTestProvider } from '../../controller/mouseHandler.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { INotificationService, Severity } from '../../../../platform/notification/common/notification.js';
+import { NotificationTelemetryId } from '../../../../platform/notification/common/notificationTelemetry.js';
 import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editorViewGuides.js';
 import { EditorViewLineState } from './editorViewLineState.js';
 import { EditorViewMinimapPainter } from './editorViewMinimap.js';
@@ -210,13 +212,16 @@ let editorViewFailureReported = false;
  * Render the window's editors with the DOM from now on, after the renderer
  * failed, and report why. A window's editors often fail together, for example
  * in a build without the package, so only the first failure is reported.
+ * Returns whether this was that first failure.
  */
-function failEditorView(error: unknown): void {
+function failEditorView(error: unknown): boolean {
 	editorGpuAcceleration.disableEditorView();
-	if (!editorViewFailureReported) {
-		editorViewFailureReported = true;
-		onUnexpectedError(error);
+	if (editorViewFailureReported) {
+		return false;
 	}
+	editorViewFailureReported = true;
+	onUnexpectedError(error);
+	return true;
 }
 
 /**
@@ -381,19 +386,20 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	constructor(
 		context: ViewContext,
 		editorRoot: HTMLElement,
-		@IConfigurationService configurationService: IConfigurationService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@INotificationService private readonly _notificationService: INotificationService,
 	) {
 		super(context);
 		this._editorRoot = editorRoot;
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
 		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
-		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
-		const readIncrementalRendering = () => configurationService.getValue(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) !== false;
-		const readOverscan = () => configurationService.getValue(EditorViewGpu.OVERSCAN_SETTING) !== false;
+		const readGlyphCache = () => _configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
+		const readIncrementalRendering = () => _configurationService.getValue(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) !== false;
+		const readOverscan = () => _configurationService.getValue(EditorViewGpu.OVERSCAN_SETTING) !== false;
 		this._glyphCache = readGlyphCache();
 		this._incrementalRendering = readIncrementalRendering();
 		this._overscan = readOverscan();
-		this._register(configurationService.onDidChangeConfiguration(e => {
+		this._register(_configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(EditorViewGpu.GLYPH_CACHE_SETTING) || e.affectsConfiguration(EditorViewGpu.INCREMENTAL_RENDERING_SETTING) || e.affectsConfiguration(EditorViewGpu.OVERSCAN_SETTING)) {
 				this._glyphCache = readGlyphCache();
 				this._incrementalRendering = readIncrementalRendering();
@@ -500,10 +506,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	}
 
 	private async _initialize(): Promise<void> {
+		let loaded = false;
 		try {
 			const url = resolveAmdNodeModulePath('@vscode/editor-view', 'dist/index.js');
 			// Runtime-computed URL to keep bundlers from rewriting the import (same as @vscode/diff).
 			const mod = await import(/* webpackIgnore: true */ /* @vite-ignore */ `${url}`) as EditorViewModule;
+			loaded = true;
 			if (this._disposed) {
 				return;
 			}
@@ -550,7 +558,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			this._setReady(false);
-			failEditorView(err);
+			// A build without the package renders with the DOM, as the setting
+			// describes, so only a renderer that fails is worth a notice.
+			this._fail(err, loaded);
 		}
 	}
 
@@ -586,8 +596,31 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (this._disposed || loss !== this._rendererLosses) {
 				return;
 			}
-			failEditorView(err);
+			this._fail(err, true);
 		}
+	}
+
+	/**
+	 * Fall back to DOM rendering (see {@link failEditorView}). After the
+	 * window's first failure, `notify` tells the user, who turned GPU
+	 * acceleration on, that editors render without it.
+	 */
+	private _fail(error: unknown, notify: boolean): void {
+		if (!failEditorView(error) || !notify) {
+			return;
+		}
+		this._notificationService.prompt(
+			Severity.Info,
+			localize('editorView.fallback', "GPU acceleration isn't available in this window, so editors render without it until you reload the window."),
+			[{
+				label: localize('editorView.fallback.turnOff', "Turn Off GPU Acceleration"),
+				run: () => this._configurationService.updateValue('editor.experimentalGpuAcceleration', 'off'),
+			}],
+			{
+				neverShowAgain: { id: 'editor.editorView.fallbackNotice' },
+				telemetry: NotificationTelemetryId.EditorGpuAccelerationFallback,
+			},
+		);
 	}
 
 	// --- data extraction -----------------------------------------------------
@@ -1757,7 +1790,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._unsupportedRendererReported = true;
 		queueMicrotask(() => {
 			if (!this._disposed) {
-				failEditorView(new Error(message));
+				this._fail(new Error(message), true);
 			}
 		});
 	}
