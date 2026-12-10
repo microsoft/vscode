@@ -184,7 +184,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 		this._certificateNotices = notices;
 		this._register(CommandsRegistry.registerCommand(this._muteCertificateCommandId, (_accessor, authority: string) => {
-			this._storageService.store(this._certificateMuteStorageKey(authority), true, StorageScope.PROFILE, StorageTarget.USER);
+			this._storageService.store(this._certificateMuteStorageKey(authority), true, StorageScope.PROFILE, StorageTarget.MACHINE);
 		}));
 		let instances = AgentHostSandboxNotification._instances.get(this._notificationService);
 		if (!instances) {
@@ -310,9 +310,9 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	private _certificateMuteStorageKey(authority: string): string {
 		// The ambient authority is 'local' even when the editor is connected to a remote host.
-			const remote = authority === AMBIENT_AGENT_HOST_AUTHORITY ? this._environmentService.remoteAuthority : undefined;
+		const remote = authority === AMBIENT_AGENT_HOST_AUTHORITY ? this._environmentService.remoteAuthority : undefined;
 		const identity = JSON.stringify([authority, remote ?? null]);
-			return `chat.agentHost.sandboxCertificateNotification.muted.${encodeURIComponent(identity)}`;
+		return `chat.agentHost.sandboxCertificateNotification.muted.${encodeURIComponent(identity)}`;
 	}
 
 	/** Shows optional certificate guidance only in the focused chat, independently of dependency warnings. */
@@ -343,8 +343,12 @@ export class AgentHostSandboxNotification extends Disposable {
 					muteKey = host;
 				}
 				const shown = this._certificateNotices.shownHosts.get(host);
-				const suppressed = muteKey && (this._storageService.getBoolean(muteKey, StorageScope.PROFILE, false)
-					|| (shown && (!isEqual(shown.session, this._sessionResource) || !isEqual(shown.input, widget.input.inputUri))));
+				const ownerWidget = shown && isEqual(shown.session, this._sessionResource) && !isEqual(shown.input, widget.input.inputUri)
+					? this._chatWidgetService.getWidgetByInputUri(shown.input)
+					: undefined;
+				const ownedElsewhere = !!shown && (!isEqual(shown.session, this._sessionResource)
+					|| (!!ownerWidget?.visible && isEqual(ownerWidget.viewModel?.sessionResource, shown.session)));
+				const suppressed = muteKey && (this._storageService.getBoolean(muteKey, StorageScope.PROFILE, false) || ownedElsewhere);
 				if (!suppressed && (!this._certificateNotices.dismissedScopes.has(key) || this._certificateBusy)) {
 					scope = key;
 					inputUri = widget.input.inputUri;
@@ -408,8 +412,11 @@ export class AgentHostSandboxNotification extends Disposable {
 				tooltip: localize('agentHost.sandboxCertificateMute', "Don't Show Again"),
 			} : undefined,
 			onDidShow: muteKey ? () => {
-				if (inputUri && !this._certificateNotices.shownHosts.has(muteKey)) {
-					this._certificateNotices.shownHosts.set(muteKey, { session: this._sessionResource, input: inputUri });
+				if (inputUri) {
+					const current = this._certificateNotices.shownHosts.get(muteKey);
+					if (!current || isEqual(current.session, this._sessionResource)) {
+						this._certificateNotices.shownHosts.set(muteKey, { session: this._sessionResource, input: inputUri });
+					}
 				}
 			} : undefined,
 			inputUri,
