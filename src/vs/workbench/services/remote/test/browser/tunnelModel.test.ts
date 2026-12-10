@@ -274,4 +274,32 @@ suite('TunnelModel', () => {
 			{ port: 5000, name: 'Other' },
 		]);
 	});
+
+	test('keeps a label the user set when the configured label is unchanged', async () => {
+		const { model, changeSetting } = createModel({ '3000': { label: 'Web' } });
+		model.addEnvironmentTunnels([
+			{ remoteAddress: { host: 'localhost', port: 3000 }, localAddress: 'localhost:3000' },
+		]);
+		await model.name('localhost', 3000, 'Custom');
+
+		await changeSetting({ '3000': { label: 'Web', protocol: TunnelProtocol.Https }, '4000': { label: 'Api' } });
+
+		assert.deepStrictEqual(describeDetected(model).map(({ port, name, protocol }) => ({ port, name, protocol })), [
+			{ port: 3000, name: 'Custom', protocol: TunnelProtocol.Https },
+		]);
+	});
+
+	test('applies command line rules to environment tunnels that were added before the candidates', async () => {
+		const { model, changeSetting } = createModel({});
+		model.addEnvironmentTunnels([
+			{ remoteAddress: { host: 'localhost', port: 3000 }, localAddress: 'localhost:3000' },
+		]);
+		await model.setCandidates([{ host: 'localhost', port: 3000, detail: 'node server.js', pid: 42 }]);
+
+		await changeSetting({ 'server\\.js': { label: 'Server', protocol: TunnelProtocol.Https } });
+
+		assert.deepStrictEqual(Array.from(model.detected.values()).map(tunnel => ({ name: tunnel.name, protocol: tunnel.protocol, runningProcess: tunnel.runningProcess, pid: tunnel.pid })), [
+			{ name: 'Server', protocol: TunnelProtocol.Https, runningProcess: 'node server.js', pid: 42 },
+		]);
+	});
 });

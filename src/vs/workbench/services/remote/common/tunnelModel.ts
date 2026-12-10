@@ -928,6 +928,12 @@ export class TunnelModel extends Disposable {
 				forwardedValue.hasRunningProcess = true;
 				forwardedValue.pid = value.pid;
 			}
+			const detectedValue = mapHasAddressLocalhostOrAllInterfaces(this.detected, value.host, value.port);
+			if (detectedValue) {
+				detectedValue.runningProcess = value.detail;
+				detectedValue.hasRunningProcess = true;
+				detectedValue.pid = value.pid;
+			}
 		});
 		removedCandidates.forEach((_value, key) => {
 			const parsedAddress = parseAddress(key);
@@ -992,7 +998,9 @@ export class TunnelModel extends Disposable {
 	private async updateEnvironmentTunnelAttributes() {
 		let protocolChanged = false;
 		for (const [key, detected] of this.detected) {
-			const attributes = this.configPortsAttributes.getAttributes(detected.remotePort, detected.remoteHost, detected.runningProcess);
+			// Environment tunnels can be added before the candidates are known, so resolve the command line from the current candidates
+			const matchingCandidate = mapHasAddressLocalhostOrAllInterfaces(this._candidates ?? new Map(), detected.remoteHost, detected.remotePort);
+			const attributes = this.configPortsAttributes.getAttributes(detected.remotePort, detected.remoteHost, matchingCandidate?.detail ?? detected.runningProcess);
 			const protocol = this.environmentTunnelProtocols.get(key) ?? attributes?.protocol ?? TunnelProtocol.Http;
 			if (protocol !== detected.protocol) {
 				detected.protocol = protocol;
@@ -1001,9 +1009,12 @@ export class TunnelModel extends Disposable {
 				protocolChanged = true;
 			}
 			if (attributes?.label) {
-				this.environmentTunnelLabels.set(key, attributes.label);
-				if (attributes.label !== detected.name) {
-					await this.name(detected.remoteHost, detected.remotePort, attributes.label);
+				// Only apply a configured label that changed, so that an unchanged setting keeps a name the user gave the port
+				if (attributes.label !== this.environmentTunnelLabels.get(key)) {
+					this.environmentTunnelLabels.set(key, attributes.label);
+					if (attributes.label !== detected.name) {
+						await this.name(detected.remoteHost, detected.remotePort, attributes.label);
+					}
 				}
 			} else if (this.environmentTunnelLabels.has(key)) {
 				// The configured label was removed: clear it, unless the user has since renamed the port in the Ports view
