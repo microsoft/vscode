@@ -8881,7 +8881,7 @@ suite('WebWorkspacePicker - Host scope updates', () => {
 		disposables.add(toDisposable(() => workbench.remove()));
 		const changed = disposables.add(new Emitter<void>());
 		const picker = createTestPicker(disposables, providersService, storage, undefined, TestWebWorkspacePicker,
-			undefined, undefined, undefined, { restoreFromSessions: false, searchWorkspaceTargetDirectly: true },
+			undefined, upcastPartial<IWorkspacesService>({ getRecentlyOpened: async () => ({ workspaces: [], files: [] }), onDidChangeRecentlyOpened: Event.None, removeRecentlyOpened: async () => { } }), undefined, { restoreFromSessions: false, searchWorkspaceTargetDirectly: true },
 			undefined, undefined, undefined, upcastPartial<IAgentHostFilterService>({ onDidChange: changed.event, get selectedHost() { return host; } }),
 			upcastPartial<IWorkbenchLayoutService>({ mainContainer: workbench }));
 		const trigger = workbench.appendChild(document.createElement('button'));
@@ -8905,7 +8905,7 @@ suite('WebWorkspacePicker - Host scope updates', () => {
 		picker.showPicker(false, trigger, undefined, false);
 		await timeout(0);
 		assert.ok(options);
-		const opened = { recents: options.recentFolders.map(uri => uri.toString()), intermediate: !!workbench.querySelector('[role=dialog]'), expanded: trigger.ariaExpanded };
+		const opened = { recents: options.getRecentFolders().map(uri => uri.toString()), intermediate: !!workbench.querySelector('[role=dialog]'), expanded: trigger.ariaExpanded };
 		changeHost(hostEntry(other.id));
 		const previous = picker.selectedFolderUri;
 		await pending.complete(provider.resolveWorkspace(recent));
@@ -8914,6 +8914,45 @@ suite('WebWorkspacePicker - Host scope updates', () => {
 			opened: { recents: [recent.toString()], intermediate: false, expanded: 'true' }, cancelled: true, expanded: 'false', selectionChanged: false,
 		});
 	}));
+
+	test('a phone Cloud target reads only its cached session targets and keeps picked folders first', async () => {
+		const id = 'cloud-creation';
+		const repo = (name: string) => URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/owner/${name}/HEAD` });
+		const picked = repo('picked');
+		const dismissed = repo('dismissed');
+		let cached = repo('before-sign-in');
+		const suggestions: string[][] = [];
+		const creation = createMockProvider(id, {
+			group: SESSION_WORKSPACE_GROUP_GITHUB, browseActions: [{
+				providerId: id, group: SESSION_WORKSPACE_GROUP_GITHUB, label: 'Repository', icon: Codicon.github,
+				run: async (_current, options) => {
+					cached = repo('after-sign-in');
+					suggestions.push(options!.getRecentFolders().map(uri => uri.path));
+					return undefined;
+				},
+			}]
+		});
+		const catalog = {
+			...createMockProvider('catalog'),
+			getSessions: () => assert.fail('Opening the picker must not refresh session history'),
+			getRecentSessionTargets: () => [
+				{ providerId: id, folderUri: cached }, { providerId: id, folderUri: dismissed }, { providerId: 'other', folderUri: repo('wrong-target') },
+			],
+		};
+		const other = { ...createMockProvider('other'), getRecentSessionTargets: () => assert.fail('Must not read another host') };
+		const { picker, trigger } = createPhoneTargetPicker([creation, catalog, other],
+			{ ...hostEntry(id), providerIds: [id, catalog.id], sessionCreationProviderId: id },
+			[{ uri: picked, providerId: id }, { uri: dismissed, providerId: id }]);
+		assert.ok(picker instanceof TestWebWorkspacePicker);
+		for (const folder of [dismissed, picked]) {
+			const remove = picker.getItems().find(row => extUri.isEqual(row.item?.folderUri, folder))?.onRemove;
+			assert.ok(remove);
+			await remove();
+			picker.showPicker(false, trigger);
+			await timeout(0);
+		}
+		assert.deepStrictEqual(suggestions, [[picked.path, cached.path], [cached.path]]);
+	});
 
 	test('a phone environment target searches only that host and selects a folder without opening another sheet', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 		const id = 'remote';
