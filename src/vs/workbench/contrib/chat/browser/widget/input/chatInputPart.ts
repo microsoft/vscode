@@ -153,7 +153,7 @@ import { resizeImage } from '../../chatImageUtils.js';
 import { ChatSessionPickerActionItem, IChatSessionPickerDelegate } from '../../chatSessions/chatSessionPickerActionItem.js';
 import { AgentHostChatInputPicker, AgentHostChatInputPickerActionViewItem } from '../../agentSessions/agentHost/agentHostChatInputPicker.js';
 import { getAgentHostPickerProperty, OpenAgentHostAutoApprovePickerAction, OpenAgentHostCodexApprovalsPickerAction, OpenAgentHostModePickerAction, OpenAgentHostPermissionModePickerAction, OpenAgentHostFolderPickerAction } from '../../agentSessions/agentHost/agentHostChatInputPicker.contribution.js';
-import { AgentHostGenericConfigChips } from '../../agentSessions/agentHost/agentHostGenericConfigChips.js';
+import { AgentHostCheckoutBranchPicker } from '../../agentSessions/agentHost/agentHostCheckoutBranchPicker.js';
 import { AgentHostFolderPickerActionItem } from '../../agentSessions/agentHost/agentHostFolderPickerActionItem.js';
 import { createNewWorktreeCheckboxViewItem, ToggleAgentHostNewWorktreeAction } from '../../agentSessions/agentHost/agentHostNewWorktreeToggle.js';
 import { IChatPhoneInputPresenter, MobileChatInputCombinedPickerActionItem } from './chatPhoneInputPresenter.js';
@@ -4687,24 +4687,18 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			[OpenAgentHostFolderPickerAction.ID, CHAT_INPUT_COMPACT_PICKER_WIDTH],
 			['sessions.tunnelHost.toggleSharing', 16],
 		]);
-		// Direct-rendered chip lane for agent-host config properties that
-		// are advertised by the agent's schema but not handled by a
-		// dedicated `MenuId.ChatInputSecondary` action. Sits as a sibling
-		// of the content-sized secondary toolbar, so a host that renders no
-		// secondary toolbar has no lane, and the lane doesn't subscribe to
-		// that host's sessions.
-		const genericChipsContainer = dom.$('.chat-secondary-generic-chips');
-		const genericChipsLane = this.options.renderSecondaryToolbar !== false
-			? this._register(this.instantiationService.createInstance(AgentHostGenericConfigChips, widget))
+		const checkoutBranchContainer = dom.$('.chat-secondary-generic-chips');
+		const checkoutBranchPicker = this.options.renderSecondaryToolbar !== false
+			? this._register(this.instantiationService.createInstance(AgentHostCheckoutBranchPicker, widget))
 			: undefined;
-		genericChipsLane?.render(genericChipsContainer);
+		checkoutBranchPicker?.render(checkoutBranchContainer);
 		const getSecondaryToolbarAvailableWidth = (): number => {
 			const laneWidth = responsivePickerContainer.getBoundingClientRect().width;
-			if (genericChipsContainer.parentElement !== responsivePickerContainer || genericChipsContainer.getClientRects().length === 0) {
+			if (checkoutBranchContainer.parentElement !== responsivePickerContainer || checkoutBranchContainer.getClientRects().length === 0) {
 				return laneWidth;
 			}
 			const gap = Number.parseFloat(dom.getWindow(responsivePickerContainer).getComputedStyle(responsivePickerContainer).columnGap) || 0;
-			return Math.max(0, laneWidth - genericChipsContainer.getBoundingClientRect().width - gap);
+			return Math.max(0, laneWidth - checkoutBranchContainer.getBoundingClientRect().width - gap);
 		};
 		const agentHostPermissions = this._register(new MutableDisposable<AgentHostChatInputPicker>());
 		let folderPicker: AgentHostFolderPickerActionItem | undefined;
@@ -4861,7 +4855,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 				this.sandboxToggleSource.set(agentHostPermissions.value?.sandboxToggleChecked ?? (this.secondaryToolbar.hasPrimaryAction(OpenPermissionPickerAction.ID) ? this.localSandboxToggleChecked : undefined), undefined);
 			}));
 		}
-		dom.append(responsivePickerContainer, genericChipsContainer);
+		dom.append(responsivePickerContainer, checkoutBranchContainer);
 		if (this.options.renderSecondaryToolbar !== false) {
 			this._register(this.secondaryToolbar.onDidChangeMenuItems(() => {
 				this.updateChatSessionPickerContainer();
@@ -4891,7 +4885,7 @@ export class ChatInputPart extends Disposable implements IHistoryNavigationWidge
 			this._secondaryPickerResponsiveLayout = this._register(new ChatInputPickerResponsiveLayout('ChatInputPart.secondaryPicker', responsivePickerContainer, {
 				getItems: () => [
 					...getToolbarPickerResponsiveItems(this.secondaryToolbar, secondaryPickerCompactStates),
-					...(genericChipsLane?.getCompactableElements() ?? [])
+					...(checkoutBranchPicker?.getCompactableElements() ?? [])
 						.map(element => ({
 							element,
 							isCompact: () => element.classList.contains('compact-picker'),

@@ -574,13 +574,13 @@ suite('modelRouter', () => {
 				// Effort is chosen with the route, so it is not chosen when one route is left.
 				oneRoute: summarize(router(routes.slice(1, 2))),
 				// A row from another host lists only what reads as a route.
-				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
+				malformed: readAgentModelRouterRoutesMeta({ ...model('row'), _meta: { 'vscode.chat.modelRouterRoutes': [{ model: 'A', modelId: 5, when: 4, effort: 3, contextTokens: -1 }, { name: 'x' }, 'y'] } }),
 				otherModel: readAgentModelRouterRoutesMeta(model('row')),
 			}, {
-				chosen: [{ name: 'build', model: 'a', when: 'A.', effort: 'high' }, { model: 'b', when: 'B.', effort: 'auto' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				chosen: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.', effort: 'high' }, { model: 'b', modelId: 'b', when: 'B.', effort: 'auto' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
 				kept: 1,
-				effortOff: [{ name: 'build', model: 'a', when: 'A.' }, { model: 'b', when: 'B.' }, { model: 'c', when: 'C.', contextTokens: 1_000_000 }],
-				oneRoute: [{ model: 'b', when: 'B.' }],
+				effortOff: [{ name: 'build', model: 'a', modelId: 'a', when: 'A.' }, { model: 'b', modelId: 'b', when: 'B.' }, { model: 'c', modelId: 'c', when: 'C.', contextTokens: 1_000_000 }],
+				oneRoute: [{ model: 'b', modelId: 'b', when: 'B.' }],
 				malformed: [{ model: 'A' }],
 				otherModel: [],
 			});

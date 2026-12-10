@@ -122,6 +122,9 @@ import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
 
+// Telemetry
+import './contrib/telemetry/electron-browser/telemetry.contribution.js';
+
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';
 

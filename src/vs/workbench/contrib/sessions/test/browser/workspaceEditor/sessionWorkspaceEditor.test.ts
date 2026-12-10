@@ -16,11 +16,13 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { CommandsRegistry, ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { ConfirmResult, IDialogService, IFileDialogService, IOpenDialogOptions } from '../../../../../../platform/dialogs/common/dialogs.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
+import { IAccessibleViewService } from '../../../../../../platform/accessibility/browser/accessibleView.js';
 import { IDelayedHoverOptions } from '../../../../../../base/browser/ui/hover/hover.js';
 import { IListService, ListService } from '../../../../../../platform/list/browser/listService.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
+import { ColorScheme } from '../../../../../../platform/theme/common/theme.js';
 import { TestColorTheme, TestThemeService } from '../../../../../../platform/theme/test/common/testThemeService.js';
 import { IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason } from '../../../../../../platform/quickinput/common/quickInput.js';
 import { setARIAContainer } from '../../../../../../base/browser/ui/aria/aria.js';
@@ -49,6 +51,7 @@ import { IRecentSessionWorkspace, ISessionWorkspacesService, ISessionWorkspaceUp
 import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { findWorkspaceWithSameFolders, SessionWorkspaceDraftModel } from '../../../browser/workspaceEditor/sessionWorkspaceDraft.js';
 import { SessionWorkspaceEditor, SessionWorkspaceEditorWidget } from '../../../browser/workspaceEditor/sessionWorkspaceEditor.js';
+import { SessionGroupEditorAccessibilityHelp } from '../../../browser/workspaceEditor/sessionWorkspaceEditorAccessibilityHelp.js';
 import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 import { IEditorGroup, IEditorGroupsService } from '../../../../../services/editor/common/editorGroupsService.js';
 import { EditorService } from '../../../../../services/editor/browser/editorService.js';
@@ -137,6 +140,8 @@ suite('SessionWorkspaceEditor', () => {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
 		(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(AppearanceCustomizationSettings.ENABLED, appearanceEnabled);
 		instantiationService.stub(IListService, disposables.add(new ListService()));
+		// The Appearance choices that a group's editor embeds with the appearance setting
+		instantiationService.stub(IAccessibleViewService, upcastPartial<IAccessibleViewService>({ getOpenAriaHint: () => null }));
 		// The hovers the editor sets up, by their target, with their group: moving within a group skips the hover delay
 		const hovers = new Map<HTMLElement, { readonly options: () => IDelayedHoverOptions; readonly groupId: string | undefined }>();
 		instantiationService.stub(IHoverService, upcastPartial<IHoverService>({
@@ -226,6 +231,7 @@ suite('SessionWorkspaceEditor', () => {
 				return group;
 			},
 			getGroup: id => groups.get(id),
+			getGroups: () => [...groups.values()],
 			renameGroup: (id, name) => { calls.push(`renameGroup ${id} ${name}`); updateGroup(id, { name }); },
 			setGroupIcon: (id, icon) => { calls.push(`setGroupIcon ${id} ${icon}`); updateGroup(id, { icon }); },
 			setGroupColor: (id, color) => { calls.push(`setGroupColor ${id} ${color}`); updateGroup(id, { color }); },
@@ -240,11 +246,11 @@ suite('SessionWorkspaceEditor', () => {
 			folders: Array.from(container.querySelectorAll('.monaco-list-row'), row => `${posixLabel(row.querySelector('.session-workspace-editor-path-label')?.textContent)}${(row.querySelector('.session-workspace-editor-default-tag') as HTMLElement).hidden ? '' : ' (default)'}`),
 		});
 		const typeName = (value: string) => {
-			const input = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const input = container.querySelector<HTMLInputElement>('.appearance-editor-name-field input') ?? container.querySelector<HTMLInputElement>('.session-workspace-editor-name-field input')!;
 			input.value = value;
 			input.dispatchEvent(new Event('input'));
 		};
-		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+		const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label && !candidate.closest('[hidden]'))!;
 		/** Chooses Add Folder, the action under the folders table. */
 		const addFolder = () => container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 		/** Saves what the user changed, as Save does, and waits for it. */
@@ -672,11 +678,64 @@ suite('SessionWorkspaceEditor', () => {
 		});
 	});
 
-	test('appearance palette changes preserve unsaved group color and emoji, and reset applies only on Save, not Cancel', async () => {
+	test('inline group fields have a consistent section rhythm and one trailing action cluster', () => {
+		const { container, button } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
+		for (const size of [4, 8, 12, 16, 28]) {
+			container.style.setProperty(`--vscode-spacing-size${size * 10}`, `${size}px`);
+		}
+		const bounds = (selector: string) => container.querySelector(selector)!.getBoundingClientRect();
+		const name = bounds('.appearance-editor-name-field');
+		const colorHeader = bounds('.appearance-swatches .appearance-row-header');
+		const colors = bounds('.appearance-swatches .appearance-preset-group');
+		const iconHeader = bounds('.appearance-icon-presets .appearance-row-header');
+		const icons = bounds('.appearance-icon-presets .appearance-preset-group');
+		const reset = button('Reset to Default').getBoundingClientRect();
+		const nextAction = button('Reset to Default').nextElementSibling!.getBoundingClientRect();
+		assert.deepStrictEqual({
+			sectionGaps: [colorHeader.top - name.bottom, iconHeader.top - colors.bottom, reset.top - icons.bottom],
+			actionGap: nextAction.left - reset.right,
+		}, { sectionGaps: [12, 12, 16], actionGap: 8 });
+	});
+
+	test('group preview updates when the theme changes', () => {
+		const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'beaker', color: '#ffffff' };
+		const { container, instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, true);
+		const theme = instantiationService.get(IThemeService) as TestThemeService;
+		const input = container.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
+		const colors = () => [input.style.color, container.querySelector<HTMLElement>('.appearance-editor-icon .codicon')!.style.color];
+		theme.setTheme(new TestColorTheme({ 'editor.background': '#000000' }, ColorScheme.DARK));
+		const dark = colors();
+		theme.setTheme(new TestColorTheme({}, ColorScheme.HIGH_CONTRAST_DARK));
+		assert.deepStrictEqual({ dark, highContrast: colors() }, {
+			dark: ['rgb(255, 255, 255)', 'rgb(255, 255, 255)'],
+			highContrast: ['var(--vscode-foreground)', 'var(--vscode-foreground)'],
+		});
+	});
+
+	test('group name preview falls back when the selected color lacks text contrast', () => {
+		const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: 'beaker', color: '#cc46cc' };
+		const { container, instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, true);
+		const theme = instantiationService.get(IThemeService) as TestThemeService;
+		const input = container.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!;
+		const snapshot = () => ({
+			nameColor: input.style.color,
+			iconColor: container.querySelector<HTMLElement>('.appearance-editor-icon .codicon')!.style.color,
+		});
+		theme.setTheme(new TestColorTheme({ 'editor.background': '#ffffff', 'input.background': '#ffffff' }, ColorScheme.LIGHT));
+		const light = snapshot();
+		theme.setTheme(new TestColorTheme({ 'editor.background': '#000000', 'input.background': '#000000' }, ColorScheme.DARK));
+		assert.deepStrictEqual({ light, dark: snapshot() }, {
+			light: { nameColor: '', iconColor: 'rgb(204, 70, 204)' },
+			dark: { nameColor: 'rgb(204, 70, 204)', iconColor: 'rgb(204, 70, 204)' },
+		});
+	});
+
+	test('with the appearance setting, a group edits its color and icon in the Appearance choices under its name, with no popup; the draft keeps what the user picked before, and only Save writes it', async () => {
 		const emoji = '\u{1F680}';
-		const run = async (choice: 'Save' | 'Cancel', reset: boolean) => {
+		const run = async (choice: 'Save' | 'Cancel', pick: 'reset' | 'presets' | undefined) => {
 			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, icon: emoji, color: 'terminal.ansiGreen' };
 			const { container, widget, calls, button, instantiationService } = createWidget({ kind: 'group', group });
+			// A custom color picked before the setting is on stays in the draft
 			const input = container.querySelector<HTMLInputElement>('.session-workspace-editor-color-input')!;
 			input.value = '#123456';
 			input.dispatchEvent(new Event('change'));
@@ -685,29 +744,140 @@ suite('SessionWorkspaceEditor', () => {
 			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
 				affectsConfiguration: key => key === AppearanceCustomizationSettings.ENABLED,
 			}));
+			const appearance = container.querySelector<HTMLElement>('.session-workspace-editor-appearance')!;
+			const iconButton = container.querySelector<HTMLElement>('.session-workspace-editor-icon')!;
+			const layout = {
+				inline: !appearance.hidden && !!appearance.querySelector('.appearance-panel.embedded[role="group"]'),
+				colorButtonHidden: !!container.querySelector('.session-workspace-editor-color-anchor')!.closest('[hidden]'),
+				iconIsTabStop: iconButton.tabIndex >= 0 && !iconButton.closest('[hidden]'),
+			};
 			const draftColor = shownColor(container);
-			if (reset) {
-				pickColor(container, 'Default');
+			const choose = (row: string, label: string) => Array.from(appearance.querySelectorAll<HTMLElement>(`.${row} [aria-label]`)).find(item => item.getAttribute('aria-label') === label)!.click();
+			if (pick === 'reset') {
+				button('Reset to Default').click();
+			} else if (pick === 'presets') {
+				choose('appearance-swatches', 'Blue');
+				choose('appearance-icon-presets', 'beaker');
 			}
-			const icon = container.querySelector('.session-workspace-editor-icon')?.getAttribute('aria-label');
+			const shown = { color: shownColor(container), icon: iconButton.getAttribute('aria-label') };
 			await widget.flush();
 			const beforeSave = [...calls];
 			button(choice).click();
 			await widget.close();
-			return { draftColor, icon, beforeSave, calls };
+			return { layout, draftColor, shown, beforeSave, calls };
 		};
-		const unchanged = { draftColor: 'Custom Color, #123456', icon: `Group Icon: ${emoji}`, beforeSave: [] };
+		const layout = { inline: true, colorButtonHidden: true, iconIsTabStop: false };
+		const unchanged = { layout, draftColor: 'Custom Color, #123456', beforeSave: [] };
+		const custom = { color: 'Custom Color, #123456', icon: `Group Icon: ${emoji}` };
 		assert.deepStrictEqual({
-			save: await run('Save', false),
-			cancel: await run('Cancel', false),
-			resetSave: await run('Save', true),
-			resetCancel: await run('Cancel', true),
+			save: await run('Save', undefined),
+			cancel: await run('Cancel', undefined),
+			resetSave: await run('Save', 'reset'),
+			resetCancel: await run('Cancel', 'reset'),
+			presetsSave: await run('Save', 'presets'),
 		}, {
-			save: { ...unchanged, calls: ['setGroupColor release #123456'] },
-			cancel: { ...unchanged, calls: [] },
-			resetSave: { ...unchanged, calls: ['setGroupColor release undefined'] },
-			resetCancel: { ...unchanged, calls: [] },
+			save: { ...unchanged, shown: custom, calls: ['setGroupColor release #123456'] },
+			cancel: { ...unchanged, shown: custom, calls: [] },
+			resetSave: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: ['setGroupIcon release undefined', 'setGroupColor release undefined'] },
+			resetCancel: { ...unchanged, shown: { color: 'Default', icon: 'Group Icon: folder-library' }, calls: [] },
+			presetsSave: { ...unchanged, shown: { color: 'Blue', icon: 'Group Icon: beaker' }, calls: ['setGroupIcon release beaker', 'setGroupColor release terminal.ansiBrightBlue'] },
 		});
+	});
+
+	test('group accessibility help describes the active appearance controls', () => {
+		const results = [false, true].map(enabled => {
+			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
+			const { instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, enabled);
+			const provider = disposables.add(instantiationService.invokeFunction(accessor => new SessionGroupEditorAccessibilityHelp().getProvider(accessor)));
+			const content = provider.provideContent();
+			return { inline: content.includes('More Colors'), popup: content.includes('system color picker') };
+		});
+		assert.deepStrictEqual(results, [
+			{ inline: false, popup: true },
+			{ inline: true, popup: false },
+		]);
+	});
+
+	test('a new group has a default name, and Reset returns focus to Name before disabling itself', () => {
+		const { container, button, typeName, calls } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
+		const footer = () => ['Create', 'Cancel', 'Reset to Default'].map(label => ({
+			label, disabled: button(label).getAttribute('aria-disabled'), tabIndex: button(label).tabIndex,
+		}));
+		const empty = footer();
+		typeName('Draft');
+		const blue = container.querySelector<HTMLElement>('.appearance-swatch[aria-label="Blue"]')!;
+		blue.focus();
+		if (!mainWindow.document.hasFocus()) {
+			// An unfocused test window moves focus without the focus event that selects the swatch
+			blue.dispatchEvent(new FocusEvent('focus'));
+		}
+		const changed = footer();
+		button('Reset to Default').focus();
+		button('Reset to Default').click();
+		assert.deepStrictEqual({ empty, changed, reset: footer(), focus: mainWindow.document.activeElement === container.querySelector('.appearance-editor-name-field input'), calls }, {
+			empty: [
+				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'true', tabIndex: -1 },
+			],
+			changed: [
+				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'false', tabIndex: 0 },
+			],
+			reset: [
+				{ label: 'Create', disabled: 'false', tabIndex: 0 }, { label: 'Cancel', disabled: 'false', tabIndex: 0 }, { label: 'Reset to Default', disabled: 'true', tabIndex: -1 },
+			],
+			focus: true, calls: [],
+		});
+	});
+
+	test('with the appearance setting, a new group\'s default name is no unsaved change', () => {
+		const { widget, typeName } = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
+		const opened = widget.hasUnsavedChanges;
+		typeName('Draft');
+		assert.deepStrictEqual({ opened, named: widget.hasUnsavedChanges }, { opened: false, named: true });
+	});
+
+	test('blank group names resolve to a default only when saved', async () => {
+		const created = createWidget({ kind: 'newGroup' }, [], undefined, undefined, undefined, true);
+		const initialName = created.container.querySelector<HTMLInputElement>('.appearance-editor-name-field input')!.value;
+		created.typeName('');
+		created.button('Create').click();
+		await created.widget.flush();
+
+		const existing = createWidget({ kind: 'group', group: { id: 'release', name: 'Release', createdAt: 1 } }, [], undefined, undefined, undefined, true);
+		existing.typeName('');
+		const beforeSave = [...existing.calls];
+		await existing.save();
+		assert.deepStrictEqual({ initialName, created: created.calls, beforeSave, saved: existing.calls }, {
+			initialName: 'Custom Group 01',
+			created: ['createGroup Custom Group 01'],
+			beforeSave: [],
+			saved: ['renameGroup release Custom Group 01'],
+		});
+	});
+
+	test('disabling inline appearance returns its keyboard focus to Name without moving focus from other fields', async () => {
+		const results = [];
+		for (const focus of ['preset', 'reset', 'save']) {
+			const group: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1, color: '#123456' };
+			const { container, button, instantiationService } = createWidget({ kind: 'group', group }, [], undefined, undefined, undefined, true);
+			const name = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const target = focus === 'preset' ? container.querySelector<HTMLElement>('.appearance-swatch')! : button(focus === 'reset' ? 'Reset to Default' : 'Save');
+			target.focus();
+			const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configuration.setUserConfiguration(AppearanceCustomizationSettings.ENABLED, false);
+			configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+				affectsConfiguration: key => key === AppearanceCustomizationSettings.ENABLED,
+			}));
+			results.push({
+				focus: mainWindow.document.activeElement === (focus === 'save' ? button('Save') : name),
+				inlineRemoved: !container.querySelector('.appearance-panel'),
+				name: name.value,
+			});
+		}
+		assert.deepStrictEqual(results, [
+			{ focus: true, inlineRemoved: true, name: 'Release' },
+			{ focus: true, inlineRemoved: true, name: 'Release' },
+			{ focus: true, inlineRemoved: true, name: 'Release' },
+		]);
 	});
 
 	test('while Save writes, the fields, their actions and the buttons are disabled, with the keyboard on Save, so that what the user tries meanwhile changes nothing; Save writes once, and closes the editor', async () => {
@@ -1702,8 +1872,8 @@ suite('SessionWorkspaceEditor', () => {
 	test('closing the editor with unsaved changes asks once whether to save them, including by Cancel, Close, Escape or a click outside it; Save saves them, or keeps the editor open on the field it still needs', async () => {
 		const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 		/** Opens the editor in an editor group, as the modal does, whose Close closes it, and Escape and a click outside it close all its editors. */
-		const open = async (target: SessionWorkspaceEditorTarget) => {
-			const context = createWidget(target, [vscode]);
+		const open = async (target: SessionWorkspaceEditorTarget, appearanceEnabled = false) => {
+			const context = createWidget(target, [vscode], undefined, undefined, undefined, appearanceEnabled);
 			const part = await createEditorPart(context.instantiationService, disposables.add(new DisposableStore()));
 			context.instantiationService.stub(IEditorGroupsService, part);
 			context.instantiationService.stub(IEditorService, disposables.add(context.instantiationService.createInstance(EditorService, undefined)));
@@ -1715,7 +1885,7 @@ suite('SessionWorkspaceEditor', () => {
 			const input = disposables.add(new SessionWorkspaceEditorInput(target, extUriIgnorePathCase));
 			await group.openEditor(input, { pinned: true });
 			const container = (group.activeEditorPane as SessionWorkspaceEditor).getContainer()!;
-			const nameInput = container.querySelector<HTMLInputElement>('.monaco-inputbox input')!;
+			const nameInput = container.querySelector<HTMLInputElement>(appearanceEnabled ? '.appearance-editor-name-field input' : '.session-workspace-editor-name-field input')!;
 			const typeName = (value: string) => {
 				nameInput.value = value;
 				nameInput.dispatchEvent(new Event('input'));
@@ -1724,7 +1894,7 @@ suite('SessionWorkspaceEditor', () => {
 				container.querySelector<HTMLElement>('.session-workspace-editor-add-folder .action-label')!.click();
 				await timeout(0);
 			};
-			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label)!;
+			const button = (label: string) => Array.from(container.querySelectorAll<HTMLElement>('.monaco-button')).find(candidate => candidate.textContent === label && !candidate.closest('[hidden]'))!;
 			const focused = () => {
 				const active = mainWindow.document.activeElement;
 				return active === nameInput ? 'Name' : container.querySelector('.session-workspace-editor-add-folder')?.contains(active) ? 'Add Folder' : 'elsewhere';
@@ -1898,6 +2068,15 @@ suite('SessionWorkspaceEditor', () => {
 				await timeout(0);
 				return result();
 			},
+			cancelInlineGroupSave: async () => {
+				const { group, typeName, button, answerSaveConfirm, result } = await open({ kind: 'group', group: release }, true);
+				typeName('Release work');
+				answerSaveConfirm(ConfirmResult.SAVE);
+				const closed = BaseEvent.toPromise(group.onDidCloseEditor);
+				button('Cancel').click();
+				await closed;
+				return result();
+			},
 			save: async () => {
 				const { group, typeName, answerSaveConfirm, result } = await open({ kind: 'edit', workspace: agents });
 				typeName('Platform');
@@ -1993,6 +2172,7 @@ suite('SessionWorkspaceEditor', () => {
 			cancelNewSaveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },
 			cancelNewGroupDiscard: { asked, open: false, name: undefined, calls: [] },
 			cancelEditGroupKeep: { asked, open: true, name: 'Release work', calls: [] },
+			cancelInlineGroupSave: { asked, open: false, name: undefined, calls: ['renameGroup release Release work'] },
 			save: { asked, open: false, name: undefined, calls: ['update /user/AgentsWorkspaces/Agents.code-workspace {"name":"Platform"}'] },
 			saveWithoutName: { asked, open: true, name: '', calls: [], focused: 'Name' },
 			saveWithoutFolder: { asked, open: true, name: 'Platform', calls: [], focused: 'Add Folder' },

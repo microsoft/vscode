@@ -29,7 +29,7 @@ import { workbenchInstantiationService } from '../../../../../test/browser/workb
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
 import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
 import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
-import { isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
+import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -480,6 +480,24 @@ suite('ModelRoutersWidget', () => {
 			anotherFile: listed(models.get('broken')!),
 			notARouter: listed(model('claude-opus', 'Opus', { detailsResource: file })),
 		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
+	});
+
+	test('a chat about changing a router starts on the model of its first route, among its own agent\'s models', () => {
+		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
+		const router = (routes: ILanguageModelChatMetadata['modelRouterRoutes']) => model('model-router:daily-driver', 'Daily Driver', { detailsResource: file, modelRouterRoutes: routes });
+		// Another agent host has a model of the same id, which is not this window's own agent's.
+		const elsewhere = model('claude-opus', 'Opus', { vendor: 'remote', targetChatSessionType: 'remote-agent-host-copilot' });
+		const tuningModel = (...rows: ILanguageModelChatMetadata[]) => {
+			const listed = new Map(rows.map(row => [`${row.vendor}:${row.id}`, row]));
+			return getModelRouterTuningModel({ getLanguageModelIds: () => [...listed.keys()], lookupLanguageModel: id => listed.get(id) }, file);
+		};
+		assert.deepStrictEqual({
+			firstRoute: tuningModel(elsewhere, models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku' }])),
+			// A host that does not say which model a route runs on, and a model that is gone, leave the chat on its default.
+			noModelId: tuningModel(models.get('opus')!, router([{ model: 'Opus' }])),
+			modelGone: tuningModel(models.get('haiku')!, router([{ model: 'Opus', modelId: 'claude-opus' }])),
+			noRouter: tuningModel(models.get('opus')!),
+		}, { firstRoute: `${harnessId}:claude-opus`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {

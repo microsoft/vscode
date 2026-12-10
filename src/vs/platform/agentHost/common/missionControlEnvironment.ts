@@ -107,6 +107,8 @@ export interface IMissionControlSharingService {
 	 * connects or registers again, e.g. after a rename.
 	 */
 	readonly enabled: IObservable<boolean>;
+	/** The ID of the GitHub account this computer is shared with as a GitHub environment, once that sharing was set up. */
+	readonly accountId: string | undefined;
 	/** Machine-local name override used when registering this environment. */
 	readonly environmentName: IObservable<string | undefined>;
 	setEnvironmentName(name: string): Promise<void>;
@@ -195,6 +197,11 @@ export interface IGitHubEnvironmentDevTunnelService {
 	getTunnel(address: string): IAgentHostDevTunnel | undefined;
 	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */
 	share(address: string): Promise<IAgentHostDevTunnel>;
+	/**
+	 * Asks the user of the computer of a connected GitHub environment to sign in to Dev Tunnels there, after {@link share}
+	 * failed with an error whose data allows it. Resolves once that computer shows the request.
+	 */
+	requestSignIn(address: string): Promise<void>;
 	/**
 	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
 	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by

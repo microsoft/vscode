@@ -362,7 +362,7 @@ suite('AgentHostRemoteByokNotification', () => {
 		const workspace = context({ sessionType: 'agent-host-copilotcli' });
 		const descriptions = () => ({ remoteHost: fixture.description(), workspace: fixture.description(workspace) });
 		const unsupported = 'Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.';
-		const unreachable = 'This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.';
+		const unreachable = 'This agent host only uses models it can call directly, not models with settings it can\'t apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.';
 		const states = [descriptions()];
 		fixture.setServable('host');
 		states.push(descriptions());
@@ -400,7 +400,7 @@ suite('AgentHostRemoteByokNotification', () => {
 				{
 					id: 'agentHost.remoteByok',
 					message: none,
-					description: 'This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.',
+					description: 'This agent host only uses models it can call directly, not models with settings it can\'t apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.',
 					actions: [showReasons],
 				},
 				undefined,

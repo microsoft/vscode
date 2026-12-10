@@ -16,7 +16,10 @@ import { createDecorator } from '../../../../../../platform/instantiation/common
  * anything the user typed.
  */
 export type ByokModelUnavailableReason =
-	/** The model's endpoint is one remote hosts can't reach. As a route, only remote hosts take the window's sources. */
+	/**
+	 * The model signs in with a Microsoft account at an endpoint that isn't public https, which remote hosts don't get.
+	 * As a route, only remote hosts take the window's sources.
+	 */
 	| 'privateEndpoint'
 	/**
 	 * The host reported an error for the model's group, as a host that can't read its definition does. As a route,
@@ -44,7 +47,7 @@ export type ByokModelUnavailableReason =
 /** Why an agent host doesn't have a BYOK model, as a clause that follows "Unavailable:". */
 export function getByokModelUnavailableReasonLabel(reason: ByokModelUnavailableReason): string {
 	switch (reason) {
-		case 'privateEndpoint': return localize('byokModelUnavailable.privateEndpoint', "its endpoint isn't a public HTTPS URL");
+		case 'privateEndpoint': return localize('byokModelUnavailable.privateEndpoint', "it signs in with a Microsoft account, which is only sent to public HTTPS endpoints");
 		case 'hostDeclined': return localize('byokModelUnavailable.hostDeclined', "the agent host reported an error for its provider group");
 		case 'apiType': return localize('byokModelUnavailable.apiType', "its apiType isn't supported");
 		case 'streaming': return localize('byokModelUnavailable.streaming', "it turns off streaming");

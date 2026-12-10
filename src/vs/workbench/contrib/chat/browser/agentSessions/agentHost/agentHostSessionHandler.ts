@@ -558,6 +558,14 @@ function lastTurnModelSelection(state: ISessionWithDefaultChat | undefined): Mod
 }
 
 /**
+ * The model a turn sent without a selection runs on: the host keeps a chat's model until a turn selects another, and
+ * a turn sent without one records none, so this is the most recent selection of the active turn or an earlier turn.
+ */
+function currentTurnModelSelection(state: ISessionWithDefaultChat | undefined): ModelSelection | undefined {
+	return state?.activeTurn?.message.model ?? state?.turns.findLast(turn => turn.message.model)?.message.model;
+}
+
+/**
  * Whether a progress emission counts as the turn's first visible progress
  * for time-to-first-progress telemetry. Mirrors the agent host's own
  * definition (text delta, response part, tool call start, or reasoning).
@@ -2441,7 +2449,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				);
 			} else {
 				failureStage = 'authentication';
-				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration));
+				// A turn without a model selection keeps the chat's current model, so that is the model to authenticate for.
+				const currentModel = currentTurnModelSelection(this._getSessionState(sessionKey, this._getChatURIOrDefault(request.sessionResource, resolvedSession, existingState)));
+				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration) ?? currentModel);
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}

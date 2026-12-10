@@ -91,6 +91,7 @@ import { ChatInputRequestPurpose, withChatInputRequestPurpose } from '../../../.
 import { createShellAuthenticationRequest } from '../../../../../../platform/agentHost/common/meta/agentShellAuthenticationMeta.js';
 import { getComputerUseActivationAnswers, withComputerUseActivationCard, withComputerUseSetupCard } from '../../../../../../platform/agentHost/common/meta/computerUse.js';
 import { agentModelConfigurationReportKey } from '../../../../../../platform/agentHost/common/agentModelConfiguration.js';
+import { createAgentModelByokMeta } from '../../../../../../platform/agentHost/common/agentModelByokMeta.js';
 import { getElementAttachmentCorrelationId, toElementAttachmentMeta } from '../../../../../../platform/agentHost/common/meta/agentElementAttachments.js';
 import { BrowserViewAttachmentDisplayKind, BrowserViewAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/browserViewAttachments.js';
 import { DebugPausedLocationNoteDisplayKind, DebugSessionAttachmentDisplayKind, DebugSessionAttachmentMetadataKey, DebugSessionConsoleAttachmentDisplayKind, DebugVariableAttachmentDisplayKind, DebugVariableAttachmentMetadataKey } from '../../../../../../platform/agentHost/common/meta/debugAttachments.js';
@@ -21835,6 +21836,69 @@ suite('AgentHostChatContribution', () => {
 				authenticationRequests: [[protectedResource]],
 				turnActionCount: 1,
 			});
+		});
+
+		test('handler authenticates a follow-up without a model selection for the chat\'s current model', async () => {
+			const authenticatedSessions: string[] = [];
+			let sending = '';
+			const { instantiationService, agentHostService, chatAgentService } = createTestServices(disposables);
+			const sessionHandler = disposables.add(instantiationService.createInstance(AgentHostSessionHandler, {
+				provider: 'copilot',
+				agentId: 'follow-up-auth-agent',
+				sessionType: 'agent-host-copilot',
+				fullName: 'Agent Host - Copilot',
+				description: 'test',
+				connection: agentHostService,
+				connectionAuthority: 'local',
+				resolveAuthentication: async () => {
+					authenticatedSessions.push(sending);
+					return true;
+				},
+			}));
+			agentHostService.setRootState({
+				agents: [{
+					provider: 'copilot',
+					displayName: 'Agent Host - Copilot',
+					description: 'test',
+					models: [
+						{ id: 'customendpoint/my-model', provider: 'copilot', name: 'My Model', _meta: createAgentModelByokMeta('customendpoint/Group/my-model') },
+						{ id: 'gpt-5', provider: 'copilot', name: 'GPT-5' },
+					],
+					protectedResources: [{ resource: 'https://api.github.com', authorization_servers: ['https://github.com/login/oauth'], required: true }],
+				}],
+				activeSessions: 0,
+			});
+			const registered = chatAgentService.registeredAgents.get('follow-up-auth-agent')!;
+
+			const sendFollowUps = async (name: string, lastTurnModel: string, count: number) => {
+				const sessionUri = AgentSession.uri('copilot', name);
+				agentHostService.sessionStates.set(sessionUri.toString(), {
+					...createSessionState({ resource: sessionUri.toString(), provider: 'copilot', title: 'Test', status: SessionStatus.Idle, createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString() }),
+					lifecycle: SessionLifecycle.Ready,
+					turns: [{ id: 'first', message: { text: 'First', origin: { kind: MessageKind.User }, model: { id: lastTurnModel } }, responseParts: [], usage: undefined, state: TurnState.Complete }],
+				});
+				const sessionResource = URI.from({ scheme: 'agent-host-copilot', path: `/${name}` });
+				const chatSession = await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None);
+				disposables.add(toDisposable(() => chatSession.dispose()));
+
+				let serverSeq = 0;
+				for (let i = 1; i <= count; i++) {
+					sending = `${name}-${i}`;
+					const turnCount = agentHostService.turnActions.length;
+					const turnPromise = registered.impl.invoke(makeRequest({ agentId: 'follow-up-auth-agent', requestId: sending, message: 'Follow-up', sessionResource }), () => { }, [], CancellationToken.None);
+					await timeout(10);
+					const turnDispatch = agentHostService.turnActions[turnCount];
+					const turnAction = turnDispatch.action as ITurnStartedAction;
+					agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: turnDispatch.action, serverSeq: ++serverSeq, origin: { clientId: agentHostService.clientId, clientSeq: turnDispatch.clientSeq } });
+					agentHostService.fireAction({ channel: turnDispatch.channel.toString(), action: { type: 'chat/turnComplete', turnId: turnAction.turnId, endedAt: '2025-01-01T00:00:00.000Z' } as ChatAction, serverSeq: ++serverSeq, origin: undefined });
+					await turnPromise;
+				}
+			};
+			// The follow-ups carry no model, so the turns they add record none.
+			await sendFollowUps('byok-follow-up', 'customendpoint/my-model', 2);
+			await sendFollowUps('copilot-follow-up', 'gpt-5', 1);
+
+			assert.deepStrictEqual(authenticatedSessions, ['copilot-follow-up-1']);
 		});
 
 		test('handler does not clobber picker-set session config on eager-create path', () => runWithFakedTimers({ useFakeTimers: true }, async () => {

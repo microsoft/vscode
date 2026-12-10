@@ -96,7 +96,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 					return { description, actions: [] };
 				}
 				return {
-					description: localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models."),
+					description: localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, not models with settings it can't apply, such as model options or request headers that may carry credentials. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models."),
 					actions: this._hasUnavailableModels(authority) ? [this._createShowReasonsAction(context)] : [],
 				};
 			},
