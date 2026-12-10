@@ -2358,7 +2358,7 @@ suite('CopilotSessionLauncher Connectors', () => {
 				warnings: logService.warnings.map(warning => warning.message),
 			}, {
 				adopted: scenario !== 'disabled',
-				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
+				featureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: scenario !== 'disabled', TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: false, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false, ...(scenario === 'disabled' ? {} : { MANAGED_MCP_SERVERS: true }) },
 				connectorCalls: scenario === 'disabled' ? []
 					: scenario === 'unsupported' ? ['capabilities']
 						: scenario === 'noAccount' ? ['capabilities', 'account']
@@ -3087,7 +3087,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				createLargeOutput: { maxSizeBytes: 20480 },
 				createManagedSettings: { permissions: managedSettingsPermissions },
 				createStrictModelEnforcement: undefined,
-				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				createFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				createStreaming: true,
 				createEnableSessionStore: true,
 				createRequestExtensions: true,
@@ -3123,7 +3123,7 @@ suite('CopilotSessionLauncher shared session config', () => {
 				resumeLargeOutput: { maxSizeBytes: 20480 },
 				resumeManagedSettings: { permissions: managedSettingsPermissions },
 				resumeStrictModelEnforcement: undefined,
-				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false },
+				resumeFeatureFlags: { ...catalogInstallationFeatureFlags, AUTO_APPROVAL: true, MCP_SKILLS: true, CONNECTORS: false, TGREP: true, CONTENT_EXCLUSION: true, BLACKBIRD_AUTO_INDEX: false, DETACH_LONG_LIVED_SERVICES: true, ...hydraFusionFeatureFlags, copilot_swe_agent_memory_in_repo_store: true, SECURITY_REVIEW_FINE_TUNED_MODEL: false, CODE_REVIEW_PLUGIN: false },
 				resumeStreaming: true,
 				resumeEnableSessionStore: true,
 				resumeRequestExtensions: true,
@@ -4816,6 +4816,7 @@ suite('CopilotSessionLauncher resume config', () => {
 			DETACH_LONG_LIVED_SERVICES: true,
 			copilot_swe_agent_memory_in_repo_store: false,
 			SECURITY_REVIEW_FINE_TUNED_MODEL: false,
+			CODE_REVIEW_PLUGIN: false,
 			...hydraFusionFeatureFlags,
 		};
 
@@ -4960,6 +4961,20 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual({
 			notOptedIn: await flag({}),
 			optedIn: await flag({ [CopilotCliConfigKey.SecurityReviewSecretDetection]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
+	test('sends the code review agent flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'gpt-5' })).experiments?.flags?.CODE_REVIEW_PLUGIN;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.CodeReviewAgent]: true }),
 		}, {
 			notOptedIn: false,
 			optedIn: true,
@@ -5529,11 +5544,9 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	const trusted = (...uris: URI[]): IAgentHostWorkspaceTrust => ({ enabled: true, trustedUris: uris.map(uri => uri.toString()) });
 
 	/**
-	 * Launches a session and returns, per SDK call, the `trustWorkingDirectory`
-	 * it was opened with (`'absent'` when the field is left out), plus the
-	 * grant the session wrapper recorded.
+	 * Records open-time options, any post-resume folder grant, and the grant the wrapper recorded.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean, grantAccepted = true): Promise<{ calls: string[]; recorded: string | undefined }> {
 		const calls: string[] = [];
 		const record = (config: CreateSessionOptions | undefined) => calls.push({
 			hostHooks: () => String(config?.hooks?.enableHostHooks),
@@ -5547,6 +5560,16 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			rpc: {
 				agent: emptyAgentCatalog,
 				options: { update: async () => ({ success: true }) },
+				permissions: {
+					folderTrust: {
+						addSessionTrusted: async ({ path }: { path: string }) => {
+							if (capture === 'trust') {
+								calls.push(`grant ${path}`);
+							}
+							return { success: grantAccepted };
+						},
+					},
+				},
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
@@ -5609,12 +5632,18 @@ suite('CopilotSessionLauncher working directory trust', () => {
 		});
 	});
 
-	test('never grants trust on resume, but grants it when an empty session falls back to create', async () => {
+	test('grants only session trust after resuming a trusted folder, without blocking untrusted or refused resumes', async () => {
 		assert.deepStrictEqual({
-			resume: await trustFor('resume', trusted(folder)),
+			resumeTrusted: await trustFor('resume', trusted(folder)),
+			resumeUntrusted: await trustFor('resume', trusted(URI.file('/repos/other'))),
+			resumeScratch: await trustFor('resume', trusted(folder), { workspaceless: true }),
+			resumeRefused: await trustFor('resume', trusted(folder), undefined, 'trust', undefined, false),
 			fallback: await trustFor('fallback', trusted(folder)),
 		}, {
-			resume: { calls: ['absent'], recorded: undefined },
+			resumeTrusted: { calls: ['absent', `grant ${folder.fsPath}`], recorded: 'session' },
+			resumeUntrusted: { calls: ['absent'], recorded: undefined },
+			resumeScratch: { calls: ['absent'], recorded: undefined },
+			resumeRefused: { calls: ['absent', `grant ${folder.fsPath}`], recorded: undefined },
 			fallback: { calls: ['absent', 'session'], recorded: 'session' },
 		});
 	});

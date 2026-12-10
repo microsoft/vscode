@@ -6422,6 +6422,30 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('openNewSession asks to trust the explicit folders over the workspace configuration\'s, as given, with its saved file', async () => {
+		const [alpha, beta, gamma] = ['/alpha', '/beta', '/gamma'].map(path => URI.file(path));
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+		const provider = new class extends TestSessionsProvider {
+			constructor() { super(session); }
+			override resolveWorkspace(): ISessionWorkspace { return workspace; }
+		};
+		const requests: { uri: string; uris: string[] | undefined; workspaceFile: string | undefined }[] = [];
+		const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				requests.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path });
+				return true;
+			}
+		};
+		const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+		await view.openNewSession({ folderUri: alpha, folders: [alpha, gamma, gamma], workspaceConfig: { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] } });
+		assert.deepStrictEqual(requests, [{ uri: '/alpha', uris: ['/alpha', '/gamma', '/gamma'], workspaceFile: '/ab.code-workspace' }]);
+	});
+
 	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
 		const alpha = URI.file('/alpha');
 		const beta = URI.file('/beta');

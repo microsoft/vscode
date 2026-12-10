@@ -90,6 +90,8 @@ export interface IRemoteAgentHostSessionsProviderConfig {
 	readonly mapSessionResource?: (backendSession: URI) => URI | undefined;
 	readonly address: string;
 	readonly name: string;
+	/** Additional client opt-in; negotiated host capabilities remain authoritative. */
+	readonly automationEnablementSetting?: string;
 	/**
 	 * Stable preference key for this host (see
 	 * {@link IAgentHostSessionsProvider.remoteLocationPreferenceKey}), when
@@ -274,6 +276,8 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	private readonly _onDidDisconnect = this._register(new Emitter<void>());
 	protected override get onConnectionLost(): Event<void> { return this._onDidDisconnect.event; }
 
+	protected override get usesNativeAutomationTemplateConfig(): boolean { return this._isGitHubEnvironment; }
+
 	/**
 	 * Overridable seam so tests can exercise both the web and non-web
 	 * branches of the label/description gating without depending on the
@@ -298,6 +302,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 	protected readonly _deleteSessionsOnDemand: IRemoteAgentHostSessionsProviderConfig['deleteSessionsOnDemand'];
 	private readonly _sessionSchemeAlias: IAgentHostSessionSchemeAlias | undefined;
 	private readonly _omitHostFromWorkspaceLabel: boolean;
+	private readonly _isGitHubEnvironment: boolean;
 	private readonly _workspaceHostLabelOverride: IObservable<string> | undefined;
 	private readonly _workspaceTypeIcon: ThemeIcon | undefined;
 	private readonly _defaultChangesetKind: IRemoteAgentHostSessionsProviderConfig['defaultChangesetKind'];
@@ -385,6 +390,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 		this._deleteSessionsOnDemand = config.deleteSessionsOnDemand;
 		this._sessionSchemeAlias = config.sessionSchemeAlias;
 		this._omitHostFromWorkspaceLabel = config.omitHostFromWorkspaceLabel === true;
+		this._isGitHubEnvironment = config.automationEnablementSetting !== undefined;
 		this._workspaceHostLabelOverride = config.workspaceHostLabel;
 		this._workspaceTypeIcon = config.workspaceTypeIcon;
 		this._defaultChangesetKind = config.defaultChangesetKind;
@@ -469,7 +475,7 @@ export class RemoteAgentHostSessionsProvider extends DevContainerAgentHostSessio
 				const prefix = remoteAgentHostSessionTypeAuthorityPrefix(this._connectionAuthority);
 				return scheme.startsWith(prefix) ? scheme.slice(prefix.length) : undefined;
 			},
-		}));
+		}, config.automationEnablementSetting));
 		this._browseActions = [{
 			label: localize('folders', "Folders"),
 			description: displayName,

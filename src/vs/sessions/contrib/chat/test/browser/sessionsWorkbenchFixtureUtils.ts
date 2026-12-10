@@ -67,6 +67,7 @@ import '../../../../../workbench/contrib/modernUI/browser/media/tabs.css';
 import '../../../../common/sizes.js';
 import '../../../../browser/media/workbench.css';
 import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 
 let actionReferences = 0;
 let sharedActions: DisposableStore | undefined;
@@ -207,9 +208,7 @@ export function createSessionsWorkbenchFixture(context: ComponentFixtureContext,
 	instantiationService.stub(IQuickInputService, new class extends mock<IQuickInputService>() {
 		override readonly onShow = Event.None;
 	}());
-	instantiationService.stub(ISessionWorkspacesService, new class extends mock<ISessionWorkspacesService>() {
-		override readonly enabled = constObservable(false);
-	}());
+	instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([], false));
 	instantiationService.stub(IUriIdentityService, new class extends mock<IUriIdentityService>() {
 		override readonly extUri = extUri;
 	}());

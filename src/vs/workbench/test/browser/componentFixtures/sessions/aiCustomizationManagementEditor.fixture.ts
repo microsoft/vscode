@@ -98,12 +98,13 @@ import { AICustomizationManagementEditor, CopilotConnectorDetailOpenResult } fro
 import { aiCustomizationManagementSectionRegistry } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
 import { IAICustomizationItemSource, IAICustomizationListItem } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemSource.js';
 import { AICustomizationItemsModel, IAICustomizationItemsModel, ItemsModelSection } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, PluginUpdatesService } from '../../../../contrib/chat/browser/aiCustomization/pluginUpdatesService.js';
 import { createWorkbenchMcpServerDetailInput, EmbeddedMcpServerDetail, IMcpServerDetailInput } from '../../../../contrib/chat/browser/aiCustomization/embeddedMcpServerDetail.js';
 import { EmbeddedAgentPluginDetail } from '../../../../contrib/chat/browser/aiCustomization/embeddedAgentPluginDetail.js';
 import { IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, isHarnessPluginDetailInput, PluginDetailInput } from '../../../../contrib/chat/browser/aiCustomization/customizationHarnessPlugins.js';
 import { ContributionEnablementState, isContributionEnabled } from '../../../../contrib/chat/common/enablement.js';
 import { ICustomizationHarnessOperations } from '../../../../contrib/chat/common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginEntry } from '../../../../contrib/chat/common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../../../contrib/chat/common/customizationHarness/customizationPluginOperations.js';
 import { AICustomizationManagementEditorInput } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementEditorInput.js';
 import { IConfigurationChangeEvent, IConfigurationOverrides, IConfigurationService, IConfigurationValue } from '../../../../../platform/configuration/common/configuration.js';
@@ -614,7 +615,7 @@ function createFixturePluginOperations(plugins: readonly ICustomizationPlugin[])
 }
 
 /** The marketplace operations of a harness that has configured `marketplaces`, whose plugins `query` lists. */
-function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizationMarketplace[], plugins: readonly ICustomizationMarketplaceSourceEntry[] = []): ICustomizationMarketplaceOperations {
+function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizationMarketplace[], plugins: readonly ICustomizationMarketplacePluginEntry[] = []): ICustomizationMarketplaceOperations {
 	return new class extends mock<ICustomizationMarketplaceOperations>() {
 		override readonly marketplaces = constObservable({ resolved: true, items: marketplaces });
 		override async add(source: string) { return { id: source, label: source, source, isDefault: false, managed: false, available: true }; }
@@ -630,6 +631,15 @@ function createFixtureMarketplaceOperations(marketplaces: readonly ICustomizatio
 /** The marketplace that lists {@link marketplacePlugins} in fixtures. */
 const fixtureCopilotMarketplace: ICustomizationMarketplace = { id: 'copilot', label: 'copilot', source: 'example/copilot-plugins', isDefault: false, managed: false, available: true };
 
+/** The plugins of {@link fixtureCopilotMarketplace} that fixtures show as recommended for the workspace. */
+const fixtureRecommendedPlugins = new Set(['Figma', 'Stripe']);
+
+/** What the organization's managed settings say about some plugins of {@link fixtureCopilotMarketplace} in fixtures. */
+const fixtureOrganizationPlugins = new Map<string, Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'>>([
+	['Twilio', { recommendation: { source: 'organization', reason: 'Used for customer notifications' } }],
+	['Auth0', { organizationRequiredEnabled: false }],
+]);
+
 /** The marketplace operations of a harness that has configured the Copilot fixture marketplace. */
 function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceOperations {
 	return createFixtureMarketplaceOperations([fixtureCopilotMarketplace], marketplacePlugins.map(plugin => ({
@@ -642,6 +652,8 @@ function createFixtureCopilotMarketplaceOperations(): ICustomizationMarketplaceO
 		representativeQueries: [],
 		version: plugin.version,
 		installation: { kind: 'configuredPlugin', name: plugin.name, marketplace: fixtureCopilotMarketplace.label, marketplaceId: fixtureCopilotMarketplace.id },
+		...(fixtureRecommendedPlugins.has(plugin.name) ? { recommendation: { source: 'workspace' } } : {}),
+		...fixtureOrganizationPlugins.get(plugin.name),
 	})));
 }
 
@@ -2087,6 +2099,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			// in the editor. Register the real implementation — it will resolve
 			// items via the mock prompts service / harness service above.
 			reg.define(IAICustomizationItemsModel, AICustomizationItemsModel);
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 			reg.defineInstance(IChatSessionsService, new class extends mock<IChatSessionsService>() {
 				override readonly onDidChangeCustomizations = Event.None;
 				override async getCustomizations() { return undefined; }
@@ -3235,6 +3248,7 @@ async function renderPluginCatalog(ctx: ComponentFixtureContext, browse: boolean
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
 			reg.defineInstance(IAICustomizationItemsModel, createMockAICustomizationItemsModel());
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 
@@ -3403,6 +3417,7 @@ function renderPluginDisabled(ctx: ComponentFixtureContext, byPolicy: boolean): 
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
 			reg.defineInstance(IAICustomizationItemsModel, createMockAICustomizationItemsModel());
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 

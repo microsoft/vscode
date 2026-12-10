@@ -357,8 +357,10 @@ export interface ISessionsManagementService {
 
 	/**
 	 * Get the session and chat that own the given chat resource URI, also of a session outside a provider's listing scope.
+	 * Reads the chats of the sessions through `reader`, so that a caller follows a chat into the session whose chats load
+	 * with it.
 	 */
-	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined;
+	getSessionForChatResource(resource: URI, reader?: IReader): { session: ISession; chat: IChat } | undefined;
 
 	/**
 	 * Returns an opaque provider-owned target for reading a chat through the

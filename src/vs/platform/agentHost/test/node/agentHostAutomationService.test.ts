@@ -525,6 +525,43 @@ suite('AgentHostAutomationService', () => {
 		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation: owner.resource, requestId: 'retained-again' }), /not available/);
 	});
 
+	test('runs operation preconditions inside the mutation queue and leaves the Automation unchanged when they reject', async () => {
+		const session = URI.parse('ahp-session:/history');
+		const started = new DeferredPromise<void>();
+		const service = createService({
+			allocateSession: async () => ({ session, provider: 'codex' }),
+			createSession: async () => session,
+			startSession: async () => { await started.complete(); },
+		});
+		await enableAndCreate(service);
+		const automation = createAction().resource;
+		const run = await service.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'history' });
+		await started.p;
+		service.dispose();
+		const restored = createService();
+		await terminalRun(run.resource);
+		const calls: string[] = [];
+		const reject = (automation: AutomationEntry, deletedSessions: readonly string[]) => {
+			calls.push(`${automation.definition.title}: ${deletedSessions.join(', ')}`);
+			throw new Error('changed');
+		};
+		await assert.rejects(restored.handleUpdate({ type: ActionType.AutomationUpdateRequested, resource: automation, changes: { title: 'Renamed' } }, undefined, reject), /changed/);
+		await assert.rejects(restored.runAutomation({ channel: AUTOMATION_CATALOG_URI, automation, requestId: 'rejected' }, reject), /changed/);
+		await assert.rejects(restored.deleteAutomation(automation, true, [], undefined, reject), /changed/);
+		const entry = stateManager.getAutomationCatalogState()!.entries[0];
+		assert.deepStrictEqual({
+			calls,
+			title: entry.definition.title,
+			runs: entry.runs.length,
+			history: getAgentHostAutomationHistoryState(entry),
+		}, {
+			calls: ['Review changes: ', 'Review changes: ', `Review changes: ${session.toString()}`],
+			title: 'Review changes',
+			runs: 1,
+			history: undefined,
+		});
+	});
+
 	test('deletes all retained members beyond the history page and replay retries only failed rows', async () => {
 		const automation = createAction().resource;
 		const runs: AutomationRunState[] = Array.from({ length: 51 }, (_, index) => ({
@@ -3327,6 +3364,43 @@ suite('AgentHostAutomationService', () => {
 			{ name: 'automation.runCreated', trigger: 'schedule', scheduleKind: 'scheduled' },
 			{ name: 'automation.runStarted', trigger: 'schedule', scheduleKind: 'scheduled' },
 		]);
+	}));
+
+	test('rechecks relay workspace grants before starting scheduled runs of relay-authored Automations', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {
+		let granted = true;
+		let relayAttached = true;
+		disposables.add(clientConnections.registerSource({
+			hasSeenClient: clientId => clientId === 'relay',
+			isClientConnected: clientId => clientId === 'relay',
+			isLocalClient: () => false,
+			usesLegacyChatUris: () => false,
+			getConnectedClientTransportCounts: () => new Map([['relay', 1]]),
+			requestWorkspaceTrust: async () => false,
+			requestMcpAuthentication: async () => false,
+			usesRelayWorkspaceGrants: clientId => clientId === 'relay',
+			getRelayAutomationRejection: async () => relayAttached && !granted ? 'Automation working directory is outside the host workspace grants' : undefined,
+		}));
+		const started: string[] = [];
+		const service = createService({
+			createSession: async (_template, run) => URI.parse(`mock:/${run.automation.slice('ahp-automation:/'.length)}`),
+			startSession: async session => { started.push(session.path.slice(1)); },
+		});
+		await service.handleCreate({ ...createAction('ahp-automation:/relay'), definition: scheduledDefinition() }, 'relay');
+		await service.handleCreate({ ...createAction('ahp-automation:/host'), definition: scheduledDefinition() });
+		await timeout(60_000);
+		granted = false;
+		await timeout(60_000);
+		relayAttached = false;
+		await timeout(60_000);
+		const runs = (resource: string) => stateManager.getAutomationCatalogState()!.entries.find(entry => entry.resource === resource)!.runs
+			.map(run => stateManager.getAutomationRunState(run.resource)!.lifecycle)
+			.map(lifecycle => lifecycle.status === AutomationRunStatus.Failed ? lifecycle.error?.message : lifecycle.status)
+			.reverse();
+		assert.deepStrictEqual({ started: started.sort(), relay: runs('ahp-automation:/relay'), host: runs('ahp-automation:/host') }, {
+			started: ['host', 'host', 'host', 'relay', 'relay'],
+			relay: [AutomationRunStatus.Running, 'Scheduled run was not started: Automation working directory is outside the host workspace grants', AutomationRunStatus.Running],
+			host: [AutomationRunStatus.Running, AutomationRunStatus.Running, AutomationRunStatus.Running],
+		});
 	}));
 
 	test('reports a one-time scheduled chat and its run as a scheduledChat schedule kind', () => runWithFakedTimers({ useFakeTimers: true, startTime: Date.UTC(2026, 0, 1), maxTaskCount: 100 }, async () => {

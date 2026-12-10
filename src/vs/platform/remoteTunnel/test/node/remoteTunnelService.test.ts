@@ -16,7 +16,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { InMemoryStorageService } from '../../../storage/common/storage.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
-import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, TunnelMode, TunnelStatus } from '../../common/remoteTunnel.js';
+import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, TunnelMode, TunnelStates, TunnelStatus } from '../../common/remoteTunnel.js';
 import { TunnelMachineStatus } from '../../common/tunnelMachineStatus.js';
 import { ITunnelServiceCorrelation } from '../../common/tunnelServiceHeaders.js';
 import { RemoteTunnelService } from '../../node/remoteTunnelService.js';
@@ -298,5 +298,115 @@ suite('Remote tunnel', () => {
 		configurationService.fileContents[CONFIGURATION_KEY_HOST_NAME] = 'new-name';
 
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
+	});
+
+	test('restores whether the tunnel is shared next to the GitHub environment, and promotes or stops it only while it still is', async () => {
+		const loggerService = new NullLoggerService();
+		const storageService = new InMemoryStorageService();
+		const coordinators: TestTunnelProcessCoordinator[] = [];
+		const createService = () => {
+			const coordinator = new TestTunnelProcessCoordinator();
+			coordinators.push(coordinator);
+			return new RemoteTunnelService(
+				NullTelemetryService,
+				{ tunnelApplicationName: 'code-tunnel' } as IProductService,
+				{ appRoot: 'installation', isBuilt: true, logsHome: URI.file('logs'), userDataPath: 'custom-user-data' } as INativeEnvironmentService,
+				loggerService,
+				{ _serviceBrand: undefined, onWillShutdown: Event.None } as ISharedProcessLifecycleService,
+				new TestConfigurationService(),
+				storageService,
+				coordinator,
+			);
+		};
+		const services: RemoteTunnelService[] = [];
+		store.add(toDisposable(() => {
+			services.forEach(service => service.dispose());
+			coordinators.forEach(coordinator => coordinator.dispose());
+			loggerService.dispose();
+			storageService.dispose();
+		}));
+		const session = { providerId: 'github', sessionId: 'session', accountLabel: 'Account' };
+		const first = createService();
+		services.push(first);
+		await first.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		const restored = createService();
+		services.push(restored);
+		const restoredMode = await restored.getMode();
+		await restored.promoteSecondaryTunnel();
+		const promoted = createService();
+		services.push(promoted);
+		const promotedMode = await promoted.getMode();
+		// A promotion that arrives after the tunnel stopped, e.g. from another window, leaves it stopped.
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.stopTunnel();
+		const promotedAfterStop = await promoted.promoteSecondaryTunnel();
+		const reloadedAfterStop = createService();
+		services.push(reloadedAfterStop);
+		const reloadedAfterStopMode = await reloadedAfterStop.getMode();
+		// A promotion that arrives before a request to stop the tunnel shared next to the GitHub environment keeps it running.
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.promoteSecondaryTunnel();
+		await promoted.stopSecondaryTunnel();
+		const keptAfterPromotion = await promoted.getMode();
+		await promoted.stopTunnel();
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.stopSecondaryTunnel();
+
+		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: reloadedAfterStopMode, keptAfterPromotion, stoppedSecondary: await promoted.getMode() }, {
+			restored: { active: true, asService: false, secondary: true, session },
+			promoted: { active: true, asService: false, session },
+			promotedAfterStop: { active: false },
+			reloadedAfterStop: { active: false },
+			keptAfterPromotion: { active: true, asService: false, secondary: false, session: { ...session, token: 'token' } },
+			stoppedSecondary: { active: false },
+		});
+	});
+
+	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then, and stops it unless it connected when asked to', async () => {
+		const loggerService = new NullLoggerService();
+		const storageService = new InMemoryStorageService();
+		const coordinator = new TestTunnelProcessCoordinator();
+		const service = new RemoteTunnelService(
+			NullTelemetryService,
+			{ tunnelApplicationName: 'code-tunnel' } as IProductService,
+			{ appRoot: 'installation', isBuilt: true, logsHome: URI.file('logs'), userDataPath: 'custom-user-data' } as INativeEnvironmentService,
+			loggerService,
+			{ _serviceBrand: undefined, onWillShutdown: Event.None } as ISharedProcessLifecycleService,
+			new TestConfigurationService(),
+			storageService,
+			coordinator,
+		);
+		store.add(toDisposable(() => {
+			service.dispose();
+			coordinator.dispose();
+			loggerService.dispose();
+			storageService.dispose();
+		}));
+		const session = (token: string) => ({ providerId: 'github', sessionId: 'session', accountLabel: 'Account', token });
+		await service.startSecondaryTunnel(session('first'));
+		const started = await service.getMode();
+		// The user promotes the disconnected tunnel while the client's sign-in is pending.
+		coordinator.setRemoteAccessStatus(TunnelStates.disconnected());
+		await service.promoteSecondaryTunnel();
+		await service.startSecondaryTunnel(session('second'));
+		const restartedAfterPromotion = await service.getMode();
+		coordinator.setRemoteAccessStatus(TunnelStates.connecting());
+		const keptRunning = { status: await service.startSecondaryTunnel(session('third')), mode: await service.getMode() };
+		// A request that gave up on the tunnel keeps it running when it connected in the meantime, e.g. for a retry,
+		// but the client can still stop it.
+		await service.stopTunnel();
+		await service.startSecondaryTunnel(session('fourth'));
+		coordinator.fireMachineStatus('remoteAccess', { type: 'connected', tunnelName: 'test_host', tunnelId: 'tunnel-id', isAttached: true });
+		await service.stopSecondaryTunnel({ unlessConnected: true });
+		const keptConnected = await service.getMode();
+		await service.stopSecondaryTunnel();
+
+		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning, keptConnected, stoppedConnected: await service.getMode() }, {
+			started: { active: true, asService: false, secondary: true, session: session('first') },
+			restartedAfterPromotion: { active: true, asService: false, secondary: false, session: session('second') },
+			keptRunning: { status: TunnelStates.connecting(), mode: { active: true, asService: false, secondary: false, session: session('second') } },
+			keptConnected: { active: true, asService: false, secondary: true, session: session('fourth') },
+			stoppedConnected: { active: false },
+		});
 	});
 });
