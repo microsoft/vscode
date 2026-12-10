@@ -196,8 +196,8 @@ suite('CopilotModelRouter', () => {
 			stayedOnAnotherModel: (await answer([routedTurn({ router: 'daily', chosenModel: 'haiku', routeName: 'bug-fix' })], continues)).slice(0, 1),
 			continues: await details([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues),
 			unsure: [(await answer(onFeature, unsure))[0], await details(onFeature, unsure)],
-			// Where the turn would most likely have gone instead, which a client's request to tune the router names.
-			closest: (await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns: [], picker })).decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision?.closest : undefined).at(-1),
+			// How well the routes matched on their own, which a client's request to tune the router says.
+			matches: (await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns: [], picker })).decisions?.[0].turn.responseParts.map(part => part.kind === ResponsePartKind.SystemNotification ? readAgentSystemNotificationMeta(part).modelRouterDecision?.matches : undefined).at(-1),
 		}, {
 			first: [
 				'**Sent to OPUS**',
@@ -223,7 +223,7 @@ suite('CopilotModelRouter', () => {
 			stayedOnAnotherModel: ['**Stayed on the bug-fix route, now on OPUS**'],
 			continues: 'Does it continue earlier work? Yes, the **bug-fix** work (90%).',
 			unsure: ['**Moved to the bug-fix route, still on OPUS**', 'Does it continue earlier work? Not clearly: the **feature** work came closest (40%), which is too unsure to go by.'],
-			closest: 'quick',
+			matches: [{ route: 'bug-fix', percent: 97 }, { route: 'quick', percent: 3 }],
 		});
 	});
 

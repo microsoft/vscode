@@ -902,7 +902,7 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 	if (!decision || !model) {
 		return undefined;
 	}
-	const target: IModelRouterDecisionTarget = { model, action: decision.action, reason: decision.reason, route: decision.route, ...(decision.closest ? { closest: decision.closest } : {}), text };
+	const target: IModelRouterDecisionTarget = { model, action: decision.action, reason: decision.reason, route: decision.route, ...(decision.matches ? { matches: decision.matches } : {}), text };
 	const edit = {
 		id: EDIT_DECISION_MODEL_ROUTER_COMMAND_ID,
 		title: `$(edit) ${localize('agentHost.modelRouterDecision.edit', "Edit Router")}`,

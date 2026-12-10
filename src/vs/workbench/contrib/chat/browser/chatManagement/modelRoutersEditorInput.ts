@@ -7,7 +7,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
-import type { ModelRouterDecisionAction, ModelRouterDecisionReason } from '../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
+import type { IAgentModelRouterDecisionMatch, ModelRouterDecisionAction, ModelRouterDecisionReason } from '../../../../../platform/agentHost/common/meta/agentSystemNotificationMeta.js';
 import { IEditorOptions, IModalEditorOptions, IModalEditorOptionsProvider } from '../../../../../platform/editor/common/editor.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { registerIcon } from '../../../../../platform/theme/common/iconRegistry.js';
@@ -73,8 +73,8 @@ export interface IModelRouterDecisionTarget {
 	readonly reason: ModelRouterDecisionReason;
 	/** The route the turn ran on, as the decision names it: its name, or its model's id when it has none. */
 	readonly route: string;
-	/** The route that matched best apart from that one, when one matched. */
-	readonly closest?: string;
+	/** The routes that matched the message best on its own, best first, when any matched. */
+	readonly matches?: readonly IAgentModelRouterDecisionMatch[];
 	/** The message the decision was about. */
 	readonly text: string;
 }

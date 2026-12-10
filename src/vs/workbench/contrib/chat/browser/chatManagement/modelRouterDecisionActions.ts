@@ -93,35 +93,34 @@ export function quoteDecisionMessage(message: string): string {
 
 /**
  * What a decision did with a message and why, as the start of a request to the model router skill. It ends where
- * the user says what should have happened. A message that stayed because it continues earlier work says that no
- * route's wording decides that, so the skill does not reword a route for it.
+ * the user says what should have happened. How well the routes matched the message on its own follows, as the
+ * router can have done something else with the turn. A message that stayed because it continues earlier work
+ * says that no route's wording decides that, so the skill does not reword a route for it.
  */
 export function describeDecisionForTuning(target: IModelRouterDecisionTarget, fileName: string): string {
 	const line = quoteDecisionMessage(target.text);
 	const message = line ? `"${line}"` : localize('modelRouterDecision.tune.noText', "a message with no text");
-	const { route, closest } = target;
-	switch (target.reason) {
-		case 'carriedOn': return closest
-			? localize('modelRouterDecision.tune.continues.closest', "In {0}, {1} stayed on the {2} route because it continues earlier work, which no route's wording decides. On its own it fits {3} best.", fileName, message, route, closest)
-			: localize('modelRouterDecision.tune.continues', "In {0}, {1} stayed on the {2} route because it continues earlier work, which no route's wording decides.", fileName, message, route);
+	const did = describeDecisionOutcome(target, fileName, message);
+	if (!target.matches?.length) {
+		return did;
+	}
+	const matches = target.matches.map(match => localize('modelRouterDecision.tune.match', "{0} {1}%", match.route, match.percent)).join(', ');
+	return localize('modelRouterDecision.tune.withMatches', "{0} On its own, the message matched: {1}.", did, matches);
+}
+
+function describeDecisionOutcome({ action, reason, route }: IModelRouterDecisionTarget, fileName: string, message: string): string {
+	switch (reason) {
+		case 'carriedOn': return localize('modelRouterDecision.tune.continues', "In {0}, {1} stayed on the {2} route because it continues earlier work, which no route's wording decides.", fileName, message, route);
 		case 'wentBack': return localize('modelRouterDecision.tune.wentBack', "In {0}, {1} went back to the {2} route because it continues earlier work there, which no route's wording decides.", fileName, message, route);
 		case 'routeUnavailable': return localize('modelRouterDecision.tune.cannotUse', "In {0}, {1} matched a route that can't be used, so the chat stayed on the {2} route.", fileName, message, route);
 		case 'noClearFit':
 		case 'noRouteWon':
-		case 'noAnswer':
-			if (target.action === 'usedFirst') {
-				return closest
-					? localize('modelRouterDecision.tune.unclear.first.closest', "In {0}, {1} matched no route clearly, so it ran on {2}, the first route. {3} came closest.", fileName, message, route, closest)
-					: localize('modelRouterDecision.tune.unclear.first', "In {0}, {1} matched no route clearly, so it ran on {2}, the first route.", fileName, message, route);
-			}
-			return closest
-				? localize('modelRouterDecision.tune.unclear.stayed.closest', "In {0}, {1} matched no route clearly, so the chat stayed on the {2} route. {3} came closest.", fileName, message, route, closest)
-				: localize('modelRouterDecision.tune.unclear.stayed', "In {0}, {1} matched no route clearly, so the chat stayed on the {2} route.", fileName, message, route);
+		case 'noAnswer': return action === 'usedFirst'
+			? localize('modelRouterDecision.tune.unclear.first', "In {0}, {1} matched no route clearly, so it ran on {2}, the first route.", fileName, message, route)
+			: localize('modelRouterDecision.tune.unclear.stayed', "In {0}, {1} matched no route clearly, so the chat stayed on the {2} route.", fileName, message, route);
 		case 'freshPick':
 		case 'newWork':
-		case 'sameRouteWon': return closest
-			? localize('modelRouterDecision.tune.matched.closest', "In {0}, {1} went to the {2} route. {3} was the next closest.", fileName, message, route, closest)
-			: localize('modelRouterDecision.tune.matched', "In {0}, {1} went to the {2} route.", fileName, message, route);
+		case 'sameRouteWon': return localize('modelRouterDecision.tune.matched', "In {0}, {1} went to the {2} route.", fileName, message, route);
 	}
 }
 

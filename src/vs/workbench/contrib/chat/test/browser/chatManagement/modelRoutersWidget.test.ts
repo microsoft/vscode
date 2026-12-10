@@ -439,15 +439,15 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('a request to tune a router says what the decision did with the message, on one short line cut between characters', () => {
-		const tune = (reason: IModelRouterDecisionTarget['reason'], action: IModelRouterDecisionTarget['action'], closest?: string, text = 'fix the\n\tflaky test') => describeDecisionForTuning({ model: 'model-router:daily', action, reason, route: 'quick', ...(closest ? { closest } : {}), text }, 'daily.model-router.yaml');
+	test('a request to tune a router says what the decision did with the message and how the routes matched it, on one short line cut between characters', () => {
+		const tune = (reason: IModelRouterDecisionTarget['reason'], action: IModelRouterDecisionTarget['action'], matches?: IModelRouterDecisionTarget['matches'], text = 'fix the\n\tflaky test') => describeDecisionForTuning({ model: 'model-router:daily', action, reason, route: 'quick', ...(matches ? { matches } : {}), text }, 'daily.model-router.yaml');
 		assert.deepStrictEqual({
-			matched: tune('freshPick', 'picked', 'bug-fix'),
+			matched: tune('freshPick', 'picked', [{ route: 'quick', percent: 80 }, { route: 'bug-fix', percent: 12 }]),
 			matchedAlone: tune('newWork', 'moved'),
-			usedFirst: tune('noClearFit', 'usedFirst', 'bug-fix'),
+			usedFirst: tune('noClearFit', 'usedFirst', [{ route: 'bug-fix', percent: 35 }, { route: 'quick', percent: 30 }]),
 			stayedUnclear: tune('noRouteWon', 'stayed'),
-			// No route's wording decides whether a message continues earlier work, and the request says so.
-			continues: tune('carriedOn', 'stayed', 'write'),
+			// The route the chat stayed on can be the one the message matches best on its own, and the request says which it was.
+			continues: tune('carriedOn', 'stayed', [{ route: 'quick', percent: 90 }, { route: 'write', percent: 10 }]),
 			wentBack: tune('wentBack', 'moved'),
 			cannotUse: tune('routeUnavailable', 'stayed'),
 			noText: tune('freshPick', 'picked', undefined, ' '),
@@ -455,11 +455,11 @@ suite('ModelRoutersWidget', () => {
 			// An emoji takes two code units, and the cut would fall between them.
 			emoji: quoteDecisionMessage(`${'a'.repeat(299)}\u{1F600} and more`),
 		}, {
-			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. bug-fix was the next closest.',
+			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. On its own, the message matched: quick 80%, bug-fix 12%.',
 			matchedAlone: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route.',
-			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. bug-fix came closest.',
+			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. On its own, the message matched: bug-fix 35%, quick 30%.',
 			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
-			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own it fits write best.',
+			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
 			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
 			cannotUse: 'In daily.model-router.yaml, "fix the flaky test" matched a route that can\'t be used, so the chat stayed on the quick route.',
 			noText: 'In daily.model-router.yaml, a message with no text went to the quick route.',
