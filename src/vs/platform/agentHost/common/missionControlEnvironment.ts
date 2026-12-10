@@ -196,6 +196,11 @@ export interface IGitHubEnvironmentDevTunnelService {
 	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */
 	share(address: string): Promise<IAgentHostDevTunnel>;
 	/**
+	 * Asks the user of the computer of a connected GitHub environment to sign in to Dev Tunnels there, after {@link share}
+	 * failed with an error whose data allows it. Resolves once that computer shows the request.
+	 */
+	requestSignIn(address: string): Promise<void>;
+	/**
 	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
 	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by
 	 * the environment, and the user can try again or disconnect without stopping it. Resolves to `false` if the user

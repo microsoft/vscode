@@ -344,14 +344,19 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 			}
 			let response: AgentHostDevTunnelResponse;
 			try {
-				if (request.action === 'share') {
+				if (request.action === 'stop') {
+					await handler.stop();
+					response = {};
+				} else {
 					if (!request.accountId) {
 						throw new Error('The GitHub environment has no account.');
 					}
-					response = { tunnel: await handler.share(request.accountId) };
-				} else {
-					await handler.stop();
-					response = {};
+					if (request.action === 'share') {
+						response = { tunnel: await handler.share(request.accountId) };
+					} else {
+						await handler.requestSignIn(request.accountId);
+						response = {};
+					}
 				}
 			} catch (error) {
 				response = { error: toErrorMessage(error), ...(error instanceof AgentHostDevTunnelError ? { reason: error.reason } : {}) };
