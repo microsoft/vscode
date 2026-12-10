@@ -27,6 +27,10 @@ test.describe('Image Carousel', () => {
 		for (const key of ['Tab', 'Shift+Tab']) {
 			await page.keyboard.press(key);
 			await expect(video).toBeFocused();
+			await page.keyboard.press('ArrowLeft');
+			await page.keyboard.press('ArrowRight');
+			await expect(video).toBeFocused();
+			await expect(viewer.getByRole('group', { name: 'Video' })).toBeInViewport({ ratio: 0.99 });
 			// Native playback controls are separate Tab stops but report their video as the document's focused element.
 			for (let i = 0; i < 20 && await video.evaluate(element => element === element.ownerDocument.activeElement); i++) {
 				await page.keyboard.press(key);
@@ -36,6 +40,30 @@ test.describe('Image Carousel', () => {
 		await page.evaluate(() => history.back());
 		await expect(viewer).toHaveCount(0);
 		await expect(opener).toBeFocused();
+	});
+
+	test('the mobile viewer lets keyboard users scroll an overflowing caption but skips captions that fit', async ({ page }) => {
+		await page.setViewportSize({ width: 390, height: 280 });
+		await page.emulateMedia({ reducedMotion: 'reduce' });
+		await openFixture(page, 'sessions/mobile/mobileImageViewer/Media/Dark', 'button:has-text("Open media")');
+		await page.getByRole('button', { name: 'Open media' }).click();
+		const viewer = page.getByRole('dialog', { name: 'Media' });
+		const back = viewer.getByRole('button', { name: 'Back' });
+		await page.keyboard.press('ArrowRight');
+		await page.keyboard.press('ArrowRight');
+		const caption = viewer.getByRole('region', { name: 'Caption' });
+		await expect(caption).toHaveAttribute('tabindex', '0');
+		await page.keyboard.press('Tab');
+		await expect(caption).toBeFocused();
+		await page.keyboard.press('PageDown');
+		await expect.poll(() => caption.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+		await page.keyboard.press('Tab');
+		await expect(back).toBeFocused();
+
+		await page.setViewportSize({ width: 390, height: 844 });
+		await expect(caption).toHaveCount(0);
+		await page.keyboard.press('Tab');
+		await expect(back).toBeFocused();
 	});
 
 	test('clicking next arrow advances to the next image', async ({ page }) => {

@@ -95,6 +95,8 @@ export class MobileImageViewer extends Disposable {
 		const body = DOM.append(this.overlay, $('div.mobile-overlay-body'));
 		this.track = DOM.append(body, $('div.mobile-image-viewer-track', { tabindex: -1 }));
 		this.captionElement = DOM.append(body, $('div.mobile-image-viewer-caption'));
+		const captionObserver = this._register(new DOM.DisposableResizeObserver('MobileImageViewer.caption', () => this.updateCaptionAccessibility(), DOM.getWindow(container)));
+		this._register(captionObserver.observe(this.captionElement));
 		this.trapTabFocus();
 
 		for (const section of args.collection.sections) {
@@ -105,10 +107,11 @@ export class MobileImageViewer extends Disposable {
 		this.currentIndex = Math.min(Math.max(args.startIndex, 0), Math.max(this.slides.length - 1, 0));
 
 		this._register(DOM.addDisposableListener(this.track, DOM.EventType.SCROLL, () => this.onTrackScrolled()));
+		for (const type of [DOM.EventType.KEY_UP, DOM.EventType.FOCUS_OUT, DOM.EventType.POINTER_DOWN]) {
+			this._register(DOM.addDisposableListener(this.track, type, () => this.track.classList.remove('video-arrow-key')));
+		}
 
-		// Positions the track without an animation, so the viewer opens on the tapped image.
-		this.track.scrollLeft = this.currentIndex * this.track.clientWidth;
-		this.showSlide(this.currentIndex);
+		this.scrollToSlide(this.currentIndex);
 		this.backButton.focus();
 	}
 
@@ -139,7 +142,16 @@ export class MobileImageViewer extends Disposable {
 		if (index < 0 || index >= this.slides.length) {
 			return;
 		}
-		this.track.scrollTo({ left: index * this.track.clientWidth, behavior: 'smooth' });
+		this.scrollToSlide(index);
+	}
+
+	private get isRTL(): boolean {
+		return DOM.getComputedStyle(this.track).direction === 'rtl';
+	}
+
+	private scrollToSlide(index: number): void {
+		const offset = index * this.track.clientWidth;
+		this.track.scrollTo({ left: this.isRTL ? -offset : offset, behavior: 'instant' });
 		this.showSlide(index);
 	}
 
@@ -187,7 +199,12 @@ export class MobileImageViewer extends Disposable {
 			? localize('mobileImageViewer.position', "{0} of {1}", index + 1, this.slides.length)
 			: '';
 		this.captionElement.textContent = slide?.caption ?? '';
+		this.captionElement.scrollTop = 0;
+		if (!slide?.caption && DOM.isAncestorOfActiveElement(this.captionElement)) {
+			this.backButton.focus();
+		}
 		this.overlay.classList.toggle('no-caption', !slide?.caption);
+		this.updateCaptionAccessibility();
 
 		for (const [slideIndex, { element }] of this.slides.entries()) {
 			if (slideIndex !== index && DOM.isAncestorOfActiveElement(element)) {
@@ -201,33 +218,53 @@ export class MobileImageViewer extends Disposable {
 		}
 	}
 
+	private updateCaptionAccessibility(): void {
+		const caption = this.captionElement;
+		const overflows = caption.scrollHeight > caption.clientHeight;
+		caption.tabIndex = overflows ? 0 : -1;
+		if (overflows) {
+			caption.setAttribute('role', 'region');
+			caption.setAttribute('aria-label', localize('mobileImageViewer.caption', "Caption"));
+		} else {
+			caption.removeAttribute('role');
+			caption.removeAttribute('aria-label');
+		}
+	}
+
 	private async load(index: number): Promise<void> {
 		const slide = this.slides[index];
 		if (!slide || slide.requested) {
 			return;
 		}
 		slide.requested = true;
+		let bytes: Uint8Array;
 		try {
-			const bytes = await this.readBytes(slide.image);
-			if (this.disposed) {
-				return;
-			}
-			const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: slide.image.mimeType }));
-			this._register(toDisposable(() => URL.revokeObjectURL(url)));
-			slide.media.src = url;
-			slide.element.classList.remove('loading');
+			bytes = await this.readBytes(slide.image);
 		} catch {
-			if (this.disposed) {
-				return;
-			}
-			slide.element.classList.remove('loading');
-			slide.element.classList.add('error');
-			if (DOM.isAncestorOfActiveElement(slide.media)) {
-				this.backButton.focus();
-			}
-			slide.media.remove();
-			DOM.append(slide.element, $('div.mobile-image-viewer-error')).textContent = localize('mobileImageViewer.loadError', "Couldn't load {0}", slide.image.name);
+			this.showLoadError(slide);
+			return;
 		}
+		if (this.disposed) {
+			return;
+		}
+		const url = URL.createObjectURL(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: slide.image.mimeType }));
+		this._register(toDisposable(() => URL.revokeObjectURL(url)));
+		this._register(DOM.addDisposableListener(slide.media, slide.video ? 'loadedmetadata' : DOM.EventType.LOAD, () => slide.element.classList.remove('loading'), { once: true }));
+		this._register(DOM.addDisposableListener(slide.media, DOM.EventType.ERROR, () => this.showLoadError(slide), { once: true }));
+		slide.media.src = url;
+	}
+
+	private showLoadError(slide: ISlide): void {
+		if (this.disposed) {
+			return;
+		}
+		slide.element.classList.remove('loading');
+		slide.element.classList.add('error');
+		if (DOM.isAncestorOfActiveElement(slide.media)) {
+			this.backButton.focus();
+		}
+		slide.media.remove();
+		DOM.append(slide.element, $('div.mobile-image-viewer-error')).textContent = localize('mobileImageViewer.loadError', "Couldn't load {0}", slide.image.name);
 	}
 
 	private async readBytes(image: ICarouselImage): Promise<Uint8Array> {
@@ -247,9 +284,14 @@ export class MobileImageViewer extends Disposable {
 			e.stopPropagation();
 			this.dispose();
 		} else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+			if (e.target === this.slides[this.currentIndex]?.video) {
+				// Leave native seeking alone without letting WebKit's default arrow action scroll the track instead.
+				this.track.classList.add('video-arrow-key');
+				return;
+			}
 			e.preventDefault();
 			e.stopPropagation();
-			const forward = (e.key === 'ArrowRight') !== (DOM.getComputedStyle(this.track).direction === 'rtl');
+			const forward = (e.key === 'ArrowRight') !== this.isRTL;
 			this.reveal(this.currentIndex + (forward ? 1 : -1));
 		}
 	}

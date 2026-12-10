@@ -21,6 +21,10 @@
 	display: none;
 }
 
+.mobile-image-viewer-track.video-arrow-key {
+	overflow-x: hidden;
+}
+
 .mobile-image-viewer-slide {
 	flex: 0 0 100%;
 	min-width: 0;
