@@ -934,6 +934,26 @@ suite('LanguageModelToolsService', () => {
 		]);
 	});
 
+	test('does not attribute a declined dialog to the user when the call was cancelled while the dialog was open', async () => {
+		const cts = store.add(new CancellationTokenSource());
+		const { service } = createTestToolsService(store, {
+			dialogService: new class extends TestDialogService {
+				override async confirm(): Promise<IConfirmationResult> {
+					cts.cancel();
+					return { confirmed: false };
+				}
+			},
+		});
+		const reasons: ToolDeniedReason[] = [];
+		const tool = registerToolForTest(service, store, 'testToolDialogCancelled', {
+			prepareToolInvocation: async () => ({ confirmationMessages: { title: 'Confirm', message: 'Go?' } }),
+			invoke: async () => ({ content: [{ kind: 'text', value: 'ran' }] }),
+			handleConfirmationDenied: (_invocation, reason) => { reasons.push(reason); },
+		});
+		const cancelled = await service.invokeTool(tool.makeDto({ x: 1 }), async () => 0, cts.token).then(() => false, isCancellationError);
+		assert.deepStrictEqual({ cancelled, reasons }, { cancelled: true, reasons: [{ type: ToolConfirmKind.Denied }] });
+	});
+
 	test('cancel tool call', async () => {
 		const toolBarrier = new Barrier();
 		const tool = registerToolForTest(service, store, 'testTool', {

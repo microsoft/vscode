@@ -769,7 +769,8 @@ export class LanguageModelToolsService extends Disposable implements ILanguageMo
 				if (preparedInvocation?.confirmationMessages?.title && !autoConfirmed) {
 					const result = await this._dialogService.confirm({ message: renderAsPlaintext(preparedInvocation.confirmationMessages.title), detail: renderAsPlaintext(preparedInvocation.confirmationMessages.message!) });
 					if (!result.confirmed) {
-						this._handleConfirmationDenied(tool, dto, { type: ToolConfirmKind.Denied, source: 'user' });
+						// The dialog does not observe the token, so the user did not decline a call that was cancelled meanwhile.
+						this._handleConfirmationDenied(tool, dto, token.isCancellationRequested ? { type: ToolConfirmKind.Denied } : { type: ToolConfirmKind.Denied, source: 'user' });
 						throw new CancellationError();
 					}
 				}
