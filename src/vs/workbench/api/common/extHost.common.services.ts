@@ -38,7 +38,8 @@ import { ExtHostProgress, IExtHostProgress } from './extHostProgress.js';
 import { ExtHostDataChannels, IExtHostDataChannels } from './extHostDataChannels.js';
 import { ExtHostMeteredConnection, IExtHostMeteredConnection } from './extHostMeteredConnection.js';
 import { ExtHostGitExtensionService, IExtHostGitExtensionService } from './extHostGitExtensionService.js';
-import { ExtHostExtensionLocks, IExtHostExtensionLocks } from './extHostExtensionLock.js';
+import { IExtHostExtensionLocks } from './extHostExtensionLock.js';
+import { ExtHostExtensionLocks } from './extHostExtensionLockService.js';
 
 registerSingleton(IExtHostLocalizationService, ExtHostLocalizationService, InstantiationType.Delayed);
 registerSingleton(ILoggerService, ExtHostLoggerService, InstantiationType.Delayed);

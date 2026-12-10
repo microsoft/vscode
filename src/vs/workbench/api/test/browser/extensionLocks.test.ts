@@ -6,6 +6,7 @@
 import assert from 'assert';
 import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
+import { Emitter } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { mock } from '../../../../base/test/common/mock.js';
@@ -15,7 +16,8 @@ import { ExtensionLockQueue, IExtensionLockService } from '../../../../platform/
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { MainThreadExtensionLocks } from '../../browser/mainThreadExtensionLocks.js';
 import { ExtHostExtensionServiceShape, MainThreadExtensionServiceShape } from '../../common/extHost.protocol.js';
-import { ExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
+import { ExtHostExtensionLocks } from '../../common/extHostExtensionLockService.js';
+import { IHostUtils } from '../../common/extHostExtensionService.js';
 import { SingleProxyRPCProtocol } from '../common/testRPCProtocol.js';
 
 /**
@@ -62,6 +64,7 @@ suite('ExtensionLocks', () => {
 		let connectionRestored: DeferredPromise<void> | undefined;
 		const travel = () => connectionRestored?.p;
 
+		const onDidLoseConnection = store.add(new Emitter<void>());
 		const extHostLocks = new ExtHostExtensionLocks(SingleProxyRPCProtocol(new class extends mock<MainThreadExtensionServiceShape>() {
 			override async $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
 				await travel();
@@ -75,20 +78,26 @@ suite('ExtensionLocks', () => {
 				await travel();
 				mainThreadLocks.release(callId);
 			}
-		}));
+		}), new class extends mock<IHostUtils>() {
+			override readonly onDidLoseConnection = onDidLoseConnection.event;
+		});
 
 		return {
 			isConnected,
 			mainThreadLocks,
 			extHostLocks,
 			lock: extHostLocks.createLock(extensionId),
+			/** The extension host notices that its connection is lost. */
+			noticeConnectionLost(): void {
+				onDidLoseConnection.fire();
+			},
 			/** The connection of a remote extension host breaks. Neither side has noticed yet. */
 			interruptConnection(): void {
 				connectionRestored = new DeferredPromise<void>();
 			},
 			/** The window reconnects, which is when the extension host learns about the loss at the latest. */
 			restoreConnection(): void {
-				extHostLocks.handleConnectionLost();
+				onDidLoseConnection.fire();
 				isConnected.set(true, undefined);
 				void connectionRestored?.complete();
 				connectionRestored = undefined;
@@ -272,7 +281,7 @@ suite('ExtensionLocks', () => {
 		log.push('--- connection lost');
 		remote.interruptConnection();
 		remote.isConnected.set(false, undefined);
-		remote.extHostLocks.handleConnectionLost();
+		remote.noticeConnectionLost();
 		await settle();
 		log.push('--- connection back');
 		remote.restoreConnection();

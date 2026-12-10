@@ -211,10 +211,6 @@ export abstract class AbstractExtHostExtensionService extends Disposable impleme
 		this._resolvers = Object.create(null);
 		this._started = false;
 		this._remoteConnectionData = this._initData.remote.connectionData;
-
-		if (hostUtils.onDidLoseConnection) {
-			this._register(hostUtils.onDidLoseConnection(() => this._extensionLocks.handleConnectionLost()));
-		}
 	}
 
 	public getRemoteConnectionData(): IRemoteConnectionData | null {

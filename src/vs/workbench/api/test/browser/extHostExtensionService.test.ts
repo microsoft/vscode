@@ -21,8 +21,8 @@ import { nullExtensionDescription } from '../../../services/extensions/common/ex
 import { MainThreadExtensionServiceShape, MainThreadSecretStateShape } from '../../common/extHost.protocol.js';
 import { IExtHostConfiguration } from '../../common/extHostConfiguration.js';
 import { IExtensionModule } from '../../common/extHostExtensionActivator.js';
-import { ExtHostExtensionLocks } from '../../common/extHostExtensionLock.js';
-import { AbstractExtHostExtensionService } from '../../common/extHostExtensionService.js';
+import { ExtHostExtensionLocks } from '../../common/extHostExtensionLockService.js';
+import { AbstractExtHostExtensionService, IHostUtils } from '../../common/extHostExtensionService.js';
 import { IExtHostInitDataService } from '../../common/extHostInitDataService.js';
 import { IExtHostLanguageModels } from '../../common/extHostLanguageModels.js';
 import { IExtHostLocalizationService } from '../../common/extHostLocalizationService.js';
@@ -104,16 +104,18 @@ suite('ExtHostExtensionService - extension locks on termination', () => {
 			},
 		};
 
+		const hostUtils: IHostUtils = {
+			_serviceBrand: undefined,
+			pid: undefined,
+			exit: code => {
+				log.push(`exit with code ${code} after ${Date.now() - start}ms`);
+				void exited.complete();
+			},
+		};
+
 		const service = store.add(new TestExtHostExtensionService(
 			store.add(new TestInstantiationService()),
-			{
-				_serviceBrand: undefined,
-				pid: undefined,
-				exit: code => {
-					log.push(`exit with code ${code} after ${Date.now() - start}ms`);
-					void exited.complete();
-				},
-			},
+			hostUtils,
 			rpcProtocol,
 			new class extends mock<IExtHostWorkspace>() {
 				override readonly onDidChangeWorkspace = Event.None;
@@ -147,7 +149,7 @@ suite('ExtHostExtensionService - extension locks on termination', () => {
 					return { onDidChange: Event.None, canSendRequest: () => undefined };
 				}
 			},
-			new ExtHostExtensionLocks(rpcProtocol),
+			new ExtHostExtensionLocks(rpcProtocol, hostUtils),
 		));
 
 		const activated = new DeferredPromise<vscode.ExtensionContext>();

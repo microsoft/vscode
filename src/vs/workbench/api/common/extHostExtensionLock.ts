@@ -7,12 +7,11 @@ import type * as vscode from 'vscode';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../base/common/errors.js';
-import { Emitter, Event } from '../../../base/common/event.js';
+import { Event } from '../../../base/common/event.js';
 import { generateUuid } from '../../../base/common/uuid.js';
-import { ExtensionIdentifier, ExtensionIdentifierMap } from '../../../platform/extensions/common/extensions.js';
+import { ExtensionIdentifier } from '../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
-import { MainContext, MainThreadExtensionServiceShape } from './extHost.protocol.js';
-import { IExtHostRpcService } from './extHostRpcService.js';
+import { MainThreadExtensionServiceShape } from './extHost.protocol.js';
 
 export const IExtHostExtensionLocks = createDecorator<IExtHostExtensionLocks>('IExtHostExtensionLocks');
 
@@ -38,48 +37,6 @@ export interface IExtHostExtensionLocks {
 	 * get activated later.
 	 */
 	closeAll(): Promise<void>;
-
-	/**
-	 * The main thread lost the connection to this extension host and took its locks back. The
-	 * tasks that run are told to wrap up, and the calls that wait ask for the lock again.
-	 */
-	handleConnectionLost(): void;
-}
-
-export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
-
-	declare readonly _serviceBrand: undefined;
-
-	private readonly _proxy: MainThreadExtensionServiceShape;
-	private readonly _locks = new ExtensionIdentifierMap<ExtensionLock>();
-	private readonly _onDidLoseConnection = new Emitter<void>();
-	private _isClosed = false;
-
-	constructor(@IExtHostRpcService extHostRpc: IExtHostRpcService) {
-		this._proxy = extHostRpc.getProxy(MainContext.MainThreadExtensionService);
-	}
-
-	createLock(extensionId: ExtensionIdentifier): ExtensionLock {
-		const lock = new ExtensionLock(extensionId, this._proxy, this._onDidLoseConnection.event);
-		this._locks.set(extensionId, lock);
-		if (this._isClosed) {
-			void lock.close();
-		}
-		return lock;
-	}
-
-	close(extensionId: ExtensionIdentifier): Promise<void> {
-		return this._locks.get(extensionId)?.close() ?? Promise.resolve();
-	}
-
-	async closeAll(): Promise<void> {
-		this._isClosed = true;
-		await Promise.all([...this._locks.values()].map(lock => lock.close()));
-	}
-
-	handleConnectionLost(): void {
-		this._onDidLoseConnection.fire();
-	}
 }
 
 interface IRunningTask {
@@ -104,6 +61,11 @@ export class ExtensionLock {
 	private readonly _running = new Set<IRunningTask>();
 	private _isClosed = false;
 
+	/**
+	 * @param _onDidLoseConnection Fires when the main thread lost the connection to this
+	 * extension host and took its locks back. The tasks that run are then told to wrap up, and
+	 * the calls that wait ask for the lock again.
+	 */
 	constructor(
 		extensionId: ExtensionIdentifier,
 		private readonly _proxy: MainThreadExtensionServiceShape,
