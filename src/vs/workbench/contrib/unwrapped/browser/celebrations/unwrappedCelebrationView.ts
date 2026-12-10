@@ -365,7 +365,9 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		return new AccessibleContentProvider(AccessibleViewProviderId.SessionsUnwrapped, { type }, () => content, () => {
 			if (DOM.isHTMLElement(previous) && previous.isConnected) {
 				previous.focus();
-			} else {
+			}
+			// The control may have gone inert or hidden while the dialog was open.
+			if (!DOM.isHTMLElement(previous) || DOM.getActiveElement() !== previous) {
 				this.focus();
 			}
 		}, AccessibilityVerbositySettingId.SessionsUnwrapped);
