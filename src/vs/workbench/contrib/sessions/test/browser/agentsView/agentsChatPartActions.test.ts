@@ -17,6 +17,7 @@ import { EditorInput } from '../../../../../common/editor/editorInput.js';
 import { IEditorService } from '../../../../../services/editor/common/editorService.js';
 import { ISession, ISessionWorkspace } from '../../../../../services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../testSessionWorkspacesService.js';
 import { ISessionsManagementService } from '../../../common/sessionsManagement.js';
 import { ISessionsProvider } from '../../../common/sessionsProvider.js';
 import { ISessionsProvidersService } from '../../../browser/sessionsProvidersService.js';
@@ -113,10 +114,7 @@ suite('Agents chat part actions', () => {
 				return (environment ? upcastPartial<ISessionsProvider>({ id: providerId, environment: { id: environment, label: environment } }) : undefined) as T | undefined;
 			},
 		}));
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			enabled: constObservable(true),
-			getWorkspace: uri => userWorkspaces.find(workspace => isEqual(workspace.uri, uri)),
-		}));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(userWorkspaces));
 		instantiationService.stub(IAgentsViewProvidersService, upcastPartial<IAgentsViewProvidersService>({ registerReleaseParticipant: () => Disposable.None, acquire: () => Disposable.None }));
 		const presenterService = store.add(instantiationService.createInstance(EditorWindowSessionsPresenterService));
 		if (chatPart) {

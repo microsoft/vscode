@@ -17,6 +17,7 @@ import { URI } from '../../../base/common/uri.js';
 import { getChatSessionToOpenInEditor, openSessionInVSCode, returnToVSCodeEditor, shouldShowReturnToVSCodeEditor } from '../../electron-browser/actions/vscodeActions.js';
 import { IChat, ISession, ISessionFolder, SessionStatus } from '../../../workbench/services/sessions/common/session.js';
 import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, RemoteAgentHostEntryType } from '../../../platform/agentHost/common/remoteAgentHostService.js';
 import { Codicon } from '../../../base/common/codicons.js';
@@ -58,7 +59,7 @@ suite('VS Code Actions', () => {
 		instantiationService.stub(IRemoteAgentHostLocationPreferenceService, upcastPartial<IRemoteAgentHostLocationPreferenceService>({ getPreference: () => undefined }));
 		instantiationService.stub(ISSHRemoteAgentHostService, upcastPartial<ISSHRemoteAgentHostService>({ connections: [] }));
 		instantiationService.stub(ITunnelAgentHostService, upcastPartial<ITunnelAgentHostService>({ getSelectedServerType: () => undefined }));
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({ getWorkspace: () => undefined }));
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService());
 		instantiationService.stub(IGitHubEnvironmentDevTunnelService, new NullGitHubEnvironmentDevTunnelService());
 		notifications = [];
 		instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ info: message => { notifications.push(String(message)); } }));
@@ -153,8 +154,7 @@ suite('VS Code Actions', () => {
 		workspaces.push({ uri: workspaceFile('a'), name: 'a', folders: [alpha], owned: true });
 		// The folders read from each file, and whether folder entries in it, such as paths on a remote, were not read
 		const files: [URI, URI[], boolean?][] = [[workspaceFile('ab'), [alpha, beta]], [workspaceFile('a'), [alpha]], [workspaceFile('renamed'), [alpha, beta]], [workspaceFile('edited'), [alpha, beta, gamma]], [workspaceFile('removed'), [alpha, beta]], [workspaceFile('partial'), [alpha, beta], true]];
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			getWorkspace: uri => workspaces.find(workspace => isEqual(workspace.uri, uri) || workspace.previousUris?.some(previous => isEqual(previous, uri))),
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService(workspaces, true, {
 			resolveWorkspaceFile: async uri => {
 				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
 				if (!folders) {
@@ -236,8 +236,7 @@ suite('VS Code Actions', () => {
 			workspaceWindow(6, 'bg-and-remote'),
 			{ ...createWindow(5), workspace: { id: 'alpha', uri: alpha } },
 		];
-		instantiationService.stub(ISessionWorkspacesService, upcastPartial<ISessionWorkspacesService>({
-			getWorkspace: uri => isEqual(uri, saved) ? { uri, name: 'ab', folders: [alpha, beta], owned: true } : undefined,
+		instantiationService.stub(ISessionWorkspacesService, new TestSessionWorkspacesService([{ uri: saved, name: 'ab', folders: [alpha, beta], owned: true }], true, {
 			resolveWorkspaceFile: async uri => {
 				const [, folders, skippedFolders] = files.find(([file]) => isEqual(file, uri)) ?? [];
 				if (!folders) {

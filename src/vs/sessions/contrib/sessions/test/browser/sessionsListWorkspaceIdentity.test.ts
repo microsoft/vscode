@@ -4,8 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Separator } from '../../../../../base/common/actions.js';
 import { timeout } from '../../../../../base/common/async.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
@@ -14,18 +16,19 @@ import { IConfigurationService } from '../../../../../platform/configuration/com
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ISessionGroup, ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { ISessionsListModelService, SessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { SessionsList, SessionsListSnapshotNode } from '../../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
 import { ISessionGroupItem, ISessionSection, NEW_SESSION_FOR_WORKSPACE_ACTION_ID, NEW_SESSION_IN_GROUP_ACTION_ID, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionWorkspaceEditorAvailableContext } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditorCommands.js';
 import { SessionWorkspaceRenamePlacementContribution } from '../../../../../workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceRenamePlacement.js';
 import { SessionWorkspacesEnabledContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { SESSIONS_WORKSPACES_ENABLED_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
-import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionSectionOrderService } from '../../../../../workbench/services/sessions/browser/sessionSectionOrderService.js';
-import { IRecentSessionWorkspace, ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { IRecentSessionWorkspace } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
 import { createListHarness, createTestSession, IListHarness, IListHarnessOptions } from './sessionsListTestUtils.js';
 import '../../browser/views/sessionsViewActions.js';
 
@@ -114,7 +117,7 @@ suite('Sessions - SessionsList workspace identity', () => {
 
 			// Renamed in the Workspace editor, which renames its file; a session then starts in the renamed workspace
 			const renamedFile = URI.file('/user/AgentsWorkspaces/1/Gamma Crew.code-workspace');
-			(harness.instantiationService.get(ISessionWorkspacesService) as TestSessionWorkspacesService).managedWorkspaces.set([{ ...alphaTeam, uri: renamedFile, name: 'Gamma Crew', previousUris: [formerFile] }], undefined);
+			harness.workspacesService.managedWorkspaces.set([{ ...alphaTeam, uri: renamedFile, name: 'Gamma Crew', previousUris: [formerFile] }], undefined);
 			list.update();
 			const renamed = describeRows(list);
 			harness.managementService.sessions = [beforeRename, inTools, createTestSession('after rename', { folders: [alpha], workspaceLabel: 'alpha', workspaceFile: renamedFile, recordedWorkspaceName: 'Gamma Crew' }).session];
@@ -169,18 +172,26 @@ suite('Sessions - SessionsList workspace identity', () => {
 	}
 
 	for (const { separate, name } of layouts) {
-		test(`New Session on a workspace row, an empty workspace row and a group row runs its action with the row (${name})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		test(`New Session on a workspace row, an empty workspace row, a folder row and a group row offers and runs its action with the row (${name})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const empty: IRecentSessionWorkspace = { uri: URI.file('/user/AgentsWorkspaces/2/Empty.code-workspace'), name: 'Empty', folders: [URI.file('/work/notes')], owned: true };
 			const release: ISessionGroup = { id: 'release', name: 'Release', createdAt: 1 };
 			const inAlpha = createTestSession('in alpha team', { folders: [alpha], workspaceLabel: 'alpha', workspaceFile: formerFile, recordedWorkspaceName: 'Alpha Team' }).session;
+			const inTools = createTestSession('in tools', { folders: [tools], workspaceLabel: 'tools', workspaceResource: tools }).session;
 			const inRelease = createTestSession('in release', { folders: [tools], workspaceLabel: 'tools', workspaceResource: tools }).session;
-			const harness = createHarness([inAlpha, inRelease], { workspaces: [alphaTeam, empty], groups: [release], memberships: new Map([[inRelease.sessionId, release.id]]) });
+			const harness = createHarness([inAlpha, inTools, inRelease], { workspaces: [alphaTeam, empty], groups: [release], memberships: new Map([[inRelease.sessionId, release.id]]) });
+			const menus: string[][] = [];
 			const contextKeyService = disposables.add(new ContextKeyService(harness.instantiationService.get(IConfigurationService)));
 			ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 			IsSessionsWindowContext.bindTo(contextKeyService).set(true);
 			SessionWorkspacesEnabledContext.bindTo(contextKeyService).set(true);
+			SessionWorkspaceEditorAvailableContext.bindTo(contextKeyService).set(true);
 			harness.instantiationService.stub(IContextKeyService, contextKeyService);
 			harness.instantiationService.stub(IMenuService, disposables.add(harness.instantiationService.createInstance(MenuService)));
+			harness.instantiationService.stub(IContextMenuService, new class extends mock<IContextMenuService>() {
+				override showContextMenu(delegate: IContextMenuMenuDelegate): void {
+					menus.push(delegate.getActions!().filter(action => action.id !== Separator.ID).map(action => action.label));
+				}
+			});
 			const container = harness.createContainer(400, 1000);
 			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
 				grouping: () => SessionsGrouping.Workspace,
@@ -191,14 +202,17 @@ suite('Sessions - SessionsList workspace identity', () => {
 			list.layout(1000, 400);
 			// The section toolbars update after their menus' debounced change events
 			await timeout(100);
+			const rowOf = (label: string) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(candidate => candidate.querySelector('.session-section-label')?.textContent === label);
 			const clickNewSession = (label: string) => {
-				const row = [...container.querySelectorAll<HTMLElement>('.monaco-list-row')].find(candidate => candidate.querySelector('.session-section-label')?.textContent === label);
-				const plus = row?.querySelector<HTMLElement>('.codicon-plus')?.closest<HTMLElement>('.action-label');
+				const plus = rowOf(label)?.querySelector<HTMLElement>('.codicon-plus')?.closest<HTMLElement>('.action-label');
 				assert.ok(plus, `no New Session on ${label}`);
 				plus.click();
 			};
 			for (const label of ['Alpha Team', 'Empty', 'Release']) {
 				clickNewSession(label);
+			}
+			for (const label of ['Empty', 'tools']) {
+				rowOf(label)!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
 			}
 			// The list's own timers, such as of relative times, would keep the virtual clock running
 			list.dispose();
@@ -216,12 +230,18 @@ suite('Sessions - SessionsList workspace identity', () => {
 					listedWorkspaces: section.listedWorkspaces?.map(uri => uri.path),
 				};
 			};
-			assert.deepStrictEqual(harness.commandService.calls.map(call => ({ commandId: call.commandId, argument: describeArgument(call.commandId, call.args[0]) })), [
-				{ commandId: NEW_SESSION_FOR_WORKSPACE_ACTION_ID, argument: { section: 'Alpha Team', sessions: ['in alpha team'], workspace: formerFile.path, listedWorkspaces: undefined } },
-				// Not separate, a label that one workspace lists under is that workspace's
-				{ commandId: NEW_SESSION_FOR_WORKSPACE_ACTION_ID, argument: { section: 'Empty', sessions: [], workspace: empty.uri.path, listedWorkspaces: separate ? undefined : [empty.uri.path] } },
-				{ commandId: NEW_SESSION_IN_GROUP_ACTION_ID, argument: { group: release.id, sessions: ['in release'] } },
-			]);
+			assert.deepStrictEqual({
+				calls: harness.commandService.calls.map(call => ({ commandId: call.commandId, argument: describeArgument(call.commandId, call.args[0]) })),
+				contextMenuNewSession: menus.map(menu => menu.includes('New Session')),
+			}, {
+				calls: [
+					{ commandId: NEW_SESSION_FOR_WORKSPACE_ACTION_ID, argument: { section: 'Alpha Team', sessions: ['in alpha team'], workspace: formerFile.path, listedWorkspaces: undefined } },
+					// Not separate, a label that one workspace lists under is that workspace's
+					{ commandId: NEW_SESSION_FOR_WORKSPACE_ACTION_ID, argument: { section: 'Empty', sessions: [], workspace: empty.uri.path, listedWorkspaces: separate ? undefined : [empty.uri.path] } },
+					{ commandId: NEW_SESSION_IN_GROUP_ACTION_ID, argument: { group: release.id, sessions: ['in release'] } },
+				],
+				contextMenuNewSession: [true, true],
+			});
 		}));
 	}
 });
