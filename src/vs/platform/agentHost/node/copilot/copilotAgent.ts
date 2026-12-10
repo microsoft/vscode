@@ -4129,7 +4129,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}
 		const settings = normalizeManagedSettings(raw);
 		const active = isManagedGovernanceActiveInLayers(layers);
-		return new Set([CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID].filter(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, settings, active)));
+		return new Set(([CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, 'acp'] as const).filter(harness => isThirdPartyHarnessDeniedByManagedSettings(harness, settings, active)));
 	}
 
 	/**

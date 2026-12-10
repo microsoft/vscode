@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { URI } from '../../../../base/common/uri.js';
+import { localize } from '../../../../nls.js';
 import type { IAgentActionSignal } from '../../common/agent.js';
 import { ActionType, type ChatAction } from '../../common/state/sessionActions.js';
 import { ResponsePartKind, ToolCallConfirmationReason, ToolResultContentType, createErrorResponsePart, type ToolCallResult, type ToolResultContent } from '../../common/state/sessionState.js';
@@ -90,7 +91,7 @@ export class AcpTurnMapper {
 		if (stopReason === 'cancelled') {
 			signals.push(this._signal({ type: ActionType.ChatTurnCancelled, turnId: this.turnId, duration }));
 		} else if (stopReason === 'refusal') {
-			signals.push(this._signal({ type: ActionType.ChatError, turnId: this.turnId, duration, part: createErrorResponsePart({ errorType: 'refusal', message: 'The agent declined to continue this turn.' }) }));
+			signals.push(this._signal({ type: ActionType.ChatError, turnId: this.turnId, duration, part: createErrorResponsePart({ errorType: 'refusal', message: localize('acp.refused', "The agent declined to continue this turn.") }) }));
 		} else {
 			signals.push(this._signal({ type: ActionType.ChatTurnComplete, turnId: this.turnId, duration }));
 		}
@@ -129,7 +130,7 @@ export class AcpTurnMapper {
 		let state = this._tools.get(fields.toolCallId);
 		if (!state) {
 			state = {
-				title: fields.title || fields.kind || 'Tool',
+				title: fields.title || fields.kind || localize('acp.tool', "Tool"),
 				kind: fields.kind || 'other',
 				rawInput: fields.rawInput,
 				content: fields.content ?? [],
@@ -190,7 +191,7 @@ export class AcpTurnMapper {
 			success,
 			pastTenseMessage: state.title,
 			...(content.length ? { content } : {}),
-			...(success ? {} : { error: { message: `${state.title} failed` } }),
+			...(success ? {} : { error: { message: localize('acp.toolFailed', "{0} failed", state.title) } }),
 		};
 		return this._signal({ type: ActionType.ChatToolCallComplete, turnId: this.turnId, toolCallId, result });
 	}
@@ -262,9 +263,9 @@ function toolContentToResult(content: readonly AcpToolCallContent[]): ToolResult
 
 function describeDiff(path: string, oldText: string | undefined, newText: string): string {
 	if (oldText === undefined) {
-		return `Created ${path}`;
+		return localize('acp.created', "Created {0}", path);
 	}
 	const before = oldText.split('\n').length;
 	const after = newText.split('\n').length;
-	return `Edited ${path} (${before} → ${after} lines)`;
+	return localize('acp.edited', "Edited {0} ({1} → {2} lines)", path, before, after);
 }

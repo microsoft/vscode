@@ -2649,6 +2649,8 @@ export interface IAgent {
 
 	/** Resolve provider-owned chat configuration; host-owned worktree fields are omitted. */
 	resolveChatConfig(params: IAgentResolveChatConfigParams): Promise<ResolveSessionConfigResult>;
+	/** Refines draft configuration with choices negotiated for this specific backing chat. */
+	getBoundChatConfig?(chat: URI, base: ResolveSessionConfigResult | undefined): ResolveSessionConfigResult | undefined;
 
 	/** Select provider-owned configuration inherited by a newly created chat. */
 	getInheritedChatConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined;

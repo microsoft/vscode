@@ -10,12 +10,17 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
 import { AgentPermissionKind, type AgentSignal, type IAgentDiscoveredChat } from '../../../common/agent.js';
 import { deriveLegacyDefaultChat } from '../../../common/agentHostLegacyDefaultChat.js';
+import { readAgentModelGroupId } from '../../../common/agentModelSource.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
 import { AcpAgent, choosePermissionOption, describeAuthRequired, modelsFromConfigOptions } from '../../../node/acp/acpAgent.js';
+import { AgentConfigurationService, type IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
+import type { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
+import { AgentHostStateManager } from '../../../node/agentHostStateManager.js';
 import { FakeAcpAgentProcess } from './acpTestUtils.js';
 
 const chat = URI.parse('ahp-chat://chat-1/session');
@@ -37,16 +42,18 @@ suite('AcpAgent', () => {
 	let signals: AgentSignal[];
 	let launches: number;
 	let workspace: string;
+	let configValues: Record<string, unknown>;
 
 	setup(async () => {
 		workspace = await fs.promises.realpath(await fs.promises.mkdtemp(join(os.tmpdir(), 'acp-agent-test-')));
 		agentProcess = new FakeAcpAgentProcess();
 		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [modelOption] }));
 		launches = 0;
+		configValues = {};
 		agent = new AcpAgent({ id: 'qwen', displayName: 'Qwen Code', command: 'qwen', args: ['--acp'] }, () => {
 			launches++;
 			return agentProcess.transport;
-		}, new NullLogService());
+		}, new NullLogService(), upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined, getChatConfigValues: () => configValues, updateChatConfig: (_target, patch) => Object.assign(configValues, patch), refreshChatConfig: () => { } }), upcastPartial<IAgentHostCustomizationEnablementService>({}));
 		signals = [];
 		agent.onDidChatProgress(s => signals.push(s));
 	});
@@ -86,7 +93,7 @@ suite('AcpAgent', () => {
 		const result = await createChat();
 		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/new']);
 		assert.deepStrictEqual(agentProcess.received[1].params, { cwd: workspace, mcpServers: [] });
-		assert.deepStrictEqual(JSON.parse(result!.providerData!), { sessionId: 'native-1', cwd: workspace });
+		assert.deepStrictEqual(JSON.parse(result!.providerData!), { sessionId: 'native-1', cwd: workspace, defaultModelId: 'qwen3-coder' });
 		assert.deepStrictEqual(agent.models.get().map(m => m.id), ['default', 'qwen3-coder', 'qwen3-max']);
 		assert.strictEqual(launches, 1);
 	});
@@ -170,8 +177,146 @@ suite('AcpAgent', () => {
 		assert.deepStrictEqual(agentProcess.received.at(-1), { method: 'session/set_config_option', params: { sessionId: 'native-1', configId: 'model', value: 'qwen3-max' } });
 		const sent = agentProcess.received.length;
 		await agent.chats.changeModel(chat, { id: 'default' }, session);
-		await agent.chats.changeModel(chat, { id: 'unknown-model' }, session);
-		assert.strictEqual(agentProcess.received.length, sent);
+		assert.deepStrictEqual(agentProcess.received.at(-1)?.params, { sessionId: 'native-1', configId: 'model', value: 'qwen3-coder' });
+		await assert.rejects(agent.chats.changeModel(chat, { id: 'unknown-model' }, session), /does not offer model/);
+		assert.strictEqual(agentProcess.received.length, sent + 1);
+	});
+
+	test('negotiates a grouped, opaque mode before each prompt without changing the model', async () => {
+		const option = {
+			id: 'workflow', name: 'Workflow', category: 'mode', type: 'select', currentValue: 'w',
+			options: [{ group: 'all', name: 'All', options: [{ value: 'w', name: 'Write' }, { value: 'r', name: 'Research' }] }],
+		};
+		agentProcess.handlers.set('session/new', () => ({
+			sessionId: 'native-1', configOptions: [modelOption, option],
+			modes: { currentModeId: 'wrong', availableModes: [{ id: 'wrong', name: 'Legacy' }] }
+		}));
+		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [modelOption, { ...option, currentValue: params.value }] }));
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		await agent.chats.createChat(chat, session, { config: { acpMode: 'r' } });
+		const negotiated = agent.getBoundChatConfig(chat, undefined)!;
+		assert.deepStrictEqual(negotiated.schema.properties.acpMode.enumLabels, ['Write', 'Research']);
+		assert.strictEqual(negotiated.values.acpMode, 'r');
+		assert.deepStrictEqual((await agent.resolveChatConfig({})).schema.properties, {});
+		configValues.acpMode = 'r';
+		await agent.chats.sendMessage(chat, 'first', undefined, undefined, 'first');
+		await untilSignal(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnComplete);
+		configValues.acpMode = 'w';
+		await agent.chats.sendMessage(chat, 'second', undefined, undefined, 'second');
+		await agentProcess.nextMessage('session/prompt');
+		assert.deepStrictEqual(agentProcess.received.map(({ method }) => method),
+			['initialize', 'session/new', 'session/set_config_option', 'session/prompt', 'session/set_config_option', 'session/prompt']);
+		assert.deepStrictEqual(agentProcess.received.filter(m => m.method === 'session/set_config_option').map(m => m.params), [
+			{ sessionId: 'native-1', configId: 'workflow', value: 'r' }, { sessionId: 'native-1', configId: 'workflow', value: 'w' },
+		]);
+	});
+
+	test('draft semantic hints label the picker without submitting a mode the user did not select', async () => {
+		const hints = [{ id: 'w', name: 'Write', role: 'interactive' }, { id: 'r', name: 'Research', role: 'plan' }] as const;
+		const provider = new AcpAgent({ id: 'example', command: 'wrapper', modes: hints }, () => agentProcess.transport, new NullLogService(),
+			upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({}));
+		try {
+			const draft = await provider.resolveChatConfig({});
+			assert.deepStrictEqual(draft.schema.properties.mode.enumLabels, ['Write', 'Research']);
+			assert.strictEqual(draft.schema.properties.mode.default, 'interactive');
+			assert.deepStrictEqual(draft.values, {});
+			assert.strictEqual((await provider.resolveChatConfig({ config: { mode: 'plan' } })).values.mode, 'plan');
+			agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-r', modes: { currentModeId: 'r', availableModes: hints } }));
+			await provider.chats.createChat(chat, session, { config: draft.values });
+			assert.strictEqual(provider.getBoundChatConfig(chat, draft)?.values.mode, 'plan');
+			assert.deepStrictEqual(agentProcess.received.map(call => call.method), ['initialize', 'session/new']);
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	test('a rejected or unconfirmed mode never sends the prompt or changes the confirmed value', async () => {
+		const option = { ...modelOption, id: 'workflow', category: 'mode' };
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [option] }));
+		await createChat();
+		configValues.acpMode = 'qwen3-max';
+		agentProcess.handlers.set('session/set_config_option', () => { throw new Error('mode locked'); });
+		await assert.rejects(agent.chats.sendMessage(chat, 'unsafe', undefined, undefined, 'one'), /mode locked/);
+		agentProcess.handlers.set('session/set_config_option', () => ({ configOptions: [option] }));
+		await assert.rejects(agent.chats.sendMessage(chat, 'retry', undefined, undefined, 'two'), /did not confirm/);
+		assert.strictEqual(agent.getBoundChatConfig(chat, undefined)?.values.acpMode, 'qwen3-coder');
+		assert.ok(!agentProcess.received.some(m => m.method === 'session/prompt'));
+	});
+
+	test('cancelling during mode confirmation does not send a prompt', async () => {
+		const option = { ...modelOption, id: 'workflow', category: 'mode' };
+		const ack = new DeferredPromise<void>();
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [option] }));
+		agentProcess.handlers.set('session/set_config_option', async params => {
+			await ack.p;
+			return { configOptions: [{ ...option, currentValue: params.value }] };
+		});
+		await createChat();
+		configValues.acpMode = 'qwen3-max';
+		const sending = agent.chats.sendMessage(chat, 'cancel me', undefined, undefined, 'cancelled-mode');
+		await agentProcess.nextMessage('session/set_config_option');
+		await agent.chats.abort(chat, session);
+		await ack.complete();
+		await sending;
+		assert.ok(!agentProcess.received.some(m => m.method === 'session/prompt'));
+		assert.ok(signals.some(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnCancelled));
+	});
+
+	test('legacy mode updates between turns follow the native chat without echoing a setter', async () => {
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', modes: { currentModeId: 'x', availableModes: [{ id: 'x', name: 'X' }, { id: 'y', name: 'Y' }] } }));
+		agentProcess.handlers.set('session/set_mode', () => ({}));
+		await agent.chats.createChat(chat, session, { config: { acpMode: 'y' } });
+		assert.deepStrictEqual(agentProcess.received.at(-1), { method: 'session/set_mode', params: { sessionId: 'native-1', modeId: 'y' } });
+		agentProcess.notify('session/update', { sessionId: 'native-1', update: { sessionUpdate: 'current_mode_update', currentModeId: 'x' } });
+		await timeout(0);
+		assert.strictEqual(configValues.acpMode, 'x');
+		assert.strictEqual(agentProcess.received.filter(m => m.method === 'session/set_mode').length, 1);
+	});
+
+	test('unsupported peers neither advertise modes nor create a fallback fork', async () => {
+		await createChat();
+		assert.deepStrictEqual(agent.getBoundChatConfig(chat, undefined)?.schema.properties, {});
+		const created = agentProcess.received.length;
+		await assert.rejects(agent.chats.createChat(URI.parse('ahp-chat://child'), session, { fork: { source: chat, turnId: 'first' } }), /selected-turn forks/);
+		assert.strictEqual(agentProcess.received.length, created);
+	});
+
+	test('disabling an MCP server resumes the same session on a peer never given that server', async () => {
+		const log = new NullLogService();
+		const state = new AgentHostStateManager(log);
+		const config = new AgentConfigurationService(state, log);
+		config.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+		let enabled = true;
+		const enablement = upcastPartial<IAgentHostCustomizationEnablementService>({
+			resolve: () => ({ kind: 'resolved', enabled, enablement: [], workingDirectory: { kind: 'workspaceless' } }),
+		});
+		const dedicated = new FakeAcpAgentProcess();
+		const choices = [{ id: 'read', name: 'Research' }, { id: 'write', name: 'Implement' }];
+		dedicated.handlers.set('session/new', () => ({ sessionId: 'mcp-chat', modes: { currentModeId: 'read', availableModes: choices } }));
+		agentProcess.handlers.set('session/resume', () => ({ modes: { currentModeId: 'write', availableModes: choices } }));
+		agentProcess.handlers.set('session/set_mode', () => ({}));
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		const peers = [agentProcess, dedicated];
+		const provider = new AcpAgent({ id: 'fixture', command: 'fixture' }, () => peers.shift()!.transport, log, upcastPartial<IAgentConfigurationService>({
+			getRootValue: config.getRootValue.bind(config), getChatConfigValues: () => ({ acpMode: 'read' }), refreshChatConfig: () => { },
+		}), enablement);
+		try {
+			await provider.chats.createChat(chat, session, { workingDirectories: [URI.file(workspace)] });
+			assert.deepStrictEqual(await dedicated.nextMessage('session/new'), { cwd: workspace, mcpServers: [{ name: 'fixture', command: 'fixture', args: [], env: [] }] });
+			const [declaration] = await provider.getChatCustomizations(chat, session);
+			assert.strictEqual(declaration.name, 'fixture');
+			assert.strictEqual(declaration.id, 'mcpServers#fixture');
+			enabled = false;
+			await provider.chats.sendMessage(chat, 'hi', undefined, undefined, 'turn');
+			assert.deepStrictEqual(await agentProcess.nextMessage('session/resume'), { sessionId: 'mcp-chat', cwd: workspace, mcpServers: [] });
+			assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/resume', 'session/set_mode', 'session/prompt']);
+		} finally {
+			await provider.shutdown();
+			provider.dispose();
+			dedicated.dispose();
+			config.dispose();
+			state.dispose();
+		}
 	});
 
 	test('closes the native session when setup after session/new fails', async () => {
@@ -191,9 +336,9 @@ suite('AcpAgent', () => {
 	});
 
 	test('explains authentication errors with the agent auth methods', async () => {
-		agentProcess.handlers.set('initialize', () => ({ protocolVersion: 1, authMethods: [{ id: 'login', name: 'Login', description: 'Run `opencode auth login`' }] }));
+		agentProcess.handlers.set('initialize', () => ({ protocolVersion: 1, authMethods: [{ id: 'login', name: 'Login', description: 'Run `example auth login`' }] }));
 		agentProcess.handlers.set('session/new', () => { throw Object.assign(new Error('Authentication required'), { code: -32000 }); });
-		await assert.rejects(createChat(), /Qwen Code needs you to sign in: Run `opencode auth login`/);
+		await assert.rejects(createChat(), /Qwen Code needs you to sign in: Run `example auth login`/);
 	});
 
 	test('reports agents that fail to start', async () => {
@@ -334,12 +479,21 @@ suite('AcpAgent helpers', () => {
 		assert.strictEqual(choosePermissionOption(options, true, 'always'), 'always');
 		assert.strictEqual(choosePermissionOption(options, true, undefined), 'once');
 		assert.strictEqual(choosePermissionOption(options, false, undefined), 'no');
+		assert.strictEqual(choosePermissionOption(options, false, 'always'), 'no');
+		assert.strictEqual(choosePermissionOption(options, true, 'no'), 'once');
+		assert.strictEqual(choosePermissionOption(options.slice(0, 2), false, 'always'), undefined);
 		assert.strictEqual(choosePermissionOption([], false, undefined), undefined);
 	});
 
 	test('modelsFromConfigOptions flattens grouped selects', () => {
 		const models = modelsFromConfigOptions('acp-x', [{ id: 'm', name: 'Model', category: 'model', type: 'select', options: [{ group: 'g', name: 'G', options: [{ value: 'a', name: 'A' }] }, { value: 'b', name: 'B' }] }]);
 		assert.deepStrictEqual(models.map(m => [m.provider, m.id, m.name]), [['acp-x', 'a', 'A'], ['acp-x', 'b', 'B']]);
+	});
+
+	test('keeps slash-delimited model IDs in their harness picker group', () => {
+		const [model] = modelsFromConfigOptions('acp-example', [{ ...modelOption, type: 'select', options: [{ value: 'gateway/vendor/model', name: 'Model' }] }]);
+		assert.strictEqual(model.id, 'gateway/vendor/model');
+		assert.strictEqual(readAgentModelGroupId(model), 'acp-example');
 	});
 
 	test('describeAuthRequired falls back to a generic hint', () => {

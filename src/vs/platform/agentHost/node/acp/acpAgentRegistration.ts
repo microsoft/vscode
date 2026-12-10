@@ -42,6 +42,11 @@ export function validateAcpAgentConfigs(value: unknown, logService: Pick<ILogSer
 			logService.warn(`[ACP] ignoring agent "${id}": env values must be strings`);
 			continue;
 		}
+		const modes = config!.modes;
+		if (modes !== undefined && (!Array.isArray(modes) || !modes.every(mode => mode && typeof mode.id === 'string' && mode.id && typeof mode.name === 'string' && mode.name && (mode.role === undefined || mode.role === 'interactive' || mode.role === 'plan')) || new Set(modes.map(mode => mode.id)).size !== modes.length)) {
+			logService.warn(`[ACP] ignoring agent "${id}": invalid mode hints`);
+			continue;
+		}
 		if (seen.has(id)) {
 			logService.warn(`[ACP] ignoring duplicate agent "${id}"`);
 			continue;
@@ -51,6 +56,7 @@ export function validateAcpAgentConfigs(value: unknown, logService: Pick<ILogSer
 			id,
 			command: config!.command,
 			...(typeof config!.displayName === 'string' && config!.displayName ? { displayName: config!.displayName } : {}),
+			...(modes?.length ? { modes } : {}),
 			...(config!.args ? { args: config!.args } : {}),
 			...(config!.env ? { env: config!.env } : {}),
 		});

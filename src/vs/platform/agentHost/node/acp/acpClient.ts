@@ -6,11 +6,11 @@
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, type IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { type ICodexAppServerTransport, JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError, type ServerRequestHandlerResult } from '../codex/codexAppServerClient.js';
+import { type IStdioTransport, JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError, type ServerRequestHandlerResult } from '../shared/stdioJsonRpc.js';
 import type { IAcpAgentNotifications, IAcpAgentRequests, IAcpClientNotifications, IAcpClientRequests } from './acpProtocol.js';
 
-/** stdio pair of an ACP agent process; structurally identical to the Codex app-server transport. */
-export type IAcpTransport = ICodexAppServerTransport;
+/** stdio pair of an ACP agent process; shared with the other stdio JSON-RPC clients. */
+export type IAcpTransport = IStdioTransport;
 
 export type AcpRequestHandlerResult<R> = ServerRequestHandlerResult<R>;
 

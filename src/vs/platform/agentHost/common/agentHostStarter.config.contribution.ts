@@ -533,6 +533,18 @@ configurationRegistry.registerConfiguration({
 					displayName: { type: 'string', description: nls.localize('chat.agentHost.acpAgents.displayName', "Name shown in the Agents window.") },
 					command: { type: 'string', description: nls.localize('chat.agentHost.acpAgents.command', "Executable that starts the agent in ACP mode.") },
 					args: { type: 'array', items: { type: 'string' }, description: nls.localize('chat.agentHost.acpAgents.args', "Arguments passed to the command.") },
+					modes: {
+						type: 'array',
+						description: nls.localize('chat.agentHost.acpAgents.modes', "Optional mode choices to show before an agent session exists. IDs must match the agent's advertised modes; the first entry is the draft default."),
+						items: {
+							type: 'object', required: ['id', 'name'], additionalProperties: false,
+							properties: {
+								id: { type: 'string', minLength: 1 },
+								name: { type: 'string', minLength: 1 },
+								role: { type: 'string', enum: ['interactive', 'plan'], description: nls.localize('chat.agentHost.acpAgents.modeRole', "Optional equivalent VS Code mode for the mode picker.") },
+							},
+						},
+					},
 					env: { type: 'object', additionalProperties: { type: 'string' }, description: nls.localize('chat.agentHost.acpAgents.env', "Additional environment variables for the agent process.") },
 				},
 				required: ['id', 'command'],

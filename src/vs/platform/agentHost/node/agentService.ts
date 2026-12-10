@@ -138,7 +138,7 @@ import { AgentHostSessionsV2CandidateResolution, AgentHostSessionsV2MigrationSer
 import type { IIsolatableFolders } from './shared/sessionIsolationTools.js';
 import { detachedWorktreeRecordUri, getPullRequestSessionBranchName, IAgentHostWorktreeIsolation, type IPullRequestClones, type IPullRequestRepository, type IRecordedWorktree, type IWorktreeHandOver, WORKTREE_META_REPOSITORY_ROOT, worktreeProjectFromRepositoryRoot } from './shared/worktreeIsolation.js';
 import { IAgentHostProviderService } from './agentHostProviderService.js';
-import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
+import { harnessPolicyId, IAgentHostManagedSettingsService } from './agentHostManagedSettingsService.js';
 import { findMcpServerName } from './shared/mcpCustomizationController.js';
 import type { IAgentHostSessionLifecycleCandidate } from './agentHostSessionLifecycle.js';
 import { IAgentHostCheckpointService } from '../common/agentHostCheckpointService.js';
@@ -3290,7 +3290,7 @@ export class AgentService extends Disposable implements IAgentService {
 	 * Codex stays registered after its mirrored `codexAgentEnabled` is turned off.
 	 */
 	private _isAgentDisabledOnHost(provider: AgentProvider): boolean {
-		return this._managedSettingsService.policy.get().deniedHarnesses.has(provider) || this._isAgentDisabledInHostConfig(provider);
+		return this._managedSettingsService.policy.get().deniedHarnesses.has(harnessPolicyId(provider)) || this._isAgentDisabledInHostConfig(provider);
 	}
 
 	private _isAgentDisabledInHostConfig(provider: AgentProvider): boolean {
@@ -3298,7 +3298,7 @@ export class AgentService extends Disposable implements IAgentService {
 	}
 
 	private async _assertHarnessCreationPolicy(provider: AgentProvider): Promise<void> {
-		if (provider !== CLAUDE_AGENT_PROVIDER_ID && provider !== CODEX_AGENT_PROVIDER_ID) {
+		if (provider !== CLAUDE_AGENT_PROVIDER_ID && provider !== CODEX_AGENT_PROVIDER_ID && harnessPolicyId(provider) !== 'acp') {
 			return;
 		}
 		let deniedHarnesses: ReadonlySet<AgentProvider>;
@@ -3307,7 +3307,7 @@ export class AgentService extends Disposable implements IAgentService {
 		} catch {
 			throw new AgentPolicyError(localize('agentHost.harnessPolicy.unavailable', "Unable to verify your organization's managed settings for '{0}'. Please try again.", provider));
 		}
-		if (deniedHarnesses.has(provider)) {
+		if (deniedHarnesses.has(harnessPolicyId(provider))) {
 			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.harnessPolicy.denied', "Your organization's managed settings do not allow new chats with '{0}'.", provider));
 		}
 	}
@@ -7093,7 +7093,7 @@ export class AgentService extends Disposable implements IAgentService {
 		// client-chosen worktree session pending first prevents that prewarm from
 		// materializing in the picked folder before the host creates the worktree.
 		const initializeSideEffects = this._sideEffects.initialize();
-		const sessionConfig = await this._resolveCreatedSessionConfig(provider, config);
+		let sessionConfig = await this._resolveCreatedSessionConfig(provider, config);
 		const agentMergeEnabled = isAnyAgentMergeEnabled(sessionConfig?.values, config?.workingDirectories?.[0] ? getWorkingDirectoryKey(config.workingDirectories[0].toString()) : undefined);
 		// A pull request session always gets a worktree, and fails rather than
 		// falling back to the folder when its working directory is not a repository.
@@ -7105,6 +7105,9 @@ export class AgentService extends Disposable implements IAgentService {
 			this._createProviderSession(provider, config, deferWorktreeCreation, agentMergeEnabled),
 		]);
 		const session = created.session;
+		if (provider.getBoundChatConfig) {
+			sessionConfig = provider.getBoundChatConfig(created.defaultChat, sessionConfig);
+		}
 		const isIdleProvisional = created.provisional === true && !config?.importConversation;
 		this._logService.trace(`[AgentService] createSession: initialization complete`);
 		const creationReference = readSessionCreationReference(config?._meta);
@@ -8451,8 +8454,11 @@ export class AgentService extends Disposable implements IAgentService {
 						[customChatTitleSourceMetadataKey(chat.toString())]: selectedTitleSource ?? AGENT_HOST_TITLE_SOURCE_AUTO,
 					}, catalogChats);
 					// A fork or side chat's copied values are persisted before it is announced; a failure fails the creation.
-					const initialConfig = configSeed.values;
-					if (Object.keys(initialConfig).length > 0 || ownConfigSchema !== undefined) {
+					const baseSchema = ownConfigSchema ?? sessionState.config?.schema;
+					const boundConfig = provider.getBoundChatConfig?.(chat, { schema: baseSchema ?? { type: 'object', properties: {} }, values: configSeed.values });
+					const chatSchema = boundConfig?.schema ?? ownConfigSchema;
+					const initialConfig = boundConfig?.values ?? configSeed.values;
+					if (Object.keys(initialConfig).length > 0 || chatSchema !== undefined) {
 						await this._sessionStateStore.chatRows.setChatConfig(session, chat, initialConfig);
 					}
 					this._stateManager.addChat(sessionKey, chat.toString(), creationTimeChatStorageResource(sessionKey, chat.toString(), this._defaultChat(sessionKey)), {
@@ -8463,8 +8469,8 @@ export class AgentService extends Disposable implements IAgentService {
 						...(peerChatOrigin !== undefined ? { origin: peerChatOrigin } : {}),
 						...(createResult?.inheritedTurnId !== undefined ? { inheritedTurnId: createResult.inheritedTurnId } : {}),
 						...(createOptions?.workingDirectories !== undefined ? { workingDirectories: createOptions.workingDirectories.map(directory => directory.toString()) } : {}),
-						...(ownConfigSchema !== undefined
-							? { config: { schema: ownConfigSchema, values: initialConfig }, configSchema: ownConfigSchema }
+						...(chatSchema !== undefined
+							? { config: { schema: chatSchema, values: initialConfig }, configSchema: chatSchema }
 							: Object.keys(initialConfig).length > 0 ? { config: { values: initialConfig } } : {}),
 					});
 					// The registered chat owns its values from here on.
@@ -16265,7 +16271,7 @@ export class AgentService extends Disposable implements IAgentService {
 		const restoredConfigValues = meta.workingDirectories?.length
 			? { [SessionConfigKey.Isolation]: 'folder', ...persistedConfigValues }
 			: persistedConfigValues;
-		const [restoredConfig, restoredCustomizations] = await Promise.all([
+		const [draftConfig, restoredCustomizations] = await Promise.all([
 			this._resolveCreatedSessionConfig(agent, {
 				workingDirectories: meta.workingDirectories,
 				config: restoredConfigValues,
@@ -16277,6 +16283,7 @@ export class AgentService extends Disposable implements IAgentService {
 			}) : undefined,
 			...promises
 		]);
+		const restoredConfig = agent.getBoundChatConfig?.(defaultChatUri, draftConfig) ?? draftConfig;
 		if (load.kind === 'dataForMove') {
 			if (restoredConfig) {
 				this._configurationService.restoreSessionConfig(sessionStr, restoredConfig);

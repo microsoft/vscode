@@ -31,7 +31,7 @@ import { ActionType, type ActionOrigin } from '../common/state/sessionActions.js
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { ChatOriginKind, isAhpChatChannel, parseSubagentSessionUri, readSessionWorkspaceless, ROOT_STATE_URI, type SessionConfigState, type URI as ProtocolURI } from '../common/state/sessionState.js';
-import { applyChatConfigLayers, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults } from '../common/sessionConfigProperties.js';
+import { applyChatConfigLayers, chatConfigRevisionKey, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults } from '../common/sessionConfigProperties.js';
 import { inheritedChatFolders } from './agentChatContext.js';
 import { getSessionSummarySources } from './agentHostChatsInUse.js';
 import { AgentHostStateManager } from './agentHostStateManager.js';
@@ -246,6 +246,9 @@ export interface IAgentConfigurationService {
 	 * patch is dropped with a warning; the session part still applies.
 	 */
 	updateChatConfig(target: IAgentChatConfigurationTarget, patch: Record<string, unknown>): void;
+
+	/** Applies newly negotiated choices to one chat and asks subscribed clients to refresh its snapshot. */
+	refreshChatConfig(target: IAgentChatConfigurationTarget, resolve: (current: SessionConfigState) => SessionConfigState): void;
 
 	/**
 	 * Gives a chat that is being created its initial own values, so reads and
@@ -625,6 +628,29 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 
 	updateChatConfig(target: IAgentChatConfigurationTarget, patch: Record<string, unknown>): void {
 		this._updateChatConfig(target, patch, false);
+	}
+
+	refreshChatConfig(target: IAgentChatConfigurationTarget, resolve: (current: SessionConfigState) => SessionConfigState): void {
+		const session = this._stateManager.getSessionState(target.session);
+		const current = this.getChatConfigState(target);
+		if (!session || !current || this._stateManager.getChatOwner(target.chat) !== target.session) {
+			return;
+		}
+		const next = resolve(current);
+		if (equals(current, next)) {
+			return;
+		}
+		const values = filterChatConfigValues(next.schema, next.values);
+		if (session.defaultChat === target.chat) {
+			this._stateManager.setSessionConfig(target.session, next);
+		} else {
+			this._stateManager.setNegotiatedChatConfig(target.chat, { schema: next.schema, values });
+		}
+		this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, config: values, replace: true });
+		this._stateManager.dispatchServerAction(target.session, {
+			type: ActionType.SessionMetaChanged,
+			_meta: { ...session._meta, [chatConfigRevisionKey]: { chat: target.chat, revision: generateUuid() } },
+		});
 	}
 
 	private _updateChatConfig(target: IAgentChatConfigurationTarget, patch: Record<string, unknown>, isSandboxRollback: boolean): void {

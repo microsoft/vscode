@@ -10,7 +10,7 @@ import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { AcpClient, type IAcpTransport } from '../../../node/acp/acpClient.js';
 import { ACP_PROTOCOL_VERSION } from '../../../node/acp/acpProtocol.js';
-import { JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError } from '../../../node/codex/codexAppServerClient.js';
+import { JsonRpcError, JsonRpcErrorCode, JsonRpcResponseError } from '../../../node/shared/stdioJsonRpc.js';
 
 interface IFakeAgent {
 	readonly transport: IAcpTransport;

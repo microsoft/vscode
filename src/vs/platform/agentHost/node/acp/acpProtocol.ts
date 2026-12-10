@@ -31,6 +31,7 @@ export interface IAcpClientCapabilities {
 }
 
 export interface IAcpSessionCapabilities {
+	readonly fork?: object | null;
 	/** Presence (`{}`) means `session/list` is supported. */
 	readonly list?: object | null;
 	/** Presence (`{}`) means `session/resume` is supported. */
@@ -40,6 +41,7 @@ export interface IAcpSessionCapabilities {
 }
 
 export interface IAcpAgentCapabilities {
+	readonly mcpCapabilities?: { readonly http?: boolean; readonly sse?: boolean };
 	readonly loadSession?: boolean;
 	readonly promptCapabilities?: {
 		readonly image?: boolean;
@@ -74,8 +76,10 @@ export interface IAcpInitializeResult {
 
 // #region Sessions
 
-/** MCP servers are not forwarded in v1 of the provider; always sent as `[]`. */
-export type AcpMcpServer = never;
+type AcpNameValue = { readonly name: string; readonly value: string };
+export type AcpMcpServer =
+	| { readonly name: string; readonly command: string; readonly args: readonly string[]; readonly env: readonly AcpNameValue[] }
+	| { readonly name: string; readonly type: 'http' | 'sse'; readonly url: string; readonly headers: readonly AcpNameValue[] };
 
 export interface IAcpSessionMode {
 	readonly id: string;

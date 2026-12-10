@@ -4,6 +4,9 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { upcastPartial } from '../../../../../base/test/common/mock.js';
+import type { IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
+import type { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { Emitter } from '../../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
@@ -44,7 +47,7 @@ suite('ACP agent registration', () => {
 			getProvider: (id: string) => providers.get(id),
 		};
 		const instantiationService = {
-			createInstance: ((ctor: typeof AcpAgent, ...args: ConstructorParameters<typeof AcpAgent>) => new ctor(args[0], args[1], log)) as never,
+			createInstance: ((ctor: typeof AcpAgent, ...args: ConstructorParameters<typeof AcpAgent>) => new ctor(args[0], () => { throw new Error('No executable in registration fixture'); }, log, upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined }), upcastPartial<IAgentHostCustomizationEnablementService>({}))) as never,
 		};
 		const getRootValue = (_schema: unknown, key: string) => key === 'acpAgentEnabled' ? enabled : configured;
 		const listener = registerConfiguredAcpAgents(providerService, { getRootValue: getRootValue as never, onDidRootConfigChange: onDidRootConfigChange.event }, instantiationService, log);

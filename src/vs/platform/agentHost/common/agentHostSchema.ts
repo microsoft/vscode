@@ -533,6 +533,13 @@ export const AgentHostAcpAgentsConfigKey = 'acpAgents';
  */
 export const AgentHostAcpEnabledConfigKey = 'acpAgentEnabled';
 
+/** Optional draft choices, validated against the peer when the chat is created. */
+export interface IAcpModeHint {
+	readonly id: string;
+	readonly name: string;
+	readonly role?: 'interactive' | 'plan';
+}
+
 /** One user-configured Agent Client Protocol agent. */
 export interface IAgentHostAcpAgentConfig {
 	/** Stable identifier; the provider id becomes `acp-<id>`. */
@@ -542,6 +549,7 @@ export interface IAgentHostAcpAgentConfig {
 	readonly command: string;
 	readonly args?: readonly string[];
 	readonly env?: Readonly<Record<string, string>>;
+	readonly modes?: readonly IAcpModeHint[];
 }
 
 /** Root config key carrying the effective edit auto-approve patterns. */
@@ -1047,6 +1055,7 @@ export const platformRootSchema = createSchema({
 				command: { type: 'string', title: localize('agentHost.config.acpAgents.command', "Command") },
 				args: { type: 'array', title: localize('agentHost.config.acpAgents.args', "Arguments"), items: { type: 'string', title: localize('agentHost.config.acpAgents.arg', "Argument") } },
 				env: { type: 'object', title: localize('agentHost.config.acpAgents.env', "Environment") },
+				modes: { type: 'array', title: localize('agentHost.config.acpAgents.modes', "Draft Modes"), items: { type: 'object', title: localize('agentHost.config.acpAgents.mode', "Mode") } },
 			},
 			required: ['id', 'command'],
 		},

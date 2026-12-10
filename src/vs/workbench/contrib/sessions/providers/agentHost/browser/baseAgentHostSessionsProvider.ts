@@ -54,7 +54,7 @@ import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHos
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
 import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
-import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readChatConfigRevision, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
 import { migrateLegacyAutopilotConfig } from '../../../../../../platform/agentHost/common/agentHostSchema.js';
@@ -5022,6 +5022,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	readonly onDidMoveChat: Event<IChatMovedEvent> = this._chatMoveTracker.onDidMoveChat;
 	/** Cache of adapted sessions, keyed by exact backend resource. */
 	protected readonly _sessionCache = new ChatMoveTrackingSessionCache(this._chatMoveTracker);
+	private readonly _lastChatConfigRevision = new WeakMap<object, string>();
 
 	protected _refreshSessionWorkspaces(): void {
 		const changed: ISession[] = [];
@@ -12066,6 +12067,14 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 	private _handleSessionMetaChanged(session: string, meta: Record<string, unknown> | undefined): void {
 		const rawId = session;
 		const cached = this._sessionCache.get(rawId);
+		const hint = readChatConfigRevision(meta);
+		if (cached && hint && hint.revision !== this._lastChatConfigRevision.get(cached)) {
+			this._lastChatConfigRevision.set(cached, hint.revision);
+			// Chat snapshots carry their schema; a chat/configChanged action carries only values.
+			for (const resource of [session, hint.chat]) {
+				void this.connection?.refreshSubscription?.(URI.parse(resource)).catch(error => this._logService.trace('Failed to refresh chat configuration', error));
+			}
+		}
 		if (cached?.setMeta(meta)) {
 			this._onDidChangeSessions.fire({ added: [], removed: [], changed: [cached] });
 		}

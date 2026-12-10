@@ -169,6 +169,20 @@ suite('AgentConfigurationService', () => {
 			return service.getChatEffectiveValue({ session, chat }, chatSchema, 'level');
 		}
 
+		test('a renegotiated catalog replaces only the owning chat snapshot, even when the selected value is unchanged', () => {
+			setUpSession({ level: 'low', limit: 4 });
+			const target = { session, chat: peer };
+			service.refreshChatConfig(target, config => ({
+				schema: { type: 'object', properties: { ...config.schema.properties, level: { ...config.schema.properties.level, enum: ['high'] } } },
+				values: config.values,
+			}));
+			assert.deepStrictEqual(manager.getChatState(peer)?.config?.schema?.properties.level.enum, ['high']);
+			assert.deepStrictEqual(service.getChatConfigState(target)?.schema.properties.level.enum, ['high']);
+			assert.deepStrictEqual(service.getChatConfigValues(target)?.level, 'high');
+			assert.deepStrictEqual(service.getChatConfigState({ session, chat: lookalike })?.schema.properties.level.enum, ['low', 'high']);
+			assert.strictEqual(service.getChatConfigValues({ session, chat: defaultChat })?.limit, 4);
+		});
+
 		test('reads own values, then the recorded spawning chats, then the session and the host', () => {
 			setUpSession({ level: 'low', limit: 1 });
 			seedRootConfig({ level: 'high' });

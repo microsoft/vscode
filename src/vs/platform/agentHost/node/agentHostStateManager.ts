@@ -987,6 +987,18 @@ export class AgentHostStateManager extends Disposable {
 		return this._chatsWithOwnConfigSchema.size > 0;
 	}
 
+	/** Refreshes the authoritative snapshot after a backing chat renegotiates its configuration. */
+	setNegotiatedChatConfig(chat: URI, config: SessionConfigState): void {
+		const entry = this._chatEntries.get(chat);
+		if (entry) {
+			this.setChatOwnConfigSchema(chat, config.schema);
+			entry.config = config;
+			if (entry.state) {
+				entry.state = { ...entry.state, config };
+			}
+		}
+	}
+
 	/** Returns a registered chat's own config values (`ChatState.config`), also before its state is resolved. */
 	getChatConfig(chat: URI): ChatConfigState | undefined {
 		return this._chatEntries.get(chat)?.config;
