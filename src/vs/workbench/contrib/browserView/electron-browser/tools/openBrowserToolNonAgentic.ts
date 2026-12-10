@@ -13,7 +13,7 @@ import { IEditorService } from '../../../../services/editor/common/editorService
 import { type CountTokensCallback, type IPreparedToolInvocation, type IToolData, type IToolImpl, type IToolInvocation, type IToolInvocationPreparationContext, type IToolResult, type ToolProgress } from '../../../chat/common/tools/languageModelToolsService.js';
 import { IOpenBrowserToolParams, OpenBrowserToolData } from './openBrowserTool.js';
 import { MarkdownString } from '../../../../../base/common/htmlContent.js';
-import { createBrowserPageLink, findExistingPagesByHost, getExistingPagesResult } from './browserToolHelpers.js';
+import { createBrowserPageLink, findExistingPagesByHost, getChatResource, getExistingPagesResult } from './browserToolHelpers.js';
 import { IBrowserViewWorkbenchService } from '../../common/browserView.js';
 
 export const OpenBrowserToolNonAgenticData: IToolData = {
@@ -59,7 +59,7 @@ export class OpenBrowserToolNonAgentic implements IToolImpl {
 		const params = invocation.parameters as IOpenBrowserToolParams;
 
 		if (!params.forceNew) {
-			const existingPages = findExistingPagesByHost(this.browserViewService, params.url!, this.browserViewService.resolveNetwork({ type: 'user' }), { activeSessionId: invocation.context?.sessionResource.toString() });
+			const existingPages = findExistingPagesByHost(this.browserViewService, params.url!, this.browserViewService.resolveNetwork({ type: 'user' }), { activeSessionId: getChatResource(invocation)?.toString() });
 			const existingResult = await getExistingPagesResult(this.editorService, existingPages, { excludeIds: true });
 			if (existingResult) {
 				return existingResult;

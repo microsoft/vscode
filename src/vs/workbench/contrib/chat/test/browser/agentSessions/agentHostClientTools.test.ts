@@ -3834,6 +3834,27 @@ suite('AgentHostClientTools', () => {
 			);
 		}));
 
+		for (const toolInPeer of [false, true]) {
+			test(`a headless client tool originates from the chat that would claim it (peer chat: ${toolInPeer})`, () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+				// Tools that run without a context (such as the browser tools) key
+				// state by the originating chat, so it must match a claimed call's context.
+				const { handler, connection, toolsService } = createHandlerWithMocks(disposables, [testRunTaskTool]);
+				const { sessionResource, peerResource, chat } = await openSiblingResourcesWithClaimedClientTool(handler, connection, false, toolInPeer);
+				applyRunningClientExecution(connection, chat, 'turn-2', {
+					toolCallId: 'headless-tool', toolName: 'runTask', displayName: 'Run Task', invocationMessage: 'Run Task', toolInput: '{}',
+				});
+				await timeout(0);
+				const call = (id: string) => toolsService.invokedToolCalls.find(invocation => invocation.chatStreamToolCallId === id);
+				assert.deepStrictEqual({
+					claimed: [call('client-tool-1')?.context?.sessionResource.toString(), call('client-tool-1')?.originatingChatResource?.toString()],
+					headless: [call('headless-tool')?.context?.sessionResource.toString(), call('headless-tool')?.originatingChatResource?.toString()],
+				}, {
+					claimed: Array(2).fill((toolInPeer ? peerResource : sessionResource).toString()),
+					headless: [undefined, (toolInPeer ? peerResource : sessionResource).toString()],
+				});
+			}));
+		}
+
 		test('routes an app tool consistently when a sibling owns the watcher and a different chat renders it', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const root = URI.parse('agent-host-copilot:/session-1');
 			const rootTool: IToolData = { ...testRunTaskTool, id: 'mcpApp.tool.root', toolReferenceName: undefined, sessionResource: root };

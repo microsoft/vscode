@@ -161,6 +161,49 @@ suite('OpenBrowserTool', () => {
 		});
 	});
 
+	test('owns a page opened without a chat context by its originating chat', async () => {
+		let createOptions: IBrowserViewWorkbenchCreateOptions | undefined;
+		let summarySessionId: string | undefined;
+		const tool = new OpenBrowserTool(
+			upcastPartial<IPlaywrightService>({
+				waitForPageAndGetSummary: async sessionId => {
+					summarySessionId = sessionId;
+					return 'Page summary';
+				}
+			}),
+			upcastPartial<IEditorService>({}),
+			upcastPartial<IBrowserViewWorkbenchService>({
+				resolveNetwork: () => undefined,
+				createBrowserView: async options => {
+					createOptions = options;
+					return upcastPartial<BrowserEditorInput>({ id: 'page-id' });
+				}
+			}),
+			upcastPartial<IRemoteExplorerService>({}),
+			upcastPartial<AgentNetworkFilterService>({ isUriAllowed: () => true }),
+			upcastPartial<IChatService>({}),
+			new TestConfigurationService(),
+			upcastPartial<ILogService>({}),
+			upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true }),
+		);
+
+		await tool.invoke(
+			upcastPartial<IToolInvocation>({
+				parameters: { url: 'https://example.com', forceNew: true },
+				context: undefined,
+				originatingChatResource: URI.parse('agent-host-copilot:/session-1'),
+			}),
+			async () => 0,
+			upcastPartial<ToolProgress>({ report: () => { } }),
+			CancellationToken.None
+		);
+
+		assert.deepStrictEqual({ owner: createOptions?.owner, summarySessionId }, {
+			owner: { type: 'agent', sessionId: 'agent-host-copilot:/session-1' },
+			summarySessionId: 'agent-host-copilot:/session-1',
+		});
+	});
+
 	test('blocks an external forwarded destination before opening a browser page', async () => {
 		const configService = new TestConfigurationService();
 		configService.setUserConfiguration(AgentNetworkDomainSettingId.NetworkFilter, true);
