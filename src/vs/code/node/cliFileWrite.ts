@@ -100,20 +100,40 @@ export function writeFileElevated(args: IFileWriteArguments, options: IFileWrite
 		}
 	}
 
-	if (isWindows) {
-		// On Windows we use a different strategy of saving the file
-		// by first truncating the file and then writing with r+ mode.
-		// This helps to save hidden files on Windows
-		// (see https://github.com/microsoft/vscode/issues/931) and
-		// prevent removing alternate data streams
-		// (see https://github.com/microsoft/vscode/issues/6363)
-		ops.truncate(args.target, 0);
-		ops.writeFile(args.target, data, { flag: 'r+' });
-	} else {
-		ops.writeFile(args.target, data);
+	let writeError: Error | undefined;
+	try {
+		if (isWindows) {
+			// On Windows we use a different strategy of saving the file
+			// by first truncating the file and then writing with r+ mode.
+			// This helps to save hidden files on Windows
+			// (see https://github.com/microsoft/vscode/issues/931) and
+			// prevent removing alternate data streams
+			// (see https://github.com/microsoft/vscode/issues/6363)
+			ops.truncate(args.target, 0);
+			ops.writeFile(args.target, data, { flag: 'r+' });
+		} else {
+			ops.writeFile(args.target, data);
+		}
+	} catch (error) {
+		writeError = error as Error;
 	}
 
+	let restoreError: Error | undefined;
 	if (restoreMode) {
-		ops.chmod(args.target, targetMode);
+		try {
+			ops.chmod(args.target, targetMode);
+		} catch (error) {
+			restoreError = error as Error;
+		}
+	}
+
+	if (writeError && restoreError) {
+		throw new Error(`${writeError.message} (also failed to restore the original file mode: ${restoreError.message})`);
+	}
+	if (writeError) {
+		throw writeError;
+	}
+	if (restoreError) {
+		throw restoreError;
 	}
 }
