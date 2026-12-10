@@ -78,8 +78,10 @@ const blobbyReactions: readonly ChatPetState[] = ['love', 'jump', 'cool', 'clapp
 
 interface IPageView {
 	readonly page: IUnwrappedPage;
+	readonly text: HTMLElement;
 	readonly heading: HTMLElement;
 	readonly caption: HTMLElement | undefined;
+	readonly layout: IUnwrappedSceneLayout;
 	readonly scene: IUnwrappedScene;
 }
 
@@ -118,6 +120,8 @@ export class UnwrappedView extends AbstractCustomView {
 	private remaining = 0;
 	private startedAt = 0;
 	private held = false;
+	/** A detail is showing under the pointer. */
+	private reading = false;
 	private frozen = false;
 	private scale = 1;
 	private blobbyBusy = false;
@@ -280,9 +284,27 @@ export class UnwrappedView extends AbstractCustomView {
 		this.field?.setVisible(visible);
 		if (!visible) {
 			this.pauseTimer();
-		} else {
+		} else if (this.current) {
+			// Hiding the editor drops the progress animation, so draw it again from where the timer stopped.
+			this.relayoutScene();
+			this.renderSegments((this.current.page.duration ?? 0) - this.remaining);
 			this.scheduleAutoplay();
 		}
+	}
+
+	/** Lays the artwork out again once the page can be measured, for pages rendered while the view was detached. */
+	private relayoutScene(): void {
+		const current = this.current;
+		if (!current?.text.offsetParent) {
+			return;
+		}
+		const layout = this.sceneLayout(current.page, current.text);
+		if (layout.top === current.layout.top && layout.bottom === current.layout.bottom) {
+			return;
+		}
+		const scene = current.page.scene(layout);
+		this.current = { ...current, layout, scene };
+		this.field.show(scene, true);
 	}
 
 	private isReduced(): boolean {
@@ -395,8 +417,11 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	private renderPage(page: IUnwrappedPage, how: 'init' | 'pointer' | 'keyboard' | 'button' | 'auto'): void {
+		// Re-rendering removes whatever had focus in the page or the controls below it, so focus moves to the new page.
+		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost) || DOM.isAncestorOfActiveElement(this.middle);
 		this.pageStore.clear();
 		this.blobbyAnimation.clear();
+		this.reading = false;
 		DOM.clearNode(this.pageHost);
 		this.card.dataset.page = page.id;
 		this.card.dataset.kind = page.kind;
@@ -456,11 +481,15 @@ export class UnwrappedView extends AbstractCustomView {
 		// The artwork fills what the text leaves free.
 		const layout = this.sceneLayout(page, text);
 		const scene = page.scene(layout);
-		this.current = { page, heading, caption, scene };
+		this.current = { page, text, heading, caption, layout, scene };
 		this.field.show(scene, how === 'init' && page.kind !== 'gift');
 		this.renderBlobby(page);
 		this.renderBelow(page);
 		this.readout.textContent = '';
+		if (hadFocus) {
+			// An automatic turn is announced on its own, so focus waits on the story instead of reading the heading again.
+			(how === 'auto' ? this.root : heading).focus();
+		}
 		if (page.kind === 'finale' && how !== 'init') {
 			this.celebrate(unwrappedCardWidth / 2, unwrappedCardHeight * 0.45);
 		}
@@ -576,7 +605,8 @@ export class UnwrappedView extends AbstractCustomView {
 		this.button(this.middle, localize('unwrapped.replay', "Replay"), this.pageStore, () => this.restart(), { secondary: true });
 	}
 
-	private renderSegments(): void {
+	/** Draws the progress segments; `elapsed` starts the current one part way, when a page resumes. */
+	private renderSegments(elapsed = 0): void {
 		DOM.clearNode(this.segments);
 		const count = Math.max(1, this.pages.length);
 		for (let i = 0; i < count; i++) {
@@ -589,13 +619,14 @@ export class UnwrappedView extends AbstractCustomView {
 				const duration = this.pages[i]?.duration;
 				if (duration && this.playing) {
 					fill.style.animationDuration = `${duration}ms`;
+					fill.style.animationDelay = `${-Math.max(0, Math.min(duration, elapsed))}ms`;
 					segment.classList.add('timed');
 				} else {
 					segment.classList.add('done');
 				}
 			}
 		}
-		this.card.classList.toggle('paused', !this.playing || this.held);
+		this.card.classList.toggle('paused', !this.playing || this.held || this.reading);
 	}
 
 	private setPlaying(playing: boolean, announce: boolean): void {
@@ -620,8 +651,8 @@ export class UnwrappedView extends AbstractCustomView {
 		if (reset) {
 			this.remaining = page?.duration ?? 0;
 		}
-		this.card?.classList.toggle('paused', !this.playing || this.held);
-		if (!page?.duration || !this.playing || this.held || this.index >= this.pages.length - 1) {
+		this.card?.classList.toggle('paused', !this.playing || this.held || this.reading);
+		if (!page?.duration || !this.playing || this.held || this.reading || this.index >= this.pages.length - 1) {
 			return;
 		}
 		const targetWindow = DOM.getWindow(this.root);
@@ -634,6 +665,20 @@ export class UnwrappedView extends AbstractCustomView {
 		if (this.autoplay.value) {
 			this.remaining = Math.max(0, this.remaining - (Date.now() - this.startedAt));
 			this.autoplay.clear();
+		}
+	}
+
+	/** Reading a detail under the pointer pauses the story, so the page does not turn mid-read. */
+	private setReading(reading: boolean): void {
+		if (this.reading === reading) {
+			return;
+		}
+		this.reading = reading;
+		if (reading) {
+			this.pauseTimer();
+			this.card.classList.add('paused');
+		} else {
+			this.scheduleAutoplay();
 		}
 	}
 
@@ -650,11 +695,16 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_LEAVE, () => {
 			this.field.setPointer(undefined);
 			this.readout.textContent = '';
+			this.setReading(false);
 		}));
+		let suppressClick = false;
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_DOWN, (e: PointerEvent) => {
 			if (e.button !== 0 || interactive(e.target)) {
 				return;
 			}
+			suppressClick = false;
+			// The card keeps the pointer until it is released, so a hold that ends off the card still ends.
+			card.setPointerCapture(e.pointerId);
 			const targetWindow = DOM.getWindow(card);
 			const handle = targetWindow.setTimeout(() => {
 				// Holding the page pauses it, like a story.
@@ -674,9 +724,9 @@ export class UnwrappedView extends AbstractCustomView {
 			}
 			return false;
 		};
-		let suppressClick = false;
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_UP, () => { suppressClick = release(); }));
 		this._register(DOM.addDisposableListener(card, 'pointercancel', () => { release(); }));
+		this._register(DOM.addDisposableListener(card, 'lostpointercapture', () => { release(); }));
 		this._register(DOM.addDisposableListener(card, DOM.EventType.CLICK, (e: MouseEvent) => {
 			if (suppressClick) {
 				suppressClick = false;
@@ -745,6 +795,7 @@ export class UnwrappedView extends AbstractCustomView {
 		if (this.readout.textContent !== (description ?? '')) {
 			this.readout.textContent = description ?? '';
 		}
+		this.setReading(!!description);
 		if (!this.blobby.hidden && scene.surface) {
 			// Blobby rides the wave.
 			const column = Math.floor(unwrappedCols * 0.66);
@@ -994,6 +1045,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this.frame.style.height = `${unwrappedCardHeight * scale}px`;
 		this.card.style.transform = `scale(${scale})`;
 		this.field.setScale(scale);
+		this.relayoutScene();
 	}
 
 	override dispose(): void {

@@ -35,7 +35,8 @@
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	justify-content: center;
+	/* Safe, so the top of the card stays reachable when the view is shorter than the story and its controls. */
+	justify-content: safe center;
 	padding: var(--vscode-spacing-size200);
 	background: var(--unwrapped-backdrop);
 	color: var(--vscode-foreground);
