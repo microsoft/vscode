@@ -14,9 +14,13 @@ import { type IRootConfigChangedAction } from '../../../../../platform/agentHost
 import type { IAgentSubscription } from '../../../../../platform/agentHost/common/state/agentSubscription.js';
 import type { RootState } from '../../../../../platform/agentHost/common/state/sessionState.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ConfigurationScope, Extensions as ConfigurationExtensions, type IConfigurationNode, IConfigurationRegistry } from '../../../../../platform/configuration/common/configurationRegistry.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilter/common/settings.js';
+import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { APPLY_ALL_PROFILES_SETTING, type IWorkbenchConfigurationService } from '../../../configuration/common/configuration.js';
 import { TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
 import { AgentHostSandboxSource, readSandboxSourceEntry } from '../../common/agentHostSandboxSource.js';
 
@@ -130,8 +134,8 @@ suite('AgentHostSandboxSource', () => {
 			}
 		}
 		const settings = new TestConfigurationService({ [AgentSandboxSettingId.AgentSandboxEnabled]: false, [AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true });
-		const sourceA1 = new AgentHostSandboxSource(store.add(new WindowStorage()), new TestUserDataProfileService(), settings);
-		const sourceA2 = new AgentHostSandboxSource(store.add(new WindowStorage()), new TestUserDataProfileService(), settings);
+		const sourceA1 = new AgentHostSandboxSource(store.add(new WindowStorage()), new TestUserDataProfileService(), settings, new NullLogService());
+		const sourceA2 = new AgentHostSandboxSource(store.add(new WindowStorage()), new TestUserDataProfileService(), settings, new NullLogService());
 		const [id1, id2, otherId] = await Promise.all([
 			sourceA1.resolveSourceId(AgentHostClientConnectionKind.Local),
 			sourceA2.resolveSourceId(AgentHostClientConnectionKind.Local),
@@ -188,5 +192,115 @@ suite('AgentHostSandboxSource', () => {
 			dispatchCount: 2,
 			dispatchedKeys: [[id1!], [id1!]],
 		});
+	});
+
+	test('readSandboxSourceEntry isolates custom profiles from leaked applicationValue and applies all-profile settings', () => {
+		const settings = new class extends TestConfigurationService implements Partial<IWorkbenchConfigurationService> {
+			isSettingAppliedForAllProfiles(key: string): boolean {
+				return key === AgentNetworkDomainSettingId.AllowedNetworkDomains || key === AgentSandboxSettingId.AgentSandboxAllowNetwork;
+			}
+			override inspect<T>(key: string) {
+				const base = super.inspect<T>(key);
+				if (key === AgentSandboxSettingId.AgentSandboxEnabled) {
+					// Simulates Settings UI removing chat.agent.sandbox.enabled when selecting experiment default 'on',
+					// while Default profile's unfiltered rawConfiguration still has 'off' in applicationValue.
+					return { ...base, defaultValue: 'on' as T, applicationValue: 'off' as T, userLocalValue: undefined, value: 'on' as T };
+				}
+				if (key === AgentSandboxSettingId.AgentSandboxCredentialEnvVars) {
+					// Default profile credentials must not leak into a custom profile.
+					return { ...base, defaultValue: null as T, applicationValue: { DEFAULT_SECRET: { injectHosts: ['default.example'] } } as T, userLocalValue: undefined, value: null as T };
+				}
+				if (key === AgentSandboxSettingId.AgentSandboxUserConfiguredPaths) {
+					return { ...base, defaultValue: { readwritePaths: [], readonlyPaths: [], deniedPaths: [] } as T, applicationValue: { readwritePaths: ['/default-only'] } as T, userLocalValue: undefined, value: { readwritePaths: [], readonlyPaths: [], deniedPaths: [] } as T };
+				}
+				if (key === AgentSandboxSettingId.AgentSandboxAllowNetwork) {
+					// Listed in applyToAllProfiles: applicationValue wins over stale custom-profile userLocalValue.
+					return { ...base, defaultValue: true as T, applicationValue: false as T, userLocalValue: true as T, value: false as T };
+				}
+				if (key === AgentNetworkDomainSettingId.AllowedNetworkDomains) {
+					// Application-scoped: applicationValue wins over stale custom-profile userLocalValue.
+					return { ...base, defaultValue: [] as T, applicationValue: ['corp.example'] as T, userLocalValue: ['stale-profile.example'] as T, value: ['corp.example'] as T };
+				}
+				return base;
+			}
+		}({
+			[APPLY_ALL_PROFILES_SETTING]: [AgentSandboxSettingId.AgentSandboxAllowNetwork],
+		});
+
+		const entry = readSandboxSourceEntry(settings, AgentHostClientConnectionKind.Local, { isNonDefaultProfile: true });
+		assert.deepStrictEqual({
+			enabled: entry.rules?.enabled,
+			allowNetwork: entry.rules?.allowNetwork,
+			credentials: entry.rules?.credentials,
+			userConfiguredPaths: entry.rules?.['fileSystem.userConfiguredPaths'],
+			allowedNetworkDomains: entry.rules?.allowedNetworkDomains,
+			policy: entry.policy,
+		}, {
+			enabled: 'on',
+			allowNetwork: false,
+			credentials: undefined,
+			userConfiguredPaths: { readwritePaths: [], readonlyPaths: [], deniedPaths: [] },
+			allowedNetworkDomains: ['corp.example'],
+			policy: undefined,
+		});
+	});
+
+	test('readSandboxSourceEntry falls through invalid values, preserves explicit null credential clears, and falls back when defaultValue is absent', () => {
+		const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+		const existingEnabled = registry.getConfigurationProperties()[AgentSandboxSettingId.AgentSandboxEnabled];
+		const testNode: IConfigurationNode = {
+			id: 'test.agentHostSandboxSource',
+			properties: {
+				[AgentSandboxSettingId.AgentSandboxEnabled]: {
+					type: 'string',
+					default: 'on',
+					scope: ConfigurationScope.WINDOW,
+				},
+			},
+		};
+		if (!existingEnabled) {
+			registry.registerConfiguration(testNode);
+		}
+		const expectedRegisteredDefault = (existingEnabled?.default ?? 'on') as string;
+		try {
+			const makeSettings = (enabledEffective: unknown) => new class extends TestConfigurationService implements Partial<IWorkbenchConfigurationService> {
+				isSettingAppliedForAllProfiles(): boolean {
+					return false;
+				}
+				override inspect<T>(key: string) {
+					const base = super.inspect<T>(key);
+					if (key === AgentSandboxSettingId.AgentSandboxEnabled) {
+						return { ...base, userLocalValue: '' as T, defaultValue: undefined, value: enabledEffective as T };
+					}
+					if (key === AgentSandboxSettingId.AgentSandboxAllowLocalNetwork) {
+						// Workspace value must never leak via the inspected.value fallback when defaultValue is missing.
+						return { ...base, userLocalValue: undefined, defaultValue: undefined, workspaceValue: true as T, value: true as T };
+					}
+					if (key === AgentSandboxSettingId.AgentSandboxCredentialEnvVars) {
+						// Explicit remote null clears local credentials rather than falling through to userLocalValue.
+						return { ...base, userLocalValue: { LOCAL_TOKEN: { injectHosts: ['local.example'] } } as T, userRemoteValue: null as T, defaultValue: null as T, value: null as T };
+					}
+					return base;
+				}
+			}({});
+
+			const fromEffective = readSandboxSourceEntry(makeSettings('on'), AgentHostClientConnectionKind.RemoteExtensionHost);
+			const fromRegistered = readSandboxSourceEntry(makeSettings(undefined), AgentHostClientConnectionKind.RemoteExtensionHost);
+			assert.deepStrictEqual({
+				enabledFromEffective: fromEffective.rules?.enabled,
+				enabledFromRegistered: fromRegistered.rules?.enabled,
+				workspaceLeaked: fromEffective.rules?.allowLocalNetwork === true,
+				credentialsCleared: fromEffective.rules?.credentials,
+			}, {
+				enabledFromEffective: 'on',
+				enabledFromRegistered: expectedRegisteredDefault,
+				workspaceLeaked: false,
+				credentialsCleared: undefined,
+			});
+		} finally {
+			if (!existingEnabled) {
+				registry.deregisterConfigurations([testNode]);
+			}
+		}
 	});
 });

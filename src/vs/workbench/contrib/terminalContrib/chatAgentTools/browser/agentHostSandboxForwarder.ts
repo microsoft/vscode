@@ -20,6 +20,7 @@ import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/se
 import { IStorageService } from '../../../../../platform/storage/common/storage.js';
 import { IWorkbenchContribution } from '../../../../common/contributions.js';
 import { AgentHostSandboxSource } from '../../../../services/agentHost/common/agentHostSandboxSource.js';
+import { APPLY_ALL_PROFILES_SETTING } from '../../../../services/configuration/common/configuration.js';
 import { IUserDataProfileService } from '../../../../services/userDataProfile/common/userDataProfile.js';
 import { readAgentHostSandboxValues, SANDBOX_SETTING_KEYS } from '../common/sandboxSettingsReader.js';
 
@@ -81,7 +82,7 @@ export class AgentHostSandboxForwarder extends Disposable implements IWorkbenchC
 				this._pushToAllConnections();
 				return;
 			}
-			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key))) {
+			if (SANDBOX_SETTING_KEYS.some(key => e.affectsConfiguration(key)) || e.affectsConfiguration(APPLY_ALL_PROFILES_SETTING)) {
 				this._desiredLegacy = undefined;
 				this._pushToAllConnections();
 			} else if (e.affectsConfiguration(AgentSandboxSettingId.AgentSandboxProfilesEnabled)) {

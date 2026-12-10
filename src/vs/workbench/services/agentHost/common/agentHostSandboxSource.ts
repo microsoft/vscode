@@ -12,8 +12,12 @@ import { AgentHostSandboxConfigKey, AgentHostSandboxKey, equalsSandboxSourceEntr
 import { ActionType } from '../../../../platform/agentHost/common/state/protocol/actions.js';
 import { ROOT_STATE_URI } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { Registry } from '../../../../platform/registry/common/platform.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId, normalizeAgentSandboxEnabledValue, type AgentSandboxEnabledSettingValue } from '../../../../platform/sandbox/common/settings.js';
 import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
+import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, type IWorkbenchConfigurationService } from '../../configuration/common/configuration.js';
 import { IUserDataProfileService } from '../../userDataProfile/common/userDataProfile.js';
 
 /** Setting IDs that affect a profile's sandbox entry on an agent host. */
@@ -22,23 +26,75 @@ export const SANDBOX_SOURCE_SETTING_KEYS: readonly string[] = [
 	AgentSandboxSettingId.AgentSandboxCredentialEnvVars,
 ];
 
+/** Options controlling profile-aware scope filtering in {@link readSandboxSourceEntry}. */
+export interface ISandboxSourceReadOptions {
+	/**
+	 * Whether the active VS Code profile is a non-default profile with its own
+	 * `settings.json`. When `true`, `applicationValue` and `userLocalValue` are
+	 * filtered to match VS Code's profile-scope rules instead of leaking values
+	 * from `ConfigurationModel.inspect()`'s unfiltered `rawConfiguration`.
+	 */
+	readonly isNonDefaultProfile?: boolean;
+}
+
 function settingIdToHostKey(id: string): AgentHostSandboxKey | undefined {
 	return id === AgentSandboxSettingId.AgentSandboxCredentialEnvVars
 		? AgentHostSandboxKey.MaskedCredentials
 		: sandboxSettingIdToAgentHostKey[id];
 }
 
-function normalizeSandboxValue(key: AgentHostSandboxKey, value: unknown): unknown {
+function isWorkbenchConfigurationService(service: IConfigurationService): service is IWorkbenchConfigurationService {
+	return typeof (service as Partial<IWorkbenchConfigurationService>).isSettingAppliedForAllProfiles === 'function';
+}
+
+function isSettingAppliedForAllProfiles(configurationService: IConfigurationService, settingId: string): boolean {
+	if (isWorkbenchConfigurationService(configurationService)) {
+		return configurationService.isSettingAppliedForAllProfiles(settingId);
+	}
+	const scope = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).getConfigurationProperties()[settingId]?.scope;
+	if (scope && APPLICATION_SCOPES.includes(scope)) {
+		return true;
+	}
+	const allProfilesSettings = configurationService.getValue<string[]>(APPLY_ALL_PROFILES_SETTING);
+	return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(settingId);
+}
+
+function getRegisteredDefaultValue(settingId: string): unknown {
+	const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
+	return (registry.getConfigurationProperties()[settingId] ?? registry.getExcludedConfigurationProperties()[settingId])?.default;
+}
+
+const enum NormalizedSandboxValueKind {
+	Value,
+	ExplicitClear,
+	Invalid,
+}
+
+type NormalizedSandboxValue =
+	| { readonly kind: NormalizedSandboxValueKind.Value; readonly value: unknown }
+	| { readonly kind: NormalizedSandboxValueKind.ExplicitClear }
+	| { readonly kind: NormalizedSandboxValueKind.Invalid };
+
+function normalizeSandboxValue(key: AgentHostSandboxKey, value: unknown): NormalizedSandboxValue {
 	if (key === AgentHostSandboxKey.MaskedCredentials) {
-		return value === null || value === undefined ? undefined : { envVars: value };
+		if (value === null) {
+			return { kind: NormalizedSandboxValueKind.ExplicitClear };
+		}
+		if (value && typeof value === 'object' && !Array.isArray(value)) {
+			return { kind: NormalizedSandboxValueKind.Value, value: { envVars: value } };
+		}
+		return { kind: NormalizedSandboxValueKind.Invalid };
 	}
 	if (key === AgentHostSandboxKey.Enabled) {
 		if (typeof value === 'boolean' || value === AgentSandboxEnabledValue.On || value === AgentSandboxEnabledValue.Off) {
-			return normalizeAgentSandboxEnabledValue(value as AgentSandboxEnabledSettingValue);
+			return { kind: NormalizedSandboxValueKind.Value, value: normalizeAgentSandboxEnabledValue(value as AgentSandboxEnabledSettingValue) };
 		}
-		return undefined;
+		return { kind: NormalizedSandboxValueKind.Invalid };
 	}
-	return value;
+	if (value === undefined || value === null) {
+		return { kind: NormalizedSandboxValueKind.Invalid };
+	}
+	return { kind: NormalizedSandboxValueKind.Value, value };
 }
 
 /**
@@ -61,19 +117,29 @@ function withOnlyDeniedPaths(key: AgentHostSandboxKey, value: unknown): unknown 
 }
 
 /**
- * Composes an object-valued `fileSystem.*` setting field-wise across
- * `default` -> `application` -> `userLocal` -> `userRemote` (on `RemoteExtensionHost`),
- * filtering client-local scopes to denials only on non-local hosts so remote
- * grants never drop local filesystem denials.
+ * Composes an object-valued `fileSystem.*` setting field-wise across the
+ * applicable scopes (`default` -> `application` / `userLocal` -> `userRemote`
+ * on `RemoteExtensionHost`), filtering client-local scopes to denials only on
+ * non-local hosts so remote grants never drop local filesystem denials.
  */
 function readComposedFileSystemRule(
 	key: AgentHostSandboxKey,
 	inspected: { readonly defaultValue?: unknown; readonly applicationValue?: unknown; readonly userLocalValue?: unknown; readonly userRemoteValue?: unknown },
 	connectionKind: AgentHostClientConnectionKind | undefined,
+	useApplicationValue: boolean,
+	useUserLocalValue: boolean,
+	fallbackDefault: unknown,
 ): Record<string, unknown> | undefined {
 	const otherMachine = connectionKind !== AgentHostClientConnectionKind.Local;
 	let merged: Record<string, unknown> | undefined;
-	for (const layer of [inspected.defaultValue, inspected.applicationValue, inspected.userLocalValue]) {
+	const localLayers: unknown[] = [inspected.defaultValue !== undefined ? inspected.defaultValue : fallbackDefault];
+	if (useApplicationValue) {
+		localLayers.push(inspected.applicationValue);
+	}
+	if (useUserLocalValue) {
+		localLayers.push(inspected.userLocalValue);
+	}
+	for (const layer of localLayers) {
 		if (!layer || typeof layer !== 'object' || Array.isArray(layer)) {
 			continue;
 		}
@@ -92,19 +158,26 @@ function readComposedFileSystemRule(
  * Reads this profile's sandbox entry (`{ rules, policy }`) for `connectionKind`.
  *
  * - `rules` carries the effective non-policy values (user remote/local,
- *   application, and registered/experiment defaults — never workspace values).
- *   Object-valued `fileSystem.*` settings compose field-wise across scopes,
- *   filtering client-local grants on non-local hosts before overlaying
- *   `userRemoteValue` on `RemoteExtensionHost`. `advanced.runtime` is omitted
- *   on non-local hosts unless set in `userRemoteValue` on `RemoteExtensionHost`.
+ *   applicable application settings, and registered/experiment defaults — never
+ *   workspace values). Because `IConfigurationService.inspect()` exposes each
+ *   layer's unfiltered `rawConfiguration`, `applicationValue` is consulted only
+ *   for settings applied to all profiles and `userLocalValue` is skipped for
+ *   those settings on non-default profiles. Object-valued `fileSystem.*`
+ *   settings compose field-wise across scopes, filtering client-local grants on
+ *   non-local hosts before overlaying `userRemoteValue` on `RemoteExtensionHost`.
+ *   `advanced.runtime` is omitted on non-local hosts unless set in
+ *   `userRemoteValue` on `RemoteExtensionHost`.
  * - `policy` carries `inspect().policyValue` separately so the host can apply
  *   VS Code policy above both personal rules and an assigned host sandbox profile.
  */
 export function readSandboxSourceEntry(
 	configurationService: IConfigurationService,
 	connectionKind: AgentHostClientConnectionKind | undefined,
+	options?: ISandboxSourceReadOptions,
 ): ISandboxSourceEntry {
 	const otherMachine = connectionKind !== AgentHostClientConnectionKind.Local;
+	const isNonDefaultProfile = !!options?.isNonDefaultProfile;
+	const workbenchConfig = isWorkbenchConfigurationService(configurationService);
 	const rules: Record<string, unknown> = {};
 	const policy: Record<string, unknown> = {};
 
@@ -118,42 +191,71 @@ export function readSandboxSourceEntry(
 		// Policy part: applies to every host kind.
 		if (inspected.policyValue !== undefined) {
 			const normalizedPolicy = normalizeSandboxValue(key, inspected.policyValue);
-			if (normalizedPolicy !== undefined) {
-				policy[key] = normalizedPolicy;
+			if (normalizedPolicy.kind === NormalizedSandboxValueKind.Value) {
+				policy[key] = normalizedPolicy.value;
 			}
 		}
 
+		// Match VS Code's profile scoping: inspect() reads each layer's rawConfiguration, so
+		// applicationValue leaks Default-profile non-application settings into custom profiles
+		// and userLocalValue leaks stale custom-profile values for all-profile settings.
+		const appliedForAllProfiles = isSettingAppliedForAllProfiles(configurationService, id);
+		const useApplicationValue = appliedForAllProfiles;
+		const useUserLocalValue = !isNonDefaultProfile || !appliedForAllProfiles;
+
 		// Object-valued filesystem settings compose field-wise across scopes so remote values never drop local denials.
 		if (key.startsWith('fileSystem.')) {
-			const composed = readComposedFileSystemRule(key, inspected, connectionKind);
+			const fallbackDefault = workbenchConfig ? getRegisteredDefaultValue(id) : undefined;
+			const composed = readComposedFileSystemRule(key, inspected, connectionKind, useApplicationValue, useUserLocalValue, fallbackDefault);
 			if (composed !== undefined) {
 				rules[key] = composed;
 			}
 			continue;
 		}
 
-		// Non-policy effective value: userRemote (on RemoteExtensionHost) > userLocal > application > default (incl. experiments).
-		let rawRule: unknown;
-		if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost && inspected.userRemoteValue !== undefined) {
-			rawRule = inspected.userRemoteValue;
-		} else if (key === AgentHostSandboxKey.AdvancedRuntime && otherMachine) {
-			continue;
-		} else if (inspected.userLocalValue !== undefined) {
-			rawRule = inspected.userLocalValue;
-		} else if (inspected.applicationValue !== undefined) {
-			rawRule = inspected.applicationValue;
-		} else {
-			rawRule = inspected.defaultValue;
+		// Non-policy effective value: userRemote (on RemoteExtensionHost) > applicable local/application layer > default (incl. experiments).
+		// Invalid higher-layer values fall through to lower scopes instead of dropping the key.
+		const candidates: unknown[] = [];
+		if (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost) {
+			candidates.push(inspected.userRemoteValue);
+		}
+		if (!(key === AgentHostSandboxKey.AdvancedRuntime && otherMachine)) {
+			if (useApplicationValue && !useUserLocalValue) {
+				candidates.push(inspected.applicationValue);
+			} else {
+				if (useUserLocalValue) {
+					candidates.push(inspected.userLocalValue);
+				}
+				if (useApplicationValue) {
+					candidates.push(inspected.applicationValue);
+				}
+			}
+			candidates.push(inspected.defaultValue);
+			// Safe fallback when defaultValue is absent (never reads workspace, policy, or foreign remote values).
+			if (inspected.workspaceValue === undefined
+				&& inspected.workspaceFolderValue === undefined
+				&& inspected.policyValue === undefined
+				&& (connectionKind === AgentHostClientConnectionKind.RemoteExtensionHost || inspected.userRemoteValue === undefined)) {
+				candidates.push(inspected.value);
+			}
+			if (workbenchConfig) {
+				candidates.push(getRegisteredDefaultValue(id));
+			}
 		}
 
-		if (rawRule === undefined) {
-			continue;
+		for (const candidate of candidates) {
+			if (candidate === undefined) {
+				continue;
+			}
+			const normalizedRule = normalizeSandboxValue(key, candidate);
+			if (normalizedRule.kind === NormalizedSandboxValueKind.ExplicitClear) {
+				break;
+			}
+			if (normalizedRule.kind === NormalizedSandboxValueKind.Value) {
+				rules[key] = normalizedRule.value;
+				break;
+			}
 		}
-		const normalizedRule = normalizeSandboxValue(key, rawRule);
-		if (normalizedRule === undefined) {
-			continue;
-		}
-		rules[key] = normalizedRule;
 	}
 
 	return {
@@ -173,10 +275,16 @@ export class AgentHostSandboxSource {
 		@IStorageService private readonly _storageService: IStorageService,
 		@IUserDataProfileService private readonly _userDataProfileService: IUserDataProfileService,
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
+		@ILogService private readonly _logService: ILogService,
 	) { }
 
 	get currentProfileResource(): URI | undefined {
 		return this._userDataProfileService?.currentProfile?.settingsResource;
+	}
+
+	private _isNonDefaultProfile(): boolean {
+		const profile = this._userDataProfileService?.currentProfile;
+		return !!profile && !profile.isDefault && !profile.useDefaultFlags?.settings;
 	}
 
 	private _storageKey(resource: URI, connectionKind: AgentHostClientConnectionKind | undefined): string {
@@ -211,7 +319,7 @@ export class AgentHostSandboxSource {
 
 	/** Reads the current profile's sandbox entry (`{ rules, policy }`) for `connectionKind`. */
 	readEntry(connectionKind: AgentHostClientConnectionKind | undefined): ISandboxSourceEntry {
-		return readSandboxSourceEntry(this._configurationService, connectionKind);
+		return readSandboxSourceEntry(this._configurationService, connectionKind, { isNonDefaultProfile: this._isNonDefaultProfile() });
 	}
 
 	private _dispatchIfNeeded(
@@ -222,11 +330,13 @@ export class AgentHostSandboxSource {
 		if (!root || root instanceof Error || !root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
 			return false;
 		}
-		const desired = this.readEntry(connection.clientConnectionKind);
+		const isNonDefaultProfile = this._isNonDefaultProfile();
+		const desired = readSandboxSourceEntry(this._configurationService, connection.clientConnectionKind, { isNonDefaultProfile });
 		const rawBySource = root.config.values[AgentHostSandboxConfigKey.SandboxBySource];
 		const bySource = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, rawBySource) ? rawBySource : undefined;
 		const current = bySource?.[sourceId];
 		if (!current || !equalsSandboxSourceEntry(current, desired)) {
+			this._logService.debug(`[AgentHostSandboxSource] Dispatching sandboxBySource[${sourceId}] (enabled=${desired.rules?.enabled}, allowLocalNetwork=${desired.rules?.allowLocalNetwork}, nonDefaultProfile=${isNonDefaultProfile}, hasPolicy=${!!desired.policy && Object.keys(desired.policy).length > 0})`);
 			connection.dispatch(ROOT_STATE_URI, {
 				type: ActionType.RootConfigChanged,
 				config: {
