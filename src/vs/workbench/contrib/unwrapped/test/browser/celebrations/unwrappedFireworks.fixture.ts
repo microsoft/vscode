@@ -8,4 +8,4 @@ import { unwrappedFireworks } from '../../../browser/celebrations/unwrappedFirew
 import { unwrappedCelebrationFixtures } from './unwrappedCelebrationFixtureUtils.js';
 
 // Keep this list in step with the celebration's moments: each gets a settled still.
-export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedFireworks, ['finale']));
+export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedFireworks, ['launch', 'year', 'turns', 'streak', 'languages', 'verdict', 'finale']));
