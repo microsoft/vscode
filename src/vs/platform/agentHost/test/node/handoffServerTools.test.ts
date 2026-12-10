@@ -138,11 +138,22 @@ suite('Handoff tool', () => {
 
 	test('asks the user, switches the chat to the chosen agent and queues its prompt', async () => {
 		const { run, questions, handoff, display } = createHarness({ answer: '0' });
-		const result = await run(handoffs);
-		assert.deepStrictEqual({ questions, ...handoff(), display: display(handoffs, result), endsTurn: /End this turn now/.test(result) }, {
-			questions: [{ title: 'Hand Off', message: 'The plan is ready.', options: ['Start Implementation (Implementer: Implement the plan above.)', 'Continue Here (Agent: Refine the plan.)'] }],
+		const prompt = 'Implement the plan above. Include tests and update the documentation to explain how the new behavior works.\n```\nPreserve the examples.';
+		const args = { ...handoffs, handoffs: [{ ...handoffs.handoffs[0], prompt }, handoffs.handoffs[1]] };
+		const result = await run(args);
+		assert.deepStrictEqual({
+			title: questions[0]?.title,
+			options: questions[0]?.options,
+			showsFullPrompt: questions[0]?.message?.includes(`\`\`\`\`plaintext\n${prompt}\n\`\`\`\``),
+			...handoff(),
+			display: display(args, result),
+			endsTurn: /End this turn now/.test(result),
+		}, {
+			title: 'Hand Off',
+			options: ['Start Implementation (Implementer)', 'Continue Here (Agent)'],
+			showsFullPrompt: true,
 			draftAgent: { uri: implementerUri },
-			queued: [{ kind: PendingMessageKind.Queued, text: 'Implement the plan above.', agent: { uri: implementerUri } }],
+			queued: [{ kind: PendingMessageKind.Queued, text: prompt, agent: { uri: implementerUri } }],
 			display: 'Handoff chosen',
 			endsTurn: true,
 		});
@@ -192,10 +203,10 @@ suite('Handoff tool', () => {
 			sameCredentials: queuedCredentials === credentials,
 		}, {
 			catalogRequests: [{ session, chat, sameCredentials: true }],
-			options: ['Start Implementation (model: Model Two) (Implementer: Implement the plan above.)', 'Continue Here (model: Model One) (Agent: Refine the plan.)'],
+			options: ['Start Implementation (model: Model Two) (Implementer)', 'Continue Here (model: Model One) (Agent)'],
 			draft: updatedDraft,
 			persistedDraft: updatedDraft,
-			queued: [{ text: handoffs.handoffs[0].prompt, origin: draft.origin, agent: updatedDraft.agent, model: updatedDraft.model }],
+			queued: [{ text: handoffs.handoffs[0].prompt, origin: { kind: MessageKind.Tool }, agent: updatedDraft.agent, model: updatedDraft.model }],
 			sameCredentials: true,
 		});
 	});

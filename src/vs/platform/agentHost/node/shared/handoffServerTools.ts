@@ -6,6 +6,7 @@
 import { raceCancellationError } from '../../../../base/common/async.js';
 import { CancellationTokenSource, type CancellationToken } from '../../../../base/common/cancellation.js';
 import { CancellationError } from '../../../../base/common/errors.js';
+import { MarkdownString } from '../../../../base/common/htmlContent.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentModelInfo } from '../../common/agent.js';
@@ -37,7 +38,6 @@ export interface IHandoffToolAccessor {
 /** The name that selects the provider's default agent instead of a custom one, as `/agent` accepts it. */
 const DEFAULT_AGENT_NAME = 'agent';
 const MAX_HANDOFFS = 5;
-const PROMPT_PREVIEW_LENGTH = 100;
 const handoffQuestionId = 'handoff';
 const queuedResultPrefix = 'Handed off to';
 const declinedResultPrefix = 'No handoff:';
@@ -130,15 +130,22 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 		target: targets[index] as IResolvedAgent,
 		model: handoff.model === undefined ? undefined : resolveHandoffModel(handoff.model, models),
 	}));
+	const options = resolved.map((handoff, index) => ({
+		id: String(index),
+		label: handoff.model ? localize('handoff.optionLabelWithModel', "{0} (model: {1})", handoff.label, handoff.model.name) : handoff.label,
+		description: agentDisplayName(handoff.target),
+	}));
+	const confirmation = new MarkdownString().appendText(input.message ?? localize('handoff.message', "How do you want to continue?"));
+	for (const [index, option] of options.entries()) {
+		confirmation.appendMarkdown('\n\n')
+			.appendText(localize('handoff.optionPrompt', "{0} ({1})", option.label, option.description))
+			.appendCodeblock('plaintext', resolved[index].prompt);
+	}
 	const answer = await askServerToolSingleSelect(stateManager, context, turnId, {
 		id: handoffQuestionId,
 		title: localize('handoff.title', "Hand Off"),
-		message: input.message ?? localize('handoff.message', "How do you want to continue?"),
-		options: resolved.map((handoff, index) => ({
-			id: String(index),
-			label: handoff.model ? localize('handoff.optionLabelWithModel', "{0} (model: {1})", handoff.label, handoff.model.name) : handoff.label,
-			description: localize('handoff.optionDescription', "{0}: {1}", agentDisplayName(handoff.target), previewPrompt(handoff.prompt)),
-		})),
+		message: confirmation.value,
+		options,
 	});
 	if (!answer) {
 		throw new CancellationError();
@@ -162,7 +169,7 @@ async function handOff(accessor: IHandoffToolAccessor | undefined, stateManager:
 		type: ActionType.ChatPendingMessageSet,
 		kind: PendingMessageKind.Queued,
 		id: generateUuid(),
-		message: { text: chosen.prompt, origin: { kind: MessageKind.User }, ...(agent ? { agent } : {}), ...(model ? { model } : {}) },
+		message: { text: chosen.prompt, origin: { kind: MessageKind.Tool }, ...(agent ? { agent } : {}), ...(model ? { model } : {}) },
 	}, credentials);
 	const modelResult = chosen.model ? ` with model ${JSON.stringify(chosen.model.name)}` : '';
 	return `${queuedResultPrefix} ${JSON.stringify(agentDisplayName(chosen.target))}${modelResult}: this chat now uses that selection, and its prompt ${JSON.stringify(chosen.prompt)} is queued to run when this turn ends. End this turn now without calling more tools or replying.`;
@@ -214,11 +221,6 @@ function resolveAgent(name: string, agents: readonly AgentCustomization[]): IRes
 
 function agentDisplayName(target: IResolvedAgent): string {
 	return target.agent?.name ?? localize('handoff.defaultAgent', "Agent");
-}
-
-function previewPrompt(prompt: string): string {
-	const singleLine = prompt.replace(/\s+/g, ' ').trim();
-	return singleLine.length > PROMPT_PREVIEW_LENGTH ? `${singleLine.slice(0, PROMPT_PREVIEW_LENGTH - 1)}…` : singleLine;
 }
 
 /** The arguments of a well-formed call with no extra properties, or `undefined`. */

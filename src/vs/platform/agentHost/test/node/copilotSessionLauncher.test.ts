@@ -36,7 +36,7 @@ import { McpServerType } from '../../../mcp/common/mcpPlatformTypes.js';
 import type { TerminalSandboxEngine } from '../../../sandbox/common/terminalSandboxEngine.js';
 import { type ITelemetryService, TelemetryConfiguration, TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import type { IByokLmBridgeConnection, IByokLmChatRequest, IByokLmChatResult, IByokLmModelInfo } from '../../common/agentHostByokLm.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, platformSessionSchema, type IAgentHostWorkspaceTrust, type SchemaValues } from '../../common/agentHostSchema.js';
 import type { IAgentHostManagedSettingsPermissions } from '../../common/agentHostManagedSettings.js';
 import { toClientPluginMcpDefaultCwdsMeta } from '../../common/meta/clientPluginCustomizationMeta.js';
 import { withAgentToolFullReferenceName, withAgentToolOrigin } from '../../common/meta/agentToolDefinitionMeta.js';
@@ -4613,6 +4613,29 @@ suite('CopilotSessionLauncher resume config', () => {
 			[...definitions, { name: 'openBrowserPage' }, { name: 'clickElement' }],
 		];
 		assert.deepStrictEqual(changes.map(tools => isDeepStrictEqual(appliedConfiguration.sessionConfig, appliedConfiguration.resolve(tools).sessionConfig)), [true, true, false, false, false, true, false]);
+	});
+
+	test('translates custom-agent handoffs only when the feature is enabled', async () => {
+		const store = disposables.add(new DisposableStore());
+		const uri = URI.file('/workspace/.github/agents/planner.agent.md');
+		const snapshot: CopilotSessionLaunchPlan['snapshot'] = {
+			discoveredAgents: [toParsedAgent({ uri, name: 'Planner' })],
+			additionalRootInstructions: [], tools: [], plugins: [], mcpServers: {},
+		};
+		const results = [];
+		for (const enabled of [undefined, false, true]) {
+			const config = await buildResumeConfig(createLauncher(store, {
+				[AgentHostHandoffsEnabledConfigKey]: enabled,
+			}, '---\nname: Planner\ntools: [read_file]\nhandoffs: [{ label: Implement, agent: agent, prompt: Implement the plan. }]\n---\nPlan.'), undefined, snapshot);
+			const agent = config.agents?.definitions?.find(agent => agent.name === getSdkCustomAgentName(uri));
+			assert.ok(agent);
+			results.push({ hasHandoffInstructions: agent.prompt.includes('## Handoffs'), tools: agent.tools });
+		}
+		assert.deepStrictEqual(results, [
+			{ hasHandoffInstructions: false, tools: ['read_file'] },
+			{ hasHandoffInstructions: false, tools: ['read_file'] },
+			{ hasHandoffInstructions: true, tools: ['read_file', 'handoff'] },
+		]);
 	});
 
 	test('sends the hooks of custom agents only when every session folder is trusted', async () => {

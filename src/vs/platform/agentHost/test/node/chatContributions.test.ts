@@ -2391,21 +2391,22 @@ suite('AgentHostChatContributions', () => {
 		});
 	});
 
-	test('queue drain preserves the initiating client on a server-dispatched queued message', () => {
+	test('queue drain forwards a handoff as prompt text with the initiating client', () => {
 		const queue = createQueueDrainContributions(disposables);
 		const clientContext = { ...createUnknownAgentHostClientTelemetryContext(AgentHostClientType.EditorWindow), assignmentContext: 'caller-context' };
 		queue.turnTracker.turnStarted(queue.agent, queue.chat, queue.session, 'active-turn', undefined, undefined, 'default', undefined, undefined, clientContext, 'initiating-client');
 		startTurn(queue, 'active-turn');
-		const queued = queuedMessage('handoff', 'continue with the plan');
+		const message = { text: '/rename Suggested title', origin: { kind: MessageKind.Tool } };
+		const queued = { ...queuedMessage('handoff', message.text), message };
 		queue.stateManager.dispatchServerAction(queue.chat, queued);
 		queue.service.didDispatchAction(dispatchedAction(queue.chat, queue.session, queued));
 		completeTurn(queue, 'active-turn');
 
 		assert.deepStrictEqual({
-			admitted: queue.admitted.map(({ clientId, message }) => [clientId, message.text]),
+			admitted: queue.admitted.map(({ clientId, message }) => ({ clientId, message })),
 			clientContext: queue.admittedClientContexts[0],
 		}, {
-			admitted: [['initiating-client', 'continue with the plan']],
+			admitted: [{ clientId: 'initiating-client', message }],
 			clientContext,
 		});
 		queue.turnTracker.turnCompleted(queue.chat, 'active-turn', 'success');
