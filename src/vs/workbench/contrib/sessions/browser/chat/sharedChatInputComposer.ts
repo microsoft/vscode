@@ -78,6 +78,7 @@ import { getUnstartedSessionError, offerUnstartedSessionPrompt } from './unstart
 import { hasSendableModelSelection } from './sessionModelPickerState.js';
 import { ISessionModelSelection, SessionModelSelection } from './sessionModelSelection.js';
 import { SessionReferenceCompletions } from './sessionReferenceCompletions.js';
+import { SessionsWindowTitleProvider } from './sessionsWindowTitleProvider.js';
 import { SessionTypePicker } from './sessionTypePicker.js';
 import { ChatInputPickerResponsiveLayout } from '../../../chat/browser/widget/input/chatInputPickerResponsiveLayout.js';
 import { markOnboardingTarget } from '../../../onboarding/browser/spotlight/onboardingTarget.js';
@@ -418,6 +419,7 @@ export class SharedChatInputComposer extends Disposable implements INewSessionCo
 			}
 		}));
 		this._register(this.instantiationService.createInstance(SessionReferenceCompletions, widget, () => this.options.session.get()));
+		this._register(this.instantiationService.createInstance(SessionsWindowTitleProvider));
 		if (this.options.supportsBackground) {
 			SharedChatInputComposer._backgroundComposers.set(widget, this);
 			this._register(toDisposable(() => SharedChatInputComposer._backgroundComposers.delete(widget)));

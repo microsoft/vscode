@@ -68,6 +68,8 @@ import { getChatSessionType } from '../../../../common/model/chatUri.js';
 import { attachedContextCompletionAdditionalTriggerCharacters, computeCompletionRanges, escapeForCharClass, getAttachedContextCompletionMatch, getAttachedContextCompletionSortText, getCompletionRangeWord, getPromptSlashCommandFilterText, IChatCompletionRangeResult, isEmptyUpToCompletionWord } from './chatInputCompletionUtils.js';
 import { InputEditorCommandArgumentHint } from './chatInputCommandArgumentHint.js';
 import { getAgentSessionProviderIcon, AgentSessionProviders } from '../../../agentSessions/agentSessions.js';
+import { registerSessionTitleProvider } from '../../../chatSessionTitleResolution.js';
+import { ISessionTitleCandidate } from './sessionTitleMatcher.js';
 
 /**
  * Regex matching a slash command word (e.g. `/foo`) with Unicode characters.
@@ -1160,6 +1162,25 @@ export class BuiltinDynamicCompletions extends Disposable {
 		this._register(CommandsRegistry.registerCommand(BuiltinDynamicCompletions.addReferenceCommand, (_services, arg) => {
 			assertType(arg instanceof ReferenceArgument);
 			return this.cmdAddReference(arg);
+		}));
+
+		// The workbench's session list answers `#session:<title>` resolution for
+		// every composer in this window, so a fully typed title resolves the same
+		// way a suggestion was accepted (see `resolveSessionTitleReferencesInText`).
+		this._register(registerSessionTitleProvider('workbench', {
+			getSessionTitleCandidates: async (cancel): Promise<ISessionTitleCandidate[]> => {
+				const candidates: ISessionTitleCandidate[] = [];
+				const providerFilter = [AgentSessionProviders.Local, AgentSessionProviders.Background, AgentSessionProviders.AgentHostCopilot];
+				for await (const group of this.chatSessionsService.getChatSessionItems(providerFilter, cancel)) {
+					if (cancel.isCancellationRequested) {
+						break;
+					}
+					for (const item of group.items) {
+						candidates.push({ title: item.label, resource: item.resource });
+					}
+				}
+				return candidates;
+			}
 		}));
 	}
 
