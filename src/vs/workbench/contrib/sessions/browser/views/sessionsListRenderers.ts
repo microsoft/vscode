@@ -1942,10 +1942,15 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			!isTitleOnlySession(element, reader, this.rowConfig) || (this.rowConfig.compact() && (collapsible || comparisonAttemptLabel !== undefined))
 		));
 		const compactParentStatus = derived(reader => getCompactParentStatus(element, reader, this.rowConfig));
+		// Failing PR checks promote the session's own status above Working and Unread.
+		const ownPullRequestAttention = derived(reader => {
+			const nested = this.rowConfig.nestedStatus;
+			return !!nested?.enabled.read(reader) && getSessionOwnStatusCategory(element, reader, nested.mainChatFailingCI.read(reader)) === NestedStatusCategory.PullRequestAttention;
+		});
 		// Nested status shows an indicator only when the row needs attention, never the read-indicator dot.
 		const statusNeedsAttention = derived(reader => {
 			const aggregate = compactParentStatus.read(reader);
-			if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
+			if ((aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) || ownPullRequestAttention.read(reader)) {
 				return true;
 			}
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
@@ -1987,6 +1992,8 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const aggregate = compactParentStatus.read(reader);
 				if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
 					renderNestedCategoryIcon(template.inlineStatusIcon, aggregate, element.resource);
+				} else if (ownPullRequestAttention.read(reader)) {
+					renderNestedCategoryIcon(template.inlineStatusIcon, NestedStatusCategory.PullRequestAttention, element.resource);
 				} else {
 					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 				}
@@ -2209,7 +2216,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				const ownCategory = getSessionOwnStatusCategory(element, reader, nestedStatus.mainChatFailingCI.read(reader));
 				const top = summary?.ranked[0];
 				const attention = getSessionRowAttention(ownCategory, top && { category: top.category, count: summary?.counts.get(top.category) ?? 0 });
-				const ownLabel = statusMessage ?? (ownCategory !== NestedStatusCategory.Idle ? getNestedStatusCategoryName(ownCategory) : undefined);
+				const ownLabel = ownCategory === NestedStatusCategory.PullRequestAttention
+					? getNestedStatusCategoryName(ownCategory)
+					: statusMessage ?? (ownCategory !== NestedStatusCategory.Idle ? getNestedStatusCategoryName(ownCategory) : undefined);
 				descriptionDisposable.clear();
 				if (attention.includesNested) {
 					this.renderNestedSummaryButton(row, element, attention.category, attention.count, nestedStatus, reader.store);

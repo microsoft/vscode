@@ -891,6 +891,31 @@ suite('Sessions - SessionsList', () => {
 			}, { label: 'PR needs attention', warning: true });
 		});
 
+		test('shows promoted PR attention instead of a working parent status', () => {
+			const fixture = buildTestSession({
+				id: 'working-ci', title: 'Parent', workspace: 'project', mainChatStatus: SessionStatus.InProgress, mainChatIsRead: true,
+				chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.Completed, isRead: false }],
+			});
+			const harness = createNestedStatusHarness([fixture.session]);
+			harness.instantiationService.stubInstance(BlockedSessions, new class extends mock<BlockedSessions>() {
+				override readonly failingCIIncludingWorking = constObservable(new Map([[fixture.session, new Set([fixture.session.mainChat.get().resource])]]));
+				override dispose(): void { }
+			}());
+			const container = harness.createContainer(400, 500);
+			const list = harness.store.add(harness.instantiationService.createInstance(NestedStatusRendererTestList, container, {
+				enableNestedStatus: true, grouping: () => SessionsGrouping.Workspace, sorting: () => SessionsSorting.Created,
+				compact: () => false, onSessionOpen: () => { },
+			}));
+			list.layout(500, 400);
+			const row = list.getItemRow({ session: fixture.session.resource });
+			assert.ok(row);
+			assert.deepStrictEqual({
+				label: row.querySelector('.session-own-status-label')?.textContent,
+				warning: !!row.querySelector('.session-own-status .codicon-circle-filled-compact'),
+				working: !!row.querySelector('.session-own-status .codicon-loading'),
+			}, { label: 'PR needs attention', warning: true, working: false });
+		});
+
 		test('preserves keyboard focus by chat through reordered and removed previews', () => {
 			const { fixture, list, hover, hoverService } = renderKeyboardHover();
 			list.setFocusedItem({ session: fixture.session.resource });
