@@ -284,12 +284,18 @@
 	--chat-input-radius: var(--vscode-cornerRadius-xLarge);
 }
 
-/* The dismiss keeps its 44px target, centred on the first line of text and
- * reaching into the notice's padding, so it neither drops below the text nor
- * makes a one-line notice taller. */
+/* Center the 44px targets on the first line. Only the outer action can use the
+ * end padding, and only a header with no following row can use the bottom padding. */
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-widget .chat-input-notice-action {
 	margin-block: calc((var(--chat-input-notification-line-height) - var(--mobile-target)) / 2);
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-widget .chat-input-notice-action:last-child {
 	margin-inline-end: calc(-1 * var(--vscode-spacing-size120));
+}
+
+.monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-notification-header:not(:last-child) > .chat-input-notice-action {
+	margin-block-end: 0;
 }
 
 .monaco-workbench.agent-sessions-workbench.mobile-workbench .interactive-session .chat-input-container {
