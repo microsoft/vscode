@@ -221,9 +221,11 @@ suite('Container wrapper', () => {
 			restrictions: [
 				errorOf(() => toAppleRunCommand('run', ['--security-opt', 'seccomp=/profile.json', 'alpine'], resources)),
 				errorOf(() => toAppleRunCommand('create', ['--security-opt', 'no-new-privileges', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('run', ['--security-opt', 'seccomp=unconfined:profile.json', 'alpine'], resources)),
 				errorOf(() => toAppleRunCommand('run', ['--runtime', 'runsc', 'alpine'], resources)),
 				errorOf(() => toAppleBuildCommand(['--network', 'none', '.'])),
 				errorOf(() => toAppleBuildCommand(['--security-opt', 'apparmor=strict', '.'])),
+				errorOf(() => toAppleBuildCommand(['--security-opt', 'seccomp:unconfined=profile.json', '.'])),
 			],
 			// Relaxing Docker's defaults or choosing them is left out.
 			relaxations: {
@@ -256,9 +258,11 @@ suite('Container wrapper', () => {
 			restrictions: [
 				'Error: --security-opt seccomp=/profile.json is not supported by Apple container.',
 				'Error: --security-opt no-new-privileges is not supported by Apple container.',
+				'Error: --security-opt seccomp=unconfined:profile.json is not supported by Apple container.',
 				'Error: --runtime runsc is not supported by Apple container.',
 				'Error: --network none is not supported by Apple container\'s builder.',
 				'Error: --security-opt apparmor=strict is not supported by Apple container\'s builder.',
+				'Error: --security-opt seccomp:unconfined=profile.json is not supported by Apple container\'s builder.',
 			],
 			relaxations: { run: ['--security-opt'], build: ['--network', '--security-opt'] },
 			volumeSubpath: 'Error: --mount volume-subpath is not supported by Apple container.',

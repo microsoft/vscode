@@ -132,7 +132,10 @@ export function toAppleMount(mount: string): { readonly option: '--mount' | '--v
  * profile or `no-new-privileges`, rather than running a container without a restriction that it asks for.
  */
 function relaxesDockerDefaults(securityOpt: string): boolean {
-	const [key, value] = securityOpt.split(/[=:]/, 2);
+	// The value is all of the rest, also when it has another separator, like a profile `unconfined:profile.json`.
+	const separator = securityOpt.search(/[=:]/);
+	const key = separator < 0 ? securityOpt : securityOpt.substring(0, separator);
+	const value = separator < 0 ? undefined : securityOpt.substring(separator + 1);
 	return (['seccomp', 'apparmor', 'systempaths'].includes(key) && value === 'unconfined')
 		|| (key === 'label' && value === 'disable')
 		|| (key === 'no-new-privileges' && value === 'false');
