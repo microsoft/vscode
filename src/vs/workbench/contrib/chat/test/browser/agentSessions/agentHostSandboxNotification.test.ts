@@ -1303,7 +1303,7 @@ suite('AgentHostSandboxNotification', () => {
 				remote: rendered.element.textContent,
 				local: service.notifications.get(id)?.description,
 				actions: service.notifications.get(id)?.actions,
-			}, { updates: isWeb ? 1 : 3, remote: remoteGuidance, local: localDescription, actions: [] });
+			}, { updates: 3, remote: remoteGuidance, local: localDescription, actions: [] });
 		});
 
 		for (const timing of ['before confirmation', 'during confirmation'] as const) {
