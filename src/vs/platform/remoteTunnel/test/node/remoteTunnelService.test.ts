@@ -299,4 +299,55 @@ suite('Remote tunnel', () => {
 
 		assert.strictEqual(await service.getTunnelName(), 'new-name');
 	});
+
+	test('restores whether the tunnel is shared next to the GitHub environment, and promotes it only while it still is', async () => {
+		const loggerService = new NullLoggerService();
+		const storageService = new InMemoryStorageService();
+		const coordinators: TestTunnelProcessCoordinator[] = [];
+		const createService = () => {
+			const coordinator = new TestTunnelProcessCoordinator();
+			coordinators.push(coordinator);
+			return new RemoteTunnelService(
+				NullTelemetryService,
+				{ tunnelApplicationName: 'code-tunnel' } as IProductService,
+				{ appRoot: 'installation', isBuilt: true, logsHome: URI.file('logs'), userDataPath: 'custom-user-data' } as INativeEnvironmentService,
+				loggerService,
+				{ _serviceBrand: undefined, onWillShutdown: Event.None } as ISharedProcessLifecycleService,
+				new TestConfigurationService(),
+				storageService,
+				coordinator,
+			);
+		};
+		const services: RemoteTunnelService[] = [];
+		store.add(toDisposable(() => {
+			services.forEach(service => service.dispose());
+			coordinators.forEach(coordinator => coordinator.dispose());
+			loggerService.dispose();
+			storageService.dispose();
+		}));
+		const session = { providerId: 'github', sessionId: 'session', accountLabel: 'Account' };
+		const first = createService();
+		services.push(first);
+		await first.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		const restored = createService();
+		services.push(restored);
+		const restoredMode = await restored.getMode();
+		await restored.promoteSecondaryTunnel();
+		const promoted = createService();
+		services.push(promoted);
+		const promotedMode = await promoted.getMode();
+		// A promotion that arrives after the tunnel stopped, e.g. from another window, leaves it stopped.
+		await promoted.startTunnel({ active: true, asService: false, secondary: true, session: { ...session, token: 'token' } });
+		await promoted.stopTunnel();
+		const promotedAfterStop = await promoted.promoteSecondaryTunnel();
+		const reloadedAfterStop = createService();
+		services.push(reloadedAfterStop);
+
+		assert.deepStrictEqual({ restored: restoredMode, promoted: promotedMode, promotedAfterStop, reloadedAfterStop: await reloadedAfterStop.getMode() }, {
+			restored: { active: true, asService: false, secondary: true, session },
+			promoted: { active: true, asService: false, session },
+			promotedAfterStop: { active: false },
+			reloadedAfterStop: { active: false },
+		});
+	});
 });

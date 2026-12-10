@@ -98,6 +98,7 @@ import { AICustomizationManagementEditor, CopilotConnectorDetailOpenResult } fro
 import { aiCustomizationManagementSectionRegistry } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationManagementSectionRegistry.js';
 import { IAICustomizationItemSource, IAICustomizationListItem } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemSource.js';
 import { AICustomizationItemsModel, IAICustomizationItemsModel, ItemsModelSection } from '../../../../contrib/chat/browser/aiCustomization/aiCustomizationItemsModel.js';
+import { IPluginUpdatesService, PluginUpdatesService } from '../../../../contrib/chat/browser/aiCustomization/pluginUpdatesService.js';
 import { createWorkbenchMcpServerDetailInput, EmbeddedMcpServerDetail, IMcpServerDetailInput } from '../../../../contrib/chat/browser/aiCustomization/embeddedMcpServerDetail.js';
 import { EmbeddedAgentPluginDetail } from '../../../../contrib/chat/browser/aiCustomization/embeddedAgentPluginDetail.js';
 import { IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, isHarnessPluginDetailInput, PluginDetailInput } from '../../../../contrib/chat/browser/aiCustomization/customizationHarnessPlugins.js';
@@ -2087,6 +2088,7 @@ async function renderEditor(ctx: ComponentFixtureContext, options: IRenderEditor
 			// in the editor. Register the real implementation — it will resolve
 			// items via the mock prompts service / harness service above.
 			reg.define(IAICustomizationItemsModel, AICustomizationItemsModel);
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 			reg.defineInstance(IChatSessionsService, new class extends mock<IChatSessionsService>() {
 				override readonly onDidChangeCustomizations = Event.None;
 				override async getCustomizations() { return undefined; }
@@ -3235,6 +3237,7 @@ async function renderPluginCatalog(ctx: ComponentFixtureContext, browse: boolean
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
 			reg.defineInstance(IAICustomizationItemsModel, createMockAICustomizationItemsModel());
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 
@@ -3403,6 +3406,7 @@ function renderPluginDisabled(ctx: ComponentFixtureContext, byPolicy: boolean): 
 			reg.defineInstance(ICustomizationMarketplaceInstallService, createEmptyCustomizationMarketplaceInstallService());
 			reg.defineInstance(ICustomizationMarketplaceService, createEmptyCustomizationMarketplaceService());
 			reg.defineInstance(IAICustomizationItemsModel, createMockAICustomizationItemsModel());
+			reg.define(IPluginUpdatesService, PluginUpdatesService);
 		},
 	});
 

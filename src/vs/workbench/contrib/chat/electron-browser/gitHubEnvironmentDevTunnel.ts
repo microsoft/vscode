@@ -1,0 +1,141 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { raceTimeout } from '../../../../base/common/async.js';
+import { Event } from '../../../../base/common/event.js';
+import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+import { localize } from '../../../../nls.js';
+import { IAgentHostService } from '../../../../platform/agentHost/common/agentService.js';
+import type { IAgentHostDevTunnel } from '../../../../platform/agentHost/common/meta/agentHostDevTunnelMeta.js';
+import { ILogService } from '../../../../platform/log/common/log.js';
+import { IProductService } from '../../../../platform/product/common/productService.js';
+import { ConnectionInfo, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
+import { IWorkbenchContribution } from '../../../common/contributions.js';
+import { IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+
+/** Dev Tunnels use the GitHub account of the GitHub environment, which a client can't sign in to on this computer. */
+const GITHUB_PROVIDER_ID = 'github';
+/** How long to wait for the tunnel to connect; the agent host gives the request two minutes. */
+const START_TIMEOUT = 110 * 1000;
+
+function toDevTunnel(info: ConnectionInfo): IAgentHostDevTunnel | undefined {
+	return info.tunnelId !== undefined ? { name: info.tunnelName, tunnelId: info.tunnelId } : undefined;
+}
+
+/**
+ * Shares this computer through its Dev Tunnel next to its GitHub environment when a client of that environment asks
+ * for it, so that editor windows on the client's computer can connect, and reports that tunnel to the agent host.
+ * The tunnel uses a Dev Tunnels sign-in this application already has for the environment's GitHub account, because
+ * nobody may be at this computer to sign in.
+ */
+export class GitHubEnvironmentDevTunnelContribution extends Disposable implements IWorkbenchContribution {
+
+	static readonly ID = 'workbench.contrib.gitHubEnvironmentDevTunnel';
+
+	private _mode: TunnelMode = INACTIVE_TUNNEL_MODE;
+	private _status: TunnelStatus = { type: 'uninitialized' };
+	private _hasReceivedMode = false;
+	private _hasReceivedStatus = false;
+
+	constructor(
+		@IAgentHostService private readonly _agentHostService: IAgentHostService,
+		@IRemoteTunnelService private readonly _remoteTunnelService: IRemoteTunnelService,
+		@IAuthenticationService private readonly _authenticationService: IAuthenticationService,
+		@IProductService private readonly _productService: IProductService,
+		@ILogService private readonly _logService: ILogService,
+	) {
+		super();
+		if (!this._agentHostService.registerDevTunnelSharingHandler || !this._agentHostService.setDevTunnelSharingStatus) {
+			return;
+		}
+		this._register(this._agentHostService.registerDevTunnelSharingHandler({
+			share: accountId => this._share(accountId),
+			stop: () => this._stop(),
+		}));
+		this._register(this._remoteTunnelService.onDidChangeMode(mode => {
+			this._hasReceivedMode = true;
+			this._mode = mode;
+			this._reportStatus();
+		}));
+		this._register(this._remoteTunnelService.onDidChangeTunnelStatus(status => {
+			this._hasReceivedStatus = true;
+			this._status = status;
+			this._reportStatus();
+		}));
+		void this._loadState();
+	}
+
+	private async _loadState(): Promise<void> {
+		try {
+			const [mode, status] = await Promise.all([this._remoteTunnelService.getMode(), this._remoteTunnelService.getTunnelStatus()]);
+			if (this._store.isDisposed) {
+				return;
+			}
+			if (!this._hasReceivedMode) {
+				this._mode = mode;
+			}
+			if (!this._hasReceivedStatus) {
+				this._status = status;
+			}
+			this._reportStatus();
+		} catch (error) {
+			this._logService.error('Failed to read the Dev Tunnel status', error);
+		}
+	}
+
+	private _reportStatus(): void {
+		// Reported as shared also while the tunnel reconnects, so that clients keep listing it with the GitHub environment.
+		const shared = this._mode.active && !!this._mode.secondary;
+		const tunnel = shared && this._status.type === 'connected' ? toDevTunnel(this._status.info) : undefined;
+		this._agentHostService.setDevTunnelSharingStatus?.(shared ? { shared, ...(tunnel ? { tunnel } : {}) } : {});
+	}
+
+	private async _share(accountId: string): Promise<IAgentHostDevTunnel> {
+		const store = new DisposableStore();
+		try {
+			const started = Event.toPromise(Event.filter(this._remoteTunnelService.onDidChangeTunnelStatus, status => status.type === 'connected' || status.type === 'disconnected'), store);
+			const [mode, status] = await Promise.all([this._remoteTunnelService.getMode(), this._remoteTunnelService.getTunnelStatus()]);
+			if (mode.active && status.type !== 'disconnected') {
+				// Already shared, e.g. for another client of the GitHub environment.
+				return this._toDevTunnel(status.type === 'connected' ? status : await raceTimeout(started, START_TIMEOUT));
+			}
+			const scopes = this._productService.tunnelApplicationConfig?.authenticationProviders[GITHUB_PROVIDER_ID]?.scopes;
+			if (!scopes) {
+				throw new Error(localize('gitHubEnvironmentDevTunnel.unavailable', "Dev Tunnels are not available in this application."));
+			}
+			const sessions = await this._authenticationService.getSessions(GITHUB_PROVIDER_ID, scopes, undefined, true);
+			const session = sessions.find(session => session.account.id === accountId);
+			if (!session) {
+				throw new Error(localize('gitHubEnvironmentDevTunnel.signInRequired', "This computer has no Dev Tunnels sign-in for the GitHub account it is shared with. Share it through a Dev Tunnel on this computer once, then try again."));
+			}
+			// An active tunnel that disconnected, e.g. after its sign-in expired, starts again with a current sign-in.
+			const result = await this._remoteTunnelService.startTunnel({
+				active: true,
+				asService: mode.active && mode.asService,
+				secondary: !mode.active || !!mode.secondary,
+				session: { providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken },
+			});
+			return this._toDevTunnel(result.type === 'connected' || result.type === 'disconnected' ? result : await raceTimeout(started, START_TIMEOUT));
+		} finally {
+			store.dispose();
+		}
+	}
+
+	private _toDevTunnel(status: TunnelStatus | undefined): IAgentHostDevTunnel {
+		const tunnel = status?.type === 'connected' ? toDevTunnel(status.info) : undefined;
+		if (!tunnel) {
+			throw new Error(localize('gitHubEnvironmentDevTunnel.failed', "The Dev Tunnel couldn't start. See the Remote Tunnel Service log on this computer for details."));
+		}
+		return tunnel;
+	}
+
+	private async _stop(): Promise<void> {
+		const mode = await this._remoteTunnelService.getMode();
+		// Only the tunnel shared next to the GitHub environment, not one the user shares this computer through.
+		if (mode.active && mode.secondary) {
+			await this._remoteTunnelService.stopTunnel();
+		}
+	}
+}

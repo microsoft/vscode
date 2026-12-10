@@ -7,7 +7,7 @@ import assert from 'assert';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { CancellationError, isCancellationError } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
-import { IObservable, observableValue } from '../../../../base/common/observable.js';
+import { derived, IObservable, observableValue } from '../../../../base/common/observable.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ILogService, NullLogService } from '../../../log/common/log.js';
@@ -1116,6 +1116,45 @@ suite('RemoteAgentHostService', () => {
 				assert.strictEqual(connectionState(address).lastConnectionError, undefined);
 			});
 		}
+
+		test('auto-connect exclusions skip and stop automatic dials, but not explicit connects', async () => {
+			let started = new DeferredPromise<void>();
+			const factory = disposables.add(new class extends TestConnectionFactory {
+				override createConnection(): Promise<IRemoteAgentHostCreatedConnection> {
+					void started.complete();
+					return new DeferredPromise<IRemoteAgentHostCreatedConnection>().p;
+				}
+			}(RemoteAgentHostEntryType.Tunnel));
+			disposables.add(service.registerConnectionFactory(factory));
+			const dialing: IRemoteAgentHostEntry = { name: 'Dialing', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'dialing', clusterId: 'test' } };
+			const later: IRemoteAgentHostEntry = { name: 'Later', connection: { type: RemoteAgentHostEntryType.Tunnel, tunnelId: 'later', clusterId: 'test' } };
+			const pendingDials = () => service.pendingConnections.map(pending => `${pending.address} ${pending.userInitiated ? 'user' : 'automatic'}`);
+			factory.publishEntry(dialing);
+			await started.p;
+			const beforeExclusion = pendingDials();
+			const excludedIds = observableValue<ReadonlySet<string>>('excluded', new Set(['dialing', 'later']));
+			disposables.add(service.registerAutoConnectExclusion(derived(reader => {
+				const ids = excludedIds.read(reader);
+				return (entry: IRemoteAgentHostEntry) => entry.connection.type === RemoteAgentHostEntryType.Tunnel && ids.has(entry.connection.tunnelId);
+			})));
+			// Registered after the factory, like at startup, it stops the automatic dial already in flight.
+			const afterExclusion = pendingDials();
+			factory.publishEntry(later);
+			const afterPublishing = pendingDials();
+			started = new DeferredPromise<void>();
+			service.reconnect(getEntryAddress(later), true);
+			await started.p;
+			const afterExplicitConnect = pendingDials();
+			excludedIds.set(new Set(), undefined);
+
+			assert.deepStrictEqual({ beforeExclusion, afterExclusion, afterPublishing, afterExplicitConnect, afterLifting: pendingDials() }, {
+				beforeExclusion: [`${getEntryAddress(dialing)} automatic`],
+				afterExclusion: [],
+				afterPublishing: [],
+				afterExplicitConnect: [`${getEntryAddress(later)} user`],
+				afterLifting: [`${getEntryAddress(later)} user`, `${getEntryAddress(dialing)} automatic`],
+			});
+		});
 
 		test('pending metadata honors factory-staged initiation without relabeling later automatic attempts', async () => {
 			let stagedInitiation: boolean | undefined = true;
