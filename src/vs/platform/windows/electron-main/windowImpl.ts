@@ -1422,6 +1422,10 @@ export class CodeWindow extends BaseWindow implements ICodeWindow {
 
 		// Event
 		this._onWillLoad.fire({ workspace: configuration.workspace, reason: options.isReload ? LoadReason.RELOAD : wasLoaded ? LoadReason.LOAD : LoadReason.INITIAL });
+
+		// The new workbench sends its own assignment context. Clear it only now,
+		// so listeners of the event still see the one of the outgoing workbench.
+		this._assignmentContext = undefined;
 	}
 
 	private updateConfiguration(configuration: INativeWindowConfiguration, options: ILoadOptions): void {

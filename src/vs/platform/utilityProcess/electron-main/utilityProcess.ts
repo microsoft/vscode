@@ -152,6 +152,18 @@ export interface IUtilityProcessInfo {
 	readonly name: string;
 }
 
+/**
+ * How crashes of a utility process are attributed to the window it belongs to.
+ */
+interface IWindowTelemetryAttribution {
+	readonly assignmentContext: string | undefined;
+	readonly isAgentsWindow: boolean;
+}
+
+function toWindowTelemetryAttribution(window: ICodeWindow): IWindowTelemetryAttribution {
+	return { assignmentContext: window.assignmentContext, isAgentsWindow: !!window.config?.isSessionsWindow };
+}
+
 export class UtilityProcess extends Disposable {
 
 	private static ID_COUNTER = 0;
@@ -225,9 +237,9 @@ export class UtilityProcess extends Disposable {
 	}
 
 	/**
-	 * The window the utility process belongs to, if any.
+	 * The experiment attribution of the window the utility process belongs to, if any.
 	 */
-	protected getWindow(): ICodeWindow | undefined {
+	protected getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
 		return undefined;
 	}
 
@@ -371,13 +383,13 @@ export class UtilityProcess extends Disposable {
 					code: number;
 					isAgentsWindow: boolean;
 				};
-				const window = this.getWindow();
+				const attribution = this.getWindowTelemetryAttribution();
 				this.telemetryService.publicLog2<UtilityProcessCrashEvent, UtilityProcessCrashClassification>('utilityprocesscrash', {
 					type: configuration.type,
 					reason: details.reason,
 					code: details.exitCode,
-					isAgentsWindow: !!window?.config?.isSessionsWindow,
-					...toAssignmentContextTelemetry(window?.assignmentContext)
+					isAgentsWindow: !!attribution?.isAgentsWindow,
+					...toAssignmentContextTelemetry(attribution?.assignmentContext)
 				});
 
 				// Event
@@ -479,7 +491,8 @@ export class UtilityProcess extends Disposable {
 
 export class WindowUtilityProcess extends UtilityProcess {
 
-	private responseWindowId: number | undefined;
+	private responseWindow: ICodeWindow | undefined;
+	private responseWindowAttribution: IWindowTelemetryAttribution | undefined;
 
 	constructor(
 		@ILogService logService: ILogService,
@@ -490,8 +503,8 @@ export class WindowUtilityProcess extends UtilityProcess {
 		super(logService, telemetryService, lifecycleMainService);
 	}
 
-	protected override getWindow(): ICodeWindow | undefined {
-		return typeof this.responseWindowId === 'number' ? this.windowsMainService.getWindowById(this.responseWindowId) : undefined;
+	protected override getWindowTelemetryAttribution(): IWindowTelemetryAttribution | undefined {
+		return this.responseWindowAttribution ?? (this.responseWindow ? toWindowTelemetryAttribution(this.responseWindow) : undefined);
 	}
 
 	override start(configuration: IWindowUtilityProcessConfiguration): boolean {
@@ -502,8 +515,6 @@ export class WindowUtilityProcess extends UtilityProcess {
 			return true;
 		}
 
-		this.responseWindowId = configuration.responseWindowId;
-
 		// Start utility process
 		const started = super.doStart(configuration);
 		if (!started) {
@@ -511,6 +522,7 @@ export class WindowUtilityProcess extends UtilityProcess {
 		}
 
 		// Register to window events
+		this.responseWindow = responseWindow;
 		this.registerWindowListeners(responseWindow.win, configuration);
 
 		// Establish & exchange message ports
@@ -521,6 +533,17 @@ export class WindowUtilityProcess extends UtilityProcess {
 	}
 
 	private registerWindowListeners(window: BrowserWindow, configuration: IWindowUtilityProcessConfiguration): void {
+
+		// Once the window closes or loads another workbench, keep attributing
+		// crashes to the workbench that started the process.
+		const keepAttribution = () => {
+			if (this.responseWindow) {
+				this.responseWindowAttribution = toWindowTelemetryAttribution(this.responseWindow);
+				this.responseWindow = undefined;
+			}
+		};
+		this._register(Event.filter(this.lifecycleMainService.onWillLoadWindow, e => e.window.win === window)(keepAttribution));
+		this._register(Event.fromNodeEventEmitter(window, 'closed')(keepAttribution));
 
 		// If the lifecycle of the utility process is bound to the window,
 		// we terminate the process if the window closes or changes.
