@@ -906,7 +906,8 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 	const edit = {
 		id: EDIT_DECISION_MODEL_ROUTER_COMMAND_ID,
 		title: `$(edit) ${localize('agentHost.modelRouterDecision.edit', "Edit Router")}`,
-		tooltip: localize('agentHost.modelRouterDecision.edit.tooltip', "Open this router to change it yourself"),
+		// A button is named by its tooltip, which so starts with what the button says.
+		tooltip: localize('agentHost.modelRouterDecision.edit.tooltip', "Edit Router: open this router to change it yourself"),
 		arguments: [target],
 	};
 	if (decision.reason === 'noAnswer') {
@@ -918,7 +919,7 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 		command: {
 			id: TUNE_DECISION_MODEL_ROUTER_COMMAND_ID,
 			title: `$(sparkle) ${localize('agentHost.modelRouterDecision.tune', "Tune Router")}`,
-			tooltip: localize('agentHost.modelRouterDecision.tune.tooltip', "Start a chat with the model router skill about this decision. Nothing is sent until you send it."),
+			tooltip: localize('agentHost.modelRouterDecision.tune.tooltip', "Tune Router: start a chat with the model router skill about this decision. Nothing is sent until you send it."),
 			arguments: [target],
 		},
 		additionalCommands: [edit],

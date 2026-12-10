@@ -314,7 +314,8 @@ suite('stateToProgressAdapter', () => {
 		const lookup = makeLookup('agent-host:', {});
 		const matches = [{ route: 'haiku', percent: 30 }, { route: 'opus', percent: 20 }];
 		const marked = (reason: ModelRouterDecisionReason, matched = false) => toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: { router: 'model-router:daily', action: 'stayed', reason, route: 'opus', routeReference: 'claude-opus', ...(matched ? { matches } : {}) } });
-		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${JSON.stringify(command.arguments)}` : command);
+		// A button is named by its tooltip, so the tooltip starts with the button's label.
+		const buttons = (part: ReturnType<typeof modelRouterDecisionToCommands>) => part && [part.secondary, part.command, ...(part.additionalCommands ?? [])].map(command => typeof command === 'object' ? `${command.title} ${command.tooltip?.startsWith(`${command.title.replace(/^\$\(\w+\) /, '')}: `)} ${JSON.stringify(command.arguments)}` : command);
 		const target = (reason: ModelRouterDecisionReason, matched = false) => JSON.stringify([{ model: 'agent-host:model-router:daily', action: 'stayed', reason, route: 'opus', ...(matched ? { matches } : {}), text: 'fix it' }]);
 		assert.deepStrictEqual([
 			buttons(modelRouterDecisionToCommands(marked('noClearFit', true), 'fix it', lookup)),
@@ -323,9 +324,9 @@ suite('stateToProgressAdapter', () => {
 			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
 			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
 		], [
-			[true, `$(sparkle) Tune Router ${target('noClearFit', true)}`, `$(edit) Edit Router ${target('noClearFit', true)}`],
-			[true, `$(sparkle) Tune Router ${target('carriedOn')}`, `$(edit) Edit Router ${target('carriedOn')}`],
-			[true, `$(edit) Edit Router ${target('noAnswer')}`],
+			[true, `$(sparkle) Tune Router true ${target('noClearFit', true)}`, `$(edit) Edit Router true ${target('noClearFit', true)}`],
+			[true, `$(sparkle) Tune Router true ${target('carriedOn')}`, `$(edit) Edit Router true ${target('carriedOn')}`],
+			[true, `$(edit) Edit Router true ${target('noAnswer')}`],
 			undefined,
 			undefined,
 		]);
