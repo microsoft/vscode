@@ -17,19 +17,28 @@ import { IChatEntitlementService } from '../../../../../services/chat/common/cha
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IRemoteAgentService } from '../../../../../services/remote/common/remoteAgentService.js';
 import { getRemoteCopilotAgentHostAuthority } from '../../../common/chatSessionsService.js';
+import { MANAGE_CHAT_COMMAND_ID } from '../../../common/constants.js';
 import { ILanguageModelsService } from '../../../common/languageModels.js';
-import { ChatInputNotificationSeverity, IChatInputNotificationContext, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
+import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationCommandAction, IChatInputNotificationContext, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
 import { IAgentHostModelSourceStatusService } from './agentHostModelSourceStatusService.js';
 
 const REMOTE_BYOK_NOTIFICATION_ID = 'agentHost.remoteByok';
+const UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID = 'agentHost.remoteByok.unavailableModels';
 const REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY = 'chat.agentHost.remoteByokNotification.disabled';
 const DISABLE_REMOTE_BYOK_NOTIFICATION_COMMAND = 'workbench.action.chat.disableRemoteByokNotification';
 
+/**
+ * Warns in a remote Copilot session that the user's BYOK models aren't available there: in the editor window when
+ * none of them are, and in either window while the session's host calls BYOK models directly but not some of the
+ * user's, with an action that shows why for each model.
+ */
 export class AgentHostRemoteByokNotificationContribution extends Disposable implements IWorkbenchContribution {
 
 	static readonly ID = 'workbench.contrib.agentHostRemoteByokNotification';
 
 	private _shownContext: IChatInputNotificationContext | undefined;
+	/** The warnings shown in {@link _shownContext}. */
+	private readonly _shownIds = new Set<string>();
 
 	constructor(
 		@IChatInputNotificationService private readonly _notificationService: IChatInputNotificationService,
@@ -43,17 +52,16 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 	) {
 		super();
 
-		// This warning is only relevant to the editor window, not the Agents window.
-		if (this._environmentService.isSessionsWindow) {
-			return;
-		}
-
-		this._register(toDisposable(() => this._notificationService.deleteNotification(REMOTE_BYOK_NOTIFICATION_ID)));
+		this._register(toDisposable(() => {
+			this._notificationService.deleteNotification(REMOTE_BYOK_NOTIFICATION_ID);
+			this._notificationService.deleteNotification(UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID);
+		}));
 		this._register(CommandsRegistry.registerCommand(DISABLE_REMOTE_BYOK_NOTIFICATION_COMMAND, () => {
 			this._storageService.store(REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY, true, StorageScope.PROFILE, StorageTarget.USER);
 		}));
 		this._register(Event.any(
 			this._languageModelsService.onDidChangeLanguageModels,
+			this._languageModelsService.onDidChangeModelVisibility,
 			this._chatEntitlementService.onDidChangeSentiment,
 			this._remoteAgentHostService.onDidChangeConnections,
 			this._modelSourceStatusService.onDidChange,
@@ -65,6 +73,10 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 			this._register(remoteConnection.onDidStateChange(() => this._refresh()));
 		}
 
+		const mute = {
+			commandId: DISABLE_REMOTE_BYOK_NOTIFICATION_COMMAND,
+			tooltip: localize('agentHost.remoteByok.dontShowAgain', "Don't Show Again"),
+		};
 		const description = localize('agentHost.remoteByok.description', "Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.");
 		this._notificationService.setNotification({
 			id: REMOTE_BYOK_NOTIFICATION_ID,
@@ -72,41 +84,77 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 			message: localize('agentHost.remoteByok.message', "Your bring your own key (BYOK) models aren't available in this remote Copilot session."),
 			description,
 			actions: [],
-			when: context => this._isEligible(context),
+			when: context => this._isEligible(REMOTE_BYOK_NOTIFICATION_ID, context),
 			// Shown for a host that calls BYOK models directly only while it can call none of the user's.
 			resolveBody: context => {
 				const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
+				if (!authority || !this._modelSourceStatusService.canServe(authority)) {
+					return { description, actions: [] };
+				}
 				return {
-					description: authority && this._modelSourceStatusService.canServe(authority)
-						? localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models.")
-						: description,
-					actions: [],
+					description: localize('agentHost.remoteByok.unreachableDescription', "This agent host only uses models it can call directly, such as models with public HTTPS endpoints. Use a GitHub Copilot model for this session, or switch to the local agent harness to use your own models."),
+					actions: this._hasUnavailableModels(authority) ? [this._createShowReasonsAction(context)] : [],
 				};
 			},
-			onDidShow: context => {
-				if (!this._shownContext) {
-					this._shownContext = context;
-					this._notificationService.refresh();
-				}
-			},
+			onDidShow: context => this._onDidShow(REMOTE_BYOK_NOTIFICATION_ID, context),
 			dismissible: true,
 			autoDismissOnMessage: false,
-			mute: {
-				commandId: DISABLE_REMOTE_BYOK_NOTIFICATION_COMMAND,
-				tooltip: localize('agentHost.remoteByok.dontShowAgain', "Don't Show Again"),
-			},
+			mute,
 		});
+		this._notificationService.setNotification({
+			id: UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID,
+			severity: ChatInputNotificationSeverity.Warning,
+			message: localize('agentHost.remoteByok.someUnavailable.message', "Some of your bring your own key (BYOK) models aren't available in this remote Copilot session."),
+			description: undefined,
+			actions: [],
+			when: context => this._isEligible(UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID, context),
+			resolveBody: context => ({
+				description: localize('agentHost.remoteByok.someUnavailable.description', "This agent host only uses models it can call directly. To use the others, switch to the local agent harness."),
+				actions: [this._createShowReasonsAction(context)],
+			}),
+			onDidShow: context => this._onDidShow(UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID, context),
+			dismissible: true,
+			autoDismissOnMessage: false,
+			mute,
+		});
+	}
+
+	/** Opens the Language Models editor for the session's agent host, which says why it doesn't have each model. */
+	private _createShowReasonsAction(context: IChatInputNotificationContext): IChatInputNotificationCommandAction {
+		return {
+			kind: ChatInputNotificationActionKind.Command,
+			label: localize('agentHost.remoteByok.showReasons', "Show Reasons"),
+			commandId: MANAGE_CHAT_COMMAND_ID,
+			commandArgs: [undefined, context.sessionType],
+			keepOpen: true,
+			telemetryActionId: 'showReasons',
+		};
+	}
+
+	private _onDidShow(id: string, context: IChatInputNotificationContext): void {
+		this._shownIds.add(id);
+		if (!this._shownContext) {
+			this._shownContext = context;
+			this._notificationService.refresh();
+		}
 	}
 
 	private _refresh(): void {
 		// Once a shown warning becomes ineligible, do not show it again in this instance.
-		if (this._shownContext && !this._isEligible(this._shownContext)) {
-			this._notificationService.dismissNotification(REMOTE_BYOK_NOTIFICATION_ID);
+		for (const id of this._shownIds) {
+			if (this._shownContext && !this._isEligible(id, this._shownContext)) {
+				this._notificationService.dismissNotification(id);
+			}
 		}
 		this._notificationService.refresh();
 	}
 
-	private _isEligible(context: IChatInputNotificationContext): boolean {
+	/** Whether the agent host calls BYOK models directly, and doesn't have some that the user hasn't hidden. */
+	private _hasUnavailableModels(authority: string): boolean {
+		return [...this._modelSourceStatusService.getUnavailableModels(authority).keys()].some(identifier => !this._languageModelsService.isModelHidden(identifier));
+	}
+
+	private _isEligible(notificationId: string, context: IChatInputNotificationContext): boolean {
 		// Wait for an initialized session of a remotely running Copilot harness, and respect hidden AI features and permanent muting.
 		const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
 		if (!context.sessionResource || !context.sessionType || !authority
@@ -130,8 +178,13 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		if (!hasByokModels) {
 			return false;
 		}
-		// A host that calls this window's BYOK models directly has them.
-		if (this._modelSourceStatusService.isServing(authority)) {
+		// A host that calls this window's BYOK models directly has them, unless it can't call some of them. The Agents
+		// window only warns about models the host could have, and says why it doesn't.
+		const serving = this._modelSourceStatusService.isServing(authority);
+		const eligible = notificationId === UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID
+			? serving && this._hasUnavailableModels(authority)
+			: !serving && (!this._environmentService.isSessionsWindow || this._hasUnavailableModels(authority));
+		if (!eligible) {
 			return false;
 		}
 		// A separately selected remote host must itself be connected; another host's connection is not enough.

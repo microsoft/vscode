@@ -273,6 +273,9 @@ function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGro
 		override lookupLanguageModel(identifier: string): ILanguageModelChatMetadata | undefined {
 			return models.metadata.get(identifier);
 		}
+		override getLanguageModelIds(): string[] {
+			return [...models.metadata.keys()];
+		}
 		override async resolveLanguageModelsProviderGroupApiKey(vendor: string, group: string): Promise<string | undefined> {
 			await models.keyGate;
 			return models.keys.get(`${vendor}/${group}`);
@@ -779,6 +782,50 @@ suite('AgentHostModelSourceRegistrar', () => {
 			relayed: false,
 			turnedOff: false,
 			olderHost: [false, true],
+		});
+	});
+
+	test('tells why a remote host doesn\'t have each BYOK model it doesn\'t get or declined', async () => {
+		const languageModels = (): IFakeLanguageModels => ({
+			groups: [
+				{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'public', url: PUBLIC_URL }, { id: 'private', url: PRIVATE_URL }, { id: 'streamless', url: PUBLIC_URL, streaming: false }] },
+				{ name: 'Grok', vendor: 'xai', apiKey: 'sk-in-settings' },
+			],
+			metadata: new Map([
+				['customendpoint/Example/public', metadataOf('customendpoint', 'public')],
+				['customendpoint/Example/private', metadataOf('customendpoint', 'private')],
+				['customendpoint/Example/streamless', metadataOf('customendpoint', 'streamless')],
+				['xai/Grok/grok-4', metadataOf('xai', 'grok-4')],
+				// Only the window's bridge serves models of another provider.
+				['other/Other/model', metadataOf('other', 'model')],
+				// Neither Copilot's own models nor a host's copies are BYOK models of this window.
+				['copilot/gpt', metadataOf('copilot', 'gpt', { isBYOK: false })],
+				['other/Other/copy', metadataOf('other', 'copy', { targetChatSessionType: 'remote-host-copilot' })],
+			]),
+			resolvedVendors: new Set(['customendpoint', 'xai', 'other', 'copilot']),
+			keys: new Map([['customendpoint/Example', 'key-1']]),
+		});
+		const remote = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels() });
+		const local = createRegistrar({ languageModels: languageModels() });
+		const turnedOff = createRegistrar({ kind: AgentHostClientConnectionKind.SSH, languageModels: languageModels(), enabled: false });
+		await timeout(0);
+		const unavailable = ({ statusService }: ReturnType<typeof createRegistrar>) => Object.fromEntries(statusService.getUnavailableModels('host'));
+		const whileServing = unavailable(remote);
+		// The host declines the group, as a host that can't read its definition does.
+		remote.root.report({ kind: ModelSourceStatus.Error, error: { errorType: 'invalidDefinition', message: 'Declined' } });
+
+		const reasons = {
+			'customendpoint/Example/private': 'privateEndpoint',
+			'customendpoint/Example/streamless': 'streaming',
+			'xai/Grok/grok-4': 'apiKeyNotInSecretStorage',
+			'other/Other/model': 'otherProvider',
+		};
+		assert.deepStrictEqual({ whileServing, declined: unavailable(remote), local: unavailable(local), turnedOff: unavailable(turnedOff) }, {
+			whileServing: reasons,
+			declined: { ...reasons, 'customendpoint/Example/public': 'hostDeclined' },
+			// This window serves the local host the models it doesn't have itself.
+			local: {},
+			turnedOff: {},
 		});
 	});
 
