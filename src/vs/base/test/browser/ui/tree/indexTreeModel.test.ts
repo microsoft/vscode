@@ -964,4 +964,30 @@ suite('IndexTreeModel', () => {
 
 		disposable.dispose();
 	});
+
+	test('closes the child iterators in progress when creating a node throws', () => {
+		const closed: number[] = [];
+		const children = function* (level: number): Iterable<ITreeElement<number>> {
+			try {
+				yield { element: level + 1, children: level < 3 ? children(level + 1) : undefined };
+				yield { element: level + 100 };
+			} finally {
+				closed.push(level);
+			}
+		};
+
+		const model = new IndexTreeModel<number>('test', -1, {
+			filter: {
+				filter: element => {
+					if (element === 4) {
+						throw new Error('filter failed');
+					}
+					return TreeVisibility.Visible;
+				}
+			}
+		});
+
+		assert.throws(() => model.splice([0], 0, [{ element: 0, children: children(0) }]), /filter failed/);
+		assert.deepStrictEqual(closed, [3, 2, 1, 0]);
+	});
 });
