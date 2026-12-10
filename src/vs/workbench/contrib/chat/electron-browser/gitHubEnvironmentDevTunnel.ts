@@ -24,6 +24,10 @@ function toDevTunnel(info: ConnectionInfo): IAgentHostDevTunnel | undefined {
 	return info.tunnelId !== undefined ? { name: info.tunnelName, tunnelId: info.tunnelId } : undefined;
 }
 
+function timedOutError(): AgentHostDevTunnelError {
+	return new AgentHostDevTunnelError('timedOut', localize('gitHubEnvironmentDevTunnel.timedOut', "The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details."));
+}
+
 /**
  * Shares this computer through its Dev Tunnel next to its GitHub environment when a client of that environment asks
  * for it, so that editor windows on the client's computer can connect, and reports that tunnel to the agent host.
@@ -113,14 +117,20 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			if (!session) {
 				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access once with that account, then try again."));
 			}
+			if (Date.now() >= deadline) {
+				// Don't share the computer for a request that the agent host gave up on.
+				throw timedOutError();
+			}
 			// An active tunnel that disconnected, e.g. after its sign-in expired, starts again with a current sign-in.
-			const result = await this._remoteTunnelService.startSecondaryTunnel({ providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken });
-			const final = result.type === 'connected' || result.type === 'disconnected' ? result : await waitForStarted();
+			// Starting is bounded by the deadline too, as it can wait for the tunnel's sign-in.
+			const result = await raceTimeout(this._remoteTunnelService.startSecondaryTunnel({ providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken }), Math.max(0, deadline - Date.now()));
+			const final = !result || result.type === 'connected' || result.type === 'disconnected' ? result : await waitForStarted();
 			try {
 				return this._toDevTunnel(final);
 			} catch (error) {
-				// Don't leave the computer shared through a tunnel the client didn't get, unless the user shares it through
-				// that tunnel by now, or it connected in the meantime, e.g. for a retry of this request.
+				// Don't leave the computer shared through a tunnel the client didn't get, also one that is still starting,
+				// unless the user shares it through that tunnel by now, or it connected in the meantime, e.g. for a retry
+				// of this request.
 				try {
 					await this._remoteTunnelService.stopSecondaryTunnel({ unlessConnected: true });
 				} catch (stopError) {
@@ -136,7 +146,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 	/** The tunnel of a final status, or why there is none; `undefined` when the tunnel didn't connect in time. */
 	private _toDevTunnel(status: TunnelStatus | undefined): IAgentHostDevTunnel {
 		if (!status) {
-			throw new AgentHostDevTunnelError('timedOut', localize('gitHubEnvironmentDevTunnel.timedOut', "The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details."));
+			throw timedOutError();
 		}
 		const tunnel = status.type === 'connected' ? toDevTunnel(status.info) : undefined;
 		if (tunnel) {

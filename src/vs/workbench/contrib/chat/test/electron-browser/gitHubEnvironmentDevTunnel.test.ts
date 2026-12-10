@@ -21,27 +21,25 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	for (const [name, setupDelay, started, expected] of [
-		['shares the computer through the tunnel that connected', 0, TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'tunnel: laptop', 'after 0 ms']],
-		['stops a tunnel whose sign-in Dev Tunnels rejected', 0, TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
+	const timedOut = `timedOut: The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details.`;
+	for (const [name, setupDelay, startDelay, started, expected] of [
+		['shares the computer through the tunnel that connected', 0, 0, TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'tunnel: laptop', 'after 0 ms']],
+		['stops a tunnel whose sign-in Dev Tunnels rejected', 0, 0, TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
 			'start: octocat',
 			'stop secondary unless connected',
 			'signInRejected: Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again.',
 			'after 0 ms',
 		]],
-		['stops a tunnel that did not start', 0, TunnelStates.disconnected(), [
+		['stops a tunnel that did not start', 0, 0, TunnelStates.disconnected(), [
 			'start: octocat',
 			'stop secondary unless connected',
 			`failed: The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details.`,
 			'after 0 ms',
 		]],
 		// The agent host gives the request two minutes from sending it, and then serves a retry.
-		['gives up on a tunnel that did not connect before the agent host does, also after a slow setup', 100 * 1000, TunnelStates.connecting(), [
-			'start: octocat',
-			'stop secondary unless connected',
-			`timedOut: The Dev Tunnel on the shared computer didn't connect in time. See the Remote Tunnel Service log on the shared computer for details.`,
-			'after 110000 ms',
-		]],
+		['gives up on a tunnel that did not connect before the agent host does, also after a slow setup', 100 * 1000, 0, TunnelStates.connecting(), ['start: octocat', 'stop secondary unless connected', timedOut, 'after 110000 ms']],
+		['gives up on a tunnel that is still starting before the agent host does', 0, 200 * 1000, TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'stop secondary unless connected', timedOut, 'after 110000 ms']],
+		['does not start a tunnel after the agent host gave up on the request', 120 * 1000, 0, TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), [timedOut, 'after 120000 ms']],
 	] as const) {
 		test(`shares the computer through a Dev Tunnel for a client of its GitHub environment: ${name}`, () => runWithFakedTimers({}, async () => {
 			const calls: string[] = [];
@@ -61,6 +59,7 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 					getTunnelStatus: async (): Promise<TunnelStatus> => TunnelStates.uninitialized,
 					startSecondaryTunnel: async session => {
 						calls.push(`start: ${session.accountLabel}`);
+						await timeout(startDelay);
 						return started;
 					},
 					stopSecondaryTunnel: async options => {
