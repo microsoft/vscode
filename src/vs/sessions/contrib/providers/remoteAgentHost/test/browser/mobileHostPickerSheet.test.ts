@@ -70,8 +70,8 @@ suite('MobileHostPickerSheet', () => {
 
 		assert.deepStrictEqual({
 			empty, caption, discovered,
-			guidance: description && [...description.children].map(step => step.textContent),
-			icon: !!description?.querySelector('.codicon-radio-tower'),
+			guidance: description && [...description.children].map(step => step.textContent?.replace(/\s+/g, ' ')),
+			decorativeIcon: !!description?.querySelector('.codicon-radio-tower[aria-hidden="true"]'),
 			actions: actions.map(button => button.getAttribute('aria-label')),
 			focused: focused === address, tabReachesClose: tabTarget === add.querySelector('.mobile-picker-sheet-done'),
 			commands: executeCommand.args, open: dialog(),
@@ -79,11 +79,11 @@ suite('MobileHostPickerSheet', () => {
 			empty: 'Add a computer…', caption: null, discovered: 'Laptop, Connected',
 			guidance: [
 				'On your computer, open the Agents window in VS Code.',
-				'Select  Allow Remote Connections in the top right corner.',
-				'Sign in with the GitHub account you use here.',
+				'Open Remote Connections in the top right. Choose Dev Tunnels or, if available, GitHub Environments.',
+				'If prompted, sign in with the GitHub account you use here.',
 				'Back here, tap Refresh under Your computers.',
 			],
-			icon: true,
+			decorativeIcon: true,
 			actions: ['Enter an address…'], focused: true, tabReachesClose: true,
 			commands: [[RemoteAgentHostCommandIds.addRemoteAgentHost]], open: null,
 		});

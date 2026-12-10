@@ -313,11 +313,17 @@ export class MobileHostPickerSheet extends Disposable {
 			const steps = dom.append(body, $('ol.host-picker-steps', { id: generateUuid() }));
 			for (const step of [
 				localize('hostPicker.add.step.open', "On your computer, open the Agents window in VS Code."),
-				localize({ key: 'hostPicker.add.step.share', comment: ['{0} is an icon of the Allow Remote Connections button'] }, "Select {0} Allow Remote Connections in the top right corner.", `$(${Codicon.radioTower.id})`),
-				localize('hostPicker.add.step.account', "Sign in with the GitHub account you use here."),
+				localize({ key: 'hostPicker.add.step.share', comment: ['{0} is the icon of the Remote Connections menu. Dev Tunnels and GitHub Environments are connection methods in that menu.'] }, "Open {0} Remote Connections in the top right. Choose Dev Tunnels or, if available, GitHub Environments.", `$(${Codicon.radioTower.id})`),
+				localize('hostPicker.add.step.account', "If prompted, sign in with the GitHub account you use here."),
 				localize('hostPicker.add.step.refresh', "Back here, tap Refresh under Your computers."),
 			]) {
-				dom.append(steps, $('li')).append(...renderLabelWithIcons(step));
+				const item = dom.append(steps, $('li'));
+				for (const part of renderLabelWithIcons(step)) {
+					if (typeof part !== 'string') {
+						part.setAttribute('aria-hidden', 'true');
+					}
+					item.append(part);
+				}
 			}
 			api.sheet.setAttribute('aria-describedby', steps.id);
 			const section = dom.append(body, $('div.host-picker-section'));
