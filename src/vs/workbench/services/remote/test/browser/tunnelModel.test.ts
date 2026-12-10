@@ -4,10 +4,21 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { Event } from '../../../../../base/common/event.js';
+import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { ConfigurationTarget, IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
-import { TunnelProtocol } from '../../../../../platform/tunnel/common/tunnel.js';
-import { OnPortForward, PortsAttributes } from '../../common/tunnelModel.js';
+import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
+import { NullLogService } from '../../../../../platform/log/common/log.js';
+import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { IRemoteAuthorityResolverService } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
+import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { ITunnelService, RemoteTunnel, TunnelProtocol } from '../../../../../platform/tunnel/common/tunnel.js';
+import { IWorkspace, IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
+import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
+import { IExtensionService } from '../../../extensions/common/extensions.js';
+import { OnPortForward, PortsAttributes, TunnelModel } from '../../common/tunnelModel.js';
 
 suite('PortsAttributes', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -168,5 +179,80 @@ suite('PortsAttributes', () => {
 		};
 
 		assert.deepStrictEqual(actual, [expected, expected]);
+	});
+});
+
+suite('TunnelModel', () => {
+	const store = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function createModel(portsAttributes: Record<string, { label?: string; protocol?: TunnelProtocol }>) {
+		const configurationService = new TestConfigurationService({ 'remote.portsAttributes': portsAttributes });
+		store.add(configurationService.onDidChangeConfigurationEmitter);
+		const environmentTunnels: { port: number; protocol: string }[] = [];
+		const model = store.add(new TunnelModel(
+			new class extends mock<ITunnelService>() {
+				override readonly tunnels = Promise.resolve<readonly RemoteTunnel[]>([]);
+				override readonly onTunnelOpened = Event.None;
+				override readonly onTunnelClosed = Event.None;
+				override setEnvironmentTunnel(_host: string, port: number, _localAddress: string, _privacy: string, protocol: string) {
+					environmentTunnels.push({ port, protocol });
+				}
+			},
+			store.add(new InMemoryStorageService()),
+			configurationService,
+			new class extends mock<IWorkbenchEnvironmentService>() {
+				override readonly remoteAuthority = 'test';
+			},
+			new class extends mock<IRemoteAuthorityResolverService>() { },
+			new class extends mock<IWorkspaceContextService>() {
+				override getWorkspace() { return new class extends mock<IWorkspace>() { }; }
+			},
+			new NullLogService(),
+			new class extends mock<IDialogService>() { },
+			new class extends mock<IExtensionService>() { },
+			store.add(new MockContextKeyService()),
+		));
+		const changeSetting = async (value: typeof portsAttributes) => {
+			await configurationService.setUserConfiguration('remote.portsAttributes', value);
+			configurationService.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+				override readonly source = ConfigurationTarget.USER;
+				override affectsConfiguration(key: string) { return key === 'remote.portsAttributes'; }
+			});
+			// Let the asynchronous attribute update finish
+			await new Promise(resolve => setTimeout(resolve, 0));
+		};
+		return { model, environmentTunnels, changeSetting };
+	}
+
+	function describeDetected(model: TunnelModel) {
+		return Array.from(model.detected.values()).map(tunnel => ({ port: tunnel.remotePort, name: tunnel.name, protocol: tunnel.protocol, localUri: tunnel.localUri.toString() }));
+	}
+
+	test('applies the configured label and protocol to environment tunnels, also after the setting changes', async () => {
+		const { model, environmentTunnels, changeSetting } = createModel({ '3000': { label: 'Web', protocol: TunnelProtocol.Https } });
+		model.addEnvironmentTunnels([
+			{ remoteAddress: { host: 'localhost', port: 3000 }, localAddress: 'localhost:3000' },
+			{ remoteAddress: { host: 'localhost', port: 4000 }, localAddress: 'localhost:4000', protocol: 'https' },
+		]);
+		const initial = describeDetected(model);
+
+		await changeSetting({ '3000': { label: 'Renamed', protocol: TunnelProtocol.Http }, '4000': { label: 'Api', protocol: TunnelProtocol.Http } });
+
+		assert.deepStrictEqual({ initial, updated: describeDetected(model), environmentTunnels }, {
+			initial: [
+				{ port: 3000, name: 'Web', protocol: TunnelProtocol.Https, localUri: 'https://localhost:3000/' },
+				{ port: 4000, name: undefined, protocol: TunnelProtocol.Https, localUri: 'https://localhost:4000/' },
+			],
+			updated: [
+				{ port: 3000, name: 'Renamed', protocol: TunnelProtocol.Http, localUri: 'http://localhost:3000/' },
+				// The protocol of the tunnel descriptor wins over the setting
+				{ port: 4000, name: 'Api', protocol: TunnelProtocol.Https, localUri: 'https://localhost:4000/' },
+			],
+			environmentTunnels: [
+				{ port: 3000, protocol: TunnelProtocol.Https },
+				{ port: 4000, protocol: TunnelProtocol.Https },
+				{ port: 3000, protocol: TunnelProtocol.Http },
+			],
+		});
 	});
 });

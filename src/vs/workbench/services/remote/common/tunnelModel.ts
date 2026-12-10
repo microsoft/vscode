@@ -424,6 +424,8 @@ export class TunnelModel extends Disposable {
 	private onRestoreComplete = this._register(new Emitter<void>());
 	private unrestoredExtensionTunnels: Map<string, RestorableTunnel> = new Map();
 	private sessionCachedProperties: Map<string, Partial<TunnelProperties>> = new Map();
+	/** The protocol each environment tunnel's descriptor declared, which takes precedence over the port attributes. */
+	private readonly environmentTunnelProtocols: Map<string, TunnelProtocol | undefined> = new Map();
 
 	private portAttributesProviders: PortAttributesProvider[] = [];
 
@@ -440,7 +442,7 @@ export class TunnelModel extends Disposable {
 		@IContextKeyService private readonly contextKeyService: IContextKeyService
 	) {
 		super();
-		this.configPortsAttributes = new PortsAttributes(configurationService);
+		this.configPortsAttributes = this._register(new PortsAttributes(configurationService));
 		this.tunnelRestoreValue = this.getTunnelRestoreValue();
 		this._register(this.configPortsAttributes.onDidChangeAttributes(this.updateAttributes, this));
 		this.forwarded = new Map();
@@ -458,7 +460,7 @@ export class TunnelModel extends Disposable {
 						remoteHost: tunnel.tunnelRemoteHost,
 						localAddress: tunnel.localAddress,
 						protocol: attributes?.get(tunnel.tunnelRemotePort)?.protocol ?? TunnelProtocol.Http,
-						localUri: await this.makeLocalUri(tunnel.localAddress, attributes?.get(tunnel.tunnelRemotePort)),
+						localUri: await this.makeLocalUri(tunnel.localAddress, attributes?.get(tunnel.tunnelRemotePort)?.protocol),
 						localPort: tunnel.tunnelLocalPort,
 						name: attributes?.get(tunnel.tunnelRemotePort)?.label,
 						runningProcess: matchingCandidate?.detail,
@@ -486,7 +488,7 @@ export class TunnelModel extends Disposable {
 					remotePort: tunnel.tunnelRemotePort,
 					localAddress: tunnel.localAddress,
 					protocol: attributes?.protocol ?? TunnelProtocol.Http,
-					localUri: await this.makeLocalUri(tunnel.localAddress, attributes),
+					localUri: await this.makeLocalUri(tunnel.localAddress, attributes?.protocol),
 					localPort: tunnel.tunnelLocalPort,
 					name: attributes?.label,
 					closeable: true,
@@ -548,11 +550,10 @@ export class TunnelModel extends Disposable {
 		}
 	}
 
-	private makeLocalUri(localAddress: string, attributes?: Attributes) {
+	private makeLocalUri(localAddress: string, protocol: TunnelProtocol = TunnelProtocol.Http) {
 		if (localAddress.startsWith('http')) {
 			return URI.parse(localAddress);
 		}
-		const protocol = attributes?.protocol ?? 'http';
 		return URI.parse(`${protocol}://${localAddress}`);
 	}
 
@@ -739,7 +740,7 @@ export class TunnelModel extends Disposable {
 					closeable: true,
 					localAddress: tunnel.localAddress,
 					protocol,
-					localUri: await this.makeLocalUri(tunnel.localAddress, attributes),
+					localUri: await this.makeLocalUri(tunnel.localAddress, attributes?.protocol),
 					runningProcess: matchingCandidate?.detail,
 					hasRunningProcess: !!matchingCandidate,
 					pid: matchingCandidate?.pid,
@@ -853,23 +854,30 @@ export class TunnelModel extends Disposable {
 			for (const tunnel of tunnels) {
 				const matchingCandidate = mapHasAddressLocalhostOrAllInterfaces(this._candidates ?? new Map(), tunnel.remoteAddress.host, tunnel.remoteAddress.port);
 				const localAddress = typeof tunnel.localAddress === 'string' ? tunnel.localAddress : makeAddress(tunnel.localAddress.host, tunnel.localAddress.port);
-				this.detected.set(makeAddress(tunnel.remoteAddress.host, tunnel.remoteAddress.port), {
+				const key = makeAddress(tunnel.remoteAddress.host, tunnel.remoteAddress.port);
+				const descriptorProtocol = tunnel.protocol ? (tunnel.protocol === 'https' ? TunnelProtocol.Https : TunnelProtocol.Http) : undefined;
+				this.environmentTunnelProtocols.set(key, descriptorProtocol);
+				const attributes = this.configPortsAttributes.getAttributes(tunnel.remoteAddress.port, tunnel.remoteAddress.host, matchingCandidate?.detail);
+				// The protocol of the tunnel descriptor takes precedence over the configured port attributes
+				const protocol = descriptorProtocol ?? attributes?.protocol ?? TunnelProtocol.Http;
+				this.detected.set(key, {
 					remoteHost: tunnel.remoteAddress.host,
 					remotePort: tunnel.remoteAddress.port,
 					localAddress: localAddress,
-					protocol: TunnelProtocol.Http,
-					localUri: this.makeLocalUri(localAddress),
+					protocol: protocol,
+					localUri: this.makeLocalUri(localAddress, protocol),
 					closeable: false,
 					runningProcess: matchingCandidate?.detail,
 					hasRunningProcess: !!matchingCandidate,
 					pid: matchingCandidate?.pid,
 					privacy: TunnelPrivacyId.ConstantPrivate,
+					name: attributes?.label,
 					source: {
 						source: TunnelSource.Extension,
 						description: nls.localize('tunnel.staticallyForwarded', "Statically Forwarded")
 					}
 				});
-				this.tunnelService.setEnvironmentTunnel(tunnel.remoteAddress.host, tunnel.remoteAddress.port, localAddress, TunnelPrivacyId.ConstantPrivate, TunnelProtocol.Http);
+				this.tunnelService.setEnvironmentTunnel(tunnel.remoteAddress.host, tunnel.remoteAddress.port, localAddress, TunnelPrivacyId.ConstantPrivate, protocol);
 			}
 		}
 		this._environmentTunnelsSet = true;
@@ -944,6 +952,7 @@ export class TunnelModel extends Disposable {
 	}
 
 	private async updateAttributes() {
+		await this.updateEnvironmentTunnelAttributes();
 		// If the label changes in the attributes, we should update it.
 		const tunnels = Array.from(this.forwarded.values());
 		const allAttributes = await this.getAttributes(tunnels.map(tunnel => {
@@ -970,6 +979,26 @@ export class TunnelModel extends Disposable {
 				await this.name(forwarded.remoteHost, forwarded.remotePort, attributes.label);
 			}
 
+		}
+	}
+
+	private async updateEnvironmentTunnelAttributes() {
+		let protocolChanged = false;
+		for (const [key, detected] of this.detected) {
+			const attributes = this.configPortsAttributes.getAttributes(detected.remotePort, detected.remoteHost, detected.runningProcess);
+			const protocol = this.environmentTunnelProtocols.get(key) ?? attributes?.protocol ?? TunnelProtocol.Http;
+			if (protocol !== detected.protocol) {
+				detected.protocol = protocol;
+				detected.localUri = this.makeLocalUri(detected.localAddress, protocol);
+				this.tunnelService.setEnvironmentTunnel(detected.remoteHost, detected.remotePort, detected.localAddress, detected.privacy, protocol);
+				protocolChanged = true;
+			}
+			if (attributes?.label && attributes.label !== detected.name) {
+				await this.name(detected.remoteHost, detected.remotePort, attributes.label);
+			}
+		}
+		if (protocolChanged) {
+			this._onForwardPort.fire();
 		}
 	}
 
