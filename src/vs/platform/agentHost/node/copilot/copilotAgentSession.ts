@@ -181,7 +181,7 @@ import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js'
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
-import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
+import { getTelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
 import { agentModelCallMetaKey, readAgentModelCallDiagnostics } from '../../common/meta/agentModelCallMeta.js';
@@ -3916,11 +3916,10 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 		const turn = e.agentId && !parentToolCallId ? undefined : this._owningRootTurn(parentToolCallId);
-		const agentSessionId = AgentSession.id(this._ownerSessionUri);
-		const chatSessionId = e.agentId
-			? (parentToolCallId ? getTelemetryChatSessionId(this._subagentChatUri(parentToolCallId)) : undefined)
-			: getTelemetryChatSessionId(this._chatChannelUri);
-		this.compactionTurnCorrelation.record(attemptId, turn?.id, agentSessionId ? { agentSessionId, ...(chatSessionId ? { chatSessionId } : {}) } : undefined);
+		// Subagent compaction currently carries the owning root turnId (not the subagent's remapped turnId),
+		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
+		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
+		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {

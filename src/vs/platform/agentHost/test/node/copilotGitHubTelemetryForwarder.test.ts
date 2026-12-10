@@ -683,6 +683,10 @@ suite('CopilotGitHubTelemetryForwarder', () => {
 		forwarder.forward({
 			sessionId: 'sdk-session', restricted: false,
 			event: { kind: 'response.success', properties: spoofed, metrics: {} },
+		}, undefined, { ahCorrelationOutcome: 'waitExpired', chatSessionId: 'orphan-chat-without-owner' });
+		forwarder.forward({
+			sessionId: 'sdk-session', restricted: false,
+			event: { kind: 'response.success', properties: spoofed, metrics: {} },
 		}, undefined, { ahCorrelationOutcome: 'sessionNotFound' });
 		forwarder.forward({
 			sessionId: 'sdk-session', restricted: false,
@@ -706,6 +710,7 @@ suite('CopilotGitHubTelemetryForwarder', () => {
 		})), [
 			{ eventName: 'copilotSdk/response.success', hasOwner: true, agentSessionId: 'owner-1', hasChat: true, chatSessionId: 'chat-hash-1' },
 			{ eventName: 'copilotSdk/response.success', hasOwner: true, agentSessionId: 'owner-1', hasChat: false, chatSessionId: undefined },
+			{ eventName: 'copilotSdk/response.success', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
 			{ eventName: 'copilotSdk/response.success', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
 			{ eventName: 'copilotSdk/response.error', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
 			{ eventName: 'copilotSdk/tool_call_executed', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },

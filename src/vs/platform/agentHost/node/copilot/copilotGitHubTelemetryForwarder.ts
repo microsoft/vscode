@@ -92,7 +92,7 @@ type ModelCallTurnCorrelatedClassification = {
 		"apiType": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "API type used for the response." },
 		"requestId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Identifier for the request." },
 		"agentSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Owning Agent Host session identifier, matching agentHost.turnCompleted.agentSessionId; absent when the owning session cannot be resolved." },
-		"chatSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe hashed chat identifier within the owning Agent Host session, matching agentHost.turnCompleted.chatSessionId; absent when the executing chat cannot be resolved without guessing." },
+		"chatSessionId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Telemetry-safe hashed chat identifier within the owning Agent Host session, matching agentHost.turnCompleted.chatSessionId; absent when the executing chat cannot be resolved without guessing or when a subagent compaction is attributed to its owning root turn." },
 		"turnId": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "Host-remapped turn identifier for the model response, the turn that owned the compaction attempt for a conversation-compaction call, or the active host turn on the fallback path." },
 		"usageStatus": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "Availability of finite nonnegative input, output, and cache-read counters on this event: known, partial, or notReported. Not a guarantee of delivery completeness." },
 		"gitHubRequestId": { "classification": "SystemMetaData", "purpose": "PerformanceAndHealth", "comment": "GitHub identifier for the request." },
@@ -858,10 +858,8 @@ export class CopilotGitHubTelemetryForwarder {
 						data.ahSessionDisposedDuringWait = correlation.ahSessionDisposedDuringWait;
 					}
 				}
-				if (event.kind === 'response.success') {
-					if (correlation.agentSessionId) {
-						data.agentSessionId = correlation.agentSessionId;
-					}
+				if (event.kind === 'response.success' && correlation.agentSessionId) {
+					data.agentSessionId = correlation.agentSessionId;
 					if (correlation.chatSessionId) {
 						data.chatSessionId = correlation.chatSessionId;
 					}

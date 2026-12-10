@@ -9437,7 +9437,6 @@ suite('CopilotAgentSession', () => {
 		const { session, mockSession } = await createAgentSession(disposables);
 		const ownerSessionId = AgentSession.id(session.ownerSessionUri);
 		const mainChatSessionId = getTelemetryChatSessionId(session.chatChannelUri);
-		const subagentChatSessionId = getTelemetryChatSessionId(buildSubagentChatUri(session.ownerSessionUri, 'subagent-tool-1'));
 		session.resetTurnState('compaction-turn');
 		mockSession.fire('subagent.started', { toolCallId: 'subagent-tool-1', agentName: 'explore', agentDisplayName: 'Explore', agentDescription: 'Explore codebase' }, { agentId: 'sdk-subagent-1' });
 		mockSession.fire('session.compaction_start', { compactionAttemptId: 'attempt-in-turn' } as SessionEventPayload<'session.compaction_start'>['data']);
@@ -9456,11 +9455,11 @@ suite('CopilotAgentSession', () => {
 			'attempt-between-turns',
 			'attempt-without-start',
 		].map(id => session.compactionTurnCorrelation.resolve(id))), [
-			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId },
-			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', agentSessionId: ownerSessionId, chatSessionId: subagentChatSessionId },
-			{ turnId: undefined, outcome: 'noOwningTurn', agentSessionId: ownerSessionId },
-			{ turnId: undefined, outcome: 'noOwningTurn', agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId },
-			{ turnId: undefined, outcome: 'noOwningTurn', agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId },
+			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
+			{ turnId: 'compaction-turn', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: ownerSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: ownerSessionId, chatSessionId: mainChatSessionId } },
 		]);
 	});
 

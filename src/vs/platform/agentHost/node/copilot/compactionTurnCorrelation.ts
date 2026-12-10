@@ -6,6 +6,7 @@
 import { DeferredPromise, raceTimeout } from '../../../../base/common/async.js';
 import { LRUCache } from '../../../../base/common/map.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
+import type { ITelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 
 const DEFAULT_TIMEOUT_MS = 100;
 const DEFAULT_CACHE_LIMIT = 200;
@@ -20,17 +21,11 @@ export function isCompactionTelemetryKind(kind: string): boolean {
 
 export type CompactionTurnCorrelationOutcome = 'mappingAvailable' | 'mappingWaited' | 'waitExpired' | 'noOwningTurn';
 
-export interface ICompactionChatIdentity {
-	readonly agentSessionId: string;
-	readonly chatSessionId?: string;
-}
-
 export interface ICompactionTurnCorrelationResult {
 	readonly turnId: string | undefined;
 	readonly outcome: CompactionTurnCorrelationOutcome;
 	readonly waitMs?: number;
-	readonly agentSessionId?: string;
-	readonly chatSessionId?: string;
+	readonly chatIdentity?: ITelemetryChatIdentity;
 }
 
 /** A forwarded compaction row's correlation, including the outcomes decided before the correlator is consulted. */
@@ -42,7 +37,7 @@ export interface IForwardedCompactionCorrelation {
 
 interface IRecordedCompactionOwner {
 	readonly turnId: string | null;
-	readonly chatIdentity?: ICompactionChatIdentity;
+	readonly chatIdentity?: ITelemetryChatIdentity;
 }
 
 interface IPendingCompactionOwner {
@@ -73,7 +68,7 @@ export class CompactionTurnCorrelation {
 	}
 
 	/** Records the owner of a compaction attempt. The first owner recorded is retained. */
-	record(attemptId: string, turnId: string | undefined, chatIdentity?: ICompactionChatIdentity): void {
+	record(attemptId: string, turnId: string | undefined, chatIdentity?: ITelemetryChatIdentity): void {
 		// `get` also refreshes the attempt's recency, so a later record keeps it from eviction.
 		if (this._ownersByAttemptId.get(attemptId) !== undefined) {
 			return;
@@ -90,10 +85,7 @@ export class CompactionTurnCorrelation {
 	async resolve(attemptId: string): Promise<ICompactionTurnCorrelationResult> {
 		const recorded = this._ownersByAttemptId.get(attemptId);
 		if (recorded !== undefined) {
-			const identity = {
-				...(recorded.chatIdentity?.agentSessionId ? { agentSessionId: recorded.chatIdentity.agentSessionId } : {}),
-				...(recorded.chatIdentity?.chatSessionId ? { chatSessionId: recorded.chatIdentity.chatSessionId } : {}),
-			};
+			const identity = recorded.chatIdentity ? { chatIdentity: recorded.chatIdentity } : {};
 			return recorded.turnId === null
 				? { turnId: undefined, outcome: 'noOwningTurn', ...identity }
 				: { turnId: recorded.turnId, outcome: 'mappingAvailable', ...identity };
@@ -113,10 +105,7 @@ export class CompactionTurnCorrelation {
 		if (owner === undefined) {
 			return { turnId: undefined, outcome: 'waitExpired', waitMs };
 		}
-		const identity = {
-			...(owner.chatIdentity?.agentSessionId ? { agentSessionId: owner.chatIdentity.agentSessionId } : {}),
-			...(owner.chatIdentity?.chatSessionId ? { chatSessionId: owner.chatIdentity.chatSessionId } : {}),
-		};
+		const identity = owner.chatIdentity ? { chatIdentity: owner.chatIdentity } : {};
 		return owner.turnId === null
 			? { turnId: undefined, outcome: 'noOwningTurn', waitMs, ...identity }
 			: { turnId: owner.turnId, outcome: 'mappingWaited', waitMs, ...identity };

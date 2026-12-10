@@ -34,7 +34,7 @@ suite('ModelCallTurnCorrelation', () => {
 			correlation: correlation.take('model-call-1'),
 			remaining: correlation.take('model-call-1'),
 		}, {
-			correlation: 'turn-1',
+			correlation: { turnId: 'turn-1' },
 			remaining: undefined,
 		});
 	});
@@ -150,43 +150,54 @@ suite('ModelCallTurnCorrelation', () => {
 			retainedMarkerDiscardsCorrelation: forwardedCorrelations.take('forwarded-3'),
 		}, {
 			evictedCorrelation: undefined,
-			retainedCorrelations: ['turn-2', 'turn-3'],
-			evictedMarkerAllowsCorrelation: 'late-turn',
+			retainedCorrelations: [{ turnId: 'turn-2' }, { turnId: 'turn-3' }],
+			evictedMarkerAllowsCorrelation: { turnId: 'late-turn' },
 			retainedMarkerDiscardsCorrelation: undefined,
 		});
 	});
 
-	test('preserves recorded chat identity across cached and waited resolutions without leaking on expiry', async () => {
-		const correlation = new ModelCallTurnCorrelation({ timeoutMs: 0 });
+	test('preserves recorded chat identity atomically across take, cached wait, waited resolution, and cache churn', async () => {
+		const correlation = new ModelCallTurnCorrelation({ cacheLimit: 2, timeoutMs: 0 });
 		const rootIdentity = { agentSessionId: 'owner-1', chatSessionId: 'chat-main' };
 		const childIdentity = { agentSessionId: 'owner-1', chatSessionId: 'chat-subagent' };
+		const ownerOnlyIdentity = { agentSessionId: 'owner-1' };
 
-		assert.strictEqual(correlation.record('cached-call', 'turn-1', rootIdentity), 'recorded');
-		assert.strictEqual(correlation.record('cached-call', 'turn-1', childIdentity), 'duplicate');
-		assert.strictEqual(correlation.record('cached-call', 'turn-2', childIdentity), 'conflict');
-		assert.strictEqual(correlation.take('cached-call'), 'turn-1');
-		assert.deepStrictEqual(correlation.getChatIdentity('cached-call'), rootIdentity);
+		// Verify cache churn (record/take of B and C) cannot evict A's chatIdentity while A's turn remains cached.
+		assert.strictEqual(correlation.record('call-a', 'turn-a', childIdentity), 'recorded');
+		assert.strictEqual(correlation.record('call-a', 'turn-a', rootIdentity), 'duplicate');
+		assert.strictEqual(correlation.record('call-a', 'turn-conflict', rootIdentity), 'conflict');
+		assert.strictEqual(correlation.record('call-b', 'turn-b', rootIdentity), 'recorded');
+		assert.deepStrictEqual(correlation.take('call-b'), { turnId: 'turn-b', chatIdentity: rootIdentity });
+		assert.strictEqual(correlation.record('call-c', 'turn-c', rootIdentity), 'recorded');
+		assert.deepStrictEqual(correlation.take('call-c'), { turnId: 'turn-c', chatIdentity: rootIdentity });
+		assert.deepStrictEqual(correlation.take('call-a'), { turnId: 'turn-a', chatIdentity: childIdentity });
+		assert.strictEqual(correlation.take('call-a'), undefined);
 
+		// Cached wait() hit returns both full and owner-only chatIdentity.
+		assert.strictEqual(correlation.record('cached-full', 'turn-full', childIdentity), 'recorded');
+		assert.deepStrictEqual(await correlation.wait('cached-full'), { turnId: 'turn-full', outcome: 'mappingAvailable', chatIdentity: childIdentity });
+		assert.strictEqual(correlation.record('cached-owner-only', 'turn-owner-only', ownerOnlyIdentity), 'recorded');
+		assert.deepStrictEqual(await correlation.wait('cached-owner-only'), { turnId: 'turn-owner-only', outcome: 'mappingAvailable', chatIdentity: ownerOnlyIdentity });
+
+		// Waited resolution delivers chatIdentity directly.
 		const waited = correlation.wait('waited-call');
 		assert.strictEqual(correlation.record('waited-call', 'sub-turn', childIdentity), 'recorded');
 		const waitedResult = await waited;
 		assert.deepStrictEqual({
 			turnId: waitedResult.turnId,
 			outcome: waitedResult.outcome,
-			agentSessionId: waitedResult.agentSessionId,
-			chatSessionId: waitedResult.chatSessionId,
+			chatIdentity: waitedResult.chatIdentity,
 		}, {
 			turnId: 'sub-turn',
 			outcome: 'mappingWaited',
-			agentSessionId: 'owner-1',
-			chatSessionId: 'chat-subagent',
+			chatIdentity: childIdentity,
 		});
 
+		// Expired wait omits chatIdentity and ignores late records.
 		const expired = await correlation.wait('expired-call');
 		assert.strictEqual(expired.outcome, 'waitExpired');
-		assert.strictEqual(expired.agentSessionId, undefined);
-		assert.strictEqual(expired.chatSessionId, undefined);
+		assert.strictEqual(expired.chatIdentity, undefined);
 		assert.strictEqual(correlation.record('expired-call', 'late-turn', childIdentity), 'late');
-		assert.strictEqual(correlation.getChatIdentity('expired-call'), undefined);
+		assert.strictEqual(correlation.take('expired-call'), undefined);
 	});
 });

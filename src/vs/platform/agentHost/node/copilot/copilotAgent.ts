@@ -162,8 +162,7 @@ import { findRelocatedAgentName, parsedPluginsEqual, toChildCustomizations } fro
 import { CopilotPluginMutationQueue } from './copilotPluginMutationQueue.js';
 import { CopilotGitHubTelemetryForwarder, isHydraFusionTelemetryKind, type ICopilotModelCallCorrelationTelemetry } from './copilotGitHubTelemetryForwarder.js';
 import { COMPACTION_REQUEST_KIND, isCompactionTelemetryKind, type IForwardedCompactionCorrelation } from './compactionTurnCorrelation.js';
-import type { IModelCallChatIdentity } from './modelCallTurnCorrelation.js';
-import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
+import { getTelemetryChatIdentity, type ITelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotGitHubCredentials, CopilotGitHubSessionCredentials } from './copilotGitHubCredentials.js';
 import { CopilotSecondaryAssignmentContext } from './copilotSecondaryAssignmentContext.js';
 import { COPILOT_VIRTUAL_SESSION_STATE_PATH, createCopilotSessionPathMapper, toCopilotWorkspace, type CopilotWorkspace } from './copilotWorkspace.js';
@@ -5063,18 +5062,8 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return typeof modelCallId === 'string' && modelCallId.length > 0 ? modelCallId : undefined;
 	}
 
-	private _getSessionChatIdentity(session: CopilotAgentSession, executingChat?: URI): IModelCallChatIdentity | undefined {
-		const ownerSessionUri = session.ownerSessionUri;
-		if (!ownerSessionUri) {
-			return undefined;
-		}
-		const agentSessionId = AgentSession.id(ownerSessionUri);
-		if (!agentSessionId) {
-			return undefined;
-		}
-		const chatUri = executingChat ?? session.chatChannelUri;
-		const chatSessionId = chatUri ? getTelemetryChatSessionId(chatUri) : undefined;
-		return chatSessionId ? { agentSessionId, chatSessionId } : { agentSessionId };
+	private _getSessionChatIdentity(session: CopilotAgentSession, executingChat?: URI): ITelemetryChatIdentity | undefined {
+		return getTelemetryChatIdentity(session.ownerSessionUri, executingChat ?? session.chatChannelUri);
 	}
 
 	private async _forwardResponseTelemetry(notification: GitHubTelemetryNotification, clientType: AgentHostClientType): Promise<void> {
@@ -5085,14 +5074,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 		const event = notification.event;
 		const modelCallId = this._modelCallIdForTelemetry(notification);
 		const isDirectAgentCall = event.properties.requestKind === 'conversation-agent';
-		const fallbackUnmappedIdentity: IModelCallChatIdentity | undefined = fallbackIdentity
+		const fallbackUnmappedIdentity: ITelemetryChatIdentity | undefined = fallbackIdentity
 			? (isDirectAgentCall ? fallbackIdentity : { agentSessionId: fallbackIdentity.agentSessionId })
 			: undefined;
+		const resolveCorrelatedIdentity = (recorded: ITelemetryChatIdentity | undefined, waited: boolean): ITelemetryChatIdentity | undefined => {
+			if (!recorded) {
+				return fallbackUnmappedIdentity;
+			}
+			// On waited resolutions, record() ran after callback entry, so preserve the pre-wait owner while keeping the correlated executing chat.
+			const agentSessionId = waited ? (fallbackIdentity?.agentSessionId ?? recorded.agentSessionId) : recorded.agentSessionId;
+			return recorded.chatSessionId ? { agentSessionId, chatSessionId: recorded.chatSessionId } : { agentSessionId };
+		};
 		const forward = (
 			turnId: string | undefined,
 			outcome: ICopilotModelCallCorrelationTelemetry['ahCorrelationOutcome'],
 			waitMs?: number,
-			chatIdentity?: IModelCallChatIdentity,
+			chatIdentity?: ITelemetryChatIdentity,
 		): void => {
 			const interactionId = event.properties.interaction_id;
 			if (turnId && (outcome === 'mappingAvailable' || outcome === 'mappingWaited') && typeof interactionId === 'string' && interactionId) {
@@ -5122,27 +5119,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 				return;
 			}
 			const result = await session.compactionTurnCorrelation.resolve(attemptId);
-			const compactionIdentity: IModelCallChatIdentity | undefined = result.outcome === 'waitExpired'
+			const compactionIdentity = result.outcome === 'waitExpired'
 				? fallbackUnmappedIdentity
-				: result.agentSessionId
-					? { agentSessionId: result.agentSessionId, ...(result.chatSessionId ? { chatSessionId: result.chatSessionId } : {}) }
-					: fallbackUnmappedIdentity;
+				: resolveCorrelatedIdentity(result.chatIdentity, result.waitMs !== undefined);
 			forward(result.turnId, result.outcome, result.waitMs, compactionIdentity);
 			return;
 		}
 		if (modelCallId !== undefined) {
-			const correlatedTurnId = session.modelCallTurnCorrelation.take(modelCallId);
-			if (correlatedTurnId) {
-				const recordedIdentity = session.modelCallTurnCorrelation.getChatIdentity?.(modelCallId);
-				forward(correlatedTurnId, 'mappingAvailable', undefined, recordedIdentity ?? fallbackUnmappedIdentity);
+			const correlated = session.modelCallTurnCorrelation.take(modelCallId);
+			if (correlated) {
+				forward(correlated.turnId, 'mappingAvailable', undefined, resolveCorrelatedIdentity(correlated.chatIdentity, false));
 				return;
 			}
 			if (event.properties.initiatorType === 'agent' || event.properties.initiatorType === 'user') {
 				const result = await session.modelCallTurnCorrelation.wait(modelCallId);
-				const waitedIdentity: IModelCallChatIdentity | undefined = result.outcome === 'mappingAvailable' || result.outcome === 'mappingWaited'
-					? (result.agentSessionId
-						? { agentSessionId: result.agentSessionId, ...(result.chatSessionId ? { chatSessionId: result.chatSessionId } : {}) }
-						: fallbackUnmappedIdentity)
+				const waitedIdentity = result.outcome === 'mappingAvailable' || result.outcome === 'mappingWaited'
+					? resolveCorrelatedIdentity(result.chatIdentity, result.outcome === 'mappingWaited')
 					: fallbackUnmappedIdentity;
 				forward(result.turnId, result.outcome, result.waitMs, waitedIdentity);
 				return;

@@ -106,21 +106,21 @@ suite('CompactionTurnCorrelation', () => {
 		const correlation = new CompactionTurnCorrelation();
 		correlation.record('in-turn', 'turn-1', { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
 		correlation.record('between-turns', undefined, { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
-		correlation.record('unknown-subagent', undefined, { agentSessionId: 'owner-1' });
-		const pending = correlation.resolve('waited-subagent');
-		correlation.record('waited-subagent', 'turn-2', { agentSessionId: 'owner-1', chatSessionId: 'chat-subagent' });
+		correlation.record('subagent', 'turn-1', { agentSessionId: 'owner-1' });
+		const pending = correlation.resolve('waited');
+		correlation.record('waited', 'turn-2', { agentSessionId: 'owner-1', chatSessionId: 'chat-main' });
 		const waited = await pending;
 
 		assert.deepStrictEqual([
 			await correlation.resolve('in-turn'),
 			await correlation.resolve('between-turns'),
-			await correlation.resolve('unknown-subagent'),
-			{ turnId: waited.turnId, outcome: waited.outcome, agentSessionId: waited.agentSessionId, chatSessionId: waited.chatSessionId },
+			await correlation.resolve('subagent'),
+			{ turnId: waited.turnId, outcome: waited.outcome, chatIdentity: waited.chatIdentity },
 		], [
-			{ turnId: 'turn-1', outcome: 'mappingAvailable', agentSessionId: 'owner-1', chatSessionId: 'chat-main' },
-			{ turnId: undefined, outcome: 'noOwningTurn', agentSessionId: 'owner-1', chatSessionId: 'chat-main' },
-			{ turnId: undefined, outcome: 'noOwningTurn', agentSessionId: 'owner-1' },
-			{ turnId: 'turn-2', outcome: 'mappingWaited', agentSessionId: 'owner-1', chatSessionId: 'chat-subagent' },
+			{ turnId: 'turn-1', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
+			{ turnId: undefined, outcome: 'noOwningTurn', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
+			{ turnId: 'turn-1', outcome: 'mappingAvailable', chatIdentity: { agentSessionId: 'owner-1' } },
+			{ turnId: 'turn-2', outcome: 'mappingWaited', chatIdentity: { agentSessionId: 'owner-1', chatSessionId: 'chat-main' } },
 		]);
 	});
 });
