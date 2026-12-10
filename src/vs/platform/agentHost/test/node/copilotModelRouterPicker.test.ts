@@ -174,9 +174,15 @@ suite('DecisionsModelRouterPicker', () => {
 			{ model: 'opus', confidence: 0.8, probabilities: { opus: 0.8, haiku: 0.2 }, effortScore: 2.1 },
 			{ model: undefined, confidence: 0 },
 			{
-				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration', facts: [], recentTurns: [],
+				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration',
+				input: asked?.context.kind === 'text' ? asked.context.text : undefined, inputKind: 'text',
 				routes: asked?.questions.flatMap(question => question.kind === 'choice' ? question.options.map(option => ({ id: option.value, description: option.description })) : []),
-				questions: asked?.questions.map(question => ({ name: question.name, instructions: question.instructions })),
+				// The question that picks a route offers the routes, and a score's levels are its options.
+				questions: asked?.questions.map(question => question.kind === 'choice'
+					? { name: question.name, kind: question.kind, instructions: question.instructions, options: [], routesAreOptions: true }
+					: { name: question.name, kind: question.kind, instructions: question.instructions, options: question.kind === 'score' ? question.levels.map(level => ({ value: level.label, description: level.description })) : [] }),
+				// What the instructions have of the router's file, word for word. This router has no guidance.
+				routesText: 'Haiku: Small edits.\nOpus: Planning.',
 			},
 		]);
 	});

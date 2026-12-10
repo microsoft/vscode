@@ -17,6 +17,7 @@ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../..
 import { mock } from '../../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../base/test/common/utils.js';
 import { agentMergeEnabledNotice, defaultAgentMergeConfiguration } from '../../../../../../../platform/agentHost/common/agentMerge.js';
+import { IClipboardService } from '../../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationChangeEvent, IConfigurationService } from '../../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -36,7 +37,7 @@ import { findMatchRangesInDom } from '../../../../browser/widget/chatFind/chatFi
 import { rawMarkdownToString } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatConfiguration } from '../../../../common/constants.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
-import type { IChatModelRouterDecision, IChatSystemNotificationPart } from '../../../../common/chatService/chatService.js';
+import type { IChatModelRouterDecision, IChatModelRouterDecisionRequest, IChatSystemNotificationPart } from '../../../../common/chatService/chatService.js';
 import '../../../../browser/widget/media/chat.css';
 
 suite('ChatSystemNotificationContentPart', () => {
@@ -299,6 +300,82 @@ suite('ChatSystemNotificationContentPart', () => {
 			heading: ['Stayed on Opus'],
 			label: 'How well each route matched the message on its own. Not used, because the message continues earlier work.',
 			unused: true, rows: 2, folds: 0, footer: 0,
+		});
+	});
+
+	test('a model router decision shows the request to the decision model in its parts, with what the router\'s file says in it once', async () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const copied: string[] = [];
+		instantiationService.stub(IClipboardService, new class extends mock<IClipboardService>() {
+			override async writeText(text: string): Promise<void> { copied.push(text); }
+		}());
+		const renderer: IMarkdownRenderer = { render: markdown => renderMarkdown(markdown) };
+		const request: IChatModelRouterDecisionRequest = {
+			model: 'decider', durationMs: 785, answered: true, input: '{\n  "request": "rename this"\n}', inputKind: 'json',
+			questions: [
+				{ name: 'model', title: 'Which route the message fits', kind: 'choice', instructions: [{ kind: 'text', text: 'Pick a model.\n\nThe guidance:\n' }, { kind: 'guidance' }, { kind: 'text', text: '\n\nA follow-up.' }], options: [], routesAreOptions: true },
+				{ name: 'effort', kind: 'score', instructions: [{ kind: 'text', text: 'How much effort?\n\n' }, { kind: 'routes' }, { kind: 'text', text: '\n\nThe guidance:\n' }, { kind: 'guidance' }], options: [{ value: 'Low', description: 'A lookup.' }] },
+			],
+			routes: [{ id: 'quick', description: 'Haiku. Use for: Lookups.' }, { id: 'feature', description: 'Opus. Use for: Building.' }],
+			guidance: 'Prefer quick.\nUnless it is big.', routesText: 'Haiku: Lookups.\nOpus: Building.',
+		};
+		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, {
+			kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('Sent to Haiku'),
+			modelRouterDecision: { title: 'Sent to Haiku', reason: new MarkdownString('It matched.'), routes: [], usedRoute: 'quick', matchDecided: true, request, details: new MarkdownString('The same as text.'), detailsTitle: 'Request', commands: [] },
+		}, renderer, undefined));
+		mainWindow.document.body.appendChild(part.domNode);
+		disposables.add(toDisposable(() => part.domNode.remove()));
+		const view = part.domNode.querySelector<HTMLElement>('.chat-model-router-decision-request')!;
+		const folds = [...view.querySelectorAll<HTMLElement>('.chat-system-notification-disclosure')];
+		const header = (fold: HTMLElement) => fold.querySelector<HTMLElement>('.chat-system-notification-disclosure-header')!;
+		const state = () => folds.map(fold => `${header(fold).textContent}${fold.classList.contains('collapsed') ? '' : ' (open)'}`);
+		const before = state();
+		part.domNode.querySelector<HTMLElement>('.chat-model-router-decision-card-body > .chat-system-notification-disclosure > .chat-system-notification-disclosure-header')!.click();
+		// A question names what it has of the router's file, and that name opens it and takes the focus there.
+		const links = [...folds[1].querySelectorAll<HTMLElement>('.chat-model-router-decision-request-link')];
+		links[0].click();
+		const focused = mainWindow.document.activeElement === header(folds[3]);
+		view.querySelector<HTMLElement>('.chat-model-router-decision-request-meta .monaco-button')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({
+			// The request is under the card's last fold, in place of the same as text.
+			cardFolds: [...part.domNode.querySelectorAll('.chat-model-router-decision-card-body > .chat-system-notification-disclosure > .chat-system-notification-disclosure-header')].map(element => element.textContent),
+			meta: view.querySelector('.chat-model-router-decision-request-meta > span')?.textContent,
+			before,
+			input: view.querySelector('.chat-model-router-decision-request-input')?.textContent,
+			questions: folds.slice(1, 3).map(fold => [...fold.querySelectorAll('.chat-model-router-decision-request-question > *')].map(element => element.classList.contains('chat-model-router-decision-request-instructions') ? [...element.children].map(line => [...line.children].map(piece => piece.classList.contains('monaco-button') ? `[${piece.textContent}]` : piece.textContent).join(' ')) : element.textContent)),
+			labels: [...view.querySelectorAll(':scope > .chat-model-router-decision-request-label')].map(element => element.textContent),
+			links: links.map(link => link.textContent),
+			after: state(),
+			focused,
+			guidance: folds[3].querySelector('.chat-model-router-decision-request-guidance')?.textContent,
+			routes: [...folds[4].querySelectorAll('[role="listitem"]')].map(row => [...row.children].map(cell => cell.textContent).join(' | ')),
+			// The request is copied as it was sent: each question's instructions whole, and the routes as the options of the question that picks one.
+			copied: copied.map(text => JSON.parse(text)),
+		}, {
+			cardFolds: ['Request to the decision model'],
+			meta: 'decider · answered in 785ms',
+			before: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2', 'Your routes2 routes, sent with questions 1, 2'],
+			input: '{\n  "request": "rename this"\n}',
+			questions: [
+				['Instructions', ['Pick a model.', 'The guidance: [Your guidance]', 'A follow-up.'], 'Options', '[Your routes]each with its model and when to use it'.replace('[Your routes]', 'Your routes')],
+				['Instructions', ['How much effort?', '[Your routes]', 'The guidance: [Your guidance]'], 'Levels', 'LowA lookup.'],
+			],
+			labels: ['From your router'],
+			links: ['Your guidance', 'Your routes'],
+			after: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2 (open)', 'Your routes2 routes, sent with questions 1, 2'],
+			focused: true,
+			guidance: 'Prefer quick.\nUnless it is big.',
+			routes: ['quick | Haiku. Use for: Lookups.', 'feature | Opus. Use for: Building.'],
+			copied: [{
+				model: 'decider',
+				context: { kind: 'json', value: { request: 'rename this' } },
+				questions: [
+					{ kind: 'choice', name: 'model', instructions: 'Pick a model.\n\nThe guidance:\nPrefer quick.\nUnless it is big.\n\nA follow-up.', options: [{ value: 'quick', description: 'Haiku. Use for: Lookups.' }, { value: 'feature', description: 'Opus. Use for: Building.' }] },
+					{ kind: 'score', name: 'effort', instructions: 'How much effort?\n\nHaiku: Lookups.\nOpus: Building.\n\nThe guidance:\nPrefer quick.\nUnless it is big.', levels: [{ label: 'Low', description: 'A lookup.' }] },
+				],
+			}],
 		});
 	});
 

@@ -457,6 +457,7 @@ suite('Agent host _meta readers', () => {
 
 		test('round trips a model router decision under its namespaced key and drops malformed values', () => {
 			const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', routeName: 'quick', matches: [{ route: 'quick', percent: 90 }, { route: 'feature', percent: 10 }] } as const;
+			const request = { model: 'decider', durationMs: 5, input: 'hi', inputKind: 'text', questions: [{ name: 'model', title: 'Which route', kind: 'choice', instructions: [{ kind: 'text', text: 'Pick.\n' }, { kind: 'guidance' }], options: [], routesAreOptions: true }, { name: 'effort', kind: 'score', instructions: [{ kind: 'routes' }], options: [{ value: 'Low', description: 'A lookup.' }] }], routes: [{ id: 'quick', description: 'Fast.' }], guidance: 'Prefer quick.', routesText: 'Haiku: Fast.' };
 			const read = (meta: Record<string, unknown>) => readAgentSystemNotificationMeta({ _meta: meta }).modelRouterDecision;
 			const written = toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail, modelRouterDecision: decision });
 			assert.deepStrictEqual({
@@ -474,6 +475,9 @@ suite('Agent host _meta readers', () => {
 				card: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', effort: 'high', reason: 'It matched.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', percent: 10 }, { route: 'x', percent: -1 }, 'y'], matchDecided: false, previousRoute: 'feature', other: 1 } } })?.card,
 				cardDefaults: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', effort: 3, reason: 'It matched.', routes: 'none', matchDecided: 'yes' } } })?.card,
 				cardWithoutReason: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', routes: [] } } })?.card,
+				// The request behind a card is read whole, without what a request does not have, or not at all.
+				cardRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, other: 1 } } } })?.card?.request,
+				cardBadRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, questions: [{ ...request.questions[0], instructions: [{ kind: 'other' }] }] } } } })?.card,
 			}, {
 				keys: ['kind', 'vscode.chat.modelRouterDecision'],
 				roundTrip: decision,
@@ -486,6 +490,8 @@ suite('Agent host _meta readers', () => {
 				card: { title: 'Sent to Opus', effort: 'high', reason: 'It matched.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', percent: 10 }], matchDecided: false, previousRoute: 'feature' },
 				cardDefaults: { title: 'Sent to Opus', reason: 'It matched.', routes: [], matchDecided: true },
 				cardWithoutReason: undefined,
+				cardRequest: { ...request, answered: true },
+				cardBadRequest: { title: 'Sent to Opus', reason: 'It matched.', routes: [], matchDecided: true },
 			});
 		});
 	});

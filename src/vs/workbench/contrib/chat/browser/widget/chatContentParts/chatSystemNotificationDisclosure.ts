@@ -13,7 +13,8 @@ import { getCompactCodicon } from '../../chatIcons.js';
 import './media/chatSystemNotificationContentPart.css';
 import { ChatCollapsibleContentPart } from './chatCollapsibleContentPart.js';
 
-const transparentButtonStyles: IButtonStyles = {
+/** The styles of a button that looks like the text it is in. */
+export const transparentButtonStyles: IButtonStyles = {
 	buttonBackground: undefined,
 	buttonBorder: undefined,
 	buttonForeground: undefined,
@@ -26,22 +27,32 @@ const transparentButtonStyles: IButtonStyles = {
 };
 
 export interface IChatSystemNotificationDisclosure {
-	readonly icon: ThemeIcon;
+	/** Leads the header. A fold among folds has none. */
+	readonly icon?: ThemeIcon;
 	/** What the header says, and the same as plain text, which names the header for a screen reader. */
 	readonly summary: HTMLElement;
 	readonly summaryText: string;
-	/** What the header folds away. It starts folded. */
+	/** What the header folds away. It starts folded, unless `expanded`. */
 	readonly body: HTMLElement;
+	readonly expanded?: boolean;
+}
+
+export interface IRenderedChatSystemNotificationDisclosure {
+	readonly element: HTMLElement;
+	/** Unfolds it, and puts the focus on its header, which scrolls it into view. */
+	reveal(): void;
 }
 
 /** A line that folds away what is under it. The header and what it listens to are disposed with `store`. */
-export function renderChatSystemNotificationDisclosure({ icon, summary, summaryText, body }: IChatSystemNotificationDisclosure, store: DisposableStore): HTMLElement {
+export function renderChatSystemNotificationDisclosure({ icon, summary, summaryText, body, expanded }: IChatSystemNotificationDisclosure, store: DisposableStore): IRenderedChatSystemNotificationDisclosure {
 	const owner = dom.$('.chat-system-notification-disclosure.collapsed');
 	const header = store.add(new Button(owner, { ...transparentButtonStyles, title: false }));
 	header.element.classList.add('chat-system-notification-disclosure-header');
-	const iconElement = dom.append(header.element, dom.$('span.chat-system-notification-disclosure-icon'));
-	iconElement.classList.add(...ThemeIcon.asClassNameArray(getCompactCodicon(icon)));
-	iconElement.setAttribute('aria-hidden', 'true');
+	if (icon) {
+		const iconElement = dom.append(header.element, dom.$('span.chat-system-notification-disclosure-icon'));
+		iconElement.classList.add(...ThemeIcon.asClassNameArray(getCompactCodicon(icon)));
+		iconElement.setAttribute('aria-hidden', 'true');
+	}
 	summary.classList.add('chat-system-notification-disclosure-summary');
 	header.element.appendChild(summary);
 	const twistie = dom.append(header.element, dom.$('span.chat-collapsible-hover-chevron'));
@@ -58,10 +69,19 @@ export function renderChatSystemNotificationDisclosure({ icon, summary, summaryT
 			? localize('chat.systemNotification.hideDetails', "Hide details for {0}", summaryText)
 			: localize('chat.systemNotification.showDetails', "Show details for {0}", summaryText);
 	};
-	apply(false);
-	store.add(header.onDidClick(() => {
+	apply(!!expanded);
+	const toggle = () => {
 		owner.dispatchEvent(new CustomEvent(ChatCollapsibleContentPart.userToggleEvent, { bubbles: true }));
 		apply(owner.classList.contains('collapsed'));
-	}));
-	return owner;
+	};
+	store.add(header.onDidClick(toggle));
+	return {
+		element: owner,
+		reveal: () => {
+			if (owner.classList.contains('collapsed')) {
+				toggle();
+			}
+			header.focus();
+		},
+	};
 }

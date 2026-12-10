@@ -966,6 +966,7 @@ export function modelRouterDecisionToCard(turn: Turn, connectionAuthority: strin
 			usedRoute: decision.route,
 			...(card.previousRoute ? { previousRoute: card.previousRoute } : {}),
 			matchDecided: card.matchDecided,
+			...(card.request ? { request: card.request } : {}),
 			...(details ? { details: new MarkdownString(details), detailsTitle: titleEnd === -1 ? rest : rest.slice(0, titleEnd).trim() } : {}),
 			...(primaryCommand ? { primaryCommand } : {}),
 			commands: commands.filter(command => command !== primaryCommand),

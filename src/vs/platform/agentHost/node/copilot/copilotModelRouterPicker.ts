@@ -9,7 +9,7 @@ import { StopWatch } from '../../../../base/common/stopwatch.js';
 import { agentDecisionErrorKind, type IAgentDecisionQuestion, type IAgentDecisionsRequest, type IAgentDecisionsResult } from '../../common/agentDecisions.js';
 import { MODEL_ROUTER_MAX_ROUTES } from '../../common/modelRouter.js';
 import { MODEL_ROUTER_DEFAULT_DECISION_MODEL } from '../../common/modelRouterConfig.js';
-import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
+import { ModelRouterPickerError, ModelRouterPickerFailure, type IModelRouterPick, type IModelRouterPickCall, type IModelRouterPickCallQuestion, type IModelRouterPicker, type IModelRouterPickRequest } from './copilotModelRouter.js';
 
 /** Routing holds up the turn, so a slow decision falls back to the router's first route. */
 const DECISION_TIMEOUT_MS = 5000;
@@ -209,7 +209,22 @@ function buildRequest(request: IModelRouterPickRequest, model: string): { readon
 	if (escapedBytes(built) > modelRouterRequestLimits.request || (!prompt.trim() && !situation)) {
 		throw new ModelRouterPickerError(ModelRouterPickerFailure.Unavailable, 'The router\'s routes and guidance leave no room for the request');
 	}
-	return { decisions: built, facts: situation ?? [], newWork, sent: { text: prompt, facts: situation ?? [], recentTurns, routes: options.map(option => ({ id: option.value, description: option.description })), questions: built.questions.map(question => ({ name: question.name, instructions: question.instructions })) } };
+	return {
+		decisions: built, facts: situation ?? [], newWork,
+		sent: {
+			text: prompt,
+			input: built.context.kind === 'json' ? JSON.stringify(built.context.value, undefined, 2) : built.context.text,
+			inputKind: built.context.kind,
+			routes: options.map(option => ({ id: option.value, description: option.description })),
+			questions: built.questions.flatMap((question): IModelRouterPickCallQuestion[] => question.kind === 'choice'
+				? [{ name: question.name, kind: question.kind, instructions: question.instructions, options: question.name === 'model' ? [] : question.options, ...(question.name === 'model' ? { routesAreOptions: true } : {}) }]
+				: question.kind === 'score'
+					? [{ name: question.name, kind: question.kind, instructions: question.instructions, options: question.levels.map(level => ({ value: level.label, description: level.description })) }]
+					: []),
+			...(request.guidance ? { guidance: request.guidance } : {}),
+			...(request.askEffort && routes ? { routesText: routes } : {}),
+		},
+	};
 }
 
 /** A tied or refused model answer is no pick, so the router falls back rather than choosing between equals. */
