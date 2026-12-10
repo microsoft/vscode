@@ -99,7 +99,6 @@ export class MobileRepositoryPicker extends Disposable implements ISessionReposi
 								? localize('mobileRepositoryPicker.oneRepository', "1 repository")
 								: localize('mobileRepositoryPicker.count', "{0} repositories", repositories.length)
 							: localize('mobileRepositoryPicker.empty', "No repositories found. Try a different search.");
-						// Keep the source's order: recent folders, then the repositories the account works in.
 						for (const repository of repositories) {
 							addRow(repository, () => {
 								selection = repository;
