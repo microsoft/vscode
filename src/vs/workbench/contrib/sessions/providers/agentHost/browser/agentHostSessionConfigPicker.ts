@@ -348,8 +348,8 @@ function applyAutoApproveFiltering(
 function isRenderableSessionConfigProperty(property: string, schema: SessionConfigPropertySchema, configSchema: SessionConfigSchema, isNewSession: boolean): boolean {
 	const presentation = getSessionConfigPresentationKey(property, configSchema);
 	const workspace = getSessionWorkspaceProperties(configSchema);
-	if (property === workspace.isolation?.key) {
-		return !!schema.enum?.includes('worktree');
+	if (presentation === SessionConfigKey.Isolation) {
+		return schema.type === 'string' && !!schema.enum?.includes('worktree');
 	}
 	if (property === workspace.baseBranch?.key) {
 		return !!schema.enumDynamic || !!schema.enum?.length;
