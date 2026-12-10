@@ -126,7 +126,7 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 		this.readyYear.textContent = String(year.year);
 		this.readyYear.style.fontFamily = context.codeFont;
 		DOM.append(readyPanel, DOM.$('.unwrapped-mixtape-ready-title', { 'aria-hidden': 'true' })).textContent = localize('unwrapped.mixtape.ready.title', "the mixtape");
-		DOM.append(readyPanel, DOM.$('p.unwrapped-mixtape-ready-caption')).textContent = localize('unwrapped.mixtape.ready.caption', "Every day of your year is a row. Every chat turn, save and commit is a note.");
+		DOM.append(readyPanel, DOM.$('p.unwrapped-mixtape-ready-caption')).textContent = localize('unwrapped.mixtape.ready.caption', "Every day of your year is a row. The days you showed up play the notes.");
 		const heroButton = this.heroButton = DOM.append(readyPanel, DOM.$<HTMLButtonElement>('button.unwrapped-mixtape-hero'));
 		heroButton.type = 'button';
 		DOM.append(heroButton, DOM.$(ThemeIcon.asCSSSelector(Codicon.play), { 'aria-hidden': 'true' }));
@@ -345,7 +345,9 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 				if (onButton) {
 					return;
 				}
-				this.toggle();
+				if (!e.repeat) {
+					this.toggle();
+				}
 				break;
 			case 'ArrowLeft': this.jump(-7); break;
 			case 'ArrowRight': this.jump(7); break;
@@ -364,7 +366,9 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 			case 'End': this.leaveMoment(); this.seekTo(this.score.last, true); break;
 			case 'm':
 			case 'M':
-				this.player.setMuted(!this.player.isMuted);
+				if (!e.repeat) {
+					this.player.setMuted(!this.player.isMuted);
+				}
 				break;
 			default: {
 				// 1 to 8 play along: notes from the song's own scale, so anything you play fits.
@@ -509,7 +513,7 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 		} else if (layout && this.focusVisible && !this.albumShown) {
 			row = Math.max(0, Math.floor(this.player.position()));
 			const y = this.tracker.rowY(row, this.player.position(), this.still);
-			anchor = { x: layout.columns[1]?.x ?? 120, y: y + layout.rowHeight + 6 };
+			anchor = playing ? undefined : { x: layout.columns[1]?.x ?? 120, y: y + layout.rowHeight + 6 };
 		}
 		const card = anchor ? row : undefined;
 		this.hover = row;
@@ -634,6 +638,7 @@ class UnwrappedMixtape extends Disposable implements IUnwrappedExperience {
 			this.showAlbum(!this.still);
 		}
 		this.updatePosition();
+		this.updateHover();
 		this.redraw();
 	}
 

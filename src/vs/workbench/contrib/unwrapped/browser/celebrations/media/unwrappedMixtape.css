@@ -62,6 +62,11 @@
 	outline-offset: 2px;
 }
 
+/* Frames show for keyboard focus only, never after a click or when focus moves in code. */
+.monaco-workbench .unwrapped-mixtape button:focus:not(:focus-visible) {
+	outline: none;
+}
+
 .unwrapped-mixtape .unwrapped-mixtape-heading {
 	display: flex;
 	flex-direction: column;

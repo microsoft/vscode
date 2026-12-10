@@ -241,7 +241,12 @@ export class MixtapeTracker extends Disposable {
 			}
 			return false;
 		};
-		add('date', 6, 2);
+		// Dates follow the display language, so the column fits the longest one.
+		let dateWidth = charWidth * 6;
+		for (const row of this.score.rows) {
+			dateWidth = Math.max(dateWidth, context.measureText(row.date).width);
+		}
+		add('date', Math.ceil(dateWidth / charWidth), 2);
 		// Channels in order of importance; once one doesn't fit, the rest are left out.
 		const kinds: MixtapeChannel[] = compact ? ['lead', 'drums', 'hats'] : ['lead', 'hats', 'drums', 'bass'];
 		let fits = true;

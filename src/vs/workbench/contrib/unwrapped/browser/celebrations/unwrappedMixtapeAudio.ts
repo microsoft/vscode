@@ -859,6 +859,7 @@ export class MixtapePlayer extends Disposable {
 		const current = this.score.rows[row];
 		const synth = this.ensureContext();
 		if (current && synth && this.context) {
+			synth.prune(this.context.currentTime);
 			synth.preview(current, this.context.currentTime + 0.01 + delay);
 		}
 		this.restLater();
@@ -869,6 +870,7 @@ export class MixtapePlayer extends Disposable {
 		const note = this.score.jam[index];
 		const synth = this.ensureContext();
 		if (note !== undefined && synth && this.context) {
+			synth.prune(this.context.currentTime);
 			synth.jam(note, this.context.currentTime + 0.005);
 		}
 		this.restLater();
