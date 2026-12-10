@@ -850,6 +850,8 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 			};
 		case AgentSystemNotificationKind.ModelRouterSuggestion:
 			return { kind: 'systemNotification', content: markdown, icon: Codicon.lightbulb, alwaysVisible: true };
+		case AgentSystemNotificationKind.AutomaticAnswer:
+			return { kind: 'systemNotification', content: markdown, icon: Codicon.sparkle, alwaysVisible: true };
 		case AgentSystemNotificationKind.Hook:
 			if (meta.hook?.outcome === AgentHookOutcome.Blocked) {
 				// An error, since the prompt never reached the model, and shown even with hook warnings off: it is the only answer to the user's prompt.

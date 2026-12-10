@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
+import type { AttributedPermissionResult, ContextTier, CopilotClient, CopilotExpAssignmentResponse, CopilotSession, ElicitationContext, ElicitationHandlerResult, ExitPlanModeRequest, ExitPlanModeResult, ManagedSettingsPermissions, MCPServerConfig, MCPStdioServerConfig, ModelCapabilitiesOverride, NamedProviderConfig, NextActionPredictionOptions, PermissionHandler, PermissionMode, PermissionRequest, PermissionRequestResult, ProviderModelConfig, ResumeSessionOptions, CreateSessionOptions, SessionEvent, SessionHooks, Tool, Verbosity } from '@microsoft/copilot-sdk';
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { getEagerMcpDiagnosticLevel } from './copilotMcpServerLogs.js';
@@ -59,6 +59,7 @@ import { getSdkCustomAgentName, mapCopilotCustomAgentTools, toSdkClientToolName,
 import { buildCopilotBuiltinAgents, COPILOT_BUILTIN_AGENT_NAMES } from './copilotBuiltinAgents.js';
 import { createCopilotSkillProvider } from './copilotBuiltinSkills.js';
 import { CopilotSessionWrapper, type ICopilotByokSessionConfig } from './copilotSessionWrapper.js';
+import { nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import type { ILocalModelProvider, ILocalModelSessionConfigContribution } from './localModelBridge/localModelProvider.js';
 import { getModelSourceDefaultReasoningEffort, getModelSourcePlaceholder, isModelSourceModelId, isModelSourceProviderName, omitsReasoningSummary, registersModelSourceModel } from './copilotModelSources.js';
 import { ShellManager, createShellTools, type IUnsandboxedCommandConfirmationRequest } from './copilotShellTools.js';
@@ -168,25 +169,33 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
 }
 
 /**
- * Builds the SDK `expAssignments` that carries only VS Code's ExP assignment context, since VS Code resolves its own treatments.
+ * Builds the SDK `expAssignments` for VS Code's assignment context and runtime experiment parameters, since VS Code resolves its own treatments.
  * `expAssignments` is `@internal` in the SDK, so it is absent from the published config types.
  */
 /** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
 /** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
 const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
+/** The runtime's ExP flag that selects its context management variant. */
+const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_threshold';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
- * as the adaptive prompt cache, must be carried here.
+ * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean, contextManagementVariant: unknown): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
-	if (!context && !adaptivePromptCache) {
+	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
+	const parameters: Record<string, string> = {
+		...(adaptivePromptCache ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } : {}),
+		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
+	};
+	const hasParameters = Object.keys(parameters).length > 0;
+	if (!context && !hasParameters) {
 		return {};
 	}
-	const configs = adaptivePromptCache ? [{ Id: 'default', Parameters: { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } }] : [];
+	const configs = hasParameters ? [{ Id: 'default', Parameters: parameters }] : [];
 	return { assignments: { Features: [], Flights: {}, Configs: configs, AssignmentContext: context } };
 }
 
@@ -1150,7 +1159,7 @@ function isManagedSandboxPolicyConflict(err: unknown): boolean {
 }
 
 /** Applies sandbox configuration, returning a reportable conflict when the runtime retains its policy. */
-export async function applySandboxConfig(session: CopilotSessionWrapper['session'], sandboxConfig: SandboxConfig, sessionId: string, logService: ILogService, rejectPolicyConflicts = false, isSessionClosed?: () => boolean): Promise<{ applied: true } | { applied: false; message: string }> {
+export async function applySandboxConfig(session: CopilotSessionWrapper['session'], sandboxConfig: SandboxConfig, sessionId: string, logService: ILogService, rejectPolicyConflicts = false, isSessionClosed?: () => boolean, sandboxSource?: string): Promise<{ applied: true } | { applied: false; message: string }> {
 	try {
 		const result = await session.rpc.options.update({
 			permissions: {
@@ -1160,7 +1169,7 @@ export async function applySandboxConfig(session: CopilotSessionWrapper['session
 		if (!result.success) {
 			throw new Error('Copilot SDK rejected sandbox config update');
 		}
-		logService.info(`[Copilot:${sessionId}] Applied SDK sandboxConfig via session.options.update`);
+		logService.info(`[Copilot:${sessionId}] Applied SDK sandboxConfig via session.options.update (enabled=${sandboxConfig.enabled}, allowOutbound=${sandboxConfig.userPolicy?.network?.allowOutbound}, allowLocalNetwork=${sandboxConfig.userPolicy?.network?.allowLocalNetwork}, allowBypass=${sandboxConfig.allowBypass}${sandboxSource ? `, sandboxSource=${sandboxSource}` : ''})`);
 		return { applied: true };
 	} catch (err) {
 		if (isSessionClosed?.()) {
@@ -1521,6 +1530,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		if (resumeAutoTier === null) {
 			await this._resetAutoTier(raw, plan.sessionId);
 		}
+		const nextActionPrediction = await this._askForNextActionPrediction(raw, plan.sessionId);
 		if (this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true) {
 			// Reconciliation restarts the session's Connector MCP servers and resolves only after their remote handshake,
 			// which takes seconds. Opening a session must not wait for it; the session orders later work after it.
@@ -1529,10 +1539,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				return undefined;
 			}));
 		}
-		return new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
+		const wrapper = new CopilotSessionWrapper(raw, config.canvases?.requestRenderer === true, {
 			providers: config.inference?.providers && [...config.inference.providers],
 			models: config.inference?.models && [...config.inference.models],
 		}, config.tools.imageGeneration.enabled, config.tools.imageGeneration.watermark, trustWorkingDirectory, customAgentHooksEnabled, hooksEnabled, config.github?.telemetryEnabled !== false, config.experiments?.flags?.MCP_SKILLS === true, config.experiments?.flags?.CONNECTORS === true, this._logService);
+		wrapper.launchNextActionPrediction = nextActionPrediction;
+		return wrapper;
 	}
 
 	private async _configureExecutionSubagentTool(session: CopilotSessionWrapper['session'], config: ResumeSessionOptions): Promise<boolean> {
@@ -1581,6 +1593,19 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		} catch (err) {
 			this._logService.warn(`[Copilot:${sessionId}] Failed to return Auto routing to the provider's default`, err);
 		}
+	}
+
+	private async _askForNextActionPrediction(session: CopilotSessionWrapper['session'], sessionId: string): Promise<NextActionPredictionOptions | undefined> {
+		const nextActionPrediction = nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key));
+		try {
+			if ((await session.rpc.options.update({ execution: { nextActionPrediction } })).success) {
+				return nextActionPrediction;
+			}
+			this._logService.warn(`[Copilot:${sessionId}] The runtime did not take Next Action Prediction's options`);
+		} catch (err) {
+			this._logService.warn(`[Copilot:${sessionId}] Failed to apply Next Action Prediction's options`, err);
+		}
+		return undefined;
 	}
 
 	/** Sets output verbosity after session creation. */
@@ -2017,6 +2042,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
 				),
 			},
 			github: {

@@ -4519,6 +4519,7 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxSource,
 		].sort());
 	});
 
@@ -4960,6 +4961,18 @@ suite('CopilotAgent', () => {
 			fork: agent.getInheritedChatConfig(restored.values)?.sandboxEnabled,
 			mutable: restored.schema.properties.sandboxEnabled.sessionMutable,
 		}, { fresh: undefined, restored: 'off', fork: undefined, mutable: true });
+	});
+
+	test('sandboxSource survives config resolution and is inherited by independent sessions', async () => {
+		const agent = createTestAgent(disposables);
+		afterTest(() => disposeAgent(agent));
+		const resolved = await agent.resolveChatConfig({ config: { sandboxSource: 'src-parent', sandboxEnabled: 'off', autoApprove: 'default' } });
+		const inherited = agent.getInheritedChatConfig(resolved.values);
+		assert.deepStrictEqual({
+			resolvedSource: resolved.values.sandboxSource,
+			inheritedSource: inherited?.sandboxSource,
+			inheritedEnabled: inherited?.sandboxEnabled,
+		}, { resolvedSource: 'src-parent', inheritedSource: 'src-parent', inheritedEnabled: undefined });
 	});
 
 	test('sandbox session labels use restored backings and follow actual peer and descendant transfers', async () => {

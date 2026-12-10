@@ -19,6 +19,7 @@ import { ISessionChatSource } from '../../../../../../services/sessions/browser/
 import { AgentHostModePicker } from '../agentHostModePicker.js';
 import { createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
 import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
+import { autorun } from '../../../../../../../base/common/observable.js';
 
 /**
  * Phone-aware variant of {@link AgentHostModePicker}. On phone-layout
@@ -46,15 +47,18 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		@IPreferencesService preferencesService: IPreferencesService,
 	) {
 		super(source, actionWidgetService, sessionsProvidersService, telemetryService, hoverService, _chatPetService, instantiationService, configurationService, preferencesService);
+		this._register(autorun(reader => {
+			this._phonePresenter.supportsUnifiedConfiguration?.read(reader);
+			this._updateTrigger();
+		}));
+	}
+
+	protected override _isTriggerDisabled(): boolean {
+		return !this._phonePresenter.supportsUnifiedConfiguration?.get() && super._isTriggerDisabled();
 	}
 
 	protected override _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions?: IActionListOptions): boolean {
-		if (!anchor || this._phoneSheetOpen) {
-			return false;
-		}
-		// Guard applies to both the phone sheet and the desktop popover —
-		// either path can dispatch through `setSessionConfigValue`.
-		if (this._isCurrentlyResolvingConfig()) {
+		if (!anchor || this._phoneSheetOpen || this._isTriggerDisabled()) {
 			return false;
 		}
 		// The combined sheet presents semantic VS Code modes; native IDs use the schema-backed list.
@@ -64,7 +68,7 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 				kind: 'session',
 				initialSection: 'mode',
 				getSessionContext: () => createChatPhoneInputSessionContext(this._session.get(), this._chat.get()),
-				selectModel: this._phonePresenter.supportsUnifiedConfiguration ? undefined : modelIdentifier => {
+				selectModel: this._phonePresenter.supportsUnifiedConfiguration?.get() ? undefined : modelIdentifier => {
 					const chatResource = this._chat.get()?.resource;
 					const inputPart = chatResource ? this._chatWidgetService.getWidgetBySessionResource(chatResource)?.inputPart : undefined;
 					const previousModelIdentifier = inputPart?.selectedLanguageModel.get()?.identifier;

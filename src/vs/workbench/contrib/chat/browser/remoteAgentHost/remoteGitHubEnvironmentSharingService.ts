@@ -28,7 +28,7 @@ import { getGitHubEnvironmentAuthentication, getGitHubEnvironmentSessions, GitHu
 
 const sharesStorageKey = 'agentHost.remoteGitHubEnvironments.shared';
 const pendingUnregistrationsStorageKey = 'agentHost.remoteGitHubEnvironments.pendingUnregister';
-const shareableEntryTypes: ReadonlySet<RemoteAgentHostEntryType> = new Set([RemoteAgentHostEntryType.SSH, RemoteAgentHostEntryType.WSL, RemoteAgentHostEntryType.Tunnel]);
+const shareableEntryTypes: ReadonlySet<RemoteAgentHostEntryType> = new Set([RemoteAgentHostEntryType.SSH, RemoteAgentHostEntryType.WSL, RemoteAgentHostEntryType.Tunnel, RemoteAgentHostEntryType.DevContainer]);
 
 interface IStoredShare {
 	readonly accountId: string;

@@ -399,6 +399,8 @@ export class RemoteConnectionsSharing extends Disposable {
 		}));
 		this._register(autorun(reader => {
 			this._availabilityService.available.read(reader);
+			this._missionControlSharingService.nextToDevTunnel.read(reader);
+			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
 		}));
 		this._register(autorun(reader => {
@@ -420,6 +422,11 @@ export class RemoteConnectionsSharing extends Disposable {
 	get activeMethod(): RemoteConnectionsMethod {
 		const state = this.getState();
 		return !state.isSharing && !state.isConnecting ? 'off' : this.usesGitHubEnvironment ? 'githubEnvironment' : 'devTunnel';
+	}
+
+	/** Whether this computer is also shared as a GitHub environment next to the Dev Tunnel that shares it, e.g. for Continue on GitHub Mobile. */
+	get sharesGitHubEnvironmentNextToDevTunnel(): boolean {
+		return this.activeMethod === 'devTunnel' && this._missionControlSharingService.nextToDevTunnel.get() && this._missionControlSharingService.state.get() === 'enabled';
 	}
 
 	/** The method chosen last in this window while choices are being applied, so it can be shown instead of the transitional {@link activeMethod}. */
@@ -562,7 +569,8 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 		if (method === 'off') {
 			// A GitHub Environment reads as off before it is withdrawn, so choosing Off retries a failed withdrawal until one succeeds.
-			const withdraw = this._selections.failedWithdrawal;
+			// One shared next to the Dev Tunnel turns off with it.
+			const withdraw = this._selections.failedWithdrawal || !this.usesGitHubEnvironment && this._missionControlSharingService.nextToDevTunnel.get();
 			if (enabled) {
 				const usesGitHubEnvironment = this.usesGitHubEnvironment;
 				const stop = await this._toggleSharing();
@@ -601,6 +609,15 @@ export class RemoteConnectionsSharing extends Disposable {
 				return this._fail(error, 'devTunnel', 'devTunnel');
 			}
 			return { result: 'applied', backend: 'devTunnel' };
+		}
+		if (switching && isGitHubEnvironmentBackend(method) && this._missionControlSharingService.enabled.get()) {
+			// A GitHub environment shared next to the Dev Tunnel stays shared as the method changes, only the tunnel stops.
+			try {
+				await this._remoteTunnelService.stopTunnel();
+			} catch (error) {
+				return this._fail(error, 'stopDevTunnel', 'devTunnel');
+			}
+			return { result: 'applied', backend: 'githubEnvironment' };
 		}
 		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
 		if (switching || isGitHubEnvironmentBackend(method)) {

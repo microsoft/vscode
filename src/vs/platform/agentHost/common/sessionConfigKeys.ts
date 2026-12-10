@@ -25,6 +25,8 @@ export const enum SessionConfigKey {
 	Permissions = 'permissions',
 	/** Session sandbox selection; persistence records the successfully applied value. */
 	SandboxEnabled = 'sandboxEnabled',
+	/** Opaque identifier of the client profile whose `sandboxBySource` entry applies to this chat. */
+	SandboxSource = 'sandboxSource',
 	/** `'isolation'` — host-owned `'folder'` or `'worktree'` selection. */
 	Isolation = 'isolation',
 	/** `'branch'` — host-owned base branch to work from. */
@@ -136,6 +138,7 @@ export function getPersistedSessionConfigValues(values: Record<string, unknown>,
 }
 
 const automationDefinitionOwnedConfigKeys = [
+	SessionConfigKey.SandboxSource,
 	SessionConfigKey.Permissions,
 	SessionConfigKey.Isolation,
 	SessionConfigKey.Branch,

@@ -135,10 +135,13 @@ suite('RemotesEditor', () => {
 		instantiation.stub(IRemoteTunnelService, tunnel);
 		const sharing = new class extends mock<IMissionControlSharingService>() {
 			override readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
+			override readonly enabled = observableValue<boolean>(this, false);
 			override readonly environmentName = observableValue<string | undefined>(this, undefined);
+			override readonly nextToDevTunnel = observableValue<boolean>(this, false);
 			readonly enabledCalls: boolean[] = [];
 			override async setEnabled(enabled: boolean): Promise<void> {
 				this.enabledCalls.push(enabled);
+				this.enabled.set(enabled, undefined);
 				this.state.set(enabled ? 'enabled' : 'disabled', undefined);
 			}
 		}();
