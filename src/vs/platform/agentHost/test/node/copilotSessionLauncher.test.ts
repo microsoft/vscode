@@ -86,7 +86,7 @@ const disabledWorkflowTools = ['builtin:run_dynamic_workflow', 'builtin:dynamic_
 const alwaysDisabledTools = [...disabledWorkflowTools, 'builtin:semantic_code_search'];
 const defaultDisabledTools = [...alwaysDisabledTools, 'builtin:search_code_subagent'];
 const catalogInstallationFeatureFlags = { CATALOG_SEARCH: true, AGENT_FINDER_PLUGIN_INSTALL: true, AGENT_FINDER_SKILL_INSTALL: true };
-const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true };
+const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, HYDRAFUSION_HISTORY_SCORING: false };
 const emptyAgentCatalog: Pick<CopilotSession['rpc']['agent'], 'list'> = { list: async () => ({ agents: [] }) };
 function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
@@ -4979,6 +4979,20 @@ suite('CopilotSessionLauncher resume config', () => {
 		assert.deepStrictEqual({
 			notOptedIn: await flag({}),
 			optedIn: await flag({ [CopilotCliConfigKey.SecurityReviewSecretDetection]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
+	test('sends the HydraFusion history scoring flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'hydrafusion' })).experiments?.flags?.HYDRAFUSION_HISTORY_SCORING;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.HydraFusionHistoryScoring]: true }),
 		}, {
 			notOptedIn: false,
 			optedIn: true,

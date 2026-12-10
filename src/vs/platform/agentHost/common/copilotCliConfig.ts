@@ -77,6 +77,8 @@ export const enum CopilotCliConfigKey {
 	ContextManagementVariant = 'contextManagementVariant',
 	/** Whether the workbench context management variant is controlled by its configuration default. */
 	ContextManagementVariantDefaultControlled = 'contextManagementVariantDefaultControlled',
+	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
+	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
@@ -182,6 +184,7 @@ export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Promp
 export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
 
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
@@ -462,6 +465,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.contextManagementVariantDefaultControlled.title', "Context Management Variant Default Control"),
 		description: localize('agentHost.config.contextManagementVariantDefaultControlled.description', "Whether the workbench context management variant setting has no explicit override. Used only to gate setting experiment telemetry."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.HydraFusionHistoryScoring]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.hydraFusionHistoryScoring.title', "HydraFusion History Scoring"),
+		description: localize('agentHost.config.hydraFusionHistoryScoring.description', "When enabled, Copilot SDK sessions using HydraFusion send the previous user messages with each routing request, so short follow-ups such as \"go ahead\" are scored in the context of the task instead of on their own."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({
