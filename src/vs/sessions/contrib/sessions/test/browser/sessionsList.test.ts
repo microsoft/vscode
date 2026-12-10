@@ -500,8 +500,8 @@ suite('Sessions - SessionsList', () => {
 		}
 
 		test('default details preserve a completed pull request glyph while suppressing the ordinary read dot', () => {
-			const renderStatus = (withPullRequest: boolean) => {
-				const fixture = buildTestSession({ id: `completed-${withPullRequest}`, title: 'Parent', workspace: 'project', mainChatIsRead: true });
+			const renderStatus = (withPullRequest: boolean, mainChatStatus = SessionStatus.Completed) => {
+				const fixture = buildTestSession({ id: `completed-${withPullRequest}-${mainChatStatus}`, title: 'Parent', workspace: 'project', mainChatIsRead: true, mainChatStatus });
 				const session: ISession = withPullRequest ? { ...fixture.session, completedStateIcon: constObservable(Codicon.gitPullRequest) } : fixture.session;
 				const harness = createNestedStatusHarness([session]);
 				const container = harness.createContainer(400, 500);
@@ -515,9 +515,10 @@ suite('Sessions - SessionsList', () => {
 				list.layout(500, 400);
 				return list.getItemRow({ session: session.resource })?.querySelector('.session-details-row .session-inline-status.visible .codicon')?.className;
 			};
-			assert.deepStrictEqual({ pullRequest: renderStatus(true), idle: renderStatus(false) }, {
+			assert.deepStrictEqual({ pullRequest: renderStatus(true), idle: renderStatus(false), untitled: renderStatus(false, SessionStatus.Untitled) }, {
 				pullRequest: 'codicon codicon-git-pull-request',
 				idle: undefined,
+				untitled: undefined,
 			});
 		});
 
@@ -569,7 +570,8 @@ suite('Sessions - SessionsList', () => {
 		test('archived rows preserve the done glyph and title-only quick chats preserve the leading glyph', () => {
 			const archived = buildTestSession({ id: 'archived-glyph', title: 'Archived', workspace: 'project', isArchived: true });
 			const quick = buildTestSession({ id: 'title-only-glyph', title: 'Quick', isQuickChat: true, mainChatStatus: SessionStatus.InProgress });
-			const harness = createNestedStatusHarness([archived.session, quick.session]);
+			const idleQuick = buildTestSession({ id: 'title-only-idle', title: 'Idle quick', isQuickChat: true, mainChatIsRead: true });
+			const harness = createNestedStatusHarness([archived.session, quick.session, idleQuick.session]);
 			harness.instantiationService.stub(ISessionsListModelService, 'getStatusIcon', SessionsListModelService.prototype.getStatusIcon);
 			const container = harness.createContainer(400, 700);
 			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
@@ -586,7 +588,9 @@ suite('Sessions - SessionsList', () => {
 				titleOnlyInline: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-inline'),
 				titleOnlyGlyph: !!quickRow?.querySelector('.session-icon'),
 				titleOnlySummary: !!quickRow?.querySelector('.session-nested-summary'),
-			}, { archived: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false });
+				titleOnlyQuiet: quickRow?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
+				idleTitleOnlyQuiet: list.getItemRow({ session: idleQuick.session.resource })?.querySelector('.session-item')?.classList.contains('nested-status-quiet'),
+			}, { archived: true, titleOnlyInline: false, titleOnlyGlyph: true, titleOnlySummary: false, titleOnlyQuiet: false, idleTitleOnlyQuiet: true });
 		});
 
 		test('session accessibility reports pull request attention instead of a duplicate unread status', () => {

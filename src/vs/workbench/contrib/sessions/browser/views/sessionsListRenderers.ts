@@ -781,13 +781,16 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 		let agentMergeConfiguration: IObservable<ISessionAgentMergeConfiguration | undefined> | undefined;
 		const getCompletedStateIcon = (reader: IReader) => getChatCompletedStateIcon(element.session, element.chat, reader, () => agentMergeConfiguration ??= this.options.getAgentMergeConfiguration?.(element) ?? constObservable(undefined));
 		const nestedStatus = this.rowConfig.nestedStatus;
-		const inlineStatusVisible = derived(reader => element.chat.status.read(reader) !== SessionStatus.Completed
-			|| !element.chat.isRead.read(reader)
-			|| element.chat.isArchived.read(reader)
-			|| !!getCompletedStateIcon(reader)
-			|| (nestedStatus !== undefined
-				&& nestedStatus.enabled.read(reader)
-				&& getChatStatusCategory(element.chat, reader, nestedStatus.failingCIChatResources.read(reader)) === NestedStatusCategory.PullRequestAttention));
+		const inlineStatusVisible = derived(reader => {
+			const status = element.chat.status.read(reader);
+			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
+				|| !element.chat.isRead.read(reader)
+				|| element.chat.isArchived.read(reader)
+				|| (status === SessionStatus.Completed && !!getCompletedStateIcon(reader))
+				|| (nestedStatus !== undefined
+					&& nestedStatus.enabled.read(reader)
+					&& getChatStatusCategory(element.chat, reader, nestedStatus.failingCIChatResources.read(reader)) === NestedStatusCategory.PullRequestAttention);
+		});
 		template.elementDisposables.add(autorun(reader => {
 			template.title.set(this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader), createMatches(node.filterData));
 			const status = element.chat.status.read(reader);
@@ -1939,18 +1942,21 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			!isTitleOnlySession(element, reader, this.rowConfig) || (this.rowConfig.compact() && (collapsible || comparisonAttemptLabel !== undefined))
 		));
 		const compactParentStatus = derived(reader => getCompactParentStatus(element, reader, this.rowConfig));
-		const inlineStatusVisible = derived(reader => {
-			if (!usesInlineStatus.read(reader)) {
-				return false;
-			}
+		// Nested status shows an indicator only when the row needs attention, never the read-indicator dot.
+		const statusNeedsAttention = derived(reader => {
 			const aggregate = compactParentStatus.read(reader);
-			return (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle)
-				|| element.mainChat.read(reader).status.read(reader) !== SessionStatus.Completed
+			if (aggregate !== undefined && aggregate !== NestedStatusCategory.Idle) {
+				return true;
+			}
+			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
+			const status = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed && comparisonAttemptLabel === undefined);
+			return status === SessionStatus.InProgress || status === SessionStatus.NeedsInput || status === SessionStatus.Error
 				|| !getSessionRowIsRead(element, reader, this.rowConfig.deriveStatusFromMainChat)
 				|| element.isArchived.read(reader)
 				|| !!this.rowConfig.isDecidedNeedsYou?.(element, reader)
-				|| !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element));
+				|| (status === SessionStatus.Completed && !!getSessionCompletedStateIcon(element, reader, () => agentMergeConfiguration ??= this.sessionAgentMergeService.getConfigurationObservable(element)));
 		});
+		const inlineStatusVisible = derived(reader => usesInlineStatus.read(reader) && statusNeedsAttention.read(reader));
 		template.elementDisposables.add(autorun(reader => {
 			const collapsed = this.rowConfig.collapsedSessionIds?.read(reader).has(element.sessionId) ?? true;
 			const sessionStatus = getConfiguredSessionRowStatus(element, reader, this.rowConfig, collapsed && comparisonAttemptLabel === undefined);
@@ -1973,6 +1979,7 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			template.statusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 			const inline = usesInlineStatus.read(reader);
 			template.container.classList.toggle('nested-status-inline', inline);
+			template.container.classList.toggle('nested-status-quiet', !inline && !!this.rowConfig.nestedStatus?.enabled.read(reader) && !statusNeedsAttention.read(reader));
 			template.inlineStatusContainer.classList.toggle('visible', inlineStatusVisible.read(reader));
 			if (inline) {
 				// The details row uses the 12px compact glyph; Compact's trailing edge keeps the 16px glyph.
@@ -2100,7 +2107,6 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			DOM.clearNode(template.compactHoverDescription);
 			DOM.clearNode(template.titleSearchHint);
 
-			const titleOnlyAttempt = isTitleOnlyComparisonAttempt(element, reader, this.rowConfig);
 			const hasDetailsRow = !isTitleOnlySession(element, reader, this.rowConfig) && !this.rowConfig.compact();
 			const workspaceBadgeLabel = getSessionRowLocationLabel(element, reader, this.rowConfig);
 			// When the session is InProgress or NeedsInput, hide workspace/diff details in this row

@@ -1120,6 +1120,11 @@
 	display: none;
 }
 
+/* Keep the slot so titles stay aligned, but show no indicator for a row that needs no attention. */
+.sessions-list-control .session-item.nested-status-quiet > .session-icon {
+	visibility: hidden;
+}
+
 .session-item.nested-status-inline .session-main {
 	padding-left: 0;
 }
@@ -1152,6 +1157,9 @@
 	/* Title-only rows still have a leading status icon beside the disclosure. */
 	.session-item:not(.nested-status-inline) > .session-icon {
 		margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+	}
+
+	.session-item:not(.nested-status-inline):not(.nested-status-quiet) > .session-icon {
 		visibility: visible;
 	}
 }
