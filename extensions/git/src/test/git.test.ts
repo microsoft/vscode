@@ -104,6 +104,33 @@ suite('git', () => {
 			}
 		});
 
+		test('resolves a single commit from a SHA or revision and rejects invalid or non-commit input', async () => {
+			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-resolve-commit-'));
+			try {
+				await git.init(directory, { defaultBranch: 'main' });
+				await git.exec(directory, ['config', 'user.name', 'Commit Tester']);
+				await git.exec(directory, ['config', 'user.email', 'commit@example.com']);
+				await git.exec(directory, ['config', 'commit.gpgsign', 'false']);
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'initial']);
+				const initial = (await git.exec(directory, ['rev-parse', 'HEAD'])).stdout.trim();
+				await git.exec(directory, ['tag', '--no-sign', '-a', 'v1', '-m', 'version 1']);
+				await git.exec(directory, ['commit', '--allow-empty', '-m', 'second']);
+
+				const dotGit = await git.getRepositoryDotGit(directory);
+				const repository = git.open(directory, undefined, dotGit, logger);
+				const resolved = await Promise.all(
+					[initial, initial.substring(0, 7), 'HEAD~1', 'v1'].map(ref => repository.resolveCommit(ref))
+				);
+				assert.deepStrictEqual(resolved, [initial, initial, initial, initial]);
+
+				for (const ref of ['missing-commit', 'HEAD^{tree}', 'HEAD~1..HEAD', '--all', '--output=unexpected-file']) {
+					await assert.rejects(repository.resolveCommit(ref), ref);
+				}
+			} finally {
+				await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+			}
+		});
+
 		test('stages and unstages a file whose name contains glob characters without matching other files', async () => {
 			const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'vscode-git-pathspec-'));
 			try {

@@ -142,6 +142,16 @@ class BranchItem extends RefItem {
 	}
 }
 
+class CommitRefItem implements QuickPickItem {
+	readonly alwaysShow = true;
+
+	get label(): string {
+		return l10n.t('{0} Compare with commit {1}', '$(git-commit)', this.ref);
+	}
+
+	constructor(readonly ref: string) { }
+}
+
 class CheckoutItem extends BranchItem {
 	async run(repository: Repository, opts?: { detached?: boolean }): Promise<void> {
 		if (!this.ref.name) {
@@ -3164,7 +3174,7 @@ export class CommandCenter {
 		await repository.branch(branchName, true, target);
 	}
 
-	private async pickRef<T extends QuickPickItem>(items: Promise<T[]>, placeHolder: string): Promise<T | undefined> {
+	private async pickRef<T extends QuickPickItem>(items: Promise<T[]>, placeHolder: string, createInputItems?: (value: string) => T[]): Promise<T | undefined> {
 		const disposables: Disposable[] = [];
 		const quickPick = window.createQuickPick<T>();
 
@@ -3174,7 +3184,19 @@ export class CommandCenter {
 
 		quickPick.show();
 
-		quickPick.items = await items;
+		const refItems = await items;
+		const updateItems = () => {
+			const value = quickPick.value.trim();
+			quickPick.items = createInputItems && value
+				? [...refItems, ...createInputItems(value)]
+				: refItems;
+		};
+
+		if (createInputItems) {
+			disposables.push(quickPick.onDidChangeValue(updateItems));
+		}
+
+		updateItems();
 		quickPick.busy = false;
 
 		const choice = await new Promise<T | undefined>(resolve => {
@@ -3285,19 +3307,24 @@ export class CommandCenter {
 			return itemsProcessor.processRefs(refs);
 		};
 
-		const placeHolder = l10n.t('Select a reference to compare with');
-		const sourceRef = await this.pickRef(getRefPicks(), placeHolder);
+		const placeHolder = l10n.t('Select a reference or enter a commit to compare with');
+		const sourceRef = await this.pickRef(getRefPicks(), placeHolder, value => [
+			{ label: '', kind: QuickPickItemKind.Separator },
+			new CommitRefItem(value)
+		]);
 
-		if (!(sourceRef instanceof BranchItem) || !sourceRef.ref.commit) {
+		let source: { id: string; displayId: string | undefined };
+		if (sourceRef instanceof CommitRefItem) {
+			source = { id: await repository.resolveCommit(sourceRef.ref), displayId: sourceRef.ref };
+		} else if (sourceRef instanceof BranchItem && sourceRef.ref.commit) {
+			source = { id: sourceRef.ref.commit, displayId: sourceRef.ref.name };
+		} else {
 			return;
 		}
 
 		await this._openChangesBetweenRefs(
 			repository,
-			{
-				id: sourceRef.ref.commit,
-				displayId: sourceRef.ref.name
-			},
+			source,
 			{
 				id: historyItem.id,
 				displayId: getHistoryItemDisplayName(historyItem)

@@ -2284,6 +2284,10 @@ export class Repository implements Disposable {
 		return await this.run(Operation.FindTrackingBranches, () => this.repository.findTrackingBranches(upstreamRef));
 	}
 
+	async resolveCommit(ref: string): Promise<string> {
+		return await this.repository.resolveCommit(ref);
+	}
+
 	async getCommit(ref: string): Promise<Commit> {
 		return await this.repository.getCommit(ref);
 	}
