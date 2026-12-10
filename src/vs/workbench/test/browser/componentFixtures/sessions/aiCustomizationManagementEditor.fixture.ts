@@ -22,7 +22,7 @@ import { Range } from '../../../../../editor/common/core/range.js';
 import { ILanguageService } from '../../../../../editor/common/languages/language.js';
 import { IModelService } from '../../../../../editor/common/services/model.js';
 import { IResolvedTextEditorModel, ITextModelService } from '../../../../../editor/common/services/resolverService.js';
-import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSection, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService, ICustomizationMarketplaceSourceEntry, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { CustomizationMarketplaceMediaType, CustomizationMarketplaceQueryProgressCallback, getCustomizationMarketplaceResourceKey, ICustomizationMarketplaceBrowseSection, ICustomizationMarketplaceBrowseSectionsProgress, ICustomizationMarketplacePage, ICustomizationMarketplaceQuery, ICustomizationMarketplaceResource, ICustomizationMarketplaceService, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceConfiguration, CustomizationMarketplaceSources } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { IConfirmation, IConfirmationResult, IDialogService, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
@@ -3582,10 +3582,10 @@ function makeInstalledPluginItem(name: string, description: string, enablement =
 	return { plugin, operations: createFixturePluginOperations([plugin]) };
 }
 
-function makeMarketplacePluginItem(name: string, description: string): IHarnessMarketplacePluginItem {
+function makeMarketplacePluginItem(name: string, description: string, organization?: Pick<ICustomizationMarketplacePluginEntry, 'recommendation' | 'organizationRequiredEnabled'>): IHarnessMarketplacePluginItem {
 	const repository = `acme/${name.toLowerCase()}`;
 	const marketplace: ICustomizationMarketplace = { id: `github:${repository}`, label: 'GitHub', source: repository, isDefault: false, managed: false, available: true };
-	const entry: ICustomizationMarketplaceSourceEntry = {
+	const entry: ICustomizationMarketplacePluginEntry = {
 		identifier: name,
 		displayName: name,
 		description,
@@ -3596,6 +3596,7 @@ function makeMarketplacePluginItem(name: string, description: string): IHarnessM
 		version: '2.0.0',
 		repository: URI.parse(`https://github.com/${repository}`),
 		installation: { kind: 'configuredPlugin', name, marketplace: marketplace.label, marketplaceId: marketplace.id },
+		...organization,
 	};
 	return {
 		marketplace,
@@ -5782,6 +5783,18 @@ export default defineThemedFixtureGroup({ path: 'chat/aiCustomizations/' }, {
 		labels: { kind: 'screenshot', blocksCi: false },
 		expectedVisualDescriptions: ['The uninstalled plugin shows a linked Repository in Details alongside Version and Marketplace.'],
 		render: ctx => renderEmbeddedPluginDetail(ctx, makeMarketplacePluginItem('Sentry', 'Error monitoring and performance tracing')),
+	}),
+
+	EmbeddedPluginDetailMarketplaceRecommended: defineComponentFixture({
+		labels: { kind: 'screenshot', blocksCi: false },
+		expectedVisualDescriptions: ['A Recommended badge follows the uninstalled plugin\'s name, and Install is enabled.'],
+		render: ctx => renderEmbeddedPluginDetail(ctx, makeMarketplacePluginItem('Twilio', 'Communication APIs for SMS and voice', { recommendation: { source: 'organization', reason: 'Used for customer notifications' } })),
+	}),
+
+	EmbeddedPluginDetailMarketplaceBlockedByOrganization: defineComponentFixture({
+		labels: { kind: 'screenshot', blocksCi: false },
+		expectedVisualDescriptions: ['A "Managed by your organization" tag follows the uninstalled plugin\'s name, and Install is disabled.'],
+		render: ctx => renderEmbeddedPluginDetail(ctx, makeMarketplacePluginItem('Auth0', 'Identity and access management', { organizationRequiredEnabled: false })),
 	}),
 
 	// Standalone embedded plugin detail widget — empty / no input state.

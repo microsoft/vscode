@@ -27,6 +27,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { COPILOT_FUSION_PHASE_AGENT_NAME, formatFusionReviewContent, getFusionPhaseToolCallId, isCopilotFusionEvent, getFusionPhasePresentation, isProvisionalFusionConversationEvent } from './copilotFusionProgress.js';
 import { FusionReplayState } from './copilotFusionReplay.js';
 import { isInterAgentUserMessage, isSyntheticUserMessage } from './copilotFusionEventIdentity.js';
+import { appliedSteerMessage, AutomaticAnswers, isNextActionPredictionSteer, withoutAutomaticAnswerNote } from './copilotNextActionPrediction.js';
 import { CopilotFusionMessageChunks } from './copilotFusionMessageChunks.js';
 import { buildChatErrorInfoFromCopilotSdkFields } from './copilotSdkChatError.js';
 import { buildMcpChannel, buildMcpTopLevelCustomizationId } from '../shared/mcpCustomizationController.js';
@@ -695,6 +696,7 @@ export async function mapSessionEvents(
 	const subagentModels = new Map<string, string>();
 	const subagentConfigurations = new Map<string, IAgentRuntimeModelConfiguration>();
 	const fusionReplay = new FusionReplayState(events);
+	const automaticAnswers = new AutomaticAnswers();
 
 	const recordSubagentModel = (parentToolCallId: string | undefined, model: string | undefined, configuration?: IAgentRuntimeModelConfiguration): void => {
 		if (!parentToolCallId || !model) {
@@ -899,6 +901,14 @@ export async function mapSessionEvents(
 			}
 			case 'user.message': {
 				if (isSyntheticUserMessage(e)) {
+					if (isNextActionPredictionSteer(e) && e.id) {
+						flushParent();
+						fusionReplay.beginTurn(e.id);
+						parentBuilder = newTurnBuilder(e.id, '', { startedAt: currentEventTimestamp });
+						parentBuilder.message = { ...appliedSteerMessage(e.data.content ?? ''), ...(currentModel ? { model: currentModel } : {}), ...(currentAgent ? { agent: currentAgent } : {}) };
+						fusionReplay.drain(parentBuilder.responseParts);
+						rootRequestActive = true;
+					}
 					continue;
 				}
 				const d = e.data;
@@ -1113,12 +1123,19 @@ export async function mapSessionEvents(
 				}
 				const completedPart = makeToolCallPart(d.toolCallId, d, info, sessionUriStr, routingSession, providerId, rawSessionId, routingChatUri, storedEdits, storedResources, subagentInfoByToolCallId.get(d.toolCallId), pathMapper, workingDirectory, resolveAgentName, resolveAgentChat, binaryAssets, readEventTimestamp(e));
 				builder.responseParts.push(completedPart);
+				const automaticAnswer = automaticAnswers.completed(e);
+				if (automaticAnswer) {
+					builder.responseParts.push(automaticAnswer);
+				}
 				// Background task launch completion is not a child-turn boundary.
 				if (!parentToolCallId && subagentInfoByToolCallId.has(d.toolCallId) && info.parameters?.mode !== 'background') {
 					flushSubagent(d.toolCallId);
 				}
 				break;
 			}
+			case 'human_response.recorded':
+				automaticAnswers.recorded(e);
+				break;
 			case 'skill.invoked': {
 				const synth = synthesizeSkillToolCall(e.data, e.id, options?.resolveSkill);
 				const parentToolCallId = resolveParentToolCallId(e.agentId, undefined);
@@ -1456,7 +1473,9 @@ function makeToolCallPart(
 		};
 	}
 	const toolOutput = d.error?.message ?? d.result?.content;
-	const displayOutput = d.error?.message ?? getSdkToolResultText(d.result);
+	// An answer Next Action Prediction gave carries a note for the model, never shown.
+	const resultText = getSdkToolResultText(d.result);
+	const displayOutput = d.error?.message ?? (info.toolName === CopilotToolName.AskUser && resultText !== undefined ? withoutAutomaticAnswerNote(resultText) : resultText);
 	const content: ToolResultContent[] = [];
 	if (displayOutput !== undefined) {
 		content.push({ type: ToolResultContentType.Text, text: displayOutput });

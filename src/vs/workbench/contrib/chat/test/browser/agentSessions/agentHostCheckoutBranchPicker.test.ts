@@ -50,7 +50,7 @@ import { IChatPhoneInputPresenter } from '../../../browser/widget/input/chatPhon
 import { TestStorageService, TestWorkspaceTrustManagementService } from '../../../../../test/common/workbenchTestServices.js';
 import { TestPathService } from '../../../../../test/browser/workbenchTestServices.js';
 import { IPreferencesService } from '../../../../../services/preferences/common/preferences.js';
-import { AgentHostGenericConfigChips } from '../../../browser/agentSessions/agentHost/agentHostGenericConfigChips.js';
+import { AgentHostCheckoutBranchPicker } from '../../../browser/agentSessions/agentHost/agentHostCheckoutBranchPicker.js';
 import { AgentHostChatInputPicker } from '../../../browser/agentSessions/agentHost/agentHostChatInputPicker.js';
 import { AgentHostInitialSessionConfig, retrySessionConfigSubscriptionOnCreation } from '../../../browser/agentSessions/agentHost/agentHostSessionConfigSubscription.js';
 import { IAgentHostNewSessionFolderService } from '../../../browser/agentSessions/agentHost/agentHostNewSessionFolderService.js';
@@ -68,7 +68,7 @@ function createSubscription<T>(): IAgentSubscription<T> {
 	};
 }
 
-suite('AgentHostGenericConfigChips', () => {
+suite('AgentHostCheckoutBranchPicker', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
 	function createChips(generic: boolean, { sessionResource = URI.parse('agent-host-copilotcli:/untitled-restoration'), configuration = new TestConfigurationService(), initialConfig, preparedConfig, trustService, property = 'mode' }: { sessionResource?: URI; configuration?: TestConfigurationService; initialConfig?: Record<string, unknown>; preparedConfig?: ResolveSessionConfigResult; trustService?: IWorkspaceTrustManagementService; property?: string } = {}) {
@@ -172,7 +172,7 @@ suite('AgentHostGenericConfigChips', () => {
 		instantiation.stub(IChatPhoneInputPresenter, { enabled: constObservable(false) });
 		instantiation.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined });
 		const chips = disposables.add(generic
-			? instantiation.createInstance(AgentHostGenericConfigChips, widget)
+			? instantiation.createInstance(AgentHostCheckoutBranchPicker, widget)
 			: instantiation.createInstance(AgentHostChatInputPicker, widget, property));
 		return {
 			chips, connections, requests, completionRequests, answers, acquired, released, provisionalRequests, sessionResource, restarted, exited, changed, actionWidget,
@@ -198,7 +198,7 @@ suite('AgentHostGenericConfigChips', () => {
 	for (const generic of [false, true]) {
 		for (const pending of [false, true]) {
 			test(`${generic ? 'generic' : 'dedicated'} chips discard ${pending ? 'pending' : 'resolved'} configuration when selecting an untrusted folder`, async () => {
-				const property = generic ? 'choice' : 'branch';
+				const property = generic ? 'checkoutBranch' : 'branch';
 				const result: ResolveSessionConfigResult = {
 					schema: { type: 'object', properties: { [property]: { type: 'string', title: 'Branch', enum: ['main'], enumDynamic: true } } },
 					values: { [property]: 'main' },
@@ -237,7 +237,7 @@ suite('AgentHostGenericConfigChips', () => {
 				override readonly onDidChangeTrustedFolders = foldersChanged.event;
 			}());
 			const rig = createChips(generic, { sessionResource: URI.parse('agent-host-copilotcli:/started'), trustService });
-			const property = generic ? 'choice' : 'mode';
+			const property = generic ? 'checkoutBranch' : 'mode';
 			rig.setSessionState(new class extends mock<SessionState>() {
 				override readonly provider = 'copilotcli';
 				override readonly config = {
@@ -277,7 +277,7 @@ suite('AgentHostGenericConfigChips', () => {
 		});
 
 		test(`${generic ? 'generic' : 'dedicated'} chips clear prepared controls when the first snapshot fails`, () => {
-			const property = generic ? 'choice' : 'mode';
+			const property = generic ? 'checkoutBranch' : 'mode';
 			const preparedConfig: ResolveSessionConfigResult = {
 				schema: { type: 'object', properties: { [property]: { type: 'string', title: 'Mode', enum: ['interactive', 'autopilot'], enumLabels: ['Interactive', 'Autopilot'] } } },
 				values: { [property]: 'autopilot' },
@@ -299,7 +299,7 @@ suite('AgentHostGenericConfigChips', () => {
 		});
 
 		test(`${generic ? 'generic' : 'dedicated'} chips render prepared defaults synchronously without another read`, async () => {
-			const property = generic ? 'choice' : 'mode';
+			const property = generic ? 'checkoutBranch' : 'mode';
 			const preparedConfig: ResolveSessionConfigResult = {
 				schema: { type: 'object', properties: { [property]: { type: 'string', title: 'Mode', enum: ['interactive', 'autopilot'], enumLabels: ['Interactive', 'Autopilot'] } } },
 				values: { [property]: 'autopilot' },
@@ -313,7 +313,7 @@ suite('AgentHostGenericConfigChips', () => {
 		});
 
 		test(`${generic ? 'generic' : 'dedicated'} prepared defaults never override hydrated host configuration`, async () => {
-			const property = generic ? 'choice' : 'mode';
+			const property = generic ? 'checkoutBranch' : 'mode';
 			const preparedConfig: ResolveSessionConfigResult = {
 				schema: { type: 'object', properties: { [property]: { type: 'string', title: 'Mode', enum: ['interactive', 'autopilot'], enumLabels: ['Interactive', 'Autopilot'] } } },
 				values: { [property]: 'interactive' },
@@ -345,7 +345,7 @@ suite('AgentHostGenericConfigChips', () => {
 
 		test(`${generic ? 'generic' : 'dedicated'} chips keep resolved configuration during provisional hydration`, async () => {
 			const rig = createChips(generic);
-			const property = generic ? 'choice' : 'mode';
+			const property = generic ? 'checkoutBranch' : 'mode';
 			const result: ResolveSessionConfigResult = {
 				schema: { type: 'object', properties: { [property]: { type: 'string', title: 'Mode', enum: ['interactive', 'autopilot'], enumLabels: ['Interactive', 'Autopilot'] } } },
 				values: { [property]: 'autopilot' },
@@ -581,7 +581,7 @@ suite('AgentHostGenericConfigChips', () => {
 						override readonly onDidChange = Event.None;
 						override get() { return undefined; }
 					}();
-					const chips = disposables.add(new AgentHostGenericConfigChips(widget,
+					const chips = disposables.add(new AgentHostCheckoutBranchPicker(widget,
 						disposables.add(new TestInstantiationService()), connections, provisional,
 						new class extends mock<IAgentHostSessionWorkingDirectoryResolver>() { }(),
 						new class extends mock<IWorkspaceContextService>() { }(),
@@ -634,7 +634,7 @@ suite('AgentHostGenericConfigChips', () => {
 		} as Partial<IChatWidget> as IChatWidget;
 		const configuration = new TestConfigurationService();
 		disposables.add(configuration.onDidChangeConfigurationEmitter);
-		const chips = disposables.add(new AgentHostGenericConfigChips(
+		const chips = disposables.add(new AgentHostCheckoutBranchPicker(
 			widget,
 			disposables.add(new TestInstantiationService()),
 			new class extends mock<IAgentHostConnectionsService>() {
@@ -793,7 +793,7 @@ suite('AgentHostInitialSessionConfig', () => {
 	});
 });
 
-suite('AgentHostGenericConfigChips - remote sessions', () => {
+suite('AgentHostCheckoutBranchPicker - remote sessions', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const firstResource = URI.parse('remote-host-one-test-agent:/same-id');
 	const secondResource = URI.parse('remote-host-two-test-agent:/same-id');
@@ -804,7 +804,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		return {
 			schema: {
 				type: 'object', properties: {
-					customChoice: { type: 'string', title: 'Custom Choice', enum: ['first', 'second'], enumLabels: ['First Option', 'Second Option'], sessionMutable: true },
+					checkoutBranch: { type: 'string', title: 'Check Out Branch', enum: ['first', 'second'], enumLabels: ['First Option', 'Second Option'], sessionMutable: true },
 					toggle: { type: 'boolean', title: 'Toggle', sessionMutable: true },
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan'], sessionMutable: true },
 					autoApprove: { type: 'string', title: 'Approvals', enum: ['default', 'autoApprove'], sessionMutable: true },
@@ -814,7 +814,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 					structured: { type: 'object', title: 'Structured', sessionMutable: true },
 				}
 			},
-			values: { customChoice: 'first', toggle: false, locked: 'first' },
+			values: { checkoutBranch: 'first', toggle: false, locked: 'first' },
 		};
 	}
 
@@ -959,7 +959,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		instantiationService.stub(IAgentHostEnablementService, { managedSandboxEnforced: constObservable(false), managedSandboxAllowsBypass: constObservable(false) });
 		instantiationService.stub(IWorkbenchEnvironmentService, { remoteAuthority: undefined });
 		instantiationService.stub(IChatPhoneInputPresenter, { enabled: constObservable(false) });
-		const lane = store.add(instantiationService.createInstance(AgentHostGenericConfigChips, widget));
+		const lane = store.add(instantiationService.createInstance(AgentHostCheckoutBranchPicker, widget));
 		const container = document.createElement('div');
 		lane.render(container);
 		function trigger(property: string): HTMLElement {
@@ -975,7 +975,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 				registerPolicy(address);
 				connectionsChanged.fire();
 			},
-			open: async (property = 'customChoice') => {
+			open: async (property = 'checkoutBranch') => {
 				const opened = Event.toPromise(shown.event);
 				trigger(property).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
 				await opened;
@@ -988,95 +988,45 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		};
 	}
 
-	test('renders only supported mutable generic properties and preserves read-only presentation', () => {
-		const { container } = setup();
-		assert.deepStrictEqual({
-			chips: container.querySelectorAll('.agent-host-generic-chip-slot').length,
-			buttons: [...container.querySelectorAll('[role="button"]')].map(element => element.getAttribute('aria-label')),
-			readOnly: container.querySelectorAll('[aria-readonly="true"]').length,
-		}, {
-			chips: 3,
-			buttons: ['Custom Choice: First Option', 'Toggle: Off'],
-			readOnly: 1,
-		});
-	});
-
-	test('hides the input request timeout picker without changing host configuration', () => {
+	test('represents only checkout branch without changing the advertised config', () => {
 		const config = makeConfig();
-		config.schema.properties.inputRequestTimeout = { type: 'string', title: 'Question timeout', enum: ['5m', '4h', 'none'], default: '5m', sessionMutable: true };
-		config.values.inputRequestTimeout = '4h';
+		config.schema.properties.customChoice = { type: 'string', title: 'Custom Choice', enum: ['a', 'b'], sessionMutable: true };
 		const originalConfig = structuredClone(config);
 		const { container, host } = setup(config);
-
 		assert.deepStrictEqual({
-			timeout: container.querySelector('.agent-host-chat-input-picker-host-inputRequestTimeout'),
 			buttons: [...container.querySelectorAll('[role="button"]')].map(element => element.getAttribute('aria-label')),
 			config,
 			writes: host.connection.dispatches,
 		}, {
-			timeout: null,
-			buttons: ['Custom Choice: First Option', 'Toggle: Off'],
+			buttons: ['Check Out Branch: First Option'],
 			config: originalConfig,
 			writes: [],
 		});
 	});
 
-	test('native approvals and host-owned reports do not create duplicate generic chips', () => {
+	test('does not render a checkout branch control for an unrecognized schema', () => {
 		const config = makeConfig();
-		delete config.schema.properties.autoApprove;
-		config.schema.properties.approvalMode = { type: 'string', title: 'Native approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true };
-		config.schema.properties.effectiveApprovalMode = { type: 'string', title: 'Effective approvals', enum: ['manual', 'assisted', 'allow-all', 'unknown'], readOnly: true };
-		config.schema.properties.target = { type: 'string', title: 'Target', enum: ['workspace', 'worktree'], sessionMutable: false };
+		config.schema.properties.checkoutBranch = { type: 'boolean', title: 'Checkout Branch', sessionMutable: true };
 		const { container } = setup(config);
-		assert.deepStrictEqual({
-			chips: container.querySelectorAll('.agent-host-generic-chip-slot').length,
-			native: container.querySelector('.agent-host-chat-input-picker-host-approvalMode'),
-			effective: container.querySelector('.agent-host-chat-input-picker-host-effectiveApprovalMode'),
-			target: container.querySelector('.agent-host-chat-input-picker-host-target'),
-		}, { chips: 3, native: null, effective: null, target: null });
-	});
-
-	test('malformed preferred VS approval schemas remain editable through generic fallback only', async () => {
-		const config = makeConfig();
-		config.schema.properties.autoApprove = { type: 'string', title: 'Custom approvals', enum: ['custom', 'other'], sessionMutable: true };
-		config.schema.properties.approvalMode = { type: 'string', title: 'Native approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true };
-		config.values.autoApprove = 'custom';
-		const rig = setup(config);
-		await rig.open('autoApprove');
-		await rig.actionWidget.select('other');
-		assert.deepStrictEqual({
-			fallback: rig.trigger('autoApprove').getAttribute('aria-label'),
-			native: rig.container.querySelector('.agent-host-chat-input-picker-host-approvalMode'),
-			writes: rig.host.connection.dispatches,
-		}, {
-			fallback: 'Custom approvals: custom', native: null,
-			writes: [{ channel: backendSession.toString(), config: { autoApprove: 'other' } }],
-		});
+		assert.strictEqual(container.childElementCount, 0);
 	});
 
 	test('sends the raw selection to the owning session and refreshes with its advertised provider', async () => {
 		const { open, actionWidget, host, secondHost, refreshes, config, trigger } = setup();
 		await open();
 		await actionWidget.select('Second Option');
-		host.update({ ...config, values: { ...config.values, customChoice: 'second' } });
+		host.update({ ...config, values: { ...config.values, checkoutBranch: 'second' } });
 		assert.deepStrictEqual({
 			writes: host.connection.dispatches,
 			otherWrites: secondHost.connection.dispatches,
 			refreshes: refreshes.map(([resource, provider, directory, values]) => [resource.toString(), provider, directory?.toString(), values]),
-			label: trigger('customChoice').getAttribute('aria-label'),
+			label: trigger('checkoutBranch').getAttribute('aria-label'),
 		}, {
-			writes: [{ channel: backendSession.toString(), config: { customChoice: 'second' } }],
+			writes: [{ channel: backendSession.toString(), config: { checkoutBranch: 'second' } }],
 			otherWrites: [],
-			refreshes: [[firstResource.toString(), 'test-agent', workingDirectory.toString(), { customChoice: 'second', toggle: false, locked: 'first' }]],
-			label: 'Custom Choice: Second Option',
+			refreshes: [[firstResource.toString(), 'test-agent', workingDirectory.toString(), { checkoutBranch: 'second', toggle: false, locked: 'first' }]],
+			label: 'Check Out Branch: Second Option',
 		});
-	});
-
-	test('preserves boolean values when writing a generic property', async () => {
-		const { open, actionWidget, host } = setup();
-		await open('toggle');
-		await actionWidget.select('On');
-		assert.deepStrictEqual(host.connection.dispatches, [{ channel: backendSession.toString(), config: { toggle: true } }]);
 	});
 
 	test('routes a reopened picker to the second host even with the same backend session URI', async () => {
@@ -1085,7 +1035,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		await open();
 		await actionWidget.select('Second Option');
 		assert.deepStrictEqual([host.connection.dispatches, secondHost.connection.dispatches], [
-			[], [{ channel: backendSession.toString(), config: { customChoice: 'second' } }],
+			[], [{ channel: backendSession.toString(), config: { checkoutBranch: 'second' } }],
 		]);
 	});
 
@@ -1104,7 +1054,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 			refreshTargets: refreshes.map(([resource, provider]) => [resource.toString(), provider]),
 		}, {
 			originalWrites: [[], []],
-			additionalWrites: additionalHosts.map(() => [{ channel: backendSession.toString(), config: { customChoice: 'second' } }]),
+			additionalWrites: additionalHosts.map(() => [{ channel: backendSession.toString(), config: { checkoutBranch: 'second' } }]),
 			refreshTargets: additionalHosts.map(({ address }) => [`remote-${agentHostAuthority(address)}-test-agent:/same-id`, 'test-agent']),
 		});
 	});
@@ -1120,7 +1070,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 		assert.deepStrictEqual({
 			connectedChips, disconnectedChips: container.childElementCount,
 			acquired: host.connection.acquired, released: host.connection.released,
-		}, { connectedChips: 3, disconnectedChips: 0, acquired: 4, released: 4 });
+		}, { connectedChips: 1, disconnectedChips: 0, acquired: 2, released: 2 });
 		lane.dispose();
 	});
 
@@ -1149,7 +1099,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 			}();
 			const { container, widget, instantiationService } = setup(config, true, connection);
 			const standalone = document.createElement('div');
-			store.add(instantiationService.createInstance(AgentHostChatInputPicker, widget, 'customChoice')).render(standalone);
+			store.add(instantiationService.createInstance(AgentHostChatInputPicker, widget, 'checkoutBranch')).render(standalone);
 			const notify = () => notifications.fire({
 				type: NotificationType.SessionAdded,
 				channel: 'ahp-root://',
@@ -1171,8 +1121,8 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 				standaloneButton: standalone.querySelector('[role="button"]')?.getAttribute('aria-label'),
 			}, {
 				subscribeCalls: 2,
-				buttons: ['Custom Choice: First Option', 'Toggle: Off'],
-				standaloneButton: 'Custom Choice: First Option',
+				buttons: ['Check Out Branch: First Option'],
+				standaloneButton: 'Check Out Branch: First Option',
 			});
 		});
 	}
@@ -1237,7 +1187,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 					schema: {
 						...config.schema, properties: {
 							...config.schema.properties,
-							customChoice: { ...config.schema.properties.customChoice, [change]: change === 'readOnly' },
+							checkoutBranch: { ...config.schema.properties.checkoutBranch, [change]: change === 'readOnly' },
 						}
 					},
 				});
@@ -1249,20 +1199,20 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 
 	test('requests dynamic options from the remote provider and current working directory', async () => {
 		const config = makeConfig();
-		config.schema.properties.customChoice = { ...config.schema.properties.customChoice, enumDynamic: true };
+		config.schema.properties.checkoutBranch = { ...config.schema.properties.checkoutBranch, enumDynamic: true };
 		const { open, host, actionWidget } = setup(config);
 		await open();
 		assert.deepStrictEqual({
 			requests: host.connection.completionRequests.map(request => ({ ...request, workingDirectory: request.workingDirectory?.toString() })), labels: actionWidget.labels,
 		}, {
-			requests: [{ provider: 'test-agent', property: 'customChoice', query: undefined, workingDirectory: workingDirectory.toString(), config: { customChoice: 'first', toggle: false, locked: 'first' } }],
+			requests: [{ provider: 'test-agent', property: 'checkoutBranch', query: undefined, workingDirectory: workingDirectory.toString(), config: { checkoutBranch: 'first', toggle: false, locked: 'first' } }],
 			labels: ['Dynamic Option'],
 		});
 	});
 
 	test('uses schema options when a dynamic lookup fails', async () => {
 		const config = makeConfig();
-		config.schema.properties.customChoice.enumDynamic = true;
+		config.schema.properties.checkoutBranch.enumDynamic = true;
 		const { open, host, actionWidget, warnings } = setup(config);
 		const pending = new DeferredPromise<SessionConfigCompletionsResult>();
 		store.add({ dispose: () => pending.cancel() });
@@ -1278,7 +1228,7 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 			warnings,
 		}, {
 			labels: ['First Option', 'Second Option'],
-			writes: [{ channel: backendSession.toString(), config: { customChoice: 'second' } }],
+			writes: [{ channel: backendSession.toString(), config: { checkoutBranch: 'second' } }],
 			warnings: ['[AgentHostChatInputPicker] Failed to load dynamic session configuration options; using schema options.'],
 		});
 	});
@@ -1286,12 +1236,12 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 	for (const cancellation of ['provider cancellation', 'session switch'] as const) {
 		test(`does not show schema options after ${cancellation}`, async () => {
 			const config = makeConfig();
-			config.schema.properties.customChoice.enumDynamic = true;
+			config.schema.properties.checkoutBranch.enumDynamic = true;
 			const { trigger, host, actionWidget, switchSession, warnings } = setup(config);
 			const pending = new DeferredPromise<SessionConfigCompletionsResult>();
 			store.add({ dispose: () => pending.cancel() });
 			host.connection.completionResult = pending.p;
-			trigger('customChoice').click();
+			trigger('checkoutBranch').click();
 			if (cancellation === 'session switch') {
 				switchSession();
 			}
@@ -1303,12 +1253,12 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 
 	test('does not show late completions after switching to a host with the same backend session URI', async () => {
 		const config = makeConfig();
-		config.schema.properties.customChoice.enumDynamic = true;
+		config.schema.properties.checkoutBranch.enumDynamic = true;
 		const { trigger, host, switchSession, actionWidget } = setup(config);
 		const pending = new DeferredPromise<SessionConfigCompletionsResult>();
 		store.add({ dispose: () => pending.cancel() });
 		host.connection.completionResult = pending.p;
-		trigger('customChoice').click();
+		trigger('checkoutBranch').click();
 		switchSession();
 		pending.complete({ items: [{ value: 'second', label: 'Obsolete Option' }] });
 		await timeout(0);
@@ -1317,18 +1267,18 @@ suite('AgentHostGenericConfigChips - remote sessions', () => {
 
 	test('does not open after the host makes a field read-only during a dynamic lookup', async () => {
 		const config = makeConfig();
-		config.schema.properties.customChoice.enumDynamic = true;
+		config.schema.properties.checkoutBranch.enumDynamic = true;
 		const { trigger, host, actionWidget } = setup(config);
 		const pending = new DeferredPromise<SessionConfigCompletionsResult>();
 		store.add({ dispose: () => pending.cancel() });
 		host.connection.completionResult = pending.p;
-		trigger('customChoice').click();
+		trigger('checkoutBranch').click();
 		host.update({
 			...config,
 			schema: {
 				...config.schema, properties: {
 					...config.schema.properties,
-					customChoice: { ...config.schema.properties.customChoice, readOnly: true },
+					checkoutBranch: { ...config.schema.properties.checkoutBranch, readOnly: true },
 				}
 			},
 		});

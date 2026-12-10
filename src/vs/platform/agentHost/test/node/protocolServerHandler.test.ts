@@ -58,7 +58,8 @@ import { TelemetryLevel } from '../../../telemetry/common/telemetry.js';
 import { CapturingTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { AgentModelSourceUnavailableError, AgentPolicyError, type IAgent, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentExtensionInventory, type IAgentModelInfo, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
 import { type AutomationOperationPrecondition, type IAgentCreateChatInitialMessageContext, type IAgentHostManagedSettingsDiagnostics, type IAgentHostNetworkDiagnosticsInfo, type IAgentHostNetworkFetchResult, type IAgentService } from '../../common/agentService.js';
-import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
+import type { IAgentHostCustomChannelAction, IAgentHostCustomChannelProvider } from '../../common/agentHostCustomChannel.js';
+import { DevContainerConnectExtensionMethod, DevContainerDisconnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, ListAgentExtensionsExtensionMethod, ListClientRecentFoldersExtensionMethod, RemoveSessionArtifactExtensionMethod, DetachSessionsFromWorkspaceExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, SetAgentExtensionEnabledExtensionMethod, StopBackgroundWorkExtensionMethod, AnswerShellAuthenticationExtensionMethod, RegisterGitHubEnvironmentExtensionMethod, UnregisterGitHubEnvironmentExtensionMethod, GitHubEnvironmentChangedNotification, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification, supportsAgentHostArtifactRemoval, supportsAgentHostChatStateFile, supportsAgentHostDevContainerEnvironments, supportsAgentHostDevContainers, type IAgentHostMcpAuthenticationRequest, RegisterClientArtifactIntegrationsExtensionMethod, AskDecisionsExtensionMethod, supportsAgentHostDecisions, type IAgentHostExtensionInitializeResult } from '../../common/agentHostExtensionProtocol.js';
 import { SessionArtifactType, type ISessionArtifact } from '../../common/sessionArtifacts.js';
 import { supportsAgentHostCopilotExtensions } from '../../common/meta/agentHostCopilotExtensionsMeta.js';
 import { supportsAgentHostSavedChat, supportsAgentHostSavedChatContinuation } from '../../common/meta/agentHostSavedChatMeta.js';
@@ -2126,6 +2127,78 @@ suite('ProtocolServerHandler', () => {
 		});
 	});
 
+	test('serves a custom channel to each client that may see what it shows, until it unsubscribes or disconnects', async () => {
+		const log: string[] = [];
+		const emitters = new Map<string, Emitter<IAgentHostCustomChannelAction>>();
+		(agentService as { customChannels?: ReadonlyMap<string, IAgentHostCustomChannelProvider> }).customChannels = new Map([['x-test', {
+			open: (channel, clientId) => {
+				const key = `${channel} ${clientId}`;
+				const onDidAction = disposables.add(new Emitter<IAgentHostCustomChannelAction>());
+				emitters.set(key, onDidAction);
+				log.push(`open ${key}`);
+				return {
+					resource: channel === 'x-test:/hidden' ? 'ahp-session:/hidden' : undefined,
+					state: { clientId },
+					onDidAction: onDidAction.event,
+					dispatch: action => log.push(`dispatch ${key} ${action.type}`),
+					dispose: () => log.push(`close ${key}`),
+				};
+			},
+		}]]);
+		const direct = connectClient('custom-direct');
+		const legacy = connectClient('custom-legacy', undefined, editorWindowAgentHostClientInfo);
+		const passive = disposables.add(new MockProtocolTransport(AgentHostTransportKind.WebSocket, 'custom-passive', true));
+		server.simulateConnection(passive);
+		passive.simulateMessage(request(1, 'initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'custom-passive' }));
+		const subscribe = async (transport: MockProtocolTransport, id: number, channel: string) => {
+			const response = waitForResponse(transport, id);
+			transport.simulateMessage(request(id, 'subscribe', { channel }));
+			const result = await response;
+			return hasKey(result, { error: true }) ? result.error.code : (result as { result: SubscribeResult }).result.snapshot?.state;
+		};
+		const fromSeq = stateManager.serverSeq;
+		const subscribed = [
+			await subscribe(direct, 2, 'x-test:/a'),
+			await subscribe(legacy, 2, 'x-test:/hidden'),
+			await subscribe(passive, 2, 'x-test:/a'),
+		];
+		const actions = (transport: MockProtocolTransport) => findNotifications(transport.sent, 'action').map(({ params }) => {
+			const envelope = params as ActionEnvelope;
+			return `${envelope.channel} ${envelope.action.type} ${envelope.serverSeq}`;
+		});
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		for (const transport of [direct, passive]) {
+			transport.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 1, action: { type: 'x-test/ping' } }));
+		}
+		direct.simulateMessage(notification('unsubscribe', { channel: 'x-test:/a' }));
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/changed' });
+		// A dispatch on the channel once it is closed is dropped, and never reaches the host's state.
+		direct.simulateMessage(notification('dispatchAction', { channel: 'x-test:/a', clientSeq: 2, action: { type: 'x-test/late' } }));
+		// Subscribing again continues the channel's sequence, so the client can tell the earlier subscription's actions apart.
+		await subscribe(direct, 3, 'x-test:/a');
+		emitters.get('x-test:/a custom-direct')!.fire({ type: 'x-test/again' });
+		passive.simulateClose();
+		const initialize = findResponse(direct.sent, 1) as { readonly result: InitializeResult };
+		const resubscribed = findResponse(direct.sent, 3) as { readonly result: SubscribeResult };
+		assert.deepStrictEqual({ meta: initialize.result._meta?.['vscode.customChannels'], subscribed, fromSeq: resubscribed.result.snapshot?.fromSeq, direct: actions(direct), passive: actions(passive), log, serverSeq: stateManager.serverSeq - fromSeq }, {
+			meta: ['x-test'],
+			subscribed: [{ clientId: 'custom-direct' }, AHP_SESSION_NOT_FOUND, { clientId: 'custom-passive' }],
+			fromSeq: 1,
+			direct: ['x-test:/a x-test/changed 1', 'x-test:/a x-test/again 2'],
+			serverSeq: 0,
+			passive: [],
+			log: [
+				'open x-test:/a custom-direct',
+				'open x-test:/hidden custom-legacy', 'close x-test:/hidden custom-legacy',
+				'open x-test:/a custom-passive',
+				'dispatch x-test:/a custom-direct x-test/ping',
+				'close x-test:/a custom-direct',
+				'open x-test:/a custom-direct',
+				'close x-test:/a custom-passive',
+			],
+		});
+	});
+
 	test('serves Dev Tunnel sharing and its status only to relay clients that may act for the host owner', async () => {
 		const calls: string[] = [];
 		const onDidChangeStatus = disposables.add(new Emitter<IAgentHostDevTunnelStatus>());
@@ -2147,6 +2220,10 @@ suite('ProtocolServerHandler', () => {
 				checkAuthorization();
 				calls.push('stop');
 				setStatus({});
+			},
+			async requestSignIn(checkAuthorization) {
+				checkAuthorization();
+				calls.push('signIn');
 			},
 		};
 		const results = [];
@@ -2176,7 +2253,7 @@ suite('ProtocolServerHandler', () => {
 			const initialStatus = getAgentHostDevTunnelStatus(initialize.result as InitializeResult);
 			transport.sent.length = 0;
 			const responses = [];
-			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {})]) {
+			for (const message of [request(2, ShareDevTunnelExtensionMethod, {}), request(3, StopDevTunnelExtensionMethod, {}), request(4, RequestDevTunnelSignInExtensionMethod, {})]) {
 				const response = waitForResponse(transport, responses.length + 2);
 				transport.simulateMessage(message);
 				responses.push(await response);
@@ -2193,17 +2270,17 @@ suite('ProtocolServerHandler', () => {
 				}),
 			});
 		}
-		const unserved = { status: undefined, order: ['response 2', 'response 3'] };
-		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3'] };
+		const unserved = { status: undefined, order: ['response 2', 'response 3', 'response 4'] };
+		const served = { status: {}, responses: [{ name: 'laptop', tunnelId: 'tunnel' }, null, null], order: ['changed laptop', 'response 2', 'changed none', 'response 3', 'response 4'] };
 		assert.deepStrictEqual({ results, calls }, {
 			results: [
-				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
-				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
-				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
+				{ connection: 'direct', ...unserved, responses: [AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied, AhpErrorCodes.PermissionDenied] },
+				{ connection: 'relay roots', ...unserved, responses: [JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound, JsonRpcErrorCodes.MethodNotFound] },
+				{ connection: 'passive relay', ...unserved, responses: [JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest, JsonRpcErrorCodes.InvalidRequest] },
 				{ connection: 'relay', ...served },
 				{ connection: 'GitHub environment relay', ...served },
 			],
-			calls: ['share', 'stop', 'share', 'stop'],
+			calls: ['share', 'stop', 'signIn', 'share', 'stop', 'signIn'],
 		});
 	});
 

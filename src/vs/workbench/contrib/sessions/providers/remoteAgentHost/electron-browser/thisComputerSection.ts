@@ -76,6 +76,8 @@ export class ThisComputerSection extends Disposable {
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private shownMethod: RemoteConnectionsMethod = 'off';
 	private itemsKey: string | undefined;
+	/** Whether the section is shown, as environment details can replace it. */
+	private visible = false;
 	/** The failure shown last, so a failure is announced only when it first shows. */
 	private seenFailure: IRemoteConnectionsFailure | undefined;
 
@@ -166,6 +168,16 @@ export class ThisComputerSection extends Disposable {
 		this.update();
 	}
 
+	/** Sets whether the section is shown, as environment details can replace it. */
+	setVisible(visible: boolean): void {
+		if (visible !== this.visible) {
+			this.visible = visible;
+			if (visible) {
+				this.sharing.logOfferDevTunnelExperimentTrigger();
+			}
+		}
+	}
+
 	getAccessibilityContent(): string {
 		const name = this.sharing.name;
 		return [
@@ -189,6 +201,10 @@ export class ThisComputerSection extends Disposable {
 	}
 
 	private update(): void {
+		if (this.visible) {
+			// Logged in every experiment arm as the section shows, before the arms render it differently.
+			this.sharing.logOfferDevTunnelExperimentTrigger();
+		}
 		const state = this.sharing.getState();
 		const active = this.sharing.activeMethod;
 		// Shows the method chosen last, so the options do not snap back while choices are being applied.
@@ -199,11 +215,12 @@ export class ThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		if (this.devTunnelAvailable || shown === 'devTunnel') {
+		if (this.devTunnelAvailable && this.sharing.offersDevTunnel() || shown === 'devTunnel') {
 			methods.push('devTunnel');
 		}
 		const itemsKey = `${methods.join(',')}:${availability}`;
-		const hadFocus = itemsKey !== this.itemsKey && this.radio.optionElements.some(element => dom.isActiveElement(element));
+		// Recreated options keep focus on the same option, e.g. when Dev Tunnel is no longer offered.
+		const focused = itemsKey !== this.itemsKey ? this.methods.find((_method, index) => dom.isActiveElement(this.radio.optionElements[index])) : undefined;
 		if (itemsKey !== this.itemsKey) {
 			this.itemsKey = itemsKey;
 			this.methods = methods;
@@ -218,8 +235,8 @@ export class ThisComputerSection extends Disposable {
 			}
 		}
 		this.radio.setActiveItem(methods.indexOf(shown));
-		if (hadFocus) {
-			this.radio.focusActiveItem();
+		if (focused) {
+			this.focusMethod(focused, availability);
 		}
 
 		const name = this.sharing.name;
@@ -281,6 +298,16 @@ export class ThisComputerSection extends Disposable {
 			this.radio.domNode.setAttribute('aria-describedby', descriptions.join(' '));
 		} else {
 			this.radio.domNode.removeAttribute('aria-describedby');
+		}
+	}
+
+	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */
+	private focusMethod(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): void {
+		const index = this.methods.indexOf(method);
+		if (index !== -1 && !this.getItem(method, availability).disabled) {
+			this.radio.focusItem(index);
+		} else {
+			this.radio.focusActiveItem();
 		}
 	}
 

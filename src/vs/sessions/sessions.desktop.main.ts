@@ -140,6 +140,9 @@ registerSharedProcessRemoteService(ILocalGitService, 'localGit');
 // Logs
 import '../workbench/contrib/logs/electron-browser/logs.contribution.js';
 
+// Telemetry
+import '../workbench/contrib/telemetry/electron-browser/telemetry.contribution.js';
+
 // Localizations
 import '../workbench/contrib/localization/electron-browser/localization.contribution.js';
 

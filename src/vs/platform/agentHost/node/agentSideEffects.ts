@@ -1206,7 +1206,7 @@ export class AgentSideEffects extends Disposable {
 			return;
 		}
 		if (turnIdRouting === 'remap') {
-			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId);
+			agent.recordModelCallTurnCorrelation?.(signal.resource, signal.modelCallId, turnId, URI.parse(sessionKey));
 		}
 		this._turnTracker.modelCallCompleted(sessionKey, turnId, signal.modelCallId);
 	}
