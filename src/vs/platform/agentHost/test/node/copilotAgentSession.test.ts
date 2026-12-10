@@ -9248,9 +9248,21 @@ suite('CopilotAgentSession', () => {
 		});
 	});
 
-	test('sends a snapshotted image as a read-only file reference (#331154)', async () => {
-		const snapshotUri = URI.file('/data/attachments/id/Pasted Image.png');
-		const { session, mockSession } = await createAgentSession(disposables);
+	function createFileSessionDataService(): ISessionDataService {
+		const base = createSessionDataService();
+		return {
+			...base,
+			getSessionDataDir: session => URI.file(`/session-data${session.authority ? `/${session.authority}` : ''}${session.path}`),
+		};
+	}
+
+	test('sends a verified host-snapshotted image as an inline blob without a read-only path reminder (#352803)', async () => {
+		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+		const imagePayload = 'fake-png-bytes';
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			fileContents: { [snapshotUri.toString()]: imagePayload },
+		});
 
 		await session.send('what is in this image?', [{
 			type: MessageAttachmentKind.Resource,
@@ -9260,8 +9272,38 @@ suite('CopilotAgentSession', () => {
 			_meta: toHostSnapshotAttachmentMeta('image/png'),
 		}]);
 
-		// The runtime materializes the image from its on-disk path, so it is sent as a file reference
-		// rather than an inline blob; the read-only signal rides the additionalContext note.
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'what is in this image?',
+				attachments: [{
+					type: 'blob',
+					data: encodeBase64(VSBuffer.fromString(imagePayload)),
+					mimeType: 'image/png',
+					displayName: 'Pasted Image',
+				}],
+			}],
+			additionalContext: undefined,
+		});
+	});
+
+	test('falls back to a file reference when reading a verified image snapshot fails (#352803)', async () => {
+		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			fileReadErrors: [snapshotUri.toString()],
+		});
+
+		await session.send('what is in this image?', [{
+			type: MessageAttachmentKind.Resource,
+			label: 'Pasted Image',
+			displayKind: 'image',
+			uri: snapshotUri.toString(),
+			_meta: toHostSnapshotAttachmentMeta('image/png'),
+		}]);
+
 		assert.deepStrictEqual({
 			sendRequests: mockSession.sendRequests,
 			additionalContext: session.handleUserPromptSubmitted(),
@@ -9271,6 +9313,33 @@ suite('CopilotAgentSession', () => {
 				attachments: [{ type: 'file', path: snapshotUri.fsPath, displayName: 'Pasted Image' }],
 			}],
 			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([snapshotUri.fsPath]) },
+		});
+	});
+
+	test('does not inline an image claiming snapshot metadata outside the session attachments folder (#352803)', async () => {
+		const externalUri = URI.file('/data/attachments/id/Pasted Image.png');
+		const { session, mockSession } = await createAgentSession(disposables, {
+			sessionDataService: createFileSessionDataService(),
+			fileContents: { [externalUri.toString()]: 'secret-bytes' },
+		});
+
+		await session.send('what is in this image?', [{
+			type: MessageAttachmentKind.Resource,
+			label: 'Pasted Image',
+			displayKind: 'image',
+			uri: externalUri.toString(),
+			_meta: toHostSnapshotAttachmentMeta('image/png'),
+		}]);
+
+		assert.deepStrictEqual({
+			sendRequests: mockSession.sendRequests,
+			additionalContext: session.handleUserPromptSubmitted(),
+		}, {
+			sendRequests: [{
+				prompt: 'what is in this image?',
+				attachments: [{ type: 'file', path: externalUri.fsPath, displayName: 'Pasted Image' }],
+			}],
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([externalUri.fsPath]) },
 		});
 	});
 
@@ -18957,6 +19026,117 @@ suite('CopilotAgentSession', () => {
 				});
 			});
 
+			test(`sandbox inlines verified host snapshots as blobs under managed readonlyPaths without widening policy, while keeping ordinary files blocked on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
+				const codeUri = URI.file('/session-data/test-session-1/attachments/id-3/snippet.ts');
+				const svgUri = URI.file('/session-data/test-session-1/attachments/id-4/diagram.svg');
+				const pdfUri = URI.file('/session-data/test-session-1/attachments/id-5/report.pdf');
+				const desktopImage = URI.file('/home/u/Desktop/secret.png');
+				const desktopNativePath = platform === 'win32' ? desktopImage.path.replace(/\//g, '\\') : desktopImage.path;
+
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					sandboxPolicy: { enabled: true, readonlyPaths: [] },
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+						[codeUri.toString()]: 'export const x = 1;',
+						[svgUri.toString()]: '<svg/>',
+						[pdfUri.toString()]: '%PDF-1.4',
+						[desktopImage.toString()]: 'secret-png',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+					{ type: MessageAttachmentKind.Resource, uri: codeUri.toString(), label: 'snippet.ts', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta(undefined) },
+					{ type: MessageAttachmentKind.Resource, uri: svgUri.toString(), label: 'diagram.svg', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/svg+xml') },
+					{ type: MessageAttachmentKind.Resource, uri: pdfUri.toString(), label: 'report.pdf', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('application/pdf') },
+					{ type: MessageAttachmentKind.Resource, uri: desktopImage.toString(), label: 'secret.png', displayKind: 'image' },
+				], 'turn-1');
+				const additionalContext = session.handleUserPromptSubmitted()?.additionalContext ?? '';
+
+				assert.deepStrictEqual({
+					readonlyPaths: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig).userPolicy?.filesystem?.readonlyPaths,
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					mentionsBlockedDesktopFile: additionalContext.includes(`- ${desktopNativePath}`),
+					mentionsSnapshotReadonlyNote: additionalContext.includes('read-only snapshots'),
+				}, {
+					readonlyPaths: undefined,
+					attachments: [
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('png-bytes')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted text')), mimeType: 'text/plain', displayName: 'Pasted text #1' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('export const x = 1;')), mimeType: 'text/plain', displayName: 'snippet.ts' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('<svg/>')), mimeType: 'text/xml', displayName: 'diagram.svg' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('%PDF-1.4')), mimeType: 'application/pdf', displayName: 'report.pdf' },
+						{ type: 'file', path: desktopImage.fsPath, displayName: 'secret.png' },
+					],
+					mentionsBlockedDesktopFile: true,
+					mentionsSnapshotReadonlyNote: false,
+				});
+			});
+
+			test(`sandbox inlines verified host snapshots as blobs when deniedPaths covers the session attachments folder on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: {
+						[AgentHostSandboxConfigKey.Sandbox]: {
+							[AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On,
+							[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['/session-data'] },
+						},
+					},
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+					},
+				});
+
+				await session.send('inspect these', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					additionalContext: session.handleUserPromptSubmitted(),
+				}, {
+					attachments: [
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('png-bytes')), mimeType: 'image/png', displayName: 'Pasted Image' },
+						{ type: 'blob', data: encodeBase64(VSBuffer.fromString('pasted text')), mimeType: 'text/plain', displayName: 'Pasted text #1' },
+					],
+					additionalContext: undefined,
+				});
+			});
+
+			test(`sandbox keeps non-image host snapshots as on-demand file references when attachments folder is readable on ${platform}`, async () => {
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted text #1.txt');
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform,
+					sessionDataService: createFileSessionDataService(),
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					fileContents: { [textUri.toString()]: 'pasted text' },
+				});
+
+				await session.send('summarize', [
+					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
+				], 'turn-1');
+
+				assert.deepStrictEqual({
+					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
+					additionalContext: session.handleUserPromptSubmitted(),
+				}, {
+					attachments: [{ type: 'file', path: textUri.fsPath, displayName: 'Pasted text #1' }],
+					additionalContext: { additionalContext: expectedSnapshotReadonlyNote([textUri.fsPath]) },
+				});
+			});
+
 			test(`per-request sandbox: sends managed outbound denial and keeps local bypass false on ${platform}`, async () => {
 				const sandboxPolicy = { enabled: true, allowBypass: true, allowOutbound: false };
 				const { session, mockSession } = await createAgentSession(disposables, {
@@ -19481,6 +19661,42 @@ suite('CopilotAgentSession', () => {
 					type: 'file',
 					path: snapshotUri.fsPath,
 					displayName: 'Pasted text #1',
+				}],
+				mode: 'immediate',
+			}]);
+		});
+
+		test('sends a verified pasted image snapshot in a steering message as an inline blob without a <reminder> path (#352803)', async () => {
+			const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
+			const { session, mockSession } = await createAgentSession(disposables, {
+				sessionDataService: createFileSessionDataService(),
+				sandboxPolicy: { enabled: true, readonlyPaths: [] },
+				rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+				fileContents: { [snapshotUri.toString()]: 'png-bytes' },
+			});
+
+			await session.sendSteering({
+				id: 'steer-image',
+				message: {
+					text: 'look at this',
+					origin: { kind: MessageKind.User },
+					attachments: [{
+						type: MessageAttachmentKind.Resource,
+						uri: snapshotUri.toString(),
+						label: 'Pasted Image',
+						displayKind: 'image',
+						_meta: toHostSnapshotAttachmentMeta('image/png'),
+					}],
+				},
+			});
+
+			assert.deepStrictEqual(mockSession.sendRequests, [{
+				prompt: 'look at this',
+				attachments: [{
+					type: 'blob',
+					data: encodeBase64(VSBuffer.fromString('png-bytes')),
+					mimeType: 'image/png',
+					displayName: 'Pasted Image',
 				}],
 				mode: 'immediate',
 			}]);

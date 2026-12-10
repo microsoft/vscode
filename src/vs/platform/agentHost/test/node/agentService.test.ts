@@ -9951,6 +9951,61 @@ suite('AgentService (node dispatcher)', () => {
 			assert.ok(isHostSnapshotAttachment(a), 're-attached snapshot should be tagged read-only');
 		});
 
+		test('strips forged host-snapshot metadata from Resource attachments outside the session attachments folder (#352803)', async () => {
+			const { svc, agent, session } = await setup();
+			disposables.add(fileService.registerProvider(Schemas.file, disposables.add(new InMemoryFileSystemProvider())));
+			const existingFile = URI.file('/workspace/secret.png');
+			await fileService.writeFile(existingFile, VSBuffer.fromString('secret'));
+			const dirUri = URI.from({ scheme: Schemas.inMemory, path: '/workspace/dir' });
+			const missingUri = URI.from({ scheme: Schemas.inMemory, path: '/workspace/missing.txt' });
+
+			await dispatchTurnAndWait(svc, agent, session, [
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: existingFile.toString(),
+					label: 'secret.png',
+					displayKind: 'image',
+					_meta: { ...toHostSnapshotAttachmentMeta('image/png'), customKey: 'keep' },
+				},
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: dirUri.toString(),
+					label: 'dir',
+					displayKind: 'directory',
+					_meta: toHostSnapshotAttachmentMeta(undefined),
+				},
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: missingUri.toString(),
+					label: 'missing.txt',
+					displayKind: 'document',
+					_meta: toHostSnapshotAttachmentMeta('text/plain'),
+				},
+			]);
+
+			assert.deepStrictEqual(agent.sendMessageCalls[0].attachments, [
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: existingFile.toString(),
+					label: 'secret.png',
+					displayKind: 'image',
+					_meta: { customKey: 'keep' },
+				},
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: dirUri.toString(),
+					label: 'dir',
+					displayKind: 'directory',
+				},
+				{
+					type: MessageAttachmentKind.Resource,
+					uri: missingUri.toString(),
+					label: 'missing.txt',
+					displayKind: 'document',
+				},
+			]);
+		});
+
 		test('preserves the original attachment when the source cannot be read', async () => {
 			const { svc, agent, session } = await setup();
 			const missingUri = URI.from({ scheme: Schemas.inMemory, path: '/workspace/missing.txt' });

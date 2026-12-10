@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { extUriBiasedIgnorePathCase, normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -27,7 +28,7 @@ import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { MessageAttachment, ToolDefinition } from '../../common/state/protocol/state.js';
 import { AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
 import { SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant, type ISessionSandboxPaths } from '../../common/sandboxPathGrant.js';
-import { ISessionDataService } from '../../common/sessionDataService.js';
+import { ISessionDataService, SESSION_ATTACHMENTS_DIRNAME } from '../../common/sessionDataService.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
 import { IAgentConfigurationService, type IAgentChatConfigurationTarget } from '../agentConfigurationService.js';
 import { getApplicationSandboxReadRoots } from '../applicationSandboxPaths.js';
@@ -461,6 +462,29 @@ export class CopilotSessionSandbox extends Disposable {
 		return { blocked, containsWritable };
 	}
 
+	/** Whether `uri` is inside one of this chat's session attachment directories. */
+	isSessionAttachmentUri(uri: URI): boolean {
+		const normalized = normalizePath(uri);
+		return this._getSessionDataDirectories().some(dir =>
+			extUriBiasedIgnorePathCase.isEqualOrParent(normalized, normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)))
+		);
+	}
+
+	/**
+	 * Whether the effective sandbox policy blocks reading `uri` (for example because a managed
+	 * `readonlyPaths` list excludes the session attachments directory, or `deniedPaths` covers it).
+	 */
+	isPathUnreadable(uri: URI): boolean {
+		if (this._disabledForSession) {
+			return false;
+		}
+		const target = this._target();
+		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
+		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
+		const { blocked } = resolveAttachedPathGrants(this._options.platform, sandbox, policy, this._attachedPathsFor([normalizePath(uri)]), this._extensionHome);
+		return blocked.length > 0;
+	}
+
 	/** Uses the session's platform rather than `URI.fsPath`, whose syntax follows the OS of the current process. */
 	private _attachedPathsFor(uris: readonly URI[]): ISandboxAttachedPaths {
 		const workingDirectory = this._options.getWorkingDirectory();
@@ -543,15 +567,20 @@ export class CopilotSessionSandbox extends Disposable {
 		return requestedSelection === 'off' && policy?.failClosed ? { enabled: false } : base ?? { enabled: false };
 	}
 
+	private _getSessionDataDirectories(): URI[] {
+		const target = this._target();
+		return [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
+			.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
+			.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope)));
+	}
+
 	private _computeConfig(): SandboxConfig | undefined {
 		const target = this._target();
 		const sandbox = getSessionSandboxConfig(this._configurationService, target, this._options.platform, this._getWorkspacePaths());
 		const policy = this._configurationService.getSessionSandboxPolicy(target.session);
 		const readonlyPaths = [...getVSCodeSandboxReadRoots({
 			applicationReadRoots: this._applicationReadRoots,
-			sessionDataDirectories: [this._options.ownerSession.toString(), this._options.storage.toString(), ...this._configurationService.getChatAttachmentScopes(target)]
-				.filter((scope, index, scopes) => scopes.indexOf(scope) === index)
-				.map(scope => this._sessionDataService.getSessionDataDir(URI.parse(scope))),
+			sessionDataDirectories: this._getSessionDataDirectories(),
 			shellInitDirectory: this._options.getShellInitDirectory(),
 		}), ...this._options.getAppliedPluginDirectories()].map(root => root.fsPath);
 		return buildSandboxConfigForSdk(this._options.platform, sandbox, readonlyPaths, policy, this._attachedPathsFor([...this._attachedPaths.values()]), this._extensionHome);
