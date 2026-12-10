@@ -75,7 +75,7 @@ import '../media/automationsCards.css';
 
 
 import { AutomationHeaderButtonActionViewItem, AutomationHeaderSplitButtonActionViewItem } from '../../../automations/browser/automationActionViewItems.js';
-import { AutomationCommands, getErrorMessage, handOffAutomationCatalogueRefresh, registerAutomationCatalogueRefresh, showAutomationEditDialog, showAutomationsDisabled, takeAutomationCatalogueRefreshHandOff } from '../../../automations/browser/automationCommands.js';
+import { AutomationCommands, getErrorMessage, handOffAutomationCatalogueRefresh, registerAutomationCatalogueRefresh, showAutomationEditDialog, showAutomationsDisabled } from '../../../automations/browser/automationCommands.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { AutomationImportDropTarget } from '../../../automations/browser/automationImportDropTarget.js';
 
@@ -298,7 +298,7 @@ export class AutomationsCardsWidget extends Disposable {
 			this.historySection.render(allRuns, sessions, reader);
 			this.cardsSection.setPresentedRunIds(sessions.keys());
 		}));
-		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService);
+		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService, undefined, 'cards');
 	}
 
 	layout(width: number, height: number): void {
@@ -1712,9 +1712,8 @@ export class AutomationsCustomViewContribution extends Disposable {
 				// Turning the modal on while this view shows opens the modal in its place, with the catalogue this view kept
 				// current. The modal can only open while automations are on and AI features aren't turned off.
 				if (showing && configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) === true && !configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
-					handOffAutomationCatalogueRefresh();
 					status(localize('automationsSwitchedToModal', "Switched to the Automations modal."));
-					void commandService.executeCommand('sessionsView.manageAutomations').finally(() => takeAutomationCatalogueRefreshHandOff());
+					void handOffAutomationCatalogueRefresh(automationService, 'modal', () => commandService.executeCommand('sessionsView.manageAutomations'));
 				}
 			} else if (!this.viewRegistration.value) {
 				this.viewRegistration.value = customViewService.registerCustomView({

@@ -42,7 +42,7 @@ import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING }
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
 import { AutomationsModalCommands } from '../../browser/automationsModalActions.js';
-import { AutomationCommands, handOffAutomationCatalogueRefresh, registerAutomationCatalogueRefresh, takeAutomationCatalogueRefreshHandOff } from '../../browser/automationCommands.js';
+import { AutomationCommands, handOffAutomationCatalogueRefresh, registerAutomationCatalogueRefresh } from '../../browser/automationCommands.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -447,6 +447,8 @@ suite('Automations modal table', () => {
 		const switchBack = async (writeFails: boolean) => {
 			const services = store.add(new TestInstantiationService());
 			const calls: string[] = [];
+			const automations = new TableAutomationService();
+			services.stub(IAutomationService, automations);
 			services.stub(IConfigurationService, new class extends TestConfigurationService {
 				override async updateValue(key: string, value: unknown, target?: unknown): Promise<void> {
 					calls.push(`write ${key} ${value} ${target === ConfigurationTarget.USER ? 'user' : target}`);
@@ -458,6 +460,7 @@ suite('Automations modal table', () => {
 			services.stub(ICommandService, new class extends mock<ICommandService>() {
 				override async executeCommand<T>(id: string): Promise<T> {
 					calls.push(id);
+					registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'cards');
 					return undefined as T;
 				}
 			}());
@@ -465,37 +468,33 @@ suite('Automations modal table', () => {
 				override publicLog2(eventName: string): void { calls.push(eventName); }
 			}());
 			await Promise.resolve(services.invokeFunction(CommandsRegistry.getCommand(AutomationsModalCommands.switchToPreviousView.id)!.handler)).catch(() => calls.push('failed'));
-			// The cards view that opens next skips its first refresh only after a switch.
-			const automations = new TableAutomationService();
-			registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService());
-			return { calls, cardsViewRefreshes: automations.refreshCalls };
+			const cardsViewRefreshes = automations.refreshCalls;
+			registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'cards');
+			return { calls, cardsViewRefreshes, laterRefreshes: automations.refreshCalls };
 		};
-		try {
-			assert.deepStrictEqual({ switched: await switchBack(false), writeFailed: await switchBack(true) }, {
-				switched: { calls: ['write chat.automations.modal false user', 'automation.switchedToPreviousView', 'sessionsView.manageAutomations'], cardsViewRefreshes: 0 },
-				writeFailed: { calls: ['write chat.automations.modal false user', 'failed'], cardsViewRefreshes: 1 },
-			});
-		} finally {
-			takeAutomationCatalogueRefreshHandOff();
-		}
+		assert.deepStrictEqual({ switched: await switchBack(false), writeFailed: await switchBack(true) }, {
+			switched: { calls: ['write chat.automations.modal false user', 'automation.switchedToPreviousView', 'sessionsView.manageAutomations'], cardsViewRefreshes: 0, laterRefreshes: 1 },
+			writeFailed: { calls: ['write chat.automations.modal false user', 'failed'], cardsViewRefreshes: 0, laterRefreshes: 1 },
+		});
 	});
 
-	test('the modal skips its first refresh only when it takes over from the cards view, and a hand-off no view takes expires', async () => {
-		handOffAutomationCatalogueRefresh();
-		const takingOver = setup();
-		const openedNormally = setup();
-		await timeout(0);
+	test('a hand-off belongs to the destination and lasts until the switch settles', async () => {
+		const automations = new TableAutomationService();
+		const other = new TableAutomationService();
 		const clock = useFakeTimers({ toFake: ['Date'] });
 		try {
-			handOffAutomationCatalogueRefresh();
-			clock.tick(5_001);
-			const later = new TableAutomationService();
-			registerAutomationCatalogueRefresh(store.add(new DisposableStore()), later, new NullLogService());
-			assert.deepStrictEqual({ takingOver: takingOver.automations.refreshCalls, openedNormally: openedNormally.automations.refreshCalls, openedLater: later.refreshCalls }, {
-				takingOver: 0, openedNormally: 1, openedLater: 1,
+			await handOffAutomationCatalogueRefresh(automations, 'modal', async () => {
+				clock.tick(10_000);
+				registerAutomationCatalogueRefresh(store.add(new DisposableStore()), other, new NullLogService(), undefined, 'modal');
+				registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService());
+				registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'modal');
 			});
+			const during = automations.refreshCalls;
+			registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'modal');
+			await assert.rejects(handOffAutomationCatalogueRefresh(automations, 'modal', async () => { throw new Error('failed'); }));
+			registerAutomationCatalogueRefresh(store.add(new DisposableStore()), automations, new NullLogService(), undefined, 'modal');
+			assert.deepStrictEqual({ during, after: automations.refreshCalls, other: other.refreshCalls }, { during: 1, after: 3, other: 1 });
 		} finally {
-			takeAutomationCatalogueRefreshHandOff();
 			clock.restore();
 		}
 	});
@@ -696,13 +695,20 @@ suite('Automations modal table', () => {
 		container.querySelector<HTMLElement>('.management-modal-collection .monaco-list-row')!.click();
 		automations.runs.set([run(second)], undefined);
 		resolved = true;
-		historyServices.sessionsChanged.fire({ added: [session], removed: [], changed: [] });
-		container.querySelector<HTMLElement>('.automations-modal-result')!.click();
+		historyServices.sessionChanged.fire([{ session, kind: 'added' }]);
+		const result = container.querySelector<HTMLElement>('.automations-modal-result')!;
+		result.focus();
+		historyServices.sessionChanged.fire([{ session: createTestSession('Other').session, kind: 'changed' }]);
+		assert.strictEqual(container.querySelector('.automations-modal-result'), result);
+		assert.strictEqual(document.activeElement, result);
+		result.click();
 		await timeout(0);
 		automations.runs.set([run(first)], undefined);
 		container.querySelector<HTMLElement>('.automations-modal-result')!.click();
 		await timeout(0);
-		assert.deepStrictEqual(openedRuns, [second.toString(), first.toString()]);
+		resolved = false;
+		historyServices.sessionChanged.fire([{ session, kind: 'removed' }]);
+		assert.deepStrictEqual({ openedRuns, result: container.querySelector('.automations-modal-result') }, { openedRuns: [second.toString(), first.toString()], result: null });
 	});
 
 	test('missing last-run history is unknown until settled without disabling mutations', () => {

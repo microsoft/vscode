@@ -430,25 +430,25 @@ export async function refreshAutomations(automationService: IAutomationService, 
 	}
 }
 
-/** When the hand-off below stops applying, so it can't swallow a later, unrelated refresh. */
-let catalogueRefreshHandOffUntil: number | undefined;
+const catalogueRefreshHandOffs = new WeakMap<IAutomationService, { target: 'cards' | 'modal' }>();
 
 /**
  * Switching between the Automations modal and the cards view keeps the catalogue the previous view kept current, so
  * the view that takes over skips its first refresh and keeps its regular schedule.
  */
-export function handOffAutomationCatalogueRefresh(): void {
-	catalogueRefreshHandOffUntil = Date.now() + 5_000;
+export async function handOffAutomationCatalogueRefresh<T>(automationService: IAutomationService, target: 'cards' | 'modal', open: () => Promise<T>): Promise<T> {
+	const handOff = { target };
+	catalogueRefreshHandOffs.set(automationService, handOff);
+	try {
+		return await open();
+	} finally {
+		if (catalogueRefreshHandOffs.get(automationService) === handOff) {
+			catalogueRefreshHandOffs.delete(automationService);
+		}
+	}
 }
 
-/** Whether a view that's taking over should skip its first refresh. Consumes the hand-off. */
-export function takeAutomationCatalogueRefreshHandOff(): boolean {
-	const until = catalogueRefreshHandOffUntil;
-	catalogueRefreshHandOffUntil = undefined;
-	return until !== undefined && Date.now() <= until;
-}
-
-export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService, refreshCatalogue: () => Promise<unknown> = () => refreshAutomations(automationService, logService, undefined, { background: true })): void {
+export function registerAutomationCatalogueRefresh(store: DisposableStore, automationService: IAutomationService, logService: ILogService, refreshCatalogue: () => Promise<unknown> = () => refreshAutomations(automationService, logService, undefined, { background: true }), target?: 'cards' | 'modal'): void {
 	const scheduler = store.add(new RunOnceScheduler(() => void refresh(), 60_000));
 	const refresh = async () => {
 		scheduler.cancel();
@@ -464,7 +464,9 @@ export function registerAutomationCatalogueRefresh(store: DisposableStore, autom
 			scheduler.schedule();
 		}
 	}));
-	if (!takeAutomationCatalogueRefreshHandOff()) {
+	if (target && catalogueRefreshHandOffs.get(automationService)?.target === target) {
+		catalogueRefreshHandOffs.delete(automationService);
+	} else {
 		void refresh();
 	}
 }

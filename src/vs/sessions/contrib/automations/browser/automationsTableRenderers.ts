@@ -19,7 +19,7 @@ import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common
 import { AutomationActivity, AutomationSortColumn } from './automationsModalPresentation.js';
 
 export type AutomationCategory = 'all' | 'personal' | 'cloud' | 'repository';
-export type AutomationColumn = AutomationSortColumn;
+export type AutomationColumn = AutomationSortColumn | 'enabled';
 
 export interface AutomationRow {
 	readonly automation: IAutomationDescriptor;
@@ -178,15 +178,14 @@ export class AutomationCellRenderer implements ITableRenderer<AutomationRow, Cel
 	}
 }
 
-interface AutomationColumnDefinition {
-	readonly id: AutomationColumn;
+type AutomationColumnDefinition = {
 	readonly label: string;
 	readonly weight: number;
 	readonly minimumWidth: number;
-	/** How the column reads when sorted ascending and descending, for its header and announcements; none when it doesn't sort. */
-	readonly ascendingLabel?: string;
-	readonly descendingLabel?: string;
-}
+} & (
+	| { readonly id: AutomationSortColumn; readonly ascendingLabel: string; readonly descendingLabel: string }
+	| { readonly id: 'enabled'; readonly ascendingLabel?: undefined; readonly descendingLabel?: undefined }
+);
 
 export const automationTableColumns: readonly AutomationColumnDefinition[] = [
 	{

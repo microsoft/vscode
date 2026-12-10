@@ -75,7 +75,7 @@ import { OnboardingOutcome } from '../../../../../workbench/contrib/onboarding/c
 import { IOnboardingScenarioService } from '../../../../../workbench/contrib/onboarding/common/onboardingScenarioService.js';
 import { ICustomViewDescriptor, ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
 import { AUTOMATIONS_CUSTOM_VIEW_ID } from '../../../../../workbench/contrib/sessions/browser/automationsConstants.js';
-import { takeAutomationCatalogueRefreshHandOff } from '../../../automations/browser/automationCommands.js';
+import { registerAutomationCatalogueRefresh } from '../../../automations/browser/automationCommands.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { IAgentWorkbenchLayoutService } from '../../../../browser/workbench.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
@@ -8105,7 +8105,8 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		const contextKeyService = new MockContextKeyService();
 		ChatAutomationsEnabledContext.bindTo(contextKeyService).set(true);
 		services.stub(IContextKeyService, contextKeyService);
-		services.stub(IAutomationService, new FakeAutomationService());
+		const automationService = new FakeAutomationService();
+		services.stub(IAutomationService, automationService);
 		services.stub(IStorageService, disposables.add(new InMemoryStorageService()));
 		services.stub(IActionViewItemService, new class extends mock<IActionViewItemService>() {
 			override register() { return { dispose() { } }; }
@@ -8120,19 +8121,20 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		services.stub(ICommandService, new class extends mock<ICommandService>() {
 			override async executeCommand<T>(id: string): Promise<T> {
 				// The modal takes the hand-off as it opens, which skips its first refresh.
-				calls.push(takeAutomationCatalogueRefreshHandOff() ? `${id} keeping the catalogue` : id);
+				registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+				calls.push(automationService.refreshCalls === 0 ? `${id} keeping the catalogue` : id);
 				return undefined as T;
 			}
 		}());
 		services.stub(IEditorService, new class extends mock<IEditorService>() {
 			override async openEditor() { return undefined; }
 		}());
-		return { services, configurationService, calls, triggers: telemetryService.triggers };
+		return { services, configurationService, calls, automationService, triggers: telemetryService.triggers };
 	}
 
 	test('turning the modal on while the cards view shows opens the modal in its place and keeps the catalogue', async () => {
 		const turnOn = async (activeView: string | undefined, aiDisabled = false) => {
-			const { services, configurationService, calls } = contributionServices(false, { activeView, aiDisabled });
+			const { services, configurationService, calls, automationService } = contributionServices(false, { activeView, aiDisabled });
 			disposables.add(services.createInstance(AutomationsCustomViewContribution));
 			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
 			configurationService.onDidChangeConfigurationEmitter.fire({
@@ -8142,16 +8144,17 @@ suite('AutomationsCustomViewContribution — context key', () => {
 				source: ConfigurationTarget.USER,
 			});
 			await timeout(0);
-			return { calls, leftOver: takeAutomationCatalogueRefreshHandOff() };
+			registerAutomationCatalogueRefresh(disposables.add(new DisposableStore()), automationService, new NullLogService(), undefined, 'modal');
+			return { calls, leftOver: automationService.refreshCalls };
 		};
 		assert.deepStrictEqual({
 			showing: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID),
 			elsewhere: await turnOn(undefined),
 			aiDisabled: await turnOn(AUTOMATIONS_CUSTOM_VIEW_ID, true),
 		}, {
-			showing: { calls: ['hide', 'sessionsView.manageAutomations keeping the catalogue'], leftOver: false },
-			elsewhere: { calls: [], leftOver: false },
-			aiDisabled: { calls: ['hide'], leftOver: false },
+			showing: { calls: ['hide', 'sessionsView.manageAutomations keeping the catalogue'], leftOver: 1 },
+			elsewhere: { calls: [], leftOver: 1 },
+			aiDisabled: { calls: ['hide'], leftOver: 1 },
 		});
 	});
 

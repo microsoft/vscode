@@ -20,11 +20,12 @@ import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actio
 import { CHAT_CLOUD_AUTOMATIONS_ENABLED_SETTING, ChatAutomationsEnabledContext } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
 import { AutomationHeaderButtonActionViewItem, AutomationHeaderSplitButtonActionViewItem } from './automationActionViewItems.js';
-import { AutomationCommands, handOffAutomationCatalogueRefresh, takeAutomationCatalogueRefreshHandOff } from './automationCommands.js';
+import { AutomationCommands, handOffAutomationCatalogueRefresh } from './automationCommands.js';
 import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
 import { logAutomationSwitchedToPreviousView } from './automationTelemetry.js';
 import { AutomationRerunBlockedState, getAutomationRerunBlockedReason } from './automationsModalPresentation.js';
 import { IAutomationDescriptor } from '../../../../workbench/contrib/chat/common/automations/automation.js';
+import { IAutomationService } from '../../../../workbench/contrib/chat/common/automations/automationService.js';
 import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { HIDE_AUTOMATION_SESSION_FROM_LIST_COMMAND_ID, SHOW_AUTOMATION_SESSION_IN_LIST_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
@@ -225,16 +226,12 @@ registerAction2(class extends Action2 {
 		const configurationService = accessor.get(IConfigurationService);
 		const commandService = accessor.get(ICommandService);
 		const telemetryService = accessor.get(ITelemetryService);
-		handOffAutomationCatalogueRefresh();
-		try {
+		const automationService = accessor.get(IAutomationService);
+		await handOffAutomationCatalogueRefresh(automationService, 'cards', async () => {
 			await configurationService.updateValue(AUTOMATIONS_MODAL_SETTING, false, ConfigurationTarget.USER);
-		} catch (error) {
-			// Nothing switched, so the next view that opens refreshes as usual.
-			takeAutomationCatalogueRefreshHandOff();
-			throw error;
-		}
-		logAutomationSwitchedToPreviousView(telemetryService);
-		await commandService.executeCommand('sessionsView.manageAutomations');
+			logAutomationSwitchedToPreviousView(telemetryService);
+			await commandService.executeCommand('sessionsView.manageAutomations');
+		});
 		status(localize('automations.modal.switchedToPreviousView', "Switched to the cards and history view."));
 	}
 });

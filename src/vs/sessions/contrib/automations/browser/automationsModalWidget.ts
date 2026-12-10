@@ -16,7 +16,7 @@ import { getErrorMessage, isCancellationError } from '../../../../base/common/er
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import { autorun, IReaderWithStore, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IReaderWithStore, observableFromEvent, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { basename, isEqual } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
@@ -163,7 +163,6 @@ export class AutomationsModalWidget extends Disposable {
 	/** The prompt, the toggle state and the width the prompt last rendered at. */
 	private renderedPrompt: string | undefined;
 	private readonly resultsRender = this._register(new MutableDisposable());
-	private resultsSession: ISession | undefined;
 	private resultsResource: URI | undefined;
 	/** The automation whose details last rendered, so opening another one starts with its prompt collapsed. */
 	private detailsFor: string | undefined;
@@ -319,7 +318,7 @@ export class AutomationsModalWidget extends Disposable {
 				columns: automationTableColumns.map(column => ({
 					id: column.id, label: column.label, weight: column.weight, minimumWidth: column.minimumWidth,
 					renderer: new AutomationCellRenderer(column.id, toggle, hoverService, rowControls, column.id === 'enabled' ? undefined : openLatest),
-					sort: column.ascendingLabel === undefined || column.descendingLabel === undefined ? undefined : {
+					sort: column.id === 'enabled' ? undefined : {
 						compare: (a: AutomationRow, b: AutomationRow, descending: boolean) => compareAutomationSortItems(sortItem(a), sortItem(b), column.id, descending),
 						ascendingLabel: column.ascendingLabel,
 						descendingLabel: column.descendingLabel,
@@ -565,7 +564,7 @@ export class AutomationsModalWidget extends Disposable {
 		this._register(new IntervalTimer()).cancelAndSet(() => this.clock.trigger(undefined), 60_000, dom.getWindow(this.domNode));
 		this.asModal(() => this.widget.selectNavigation(this.widget.navigationId));
 		// Refreshes every minute. Switching here from the cards view keeps the catalogue that view had, so the first refresh waits.
-		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService, () => this.refresh());
+		registerAutomationCatalogueRefresh(this._store, this.automationService, this.logService, () => this.refresh(), 'modal');
 	}
 
 	/** Changes the modal's own destination or filters, which keeps the rows the person acted on. */
@@ -1252,6 +1251,7 @@ export class AutomationsModalWidget extends Disposable {
 		this.detailControls = undefined;
 		this.renderedPrompt = undefined;
 		this.resultsRender.clear();
+		this.resultsResource = undefined;
 		// Reopening an automation starts with its prompt collapsed; hiding it under a filter keeps the prompt as it was.
 		if (!this.widget.selectedId) {
 			this.detailsFor = undefined;
@@ -1322,14 +1322,13 @@ export class AutomationsModalWidget extends Disposable {
 
 		this.renderStatus(status, row, this.latestRuns.get(automation.id));
 		const resource = this.latestFinishedRuns.get(automation.id)?.sessionResource;
-		const session = resource && this.sessionsManagementService.getSession(resource);
-		// The results stay, with their focus, until the latest finished run's session changes.
-		if (!this.resultsRender.value || this.resultsSession !== session || !isEqual(this.resultsResource, resource)) {
-			this.resultsSession = session;
+		// Track session resolution separately so unrelated changes do not replace focused result controls.
+		if (!this.resultsRender.value || !isEqual(this.resultsResource, resource)) {
 			this.resultsResource = resource;
+			const session = observableFromEvent(this, this.sessionsManagementService.onDidChangeSession, () => resource && this.sessionsManagementService.getSession(resource));
 			this.resultsRender.value = autorun(reader => {
 				const focusKey = this.widget.getDetailsFocusKey();
-				this.renderResultItems(resource, session, reader);
+				this.renderResultItems(resource, session.read(reader), reader);
 				this.widget.restoreDetailsFocus(focusKey);
 			});
 		}

@@ -31,7 +31,7 @@ import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.j
 import { ISessionsListModelService } from '../../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
 import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
-import { ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionChange, ISessionsChangeEvent, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { stubSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
@@ -51,8 +51,15 @@ export function registerAutomationHistoryFixtureMenus(): void {
 
 export function setupModalHistoryServices(instantiationService: TestInstantiationService, store: Pick<DisposableStore, 'add'>) {
 	const sessionsChanged = store.add(new Emitter<ISessionsChangeEvent>());
+	const sessionChanged = store.add(new Emitter<readonly ISessionChange[]>());
+	store.add(sessionsChanged.event(e => sessionChanged.fire([
+		...e.added.map(session => ({ session, kind: 'added' as const })),
+		...e.removed.map(session => ({ session, kind: 'removed' as const })),
+		...e.changed.map(session => ({ session, kind: 'changed' as const })),
+	])));
 	const sessions = new class extends TestSessionsManagementService {
 		override readonly onDidChangeSessions = sessionsChanged.event;
+		override readonly onDidChangeSession = sessionChanged.event;
 		override async resolveSessionResource(resource: URI): Promise<URI> { return resource; }
 	}([]);
 	instantiationService.stub(ISessionsManagementService, sessions);
@@ -92,7 +99,7 @@ export function setupModalHistoryServices(instantiationService: TestInstantiatio
 			return true;
 		}
 	}());
-	return { sessions, sessionsChanged, chatModels, opened };
+	return { sessions, sessionsChanged, sessionChanged, chatModels, opened };
 }
 
 export function tableAutomation(id: string, name: string, overrides: Partial<IAutomationDescriptor> = {}): IAutomationDescriptor {
