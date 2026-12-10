@@ -324,9 +324,9 @@ suite('stateToProgressAdapter', () => {
 			buttons(modelRouterDecisionToCommands(marked('noClearFit'), 'fix it', undefined)),
 			buttons(modelRouterDecisionToCommands(toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }), 'fix it', lookup)),
 		], [
-			[true, `$(sparkle) Tune Router true ${target('noClearFit', true)}`, `$(edit) Edit Router true ${target('noClearFit', true)}`],
-			[true, `$(sparkle) Tune Router true ${target('carriedOn')}`, `$(edit) Edit Router true ${target('carriedOn')}`],
-			[true, `$(edit) Edit Router true ${target('noAnswer')}`],
+			[true, `$(sparkle) Tune with AI true ${target('noClearFit', true)}`, `$(edit) Edit Manually true ${target('noClearFit', true)}`],
+			[true, `$(sparkle) Tune with AI true ${target('carriedOn')}`, `$(edit) Edit Manually true ${target('carriedOn')}`],
+			[true, `$(edit) Edit Manually true ${target('noAnswer')}`],
 			undefined,
 			undefined,
 		]);
@@ -340,7 +340,8 @@ suite('stateToProgressAdapter', () => {
 	test('a model router decision that says itself as a card is one card in place of its parts, and its parts otherwise', () => {
 		const lookup = makeLookup('agent-host:', {});
 		const decision = { router: 'model-router:daily', action: 'moved', reason: 'newWork', route: 'quick', matches: [{ route: 'quick', percent: 90 }] } as const;
-		const card = { title: 'Switched to Haiku', effort: 'medium', reason: 'It matches the **quick** route.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', model: 'Opus', percent: 0 }], matchDecided: true, previousRoute: 'feature' };
+		const request = { model: 'decider', durationMs: 1000, answered: true, input: 'rename this', inputKind: 'text' as const, questions: [{ name: 'model', kind: 'choice' as const, instructions: [{ kind: 'text' as const, text: 'Pick.' }], options: [], routesAreOptions: true }], routes: [{ id: 'quick', description: 'Haiku. Use for: Lookups.' }] };
+		const card = { title: 'Switched to Haiku', effort: 'medium', reason: 'It matches the **quick** route.', routes: [{ route: 'quick', model: 'Haiku', percent: 90 }, { route: 'feature', model: 'Opus', percent: 0 }], matchDecided: true, previousRoute: 'feature', request };
 		const decisionTurn = (marker: IAgentModelRouterDecisionMeta) => createTurn({
 			message: message('rename this', MessageKind.Tool),
 			responseParts: [
@@ -372,6 +373,8 @@ suite('stateToProgressAdapter', () => {
 			decision: {
 				title: 'Switched to Haiku', effort: 'Medium', reason: 'It matches the **quick** route.',
 				routes: card.routes, usedRoute: 'quick', previousRoute: 'feature', matchDecided: true,
+				// The request to the decision model as the host sent it, which the card shows in its parts.
+				request,
 				details: 'Decided by decider in 1s.', detailsTitle: 'What the router was sent',
 				primaryCommand: 'workbench.action.chat.tuneDecisionModelRouter',
 				commands: [`workbench.action.chat.editDecisionModelRouter ${JSON.stringify(target)}`],

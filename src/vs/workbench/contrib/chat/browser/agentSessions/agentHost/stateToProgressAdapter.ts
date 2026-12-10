@@ -893,11 +893,12 @@ export function systemNotificationToChatPart(content: StringOrMarkdown | undefin
 }
 
 /**
- * The buttons under a routing decision, from the marker on its details. Tune Router starts a chat with the model
- * router skill about the decision, and Edit Router opens the router to change by hand; their icons tell the two
- * apart. Neither leads, as a chat of decisions has them on every entry. A decision the model gave no answer for
- * says nothing about the router, so it has Edit Router alone. A click finds the router among the models as they
- * are then, and says so when it is gone. A chat drawn without its models has no buttons.
+ * The buttons under a routing decision, from the marker on its details. Tune with AI opens a new chat with the
+ * model router skill about the decision, and Edit Manually opens the router to change by hand. They are named as
+ * other such pairs are: Generate with AI for a customization, and Create Manually for an automation. A decision
+ * the model gave no answer for says nothing about the router, so it has Edit Manually alone. A click finds the
+ * router among the models as they are then, and says so when it is gone. A chat drawn without its models has no
+ * buttons.
  */
 export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | undefined, text: string, lookup: TurnModelLookup | undefined): IChatCommandButton | undefined {
 	const decision = _meta && readAgentSystemNotificationMeta({ _meta }).modelRouterDecision;
@@ -908,9 +909,9 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 	const target: IModelRouterDecisionTarget = { model, action: decision.action, reason: decision.reason, route: decision.route, ...(decision.matches ? { matches: decision.matches } : {}), text };
 	const edit = {
 		id: EDIT_DECISION_MODEL_ROUTER_COMMAND_ID,
-		title: `$(edit) ${localize('agentHost.modelRouterDecision.edit', "Edit Router")}`,
+		title: `$(edit) ${localize('agentHost.modelRouterDecision.edit', "Edit Manually")}`,
 		// A button is named by its tooltip, which so starts with what the button says.
-		tooltip: localize('agentHost.modelRouterDecision.edit.tooltip', "Edit Router: open this router to change it yourself"),
+		tooltip: localize('agentHost.modelRouterDecision.edit.tooltip', "Edit Manually: open this router to change it yourself"),
 		arguments: [target],
 	};
 	if (decision.reason === 'noAnswer') {
@@ -921,8 +922,8 @@ export function modelRouterDecisionToCommands(_meta: Record<string, unknown> | u
 		secondary: true,
 		command: {
 			id: TUNE_DECISION_MODEL_ROUTER_COMMAND_ID,
-			title: `$(sparkle) ${localize('agentHost.modelRouterDecision.tune', "Tune Router")}`,
-			tooltip: localize('agentHost.modelRouterDecision.tune.tooltip', "Tune Router: start a chat with the model router skill about this decision. Nothing is sent until you send it."),
+			title: `$(sparkle) ${localize('agentHost.modelRouterDecision.tune', "Tune with AI")}`,
+			tooltip: localize('agentHost.modelRouterDecision.tune.tooltip', "Tune with AI: open a new chat with the model router skill about this decision. Nothing is sent until you send it."),
 			arguments: [target],
 		},
 		additionalCommands: [edit],
@@ -968,6 +969,7 @@ export function modelRouterDecisionToCard(turn: Turn, connectionAuthority: strin
 			usedRoute: decision.route,
 			...(card.previousRoute ? { previousRoute: card.previousRoute } : {}),
 			matchDecided: card.matchDecided,
+			...(card.request ? { request: card.request } : {}),
 			...(details ? { details: new MarkdownString(details), detailsTitle: titleEnd === -1 ? rest : rest.slice(0, titleEnd).trim() } : {}),
 			...(primaryCommand ? { primaryCommand } : {}),
 			commands: commands.filter(command => command !== primaryCommand),

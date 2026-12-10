@@ -318,6 +318,44 @@ export interface IChatModelRouterDecisionRoute {
 	readonly percent: number;
 }
 
+/** A piece of the instructions of a question to a decision model: its own text, or what the router's file says there. */
+export type ChatModelRouterDecisionInstruction =
+	| { readonly kind: 'text'; readonly text: string }
+	| { readonly kind: 'guidance' | 'routes' };
+
+/** A question a decision model was asked. */
+export interface IChatModelRouterDecisionQuestion {
+	/** The question's name in the request. */
+	readonly name: string;
+	/** What the question asks, in a few words. */
+	readonly title?: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in order. Put together, with each include as the request has it, they are the instructions as sent. */
+	readonly instructions: readonly ChatModelRouterDecisionInstruction[];
+	/** The answers offered. None when they are the request's routes. */
+	readonly options: readonly { readonly value: string; readonly description: string }[];
+	readonly routesAreOptions?: boolean;
+}
+
+/** The request to the decision model behind a routing decision, in its parts and as it was sent. */
+export interface IChatModelRouterDecisionRequest {
+	/** The decision model that was asked. */
+	readonly model: string;
+	/** How long its answer took, or how long the router waited for none. */
+	readonly durationMs: number;
+	readonly answered: boolean;
+	/** What the decision model read beside the questions: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
+	readonly questions: readonly IChatModelRouterDecisionQuestion[];
+	/** The routes offered, in the order and the words they were sent. */
+	readonly routes: readonly { readonly id: string; readonly description: string }[];
+	/** The router's guidance and its routes, word for word as the instructions have them where a piece includes them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
+}
+
 /** A model router's decision about a message, which a chat draws as one card. */
 export interface IChatModelRouterDecision {
 	/** What became of the chat's model, such as "Sent to Claude Haiku 5.5". */
@@ -334,7 +372,9 @@ export interface IChatModelRouterDecision {
 	readonly previousRoute?: string;
 	/** Whether how well the routes matched decided the turn. */
 	readonly matchDecided: boolean;
-	/** The rest of the decision, folded under {@link detailsTitle}. */
+	/** The request to the decision model, which the card shows in its parts under a fold. */
+	readonly request?: IChatModelRouterDecisionRequest;
+	/** The rest of the decision as text, folded under {@link detailsTitle} when there is no {@link request}. */
 	readonly details?: IMarkdownString;
 	readonly detailsTitle?: string;
 	/** The action that leads, for a decision the router can be changed for with AI. */

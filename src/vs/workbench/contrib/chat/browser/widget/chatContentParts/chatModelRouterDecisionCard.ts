@@ -8,10 +8,12 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
 import { localize } from '../../../../../../nls.js';
+import { IClipboardService } from '../../../../../../platform/clipboard/common/clipboardService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
 import { IChatModelRouterDecision, IChatModelRouterDecisionRoute } from '../../../common/chatService/chatService.js';
 import { renderChatCommandButton } from './chatCommandContentPart.js';
+import { renderChatModelRouterDecisionRequest } from './chatModelRouterDecisionRequest.js';
 import { renderChatSystemNotificationDisclosure } from './chatSystemNotificationDisclosure.js';
 import './media/chatModelRouterDecisionCard.css';
 
@@ -77,6 +79,7 @@ export class ChatModelRouterDecisionCard extends Disposable {
 		renderer: IMarkdownRenderer,
 		commandsEnabled: boolean,
 		@ICommandService commandService: ICommandService,
+		@IClipboardService clipboardService: IClipboardService,
 	) {
 		super();
 		this.domNode = $('.chat-model-router-decision-card');
@@ -107,7 +110,9 @@ export class ChatModelRouterDecisionCard extends Disposable {
 				: localize('modelRouterDecisionCard.others', "{0} other routes didn't match", others.length);
 			body.appendChild(this.renderFold(count, this.renderRoutes(decision, others, count)));
 		}
-		if (decision.details && decision.detailsTitle) {
+		if (decision.request) {
+			body.appendChild(this.renderFold(localize('modelRouterDecisionCard.request', "Request to the decision model"), renderChatModelRouterDecisionRequest(decision.request, clipboardService, this._store)));
+		} else if (decision.details && decision.detailsTitle) {
 			const details = this._register(renderer.render(decision.details));
 			body.appendChild(this.renderFold(decision.detailsTitle, details.element));
 		}
@@ -127,7 +132,7 @@ export class ChatModelRouterDecisionCard extends Disposable {
 
 	/** A line that folds away what is under it. Find does not look in it, as it can't show what is folded. */
 	private renderFold(title: string, body: HTMLElement): HTMLElement {
-		const fold = renderChatSystemNotificationDisclosure({ icon: Codicon.listUnordered, summary: $('span', undefined, title), summaryText: title, body }, this._store);
+		const fold = renderChatSystemNotificationDisclosure({ icon: Codicon.listUnordered, summary: $('span', undefined, title), summaryText: title, body }, this._store).element;
 		fold.setAttribute(FIND_IGNORE_ATTRIBUTE, '');
 		return fold;
 	}

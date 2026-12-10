@@ -125,3 +125,107 @@
 	width: fit-content;
 	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
 }
+
+/* The request to the decision model, under its fold: a line about the call, then a fold for each of its parts. */
+.chat-model-router-decision-request {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+}
+
+.chat-model-router-decision-request-meta {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+}
+
+/* A fold in the request is spaced by the request, and has the size and the colour of the text around it. */
+.chat-model-router-decision-request .chat-system-notification-disclosure {
+	margin-bottom: 0;
+	padding-top: 0;
+	color: inherit;
+	font-size: inherit;
+}
+
+.chat-model-router-decision-request-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.chat-model-router-decision-request-hint {
+	margin-left: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-model-router-decision-request-label {
+	margin-top: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+}
+
+.chat-model-router-decision-request-input {
+	padding: var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-contrastBorder, transparent);
+	border-radius: var(--vscode-cornerRadius-small);
+	background-color: var(--vscode-textCodeBlock-background);
+	font-family: var(--monaco-monospace-font);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-question p {
+	margin: 0 0 var(--vscode-spacing-size40);
+}
+
+/* The instructions are the same for every router, apart from what they have of this one, so they stand back. */
+.chat-model-router-decision-request-instructions {
+	padding-left: var(--vscode-spacing-size80);
+	border-left: var(--vscode-strokeThickness) solid var(--vscode-chat-requestBorder);
+	color: var(--vscode-descriptionForeground);
+	white-space: pre-wrap;
+}
+
+.chat-model-router-decision-request-instructions > p > span + .monaco-button {
+	margin-left: var(--vscode-spacing-size40);
+}
+
+.chat-model-router-decision-request-text {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-pairs {
+	display: grid;
+	grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+	gap: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}
+
+.chat-model-router-decision-request-pair {
+	display: grid;
+	grid-column: 1 / -1;
+	grid-template-columns: subgrid;
+}
+
+.chat-model-router-decision-request-pair-name {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow-wrap: anywhere;
+}
+
+.chat-model-router-decision-request-pair-description {
+	color: var(--vscode-descriptionForeground);
+	overflow-wrap: anywhere;
+}
+
+/* A button that reads as a link in the text around it. */
+.chat-model-router-decision-request-link.monaco-button {
+	display: inline-flex;
+	width: fit-content;
+	padding: 0;
+	border: none;
+	color: var(--vscode-textLink-foreground);
+}
+
+.chat-model-router-decision-request-link.monaco-button:hover {
+	color: var(--vscode-textLink-activeForeground);
+	text-decoration: underline;
+}

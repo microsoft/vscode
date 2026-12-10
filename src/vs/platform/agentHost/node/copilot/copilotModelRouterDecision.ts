@@ -9,7 +9,7 @@ import { isHighSurrogate } from '../../../../base/common/strings.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../common/agent.js';
-import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type IAgentModelRouterDecisionCard, type IAgentModelRouterDecisionMatch, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type AgentModelRouterDecisionInclude, type IAgentModelRouterDecisionCard, type IAgentModelRouterDecisionMatch, type IAgentModelRouterDecisionQuestion, type IAgentModelRouterDecisionRequest, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { getReasoningEffortLabel } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo } from '../../common/state/sessionState.js';
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
@@ -37,8 +37,6 @@ export interface IModelRouterDecisionInput {
 	readonly routed: IModelRoutedInfo;
 	/** The decision named an earlier turn's work the message carries on with, and was sure enough of it for the router to go by. */
 	readonly continuesEarlierWork: boolean;
-	/** The effort the route sets itself, which the decision's effort does not change. */
-	readonly routeEffort: string | undefined;
 	readonly reason: ModelRouterDecisionReason;
 }
 
@@ -114,6 +112,7 @@ function describeCard(input: IModelRouterDecisionInput, action: ModelRouterDecis
 		}),
 		matchDecided: usedScores(input.reason),
 		...(previous ? { previousRoute: previous } : {}),
+		request: describeRequest(input),
 	};
 }
 
@@ -194,8 +193,20 @@ function quoteWhen(when: string | undefined): string | undefined {
 	return `${inline(words || cut)}…`;
 }
 
-/** Why the turn runs on that model, in the words of someone who has not read how a router works. */
+/**
+ * Why the turn runs on that model. A message that came close to carrying on with earlier work, which the
+ * router did not go by, says so, as nothing else of the decision does.
+ */
 function describeReason(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
+	const why = describeWhy(input, action);
+	const { pick } = input;
+	return pick?.carriesOn?.route && !input.continuesEarlierWork && usedScores(input.reason)
+		? localize('modelRouterDecision.why.nearlyContinued', "{0} It may continue the {1} work, but the router was not sure enough of that ({2}) to go by it.", why, `**${inline(pick.carriesOn.route)}**`, percent(pick.carriesOn.probability))
+		: why;
+}
+
+/** Why the turn runs on that model, in the words of someone who has not read how a router works. */
+function describeWhy(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): string {
 	const { reason, route, call, pick } = input;
 	const name = `**${inline(route)}**`;
 	const quoted = quoteWhen(input.when);
@@ -293,67 +304,88 @@ function describeScores(input: IModelRouterDecisionInput): IRouteScores | undefi
 	return { matched: rows(matched), others: others.length ? `${count}\n\n${rows(others)}` : undefined, all: rows(scores) };
 }
 
-/** The rest of the decision. A chat shows the first line, and the others folded under it. */
+/** What a question asks, in a few words, for the questions a router asks. */
+function questionTitle(name: string): string | undefined {
+	switch (name) {
+		case 'model': return localize('modelRouterDecision.question.model', "Which route the message fits");
+		case 'carriesOn': return localize('modelRouterDecision.question.carriesOn', "Which earlier turn the message carries on with");
+		case 'effort': return localize('modelRouterDecision.question.effort', "How much effort the work needs");
+		default: return undefined;
+	}
+}
+
+/** The request to the decision model in its parts, with what the router's file says in it once. */
+function describeRequest({ call, pick }: IModelRouterDecisionInput): IAgentModelRouterDecisionRequest {
+	const questions = call.questions.map((question): IAgentModelRouterDecisionQuestion => {
+		const title = questionTitle(question.name);
+		return {
+			name: question.name,
+			...(title ? { title } : {}),
+			kind: question.kind,
+			instructions: question.instructions,
+			options: question.options,
+			...(question.routesAreOptions ? { routesAreOptions: true } : {}),
+		};
+	});
+	const includes = (include: AgentModelRouterDecisionInclude) => questions.some(question => question.instructions.some(piece => piece.kind === include));
+	return {
+		model: call.decisionModel,
+		durationMs: call.durationMs,
+		answered: !!pick,
+		input: call.input,
+		inputKind: call.inputKind,
+		questions,
+		routes: call.routes,
+		...(call.guidance && includes('guidance') ? { guidance: call.guidance } : {}),
+		...(call.routesText && includes('routes') ? { routesText: call.routesText } : {}),
+	};
+}
+
+/** Text between fences that no run of backticks in it ends. */
+function fenced(text: string, language: string): string {
+	const longest = Math.max(0, ...Array.from(text.matchAll(/`+/g), run => run[0].length));
+	const fence = '`'.repeat(Math.max(3, longest + 1));
+	return `${fence}${language}\n${text}\n${fence}`;
+}
+
+/**
+ * The request to the decision model as text, for a client that does not draw it: what the model read, each
+ * question with its instructions and the answers it offers, and what the router's file says in them once, in
+ * the words it was sent.
+ * A chat shows the first line, and the others folded under it.
+ */
 function describeDetails(input: IModelRouterDecisionInput): string {
-	const { call, pick, request: { followUp }, route, routed, routeEffort } = input;
-	const blocks: string[] = [localize('modelRouterDecision.detailsTitle', "What the router was sent, and how long it took")];
+	const { call, pick } = input;
+	const request = describeRequest(input);
+	const blocks: string[] = [localize('modelRouterDecision.detailsTitle', "Request to the decision model")];
 	if (pick) {
-		blocks.push(localize('modelRouterDecision.decidedIn', "Decided by {0} in {1}.", inline(call.decisionModel), getDurationString(call.durationMs)));
+		blocks.push(localize('modelRouterDecision.decidedIn', "Asked {0}, which answered in {1}.", inline(call.decisionModel), getDurationString(call.durationMs)));
 	}
-	if (pick?.carriesOn) {
-		const share = percent(pick.carriesOn.probability);
-		const earlier = pick.carriesOn.route ? `**${inline(pick.carriesOn.route)}**` : undefined;
-		blocks.push(!earlier
-			? localize('modelRouterDecision.continues.no', "Does it continue earlier work? No, it is new work ({0}).", share)
-			: input.continuesEarlierWork
-				? localize('modelRouterDecision.continues.yes', "Does it continue earlier work? Yes, the {0} work ({1}).", earlier, share)
-				: localize('modelRouterDecision.continues.unsure', "Does it continue earlier work? Not clearly: the {0} work came closest ({1}), which is too unsure to go by.", earlier, share));
-	}
-	if (pick?.effortScore !== undefined) {
-		const estimate = pick.effortScore.toFixed(1);
-		blocks.push(routeEffort
-			? localize('modelRouterDecision.effort.fromRoute', "Effort: {0}, which the {1} route sets. The router's own estimate was {2} out of 4.", getReasoningEffortLabel(routeEffort), inline(route), estimate)
-			: routed.effort
-				? localize('modelRouterDecision.effort.fromEstimate', "Effort: {0}, from the router's estimate of {1} out of 4.", getReasoningEffortLabel(routed.effort), estimate)
-				: localize('modelRouterDecision.effort.notUsed', "Effort: the router's estimate was {0} out of 4, which this turn does not use.", estimate));
-	}
-	const sent: [string, string][] = [];
-	if (call.facts.length) {
-		sent.push([localize('modelRouterDecision.sent.facts', "Facts"), call.facts.map(inline).join(' · ')]);
-	}
-	if (followUp) {
-		// The route the chat is on is not sent, so that it does not pull the routes' scores towards it.
-		if (followUp.currentEffort) {
-			sent.push([localize('modelRouterDecision.sent.effort', "Current effort"), getReasoningEffortLabel(followUp.currentEffort)]);
-		}
-		sent.push([
-			localize('modelRouterDecision.sent.soFar', "So far"),
-			localize('modelRouterDecision.sent.soFarValue', "Turns: {0} · Last turn: {1} · Tool calls: {2}, failed: {3}", followUp.turns, inline(followUp.lastTurnState ?? '-'), followUp.lastTurnToolCalls, followUp.lastTurnFailedToolCalls),
-		]);
-	}
-	if (sent.length) {
-		blocks.push(table([localize('modelRouterDecision.sent', "Sent with the message"), ''], sent));
-	}
-	if (call.recentTurns.length) {
-		const user = localize('modelRouterDecision.turn.user', "User:");
-		const agent = localize('modelRouterDecision.turn.agent', "Agent:");
-		const routeLabel = localize('modelRouterDecision.turn.route', "Route:");
+	blocks.push(`**${localize('modelRouterDecision.input', "Input")}**`, fenced(request.input, request.inputKind === 'json' ? 'json' : ''));
+	const guidanceBelow = localize('modelRouterDecision.guidanceBelow', "(Your guidance, below.)");
+	const routesBelow = localize('modelRouterDecision.routesBelow', "(Your routes as instructions, below.)");
+	request.questions.forEach((question, index) => {
+		const name = localize('modelRouterDecision.question', "Question {0}: {1}", index + 1, inline(question.name));
 		blocks.push(
-			`**${localize('modelRouterDecision.turns', "Earlier turns ({0})", call.recentTurns.length)}**`,
-			call.recentTurns.map((turn, index) => `${index + 1}. **${user}** ${inline(turn.prompt)}\n\n   **${agent}** ${inline(turn.response)}\n${turn.route ? `\n   **${routeLabel}** ${inline(turn.route)}\n` : ''}`).join('\n'),
+			`**${question.title ? localize('modelRouterDecision.question.titled', "{0}. {1}", name, inline(question.title)) : name}**`,
+			...question.instructions.flatMap(piece => piece.kind === 'text' ? piece.text.split(/\n+/).map(inline).filter(line => line) : [piece.kind === 'guidance' ? guidanceBelow : routesBelow]),
+			question.routesAreOptions
+				? localize('modelRouterDecision.options.routes', "Options: your routes, below.")
+				: question.options.map(option => `- **${inline(option.value)}**: ${inline(option.description)}`).join('\n'),
 		);
+	});
+	if (request.guidance) {
+		blocks.push(`**${localize('modelRouterDecision.guidance', "Your guidance")}**`, ...request.guidance.split(/\n+/).map(inline).filter(line => line));
 	}
 	blocks.push(
-		`**${localize('modelRouterDecision.routes', "Routes offered ({0})", call.routes.length)}**`,
-		call.routes.map(offered => `- **${inline(offered.id)}**: ${inline(offered.description)}`).join('\n'),
+		`**${localize('modelRouterDecision.routes', "Your routes ({0})", request.routes.length)}**`,
+		request.routes.map(offered => `- **${inline(offered.id)}**: ${inline(offered.description)}`).join('\n'),
 	);
-	for (const question of call.questions) {
-		blocks.push(
-			`**${localize('modelRouterDecision.instructions', "Instructions: {0}", inline(question.name))}**`,
-			question.instructions.split(/\n+/).map(inline).filter(line => line).join('\n\n'),
-		);
+	// The instructions say the routes in other words than the options do, so they are not the list above.
+	if (request.routesText) {
+		blocks.push(`**${localize('modelRouterDecision.routesText', "Your routes, as instructions")}**`, request.routesText.split(/\n+/).map(inline).filter(line => line).map(line => `- ${line}`).join('\n'));
 	}
-	return blocks.join('\n\n');
+	return blocks.filter(block => block).join('\n\n');
 }
 
 function table(header: string[], rows: string[][]): string {
