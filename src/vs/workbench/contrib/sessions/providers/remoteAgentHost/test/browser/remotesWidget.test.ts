@@ -3884,8 +3884,10 @@ suite('RemotesWidget', () => {
 		const { parent, model } = createWidget(OperatingSystem.Windows);
 		const setConnection = (connectionStatus: ICustomizationRemote['connectionStatus'], lastConnectionError: string) =>
 			model.remotes.set(model.remotes.get().map(remote => remote.id === 'wsl:Ubuntu' ? { ...remote, connectionStatus, lastConnectionError } : remote), undefined);
-		const withLastStep = (outcome: 'started' | 'failed', timestamp: number, error?: string): IRemoteTroubleshootingInfo =>
-			({ canRestartDistribution: true, lastStep: { phase: 'factory.wsl', outcome, timestamp, ...(error ? { error } : {}) } });
+		const withLastStep = (outcome: 'started' | 'failed', timestamp: number, error?: string): IRemoteTroubleshootingInfo => ({
+			canRestartDistribution: true,
+			lastStep: { phase: 'factory.wsl', outcome, timestamp, ...(error ? { error } : {}) },
+		});
 		const time = (timestamp: number) => new Date(timestamp).toLocaleTimeString();
 		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited');
 		model.troubleshootingInfo = withLastStep('failed', 1000, 'The agent host exited');
