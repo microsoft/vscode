@@ -26,6 +26,14 @@ import { renderSubagentChatLinks } from './chatSubagentOpenChat.js';
 import { ChatModelRouterDecisionCard } from './chatModelRouterDecisionCard.js';
 import { renderChatSystemNotificationDisclosure } from './chatSystemNotificationDisclosure.js';
 
+/** Where a notification is drawn. */
+export interface IChatSystemNotificationRenderContext {
+	/** The session that the notification's links to the chats of subagents open from. */
+	readonly parentSessionResource?: string;
+	/** Whether the commands the notification carries can be run. Those of a restored response can't, as it can come from an imported file. */
+	readonly commandsEnabled?: boolean;
+}
+
 export class ChatSystemNotificationContentPart extends Disposable implements IChatContentPart {
 	readonly domNode: HTMLElement;
 	readonly inlineTimingContainer: HTMLElement | undefined;
@@ -38,7 +46,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 	constructor(
 		private readonly notification: IChatSystemNotificationPart,
 		renderer: IMarkdownRenderer,
-		private readonly parentSessionResource: string | undefined = undefined,
+		private readonly context: IChatSystemNotificationRenderContext | undefined = undefined,
 		@IInstantiationService instantiationService: IInstantiationService,
 		@IHoverService private readonly hoverService: IHoverService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
@@ -47,7 +55,7 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 
 		let notificationNode: HTMLElement;
 		if (notification.presentation === 'modelRouterDecision' && notification.modelRouterDecision) {
-			notificationNode = this._register(instantiationService.createInstance(ChatModelRouterDecisionCard, notification.modelRouterDecision, renderer)).domNode;
+			notificationNode = this._register(instantiationService.createInstance(ChatModelRouterDecisionCard, notification.modelRouterDecision, renderer, !!context?.commandsEnabled)).domNode;
 		} else if (notification.presentation === 'workspaceTransition') {
 			notificationNode = this._renderWorkspaceTransition(notification);
 		} else if (notification.presentation === 'workflow') {
@@ -111,8 +119,8 @@ export class ChatSystemNotificationContentPart extends Disposable implements ICh
 
 	private _renderNotification(notification: IChatSystemNotificationPart, renderer: IMarkdownRenderer, instantiationService: IInstantiationService): HTMLElement {
 		const rendered = this._register(renderer.render(notification.content));
-		if (this.parentSessionResource) {
-			this._register(renderSubagentChatLinks(rendered.element, this.parentSessionResource, instantiationService));
+		if (this.context?.parentSessionResource) {
+			this._register(renderSubagentChatLinks(rendered.element, this.context.parentSessionResource, instantiationService));
 		}
 		if (notification.model) {
 			this._renderModelLogo(notification.model, rendered.element);

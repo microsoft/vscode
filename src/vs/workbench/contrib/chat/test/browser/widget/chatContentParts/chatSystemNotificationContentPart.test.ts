@@ -30,7 +30,9 @@ import { workbenchInstantiationService } from '../../../../../../test/browser/wo
 import { ChatCollapsibleContentPart } from '../../../../browser/widget/chatContentParts/chatCollapsibleContentPart.js';
 import { ChatContentMarkdownRenderer } from '../../../../browser/widget/chatContentMarkdownRenderer.js';
 import { ChatMarkdownAnchorService, IChatMarkdownAnchorService } from '../../../../browser/widget/chatContentParts/chatMarkdownAnchorService.js';
+import { getChatModelRouterDecisionCardFindText } from '../../../../browser/widget/chatContentParts/chatModelRouterDecisionCard.js';
 import { ChatSystemNotificationContentPart } from '../../../../browser/widget/chatContentParts/chatSystemNotificationContentPart.js';
+import { findMatchRangesInDom } from '../../../../browser/widget/chatFind/chatFindWidget.js';
 import { rawMarkdownToString } from '../../../../browser/agentSessions/agentHost/stateToProgressAdapter.js';
 import { CHAT_OPEN_AGENT_HOST_CHAT_COMMAND_ID, ChatConfiguration } from '../../../../common/constants.js';
 import { ILanguageModelsService } from '../../../../common/languageModels.js';
@@ -79,7 +81,7 @@ suite('ChatSystemNotificationContentPart', () => {
 		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, {
 			kind: 'systemNotification',
 			content: rawMarkdownToString(`[Review \\[x\\]](${chatResource}) completed\n\n- Unrelated list item`, 'remote-host'),
-		}, renderer, parentSessionResource));
+		}, renderer, { parentSessionResource }));
 		const host = mainWindow.document.body.appendChild($('.interactive-session'));
 		for (const [name, value] of [
 			['--vscode-chat-font-size-body-s', '12px'],
@@ -214,19 +216,28 @@ suite('ChatSystemNotificationContentPart', () => {
 			commands: [{ id: 'edit', title: '$(edit) Edit Router', tooltip: 'Edit Router: open it', arguments: ['target'] }],
 		};
 		const notification: IChatSystemNotificationPart = { kind: 'systemNotification', presentation: 'modelRouterDecision', alwaysVisible: true, content: new MarkdownString('Switched to Haiku'), modelRouterDecision: decision };
-		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, notification, renderer, undefined));
+		const part = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, notification, renderer, { commandsEnabled: true }));
+		// A restored response, which can come from an imported file, is drawn without a say on its commands.
+		const restored = disposables.add(instantiationService.createInstance(ChatSystemNotificationContentPart, notification, renderer, undefined));
 		const card = part.domNode;
 		const text = (selector: string) => [...card.querySelectorAll(selector)].map(element => element.textContent);
 		const rows = (list: Element) => [...list.querySelectorAll('[role="listitem"]')].map(row => [...row.children].map(cell => cell.classList.contains('chat-model-router-decision-card-route-track') ? (cell.firstElementChild as HTMLElement).style.width : cell.textContent).join(' | '));
 		const lists = [...card.querySelectorAll('[role="list"]')];
 		const folds = [...card.querySelectorAll<HTMLElement>('.chat-system-notification-disclosure')];
 		const buttons = [...card.querySelectorAll<HTMLElement>('.chat-model-router-decision-card-footer .monaco-button')];
+		const restoredButtons = [...restored.domNode.querySelectorAll<HTMLElement>('.chat-model-router-decision-card-footer .monaco-button')];
 		const before = folds.map(fold => fold.classList.contains('collapsed'));
 		folds[0].querySelector<HTMLElement>('.chat-system-notification-disclosure-header')!.click();
 		buttons.forEach(button => button.click());
+		const enabledCalls = [...calls];
+		restoredButtons.forEach(button => button.click());
+		// Find counts in what it indexes for the card what it then finds in the card: the heading, the reason
+		// and the shown routes, and not what is folded, though the first fold is open, or the actions.
+		const findText = getChatModelRouterDecisionCardFindText(decision, markdown => renderAsPlaintext(markdown, { omitMarkdownSyntax: true }));
+		const found = (query: string) => `${query}: ${[...findText.matchAll(new RegExp(query, 'g'))].length} indexed, ${findMatchRangesInDom(card, new RegExp(query, 'g'), 100).length} in the card`;
 		assert.deepStrictEqual({
 			label: `${card.getAttribute('role')}: ${card.getAttribute('aria-label')}`,
-			heading: text('.chat-model-router-decision-card-heading > span'),
+			heading: text('.chat-model-router-decision-card-heading > *'),
 			reason: text('.chat-model-router-decision-card-reason'),
 			// The route that matched and the one the chat was on are shown; the rest are under the first fold.
 			shown: lists.map(list => [list.getAttribute('aria-label'), ...rows(list)]),
@@ -237,7 +248,11 @@ suite('ChatSystemNotificationContentPart', () => {
 			prompt: text('.chat-model-router-decision-card-prompt'),
 			// The action that uses AI leads; a button is named by its tooltip.
 			buttons: buttons.map(button => `${button.textContent} / ${button.getAttribute('aria-label')} / ${button.classList.contains('secondary') ? 'secondary' : 'primary'}`),
-			calls,
+			calls: enabledCalls,
+			restoredButtons: restoredButtons.map(button => `${button.textContent} / ${button.getAttribute('aria-label')} / ${button.getAttribute('aria-disabled')}`),
+			restoredCalls: calls.slice(enabledCalls.length),
+			findText,
+			found: ['Haiku', 'quick', 'e', 'Sonnet', 'Router', '\\bquick\\b'].map(found),
 			keptVisible: part.keepVisible,
 			same: part.hasSameContent(notification),
 			otherDecision: part.hasSameContent({ ...notification, modelRouterDecision: { ...decision, usedRoute: 'feature' } }),
@@ -256,6 +271,10 @@ suite('ChatSystemNotificationContentPart', () => {
 			prompt: ['Not what you wanted?'],
 			buttons: ['Tune Router / Tune Router: start a chat / primary', 'Edit Router / Edit Router: open it / secondary'],
 			calls: ['tune ["target"]', 'edit ["target"]'],
+			restoredButtons: ['Tune Router / Button not available in restored chat / true', 'Edit Router / Button not available in restored chat / true'],
+			restoredCalls: [],
+			findText: 'Switched to Haiku\nMedium effort\nIt matches the quick route.\nHow well each route matched\nquick\nHaiku\n90%\nUsed\nfeature\nOpus\n0%\nWas here',
+			found: ['Haiku: 2 indexed, 2 in the card', 'quick: 2 indexed, 2 in the card', 'e: 15 indexed, 15 in the card', 'Sonnet: 0 indexed, 0 in the card', 'Router: 0 indexed, 0 in the card', '\\bquick\\b: 2 indexed, 2 in the card'],
 			keptVisible: true,
 			same: true,
 			otherDecision: false,
@@ -270,7 +289,7 @@ suite('ChatSystemNotificationContentPart', () => {
 			modelRouterDecision: { title: 'Stayed on Opus', reason: new MarkdownString('It continues the work.'), routes: [{ route: 'write', percent: 100 }, { route: 'bug-fix', percent: 0 }], usedRoute: 'bug-fix', matchDecided: false, commands: [] },
 		}, renderer, undefined));
 		assert.deepStrictEqual({
-			heading: [...part.domNode.querySelectorAll('.chat-model-router-decision-card-heading > span')].map(element => element.textContent),
+			heading: [...part.domNode.querySelectorAll('.chat-model-router-decision-card-heading > *')].map(element => element.textContent),
 			label: part.domNode.querySelector('.chat-model-router-decision-card-label')?.textContent,
 			unused: part.domNode.querySelector('[role="list"]')?.classList.contains('unused'),
 			rows: part.domNode.querySelectorAll('[role="listitem"]').length,

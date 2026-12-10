@@ -4,19 +4,64 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as dom from '../../../../../../base/browser/dom.js';
-import { Button } from '../../../../../../base/browser/ui/button/button.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
+import { IMarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { Disposable } from '../../../../../../base/common/lifecycle.js';
-import { Command } from '../../../../../../editor/common/languages.js';
 import { localize } from '../../../../../../nls.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IMarkdownRenderer } from '../../../../../../platform/markdown/browser/markdownRenderer.js';
-import { defaultButtonStyles } from '../../../../../../platform/theme/browser/defaultStyles.js';
 import { IChatModelRouterDecision, IChatModelRouterDecisionRoute } from '../../../common/chatService/chatService.js';
+import { renderChatCommandButton } from './chatCommandContentPart.js';
 import { renderChatSystemNotificationDisclosure } from './chatSystemNotificationDisclosure.js';
 import './media/chatModelRouterDecisionCard.css';
 
 const $ = dom.$;
+
+/** What Find leaves out: an element with this attribute, and all that is in it. */
+const FIND_IGNORE_ATTRIBUTE = 'data-chat-find-ignore';
+
+/** The routes a card shows: one that matched, and the routes the chat is on and was on. The others are under a fold. */
+function shownRoutes(decision: IChatModelRouterDecision): IChatModelRouterDecisionRoute[] {
+	return decision.routes.filter(route => route.percent > 0 || route.route === decision.usedRoute || route.route === decision.previousRoute);
+}
+
+function effortLabel(effort: string): string {
+	return localize('modelRouterDecisionCard.effort', "{0} effort", effort);
+}
+
+/** The line over the routes a card shows. */
+function routesLabel(decision: IChatModelRouterDecision): string {
+	return decision.matchDecided
+		? localize('modelRouterDecisionCard.matches', "How well each route matched")
+		: localize('modelRouterDecisionCard.matchesNotUsed', "How well each route matched the message on its own. Not used, because the message continues earlier work.");
+}
+
+function percentLabel(route: IChatModelRouterDecisionRoute): string {
+	return localize('modelRouterDecisionCard.percent', "{0}%", route.percent);
+}
+
+/** What the chat did with a route, when it did anything. */
+function stateLabel(decision: IChatModelRouterDecision, route: IChatModelRouterDecisionRoute): string {
+	return route.route === decision.usedRoute
+		? localize('modelRouterDecisionCard.used', "Used")
+		: route.route === decision.previousRoute ? localize('modelRouterDecisionCard.previous', "Was here") : '';
+}
+
+/**
+ * The text of a card that Find can find, a line for each piece as the card has them: its heading, its reason
+ * and the routes it shows. What is under its folds and its actions is not among them, and the card keeps Find
+ * out of those, so that Find counts what it can show.
+ */
+export function getChatModelRouterDecisionCardFindText(decision: IChatModelRouterDecision, toPlaintext: (markdown: IMarkdownString) => string): string {
+	const shown = shownRoutes(decision);
+	return [
+		decision.title,
+		decision.effort ? effortLabel(decision.effort) : '',
+		toPlaintext(decision.reason),
+		...(shown.length ? [routesLabel(decision)] : []),
+		...shown.flatMap(route => [route.route, route.model ?? '', percentLabel(route), stateLabel(decision, route)]),
+	].filter(line => !!line).join('\n');
+}
 
 /**
  * A model router's decision about a message as one card: the model the message ran on and why, how well each
@@ -30,7 +75,8 @@ export class ChatModelRouterDecisionCard extends Disposable {
 	constructor(
 		decision: IChatModelRouterDecision,
 		renderer: IMarkdownRenderer,
-		@ICommandService private readonly commandService: ICommandService,
+		commandsEnabled: boolean,
+		@ICommandService commandService: ICommandService,
 	) {
 		super();
 		this.domNode = $('.chat-model-router-decision-card');
@@ -39,21 +85,19 @@ export class ChatModelRouterDecisionCard extends Disposable {
 
 		const body = dom.append(this.domNode, $('.chat-model-router-decision-card-body'));
 		const heading = dom.append(body, $('.chat-model-router-decision-card-heading'));
-		dom.append(heading, $('span.chat-model-router-decision-card-title', undefined, decision.title));
+		// The pieces of the heading, and of a route below, are blocks, which Find reads as lines of their own.
+		dom.append(heading, $('.chat-model-router-decision-card-title', undefined, decision.title));
 		if (decision.effort) {
-			dom.append(heading, $('span.chat-model-router-decision-card-effort', undefined, localize('modelRouterDecisionCard.effort', "{0} effort", decision.effort)));
+			dom.append(heading, $('.chat-model-router-decision-card-effort', undefined, effortLabel(decision.effort)));
 		}
 		const reason = this._register(renderer.render(decision.reason));
 		reason.element.classList.add('chat-model-router-decision-card-reason');
 		body.appendChild(reason.element);
 
-		// A route that matched, and the routes the chat is on and was on, are shown. The others are under a fold.
-		const shown = decision.routes.filter(route => route.percent > 0 || route.route === decision.usedRoute || route.route === decision.previousRoute);
+		const shown = shownRoutes(decision);
 		const others = decision.routes.filter(route => !shown.includes(route));
 		if (shown.length) {
-			const label = decision.matchDecided
-				? localize('modelRouterDecisionCard.matches', "How well each route matched")
-				: localize('modelRouterDecisionCard.matchesNotUsed', "How well each route matched the message on its own. Not used, because the message continues earlier work.");
+			const label = routesLabel(decision);
 			dom.append(body, $('.chat-model-router-decision-card-label', undefined, label));
 			body.appendChild(this.renderRoutes(decision, shown, label));
 		}
@@ -61,23 +105,31 @@ export class ChatModelRouterDecisionCard extends Disposable {
 			const count = others.length === 1
 				? localize('modelRouterDecisionCard.others.one', "1 other route didn't match")
 				: localize('modelRouterDecisionCard.others', "{0} other routes didn't match", others.length);
-			body.appendChild(renderChatSystemNotificationDisclosure({ icon: Codicon.listUnordered, summary: $('span', undefined, count), summaryText: count, body: this.renderRoutes(decision, others, count) }, this._store));
+			body.appendChild(this.renderFold(count, this.renderRoutes(decision, others, count)));
 		}
 		if (decision.details && decision.detailsTitle) {
 			const details = this._register(renderer.render(decision.details));
-			body.appendChild(renderChatSystemNotificationDisclosure({ icon: Codicon.listUnordered, summary: $('span', undefined, decision.detailsTitle), summaryText: decision.detailsTitle, body: details.element }, this._store));
+			body.appendChild(this.renderFold(decision.detailsTitle, details.element));
 		}
 
 		if (decision.primaryCommand || decision.commands.length) {
 			const footer = dom.append(this.domNode, $('.chat-model-router-decision-card-footer'));
+			footer.setAttribute(FIND_IGNORE_ATTRIBUTE, '');
 			dom.append(footer, $('span.chat-model-router-decision-card-prompt', undefined, localize('modelRouterDecisionCard.prompt', "Not what you wanted?")));
 			if (decision.primaryCommand) {
-				this.renderButton(footer, decision.primaryCommand, false);
+				renderChatCommandButton(footer, decision.primaryCommand, commandsEnabled, false, commandService, this._store);
 			}
 			for (const command of decision.commands) {
-				this.renderButton(footer, command, true);
+				renderChatCommandButton(footer, command, commandsEnabled, true, commandService, this._store);
 			}
 		}
+	}
+
+	/** A line that folds away what is under it. Find does not look in it, as it can't show what is folded. */
+	private renderFold(title: string, body: HTMLElement): HTMLElement {
+		const fold = renderChatSystemNotificationDisclosure({ icon: Codicon.listUnordered, summary: $('span', undefined, title), summaryText: title, body }, this._store);
+		fold.setAttribute(FIND_IGNORE_ATTRIBUTE, '');
+		return fold;
 	}
 
 	/** Each route on a line: its name, the model it runs on, how well it matched as a bar and as a number, and what the chat did with it. */
@@ -89,24 +141,15 @@ export class ChatModelRouterDecisionCard extends Disposable {
 		for (const route of routes) {
 			const row = dom.append(list, $('.chat-model-router-decision-card-route'));
 			row.setAttribute('role', 'listitem');
-			dom.append(row, $('span.chat-model-router-decision-card-route-name', undefined, route.route));
-			dom.append(row, $('span.chat-model-router-decision-card-route-model', undefined, route.model ?? ''));
+			dom.append(row, $('.chat-model-router-decision-card-route-name', undefined, route.route));
+			dom.append(row, $('.chat-model-router-decision-card-route-model', undefined, route.model ?? ''));
 			// The number says what the bar shows.
-			const track = dom.append(row, $('span.chat-model-router-decision-card-route-track'));
+			const track = dom.append(row, $('.chat-model-router-decision-card-route-track'));
 			track.setAttribute('aria-hidden', 'true');
-			dom.append(track, $('span.chat-model-router-decision-card-route-bar')).style.width = `${route.percent}%`;
-			dom.append(row, $('span.chat-model-router-decision-card-route-percent', undefined, localize('modelRouterDecisionCard.percent', "{0}%", route.percent)));
-			const state = route.route === decision.usedRoute
-				? localize('modelRouterDecisionCard.used', "Used")
-				: route.route === decision.previousRoute ? localize('modelRouterDecisionCard.previous', "Was here") : '';
-			dom.append(row, $('span.chat-model-router-decision-card-route-state', undefined, state));
+			dom.append(track, $('.chat-model-router-decision-card-route-bar')).style.width = `${route.percent}%`;
+			dom.append(row, $('.chat-model-router-decision-card-route-percent', undefined, percentLabel(route)));
+			dom.append(row, $('.chat-model-router-decision-card-route-state', undefined, stateLabel(decision, route)));
 		}
 		return list;
-	}
-
-	private renderButton(container: HTMLElement, command: Command, secondary: boolean): void {
-		const button = this._register(new Button(container, { ...defaultButtonStyles, supportIcons: true, title: command.tooltip, secondary }));
-		button.label = command.title;
-		this._register(button.onDidClick(() => this.commandService.executeCommand(command.id, ...(command.arguments ?? []))));
 	}
 }
