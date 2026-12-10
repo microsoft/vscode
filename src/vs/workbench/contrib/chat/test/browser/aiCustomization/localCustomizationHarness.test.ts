@@ -405,9 +405,10 @@ suite('LocalCustomizationHarness', () => {
 		});
 	});
 
-	test('marks the marketplace plugins the workspace recommends by the label they were fetched with, and reports a new inventory when the recommendations change', async () => {
+	test('marks the marketplace plugins the workspace recommends by the label they were fetched with or their marketplace\'s manifest name, and reports a new inventory when the recommendations change', async () => {
 		const marketplaceReference = parseMarketplaceReference('owner/marketplace')!;
-		// The workspace's `extraKnownMarketplaces` also lists the configured marketplace, as `team`.
+		// The workspace's `extraKnownMarketplaces` also lists the configured marketplace, as `team`, and the
+		// marketplace's manifest names it `team-plugins`.
 		const createMarketplacePlugin = (name: string): IMarketplacePlugin => ({
 			name,
 			description: '',
@@ -415,6 +416,7 @@ suite('LocalCustomizationHarness', () => {
 			source: name,
 			sourceDescriptor: { kind: PluginSourceKind.RelativePath, path: name },
 			marketplace: 'team',
+			marketplaceName: 'team-plugins',
 			marketplaceReference,
 			marketplaceType: MarketplaceType.Copilot,
 		});
@@ -438,7 +440,8 @@ suite('LocalCustomizationHarness', () => {
 		});
 
 		const before = await queryRecommended();
-		recommendedPlugins.set(new Set(['docs@team']), undefined);
+		// The Copilot CLI and Claude Code name a marketplace by its manifest name.
+		recommendedPlugins.set(new Set(['docs@team-plugins']), undefined);
 		const after = await queryRecommended();
 		observer.dispose();
 		reference.dispose();
