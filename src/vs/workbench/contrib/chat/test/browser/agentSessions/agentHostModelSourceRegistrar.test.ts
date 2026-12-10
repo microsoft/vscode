@@ -51,7 +51,7 @@ import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/ag
 import { AgentHostModelRouterStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelRouterStatusService.js';
 import { AgentHostModelSourceRegistrar, getByokModelSources, isReachableFromRemoteAgentHost } from '../../../browser/agentSessions/agentHost/agentHostModelSourceRegistrar.js';
 import { AgentHostModelSourceStatusService } from '../../../browser/agentSessions/agentHost/agentHostModelSourceStatusService.js';
-import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelsGroup } from '../../../common/languageModels.js';
+import { ILanguageModelsService, type ILanguageModelChatMetadata, type ILanguageModelProviderDescriptor, type ILanguageModelsGroup } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 
 const PUBLIC_URL = 'https://models.example.test/v1/chat/completions';
@@ -255,13 +255,22 @@ interface IFakeLanguageModels {
 	readonly keys: Map<string, string>;
 	/** Groups whose models failed to list, as `vendor/group`. */
 	readonly failedGroups?: Set<string>;
+	/** The vendors the Copilot extension contributes with their settings, before it starts their providers. All, by default. */
+	readonly contributedVendors?: string[];
 	/** When set, reading a group's key waits for this. */
 	keyGate?: Promise<void>;
 }
 
-function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGroups: Event<readonly ILanguageModelsProviderGroup[]> = Event.None) {
+const BYOK_VENDORS = ['customendpoint', 'customoai', 'azure', 'openai', 'anthropic', 'gemini', 'xai', 'openrouter', 'ollama'];
+
+function createLanguageModelServices(models: IFakeLanguageModels, onDidChangeGroups: Event<readonly ILanguageModelsProviderGroup[]> = Event.None, onDidChangeVendors: Event<readonly string[]> = Event.None) {
 	const languageModelsService = new class extends mock<ILanguageModelsService>() {
 		override readonly onDidChangeLanguageModels = Event.None;
+		override readonly onDidChangeLanguageModelVendors = onDidChangeVendors;
+		override getVendors(): ILanguageModelProviderDescriptor[] {
+			// The descriptor's type is derived from the contribution schema, which can't express the configuration schema.
+			return (models.contributedVendors ?? BYOK_VENDORS).map(vendor => ({ vendor, displayName: vendor, configuration: { properties: {} } as unknown as undefined, managementCommand: undefined, when: undefined, isDefault: false }));
+		}
 		override hasResolvedVendor(vendor: string): boolean {
 			return models.resolvedVendors.has(vendor);
 		}
@@ -302,6 +311,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const connection = new FakeConnection(root, options.kind ?? AgentHostClientConnectionKind.Local, options.publishAfterConfirming);
 		connection.sealsModelSourceKeys = options.sealsModelSourceKeys === true;
 		const onDidChangeGroups = disposables.add(new Emitter<readonly ILanguageModelsProviderGroup[]>());
+		const onDidChangeVendors = disposables.add(new Emitter<readonly string[]>());
 		const configuredModels = options.models ?? [{ id: 'gpt-x', url: PUBLIC_URL }];
 		const models: IFakeLanguageModels = options.languageModels ?? {
 			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: configuredModels.map(model => ({ ...model, toolCalling: true })) }],
@@ -310,7 +320,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: new Map([['customendpoint/Example', 'key-1']]),
 			failedGroups: new Set(),
 		};
-		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event);
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models, onDidChangeGroups.event, onDidChangeVendors.event);
 		const configurationService = new TestConfigurationService({ [AgentHostByokDirectEndpointsSettingId]: options.enabled ?? true });
 		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
@@ -344,6 +354,11 @@ suite('AgentHostModelSourceRegistrar', () => {
 			changeGroups(change: () => void) {
 				change();
 				onDidChangeGroups.fire(models.groups);
+			},
+			/** The extension is scanned, and contributes `vendor`. */
+			contributeVendor(vendor: string) {
+				models.contributedVendors?.push(vendor);
+				onDidChangeVendors.fire([vendor]);
 			},
 			async setEnabled(enabled: boolean, setting = AgentHostByokDirectEndpointsSettingId) {
 				await configurationService.setUserConfiguration(setting, enabled);
@@ -418,6 +433,37 @@ suite('AgentHostModelSourceRegistrar', () => {
 			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRemoved],
 			remaining: [],
 			servedAfterRemoval: [],
+		});
+	});
+
+	test('registers a group its configuration describes once the Copilot extension is scanned, without waiting for the vendor\'s provider', async () => {
+		const { connection, root, statusService, contributeVendor } = createRegistrar({
+			languageModels: {
+				groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, toolCalling: true, vision: false, maxInputTokens: 100, maxOutputTokens: 20 }] }],
+				// The provider never lists the group's models, as when the extension can't start it.
+				metadata: new Map(),
+				resolvedVendors: new Set(),
+				keys: new Map([['customendpoint/Example', 'key-1']]),
+				contributedVendors: [],
+			},
+		});
+		await timeout(0);
+		const beforeScan = connection.actions.length;
+		contributeVendor('customendpoint');
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.AuthRequired, reason: ModelSourceAuthRequiredReason.Required });
+		await timeout(0);
+		root.report({ kind: ModelSourceStatus.Ready }, { accountId: connection.keys[0]?.accountId });
+
+		assert.deepStrictEqual({ beforeScan, definitions: connection.definitions, keys: connection.keys.map(key => key.token), served: [...statusService.locallyServedModels] }, {
+			beforeScan: 0,
+			definitions: [{
+				models: [{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, vision: false, maxInputTokens: 100, maxOutputTokens: 20, maxContextWindowTokens: 120, aliases: ['customendpoint/Example/gpt-x'] }],
+				requiresCredential: true,
+			}],
+			keys: ['key-1'],
+			// The identifier the bridge would list the model under.
+			served: ['customendpoint/Example/gpt-x'],
 		});
 	});
 
@@ -1451,6 +1497,95 @@ suite('getByokModelSources', () => {
 		const [source] = getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
 
 		assert.deepStrictEqual(source.definition.models.map(model => ({ id: model.id, adaptiveThinking: model.adaptiveThinking })), [{ id: 'adaptive', adaptiveThinking: true }]);
+	});
+
+	test('reads the models a group configures as the vendor\'s provider lists them, so its source doesn\'t wait for the provider', () => {
+		const groups: ILanguageModelsProviderGroup[] = [
+			{
+				name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.example}', models: [
+					{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, toolCalling: true, vision: false, maxInputTokens: 100000, maxOutputTokens: 8000 },
+					// The context window is taken as given, and the input tokens are what remains of it.
+					{ id: 'claude-x', name: 'Claude X', url: 'https://anthropic.example.test/v1/messages', toolCalling: true, contextWindow: 1000000, maxOutputTokens: 64000, supportsReasoningEffort: ['low', 'medium', 'high'] },
+					{ id: 'reasoner', name: 'Reasoner', url: PUBLIC_URL, contextWindow: 3000, maxOutputTokens: 4000, supportsReasoningEffort: ['minimal', 'low'], defaultReasoningEffort: 'low' },
+					// The provider lists a model without a name with an empty one, which a definition can't carry.
+					{ id: 'unnamed', url: PUBLIC_URL, maxOutputTokens: 20 },
+					// The window lists a model the group has twice once, as the first.
+					{ id: 'gpt-x', name: 'Again', url: PUBLIC_URL, maxOutputTokens: 1 },
+				],
+			},
+			{ name: 'Foundry', vendor: 'azure', apiKey: '${input:chat.lm.secret.azure}', models: [{ id: 'gpt-4o', name: 'GPT-4o', url: 'https://r.openai.azure.com', maxInputTokens: 128000, maxOutputTokens: 16000 }] },
+		];
+		const sourcesOf = (models: IFakeLanguageModels) => {
+			const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+			return getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
+		};
+		// The extension hasn't started the vendors' providers.
+		const fromConfiguration = sourcesOf({ groups, metadata: new Map(), resolvedVendors: new Set(), keys: new Map() });
+		// Until the extension is scanned, the window waits for the providers, which list the models with this metadata.
+		const fromProviders = sourcesOf({
+			groups, resolvedVendors: new Set(['customendpoint', 'azure']), keys: new Map(), contributedVendors: [], metadata: new Map([
+				['customendpoint/Example/gpt-x', metadataOf('customendpoint', 'gpt-x', { name: 'GPT X', maxInputTokens: 100000, maxOutputTokens: 8000, maxContextWindowTokens: 108000 })],
+				['customendpoint/Example/claude-x', metadataOf('customendpoint', 'claude-x', { name: 'Claude X', maxInputTokens: 936000, maxOutputTokens: 64000, maxContextWindowTokens: 1000000, configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: ['low', 'medium', 'high'], default: 'high' } } } })],
+				['customendpoint/Example/reasoner', metadataOf('customendpoint', 'reasoner', { name: 'Reasoner', maxInputTokens: 0, maxOutputTokens: 3000, maxContextWindowTokens: 3000, configurationSchema: { properties: { reasoningEffort: { type: 'string', enum: ['minimal', 'low'], default: 'low' } } } })],
+				['customendpoint/Example/unnamed', metadataOf('customendpoint', 'unnamed', { name: '', maxInputTokens: 0, maxOutputTokens: 20, maxContextWindowTokens: 20 })],
+				['azure/Foundry/gpt-4o', metadataOf('azure', 'gpt-4o', { name: 'GPT-4o', maxInputTokens: 128000, maxOutputTokens: 16000, maxContextWindowTokens: 144000 })],
+			]),
+		});
+
+		// The same sources, with the identifiers saved chats, hidden models and the bridge know the models by.
+		assert.deepStrictEqual(fromConfiguration, fromProviders);
+		assert.deepStrictEqual(fromConfiguration.map(source => ({ definition: source.definition, modelIdentifiers: [...source.modelIdentifiers] })), [
+			{
+				definition: {
+					models: [
+						// A Claude model defaults to high effort, as the extension's provider picks it.
+						{ id: 'claude-x', name: 'Claude X', endpoint: { type: 'anthropic', baseUrl: 'https://anthropic.example.test' }, toolCalling: true, maxInputTokens: 936000, maxOutputTokens: 64000, maxContextWindowTokens: 1000000, reasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'high', aliases: ['customendpoint/Example/claude-x'] },
+						{ id: 'gpt-x', name: 'GPT X', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, toolCalling: true, vision: false, maxInputTokens: 100000, maxOutputTokens: 8000, maxContextWindowTokens: 108000, aliases: ['customendpoint/Example/gpt-x'] },
+						{ id: 'reasoner', name: 'Reasoner', endpoint: { type: 'openai', wireApi: 'completions', baseUrl: 'https://models.example.test/v1' }, maxOutputTokens: 3000, maxContextWindowTokens: 3000, reasoningEfforts: ['minimal', 'low'], defaultReasoningEffort: 'low', aliases: ['customendpoint/Example/reasoner'] },
+					],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['gpt-x', 'customendpoint/Example/gpt-x'], ['claude-x', 'customendpoint/Example/claude-x'], ['reasoner', 'customendpoint/Example/reasoner']],
+			},
+			{
+				definition: {
+					models: [{ id: 'gpt-4o', name: 'GPT-4o', endpoint: { type: 'azure', wireApi: 'completions', baseUrl: 'https://r.openai.azure.com/openai/deployments/gpt-4o', azureApiVersion: '2025-01-01-preview' }, maxInputTokens: 128000, maxOutputTokens: 16000, maxContextWindowTokens: 144000, aliases: ['azure/Foundry/gpt-4o'] }],
+					requiresCredential: true,
+				},
+				modelIdentifiers: [['gpt-4o', 'azure/Foundry/gpt-4o']],
+			},
+		]);
+	});
+
+	test('waits for the provider of a group whose configuration doesn\'t say how the provider lists its models', () => {
+		const models: IFakeLanguageModels = {
+			groups: [
+				// The schema requires a model's output tokens.
+				{ name: 'Partial', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.partial}', models: [{ id: 'gpt-x', url: PUBLIC_URL, maxOutputTokens: 20 }, { id: 'gpt-y', url: PUBLIC_URL }] },
+				// The provider discovers the models at the group's URL.
+				{ name: 'Discovered', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.discovered}', url: 'https://models.example.test/v1' },
+				// The provider fails to list a group with an Azure model URL it can't resolve.
+				{ name: 'Foundry', vendor: 'azure', apiKey: '${input:chat.lm.secret.azure}', models: [{ id: 'gpt-4o', url: 'https://r.openai.azure.com', maxOutputTokens: 20 }, { id: 'other', url: 'https://models.example.test', maxOutputTokens: 20 }] },
+			],
+			metadata: new Map([
+				['customendpoint/Partial/gpt-x', metadataOf('customendpoint', 'gpt-x')],
+				['customendpoint/Partial/gpt-y', metadataOf('customendpoint', 'gpt-y')],
+				['customendpoint/Discovered/llama', metadataOf('customendpoint', 'llama')],
+			]),
+			resolvedVendors: new Set(),
+			keys: new Map(),
+			failedGroups: new Set(['azure/Foundry']),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const summary = () => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService()).map(source => ({ group: `${source.vendor}/${source.group}`, models: source.definition.models.map(model => `${model.name} (${model.maxInputTokens})`) }));
+		const starting = summary();
+		models.resolvedVendors.add('customendpoint').add('azure');
+
+		assert.deepStrictEqual({ starting, listed: summary() }, {
+			starting: [],
+			// A discovered model has no settings the runtime could call it with.
+			listed: [{ group: 'customendpoint/Partial', models: ['GPT-X (100)', 'GPT-Y (100)'] }],
+		});
 	});
 
 	test('registers at most the models a definition holds, leaving the rest on the bridge', () => {
