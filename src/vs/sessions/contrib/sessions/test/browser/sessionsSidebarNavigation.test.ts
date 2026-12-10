@@ -15,7 +15,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { observableConfigValue } from '../../../../../platform/observable/common/platformObservableUtils.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING, SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { getCustomizationsPresentation } from '../../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import { sessionsConfiguration } from '../../browser/sessions.contribution.js';
 
@@ -33,19 +33,23 @@ suite('Sessions sidebar separate navigation', () => {
 				registry.deregisterConfigurations([sessionsConfiguration]);
 			}
 		}));
-		const property = registry.getConfigurationProperties()[SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING];
+		const properties = registry.getConfigurationProperties();
+		const property = properties[SESSIONS_SIDEBAR_SEPARATE_NAVIGATION_SETTING];
+		const customizationsAtBottom = properties[SESSIONS_SIDEBAR_CUSTOMIZATIONS_AT_BOTTOM_SETTING];
 		assert.deepStrictEqual({
 			type: property.type,
 			default: property.default,
 			scope: property.scope,
 			experiment: property.experiment,
 			included: property.included,
+			customizationsAtBottom: { default: customizationsAtBottom.default, experiment: customizationsAtBottom.experiment },
 		}, {
 			type: 'boolean',
-			default: false,
+			default: true,
 			scope: ConfigurationScope.WINDOW,
 			experiment: { mode: 'auto', name: 'sessions.list.rearrage' },
 			included: undefined,
+			customizationsAtBottom: { default: true, experiment: { mode: 'auto' } },
 		});
 	});
 

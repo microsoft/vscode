@@ -99,7 +99,7 @@ export const sessionsConfiguration = {
 			type: 'boolean',
 			tags: ['experimental'],
 			description: localize('sessions.sidebar.separateNavigation', "Controls whether New Session, Automations, and Customizations are shown in a separate navigation list above the Sessions header. When disabled, Automations is shown inside the sessions tree, New Session remains a toolbar button, and Customizations remains a separate section."),
-			default: false,
+			default: true,
 			experiment: {
 				mode: 'auto',
 				name: SESSIONS_LIST_REARRANGE_TREATMENT,
@@ -109,7 +109,7 @@ export const sessionsConfiguration = {
 			type: 'boolean',
 			tags: ['experimental'],
 			markdownDescription: localize('sessions.sidebar.customizationsAtBottom', "Controls whether Customizations remains a separate section below the Sessions list instead of joining the separate navigation list above the Sessions header. Only applies when `#sessions.sidebar.separateNavigation#` is enabled."),
-			default: false,
+			default: true,
 			experiment: { mode: 'auto' },
 		},
 		[SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING]: {
