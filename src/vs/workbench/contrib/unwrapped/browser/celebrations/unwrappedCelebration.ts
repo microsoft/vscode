@@ -133,6 +133,8 @@ export interface IUnwrappedExperienceContext {
 	readonly uiFont: string;
 	/** The VS Code logo, as a URL an image can load. */
 	readonly logoUrl: string;
+	/** The VS Code logo, loaded so a poster can draw it without tainting the canvas. Check `complete` before drawing. */
+	readonly logoImage: HTMLImageElement;
 	/** Speaks a short update to screen readers. */
 	announce(text: string): void;
 	/** Opens a chapter's learn-more link in the browser. */

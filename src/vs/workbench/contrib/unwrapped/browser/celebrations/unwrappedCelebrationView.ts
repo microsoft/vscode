@@ -173,7 +173,7 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 	private mount(history: IUnwrappedHistory): void {
 		const chapters = unwrappedChapters(history.snapshot, history.github, history.blobby, { suggestChat: this.contextKeyService.contextMatchesRules(ChatContextKeys.enabled) });
 		const year = this.year = createUnwrappedYear(history, chapters);
-		this.logo = this.shareLogo();
+		const logo = this.logo = this.shareLogo();
 		const host = DOM.append(this.stage, DOM.$('.unwrapped-celebration-experience'));
 		const root = this.root!;
 		const context: IUnwrappedExperienceContext = {
@@ -184,6 +184,7 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 			codeFont: this.configurationService.getValue<string>('editor.fontFamily') || EDITOR_FONT_DEFAULTS.fontFamily,
 			uiFont: DOM.getWindow(root).getComputedStyle(root).fontFamily,
 			logoUrl: this.logoUrl(),
+			logoImage: logo,
 			announce: text => status(text),
 			openLink: link => {
 				this.openerService.open(URI.parse(link), { openExternal: true }).catch(error => this.logService.error(error));
