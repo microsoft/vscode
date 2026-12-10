@@ -409,8 +409,6 @@ export class LineCommentCommand implements ICommand {
 	 */
 	private _createAddLineCommentsOperations(lines: ILinePreflightData[], startLineNumber: number): ISingleEditOperation[] {
 		const res: ISingleEditOperation[] = [];
-		const afterCommentStr = this._insertSpace ? ' ' : '';
-
 
 		for (let i = 0, len = lines.length; i < len; i++) {
 			const lineData = lines[i];
@@ -419,6 +417,8 @@ export class LineCommentCommand implements ICommand {
 				continue;
 			}
 
+			// A comment token that already ends with whitespace (e.g. `@REM `) brings its own separator
+			const afterCommentStr = this._insertSpace && !lineData.commentStr.endsWith(' ') ? ' ' : '';
 			res.push(EditOperation.insert(new Position(startLineNumber + i, lineData.commentStrOffset + 1), lineData.commentStr + afterCommentStr));
 		}
 
