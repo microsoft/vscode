@@ -87,6 +87,8 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	 * Tests of resolving the Docker executable set this to `undefined` to resolve it as on a host.
 	 */
 	engineExecutables: Partial<Record<DevContainerEngine, string>> | undefined = { docker: 'docker' };
+	/** Whether Apple's container CLI resolves as on a host without {@link engineExecutables}, rather than never. */
+	lookUpAppleContainer = false;
 	dockerEndpoint = 'unix:///var/run/docker.sock';
 	dockerContextExitCode = 0;
 	dockerContextError: Error | undefined;
@@ -239,7 +241,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 		if (this.engineExecutables) {
 			return Promise.resolve(this.engineExecutables[engine]);
 		}
-		return engine === 'docker' ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
+		return engine === 'docker' || engine === 'appleContainer' && this.lookUpAppleContainer ? super._resolveEngineExecutable(engine) : Promise.resolve(undefined);
 	}
 
 	protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker', cwd?: string): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -2388,6 +2390,24 @@ suite('Dev Container Agent Host Main Service', () => {
 		await Promise.all([first, second]);
 		// Neither connection checks the services again or runs the Dev Containers CLI before the start finished.
 		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
+	});
+
+	(process.platform === 'darwin' ? test : test.skip)('finds Apple\'s container CLI as the wrapper does, also at the path of its environment variable', async () => {
+		const folder = await mkdtemp(join(tmpdir(), 'vscode-apple-container-cli-'));
+		try {
+			const executable = join(folder, 'apple-container');
+			await writeFile(executable, '#!/bin/sh\n', { mode: 0o755 });
+			const service = store.add(new TestDevContainerAgentHostMainService('', false, undefined, {}));
+			service.engineExecutables = undefined;
+			service.lookUpAppleContainer = true;
+			// Neither Docker nor `container` is on the `PATH`, and the variable leaves out the fallback to /usr/local/bin. The
+			// environment resolves as on Linux, without macOS's additions to the `PATH`, which may have the machine's Docker.
+			service.inheritedEnvironment = { PATH: folder, VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH: executable };
+			service.platform = 'linux';
+			assert.deepStrictEqual(await service.getEngines(), { available: ['appleContainer'] });
+		} finally {
+			await rm(folder, { recursive: true, force: true });
+		}
 	});
 
 	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {

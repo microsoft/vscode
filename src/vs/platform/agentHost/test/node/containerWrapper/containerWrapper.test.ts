@@ -217,6 +217,19 @@ suite('Container wrapper', () => {
 			exec: toAppleExecCommand(['-i', '-t', '-u', 'vscode', '-e', 'A=1', '-w', '/workspaces', '--privileged', 'id', 'sh', '-c', 'echo -e']),
 			build: toAppleBuildCommand(['-f', 'Dockerfile', '-t', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--load', '--cache-from', 'x', '.']),
 			buildContext: errorOf(() => toAppleBuildCommand(['--build-context', 'a=/b', '.'])),
+			// Restrictions that Apple's CLI can't apply fail rather than letting the container or build run without them.
+			restrictions: [
+				errorOf(() => toAppleRunCommand('run', ['--security-opt', 'seccomp=/profile.json', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('create', ['--security-opt', 'no-new-privileges', 'alpine'], resources)),
+				errorOf(() => toAppleRunCommand('run', ['--runtime', 'runsc', 'alpine'], resources)),
+				errorOf(() => toAppleBuildCommand(['--network', 'none', '.'])),
+				errorOf(() => toAppleBuildCommand(['--security-opt', 'apparmor=strict', '.'])),
+			],
+			// Relaxing Docker's defaults or choosing them is left out.
+			relaxations: {
+				run: toAppleRunCommand('run', ['--security-opt', 'label=disable', '--runtime', 'runc', 'alpine'], resources).ignored,
+				build: toAppleBuildCommand(['--network', 'host', '--network=default', '--security-opt', 'seccomp=unconfined', '.']).ignored,
+			},
 			// Apple's mounts have no subfolders of volumes, so the whole volume would be mounted.
 			volumeSubpath: errorOf(() => toAppleRunCommand('run', ['--mount', 'type=volume,source=shared,target=/workspaces,volume-subpath=project', 'alpine'], resources)),
 			// Like Docker's CLI, the last occurrence of a boolean option decides it.
@@ -240,6 +253,14 @@ suite('Container wrapper', () => {
 			exec: { args: ['exec', '--interactive', '--tty', '--user', 'vscode', '--env', 'A=1', '--workdir', '/workspaces', 'id', 'sh', '-c', 'echo -e'], ignored: ['--privileged'], interactive: true },
 			build: { args: ['build', '--file', 'Dockerfile', '--tag', 'vsc-project', '--target', 'dev_containers_target_stage', '--build-arg', 'A=1', '--progress', 'plain', '.'], ignored: ['--cache-from'] },
 			buildContext: 'Error: --build-context is not supported by Apple container.',
+			restrictions: [
+				'Error: --security-opt seccomp=/profile.json is not supported by Apple container.',
+				'Error: --security-opt no-new-privileges is not supported by Apple container.',
+				'Error: --runtime runsc is not supported by Apple container.',
+				'Error: --network none is not supported by Apple container\'s builder.',
+				'Error: --security-opt apparmor=strict is not supported by Apple container\'s builder.',
+			],
+			relaxations: { run: ['--security-opt'], build: ['--network', '--security-opt'] },
 			volumeSubpath: 'Error: --mount volume-subpath is not supported by Apple container.',
 			lastFlags: {
 				run: { args: ['run', '--init', '--memory', '8G', '--cpus', '10', '--progress', 'none', 'alpine'], ignored: [], detach: false, interactive: false, sigProxy: true },

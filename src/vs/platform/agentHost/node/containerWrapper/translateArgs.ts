@@ -126,6 +126,18 @@ export function toAppleMount(mount: string): { readonly option: '--mount' | '--v
 	return { option: '--volume', value: [source, target, ...values.has('readonly') || values.has('ro') ? ['ro'] : []].join(':'), ignored };
 }
 
+/**
+ * Whether a `--security-opt` value only turns off one of Docker's default restrictions, e.g. `seccomp=unconfined`. Apple's
+ * CLI has no security options, so the wrapper leaves these out with a warning, but rejects the others, like a seccomp
+ * profile or `no-new-privileges`, rather than running a container without a restriction that it asks for.
+ */
+function relaxesDockerDefaults(securityOpt: string): boolean {
+	const [key, value] = securityOpt.split(/[=:]/, 2);
+	return (['seccomp', 'apparmor', 'systempaths'].includes(key) && value === 'unconfined')
+		|| (key === 'label' && value === 'disable')
+		|| (key === 'no-new-privileges' && value === 'false');
+}
+
 /** Converts a Docker `--volume` value, keeping only the `ro` option of its Docker and SELinux options. */
 export function toAppleVolume(volume: string): string {
 	const parts = volume.split(':');
@@ -196,6 +208,18 @@ export function toAppleRunCommand(command: 'run' | 'create', dockerArgs: readonl
 				break;
 			case '--domainname':
 				args.push('--dns-domain', value!);
+				break;
+			case '--security-opt':
+				if (!relaxesDockerDefaults(value!)) {
+					throw new UsageError(`--security-opt ${value} is not supported by Apple container.`);
+				}
+				ignored.push(name);
+				break;
+			case '--runtime':
+				// Apple's runtime handlers differ from Docker's, so another runtime, e.g. for stronger isolation, can't be used.
+				if (value !== 'runc' && value !== 'io.containerd.runc.v2') {
+					throw new UsageError(`--runtime ${value} is not supported by Apple container.`);
+				}
 				break;
 			case '--privileged':
 				// Apple's containers have no privileged mode; all capabilities come closest.
@@ -286,6 +310,13 @@ export function toAppleBuildCommand(dockerArgs: readonly string[]): IAppleComman
 	for (const { name, value } of withLastFlags(parsed)) {
 		if (name === '--build-context' || name === '--push') {
 			throw new UsageError(`${name} is not supported by Apple container.`);
+		}
+		// Apple's builder always uses its default network and has no security options, so a build can't be restricted.
+		if ((name === '--network' && !['default', 'bridge', 'host'].includes(value!)) || (name === '--security-opt' && !relaxesDockerDefaults(value!))) {
+			throw new UsageError(`${name} ${value} is not supported by Apple container's builder.`);
+		}
+		if (name === '--network' && value !== 'host') {
+			continue;
 		}
 		if (sameBuildOptions.has(name)) {
 			if (value === undefined || !buildFlags.has(name)) {

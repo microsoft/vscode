@@ -40,6 +40,7 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
+import { findContainerExecutable } from './containerWrapper/appleContainerCli.js';
 import { composeProjectLabel, composeServiceLabel, getDevContainerComposeProjectName } from './devContainerCompose.js';
 import { canEngineShareVolumes, getContainerWrapperEnvironment, getContainerWrapperPath, getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
@@ -1367,13 +1368,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	protected async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; code: number }> {
 		const environment = environmentOverride ?? await this._resolveDevContainerEnvironment();
 		const dockerPath = await this._getDevContainerDockerPath(connectionId);
+		const containerExecutable = dockerPath === getContainerWrapperPath() ? await this._resolveEngineExecutable('appleContainer') : undefined;
 		return new Promise((resolve, reject) => {
 			if (token.isCancellationRequested) {
 				reject(new CancellationError());
 				return;
 			}
 			this._reportOutput(connectionId, `$ devcontainer ${args.map(arg => JSON.stringify(arg)).join(' ')}\n`);
-			const child = this._spawnDevContainer(args, environment, dockerPath);
+			const child = this._spawnDevContainer(args, environment, dockerPath, containerExecutable);
 			let stdout = '';
 			let stderr = '';
 			let settled = false;
@@ -1912,7 +1914,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token, cwd));
 		}
 		if (engine === 'appleContainer') {
-			return this._runLocalCommand(executable, args, getContainerWrapperEnvironment(environment), token, cwd);
+			return this._runLocalCommand(executable, args, getContainerWrapperEnvironment(environment, await this._resolveEngineExecutable(engine) ?? 'container'), token, cwd);
 		}
 		return this._runLocalCommand(executable, args, environment, token, cwd);
 	}
@@ -1954,8 +1956,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return this._resolveDockerExecutable();
 		}
 		if (engine === 'appleContainer') {
+			// Found as the wrapper finds it, also at the path of its environment variable, and passed to the wrapper, see
+			// `getContainerWrapperEnvironment`, so the services start and all commands run with the same CLI.
 			this._appleContainerExecutable ??= process.platform === 'darwin'
-				? this._resolveShellEnvironment().then(environment => findExecutable('container', undefined, undefined, environment))
+				? this._resolveShellEnvironment().then(environment => findContainerExecutable(environment))
 				: Promise.resolve(undefined);
 			return this._appleContainerExecutable;
 		}
@@ -2013,12 +2017,13 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		args: readonly string[],
 		environment: NodeJS.ProcessEnv,
 		dockerPath = this._getDockerPath(),
+		containerExecutable?: string,
 	): ChildProcessWithoutNullStreams {
 		const dockerArgs = dockerPath !== 'docker' ? ['--docker-path', dockerPath] : [];
 		const spawnEnvironment = this._getDevContainerSpawnEnvironment(environment);
 		return spawn(process.execPath, [getDevContainerCliPath(), args[0], ...dockerArgs, ...args.slice(1)], {
 			stdio: ['pipe', 'pipe', 'pipe'],
-			env: dockerPath === getContainerWrapperPath() ? getContainerWrapperEnvironment(spawnEnvironment) : spawnEnvironment,
+			env: dockerPath === getContainerWrapperPath() ? getContainerWrapperEnvironment(spawnEnvironment, containerExecutable ?? 'container') : spawnEnvironment,
 		});
 	}
 
