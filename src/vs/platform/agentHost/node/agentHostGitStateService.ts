@@ -1110,10 +1110,10 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			if (ownRoot || remaining <= 0) {
 				continue;
 			}
-			const found = await this._gitService.findRepositories?.(URI.parse(folder), remaining).catch(error => {
+			const found = await this._gitService.findRepositories(URI.parse(folder), remaining).catch(error => {
 				this._logService.warn(`[AgentHostGitStateService] Failed to find the repositories of ${folder}`, error);
 				return [];
-			}) ?? [];
+			});
 			for (const root of found) {
 				const scope = getWorkingDirectoryScopeId([root.toString()]);
 				if (remaining > 0 && !seen.has(scope)) {
