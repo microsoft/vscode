@@ -18,6 +18,7 @@ import { ActionBar } from '../../../../../base/browser/ui/actionbar/actionbar.js
 import { IListRenderer, IListVirtualDelegate } from '../../../../../base/browser/ui/list/list.js';
 import { ITreeNode, ITreeRenderer } from '../../../../../base/browser/ui/tree/tree.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
+import { IntervalTimer } from '../../../../../base/common/async.js';
 import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { HighlightedLabel } from '../../../../../base/browser/ui/highlightedlabel/highlightedLabel.js';
@@ -371,7 +372,8 @@ export interface ISessionRowConfig {
 	readonly collapsedSessionIds?: IObservable<ReadonlySet<string>>;
 	readonly isWorkspaceScoped?: () => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
-	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	/** Whether the session's row is in the External section, which also depends on whether the session is external or archived. */
+	readonly isRenderedInExternalSection?: (session: ISession, reader?: IReader) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
@@ -822,11 +824,12 @@ export class SessionChatItemRenderer implements ITreeRenderer<SessionListItem, F
 				} else {
 					template.inlineStatusIcon.setStatus(status, isRead, isArchived, completedStateIcon, element.chat.resource);
 				}
-				if (this.rowConfig.compact()) {
-					template.inlineStatusContainer.classList.add('session-status-edge');
-					template.titleContainer.parentElement?.appendChild(template.inlineStatusContainer);
-				} else {
-					template.inlineStatusContainer.classList.remove('session-status-edge');
+				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
+				const compact = this.rowConfig.compact();
+				template.inlineStatusContainer.classList.toggle('session-status-edge', compact);
+				const titleRow = template.titleContainer.parentElement;
+				if (compact && titleRow && titleRow.lastChild !== template.inlineStatusContainer) {
+					titleRow.appendChild(template.inlineStatusContainer);
 				}
 			} else {
 				template.inlineStatusContainer.remove();
@@ -1918,7 +1921,9 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				});
 			}));
 		}
-		SessionItemInExternalSectionContext.bindTo(template.contextKeyService).set(this.rowConfig.isRenderedInExternalSection?.(element) ?? false);
+		// Whether the session is external or archived can change while the list keeps the row
+		const inExternalSectionContext = SessionItemInExternalSectionContext.bindTo(template.contextKeyService);
+		template.elementDisposables.add(autorun(reader => inExternalSectionContext.set(this.rowConfig.isRenderedInExternalSection?.(element, reader) ?? false)));
 		SessionItemIsCloudContext.bindTo(template.contextKeyService).set(element.environment === 'cloud');
 		const canImportContext = SessionItemCanImportContext.bindTo(template.contextKeyService);
 
@@ -2001,11 +2006,11 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				} else {
 					template.inlineStatusIcon.setStatus(iconStatus, isRead, isArchived, completedStateIcon, element.resource);
 				}
-				if (this.rowConfig.compact()) {
-					template.inlineStatusContainer.classList.add('session-status-edge');
+				// `toggle` and the check leave the row as it is when nothing changed, as this can run again when nothing it shows changed
+				const compact = this.rowConfig.compact();
+				template.inlineStatusContainer.classList.toggle('session-status-edge', compact);
+				if (compact && template.titleRow.lastChild !== template.inlineStatusContainer) {
 					template.titleRow.appendChild(template.inlineStatusContainer);
-				} else {
-					template.inlineStatusContainer.classList.remove('session-status-edge');
 				}
 			} else {
 				template.inlineStatusContainer.remove();
@@ -2541,7 +2546,7 @@ interface ISessionRowLocationOptions {
 	readonly isWorkspaceScoped?: () => boolean;
 	readonly isPinned: (session: ISession) => boolean;
 	readonly isRenderedInCustomGroup?: (session: ISession) => boolean;
-	readonly isRenderedInExternalSection?: (session: ISession) => boolean;
+	readonly isRenderedInExternalSection?: (session: ISession, reader?: IReader) => boolean;
 	/** The environment badge of a session in a repository section, or `undefined` when it runs on this computer. */
 	readonly getEnvironmentBadgeLabel?: (session: ISession) => string | undefined;
 }
@@ -2565,7 +2570,7 @@ function getSessionRowLocationLabel(session: ISession, reader: IReader, options:
 		&& !options.isPinned(session)
 		&& !session.isArchived.read(reader)
 		&& !options.isRenderedInCustomGroup?.(session)
-		&& !options.isRenderedInExternalSection?.(session);
+		&& !options.isRenderedInExternalSection?.(session, reader);
 	if (!inWorkspaceOrRepositorySection) {
 		return getWorkspaceBadgeLabel(workspace);
 	}
@@ -3875,7 +3880,17 @@ export interface ISessionsAccessibilityProviderOptions {
 	readonly getChatHarnessLabel?: (session: ISession, chat: IChat, reader: IReader | undefined) => string | undefined;
 }
 
+/** Fires every minute while it has listeners. */
+const onDidPassMinute: Event<void> = listener => {
+	const timer = new IntervalTimer();
+	timer.cancelAndSet(() => listener(), 60_000);
+	return timer;
+};
+
 export class SessionsAccessibilityProvider {
+	/** Signals every minute while a label reads it, so the times that labels read out stay as fresh as the times that rows show. */
+	private readonly minute = observableSignalFromEvent(this, onDidPassMinute);
+
 	constructor(
 		private readonly rowConfig: ISessionRowConfig,
 		private readonly automationStatus: IObservable<SessionStatus | undefined> | undefined,
@@ -3898,6 +3913,9 @@ export class SessionsAccessibilityProvider {
 				const title = this.rowConfig.getComparisonAttemptLabel?.(element.session, element.chat) ?? getChatTitle(element.chat, reader);
 				const chatStatus = element.chat.status.read(reader);
 				const updatedAt = chatStatus === SessionStatus.InProgress ? undefined : element.chat.updatedAt.read(reader);
+				if (updatedAt) {
+					this.minute.read(reader);
+				}
 				const nestedEnabled = !!this.rowConfig.nestedStatus?.enabled.read(reader);
 				const status = nestedEnabled && chatStatus !== SessionStatus.Untitled && !element.chat.isArchived.read(reader)
 					? getNestedStatusCategoryName(getChatStatusCategory(element.chat, reader, this.rowConfig.nestedStatus?.failingCIChatResources.read(reader)))
@@ -4044,6 +4062,9 @@ export class SessionsAccessibilityProvider {
 			const mainChat = element.mainChat.read(reader);
 			const showMetadataWhileActive = this.rowConfig.showMetadataWhileActive?.(element);
 			const updatedAt = getSessionRowUpdatedAt(element, mainChat, reader, this.rowConfig.grouping(), showMetadataWhileActive);
+			if (updatedAt) {
+				this.minute.read(reader);
+			}
 			let label: string;
 			if (!this.rowConfig.useCompactQuickChatRows && element.isQuickChat?.read(reader)) {
 				label = updatedAt ? localize('sessionItemQuickChatAria', "{0}, chat, updated {1}", title, fromNow(updatedAt, true)) : localize('sessionItemQuickChatWithoutTimeAria', "{0}, chat", title);
