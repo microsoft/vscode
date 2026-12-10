@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { AnnotationEditorType, AnnotationMode, getDocument, GlobalWorkerOptions, PasswordResponses, type PageViewport, type PDFDocumentLoadingTask, type PDFDocumentProxy } from 'pdfjs-dist';
-import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
+import { EventBus, FindState, PDFFindController, PDFLinkService, PDFViewer, RenderingStates } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import './index.css';
 
@@ -57,7 +57,7 @@ function getPageColors(): { background: string; foreground: string } | undefined
 		: undefined;
 }
 
-/** Draws the pages in the colors of a new theme. Unlike setting the document again, this keeps the search, position and zoom. */
+/** Draws the pages in the colors of a new theme. Unlike setting the document again, this keeps the search, position, zoom and focus. */
 function updatePageColors(): void {
 	const pageColors = viewer.pageColors = getPageColors() ?? null;
 	(viewer.viewer as HTMLElement).style.setProperty('--page-bg-color', pageColors?.background ?? '');
@@ -68,19 +68,19 @@ function updatePageColors(): void {
 	for (let index = 0; index < viewer.pagesCount; index++) {
 		const pageView = viewer.getPageView(index);
 		pageView.pageColors = pageColors;
-		if (pageView.detailView) {
-			pageView.detailView.pageColors = pageColors;
-		}
-		// Draw the canvas again and keep the other layers, like pdf.js when annotation editing starts: `refresh` only scales the canvas of large pages
-		pageView.reset({ keepAnnotationLayer: true, keepAnnotationEditorLayer: true, keepXfaLayer: true, keepTextLayer: true, keepCanvasWrapper: true });
+		// Draw new canvases, which replace the current ones once drawn, without hiding the text and the links like `reset` and `refresh` do, which loses their focus
+		pageView.cancelRendering({ keepAnnotationLayer: true, keepAnnotationEditorLayer: true, keepXfaLayer: true, keepTextLayer: true });
+		pageView.renderingState = RenderingStates.INITIAL;
+		pageView.detailView?.reset({ keepCanvas: true });
+		// Drawing the page creates the layer of the selection again, with the new colors
+		pageView.drawLayer?.cancel();
+		pageView.drawLayer = null;
 	}
 	viewer.update();
 }
 eventBus.on('pagesinit', updatePageColors);
-// The webview shows a new theme with the classes of the body and the variables of the root
-const themeObserver = new MutationObserver(updatePageColors);
-themeObserver.observe(document.body, { attributeFilter: ['class'] });
-themeObserver.observe(document.documentElement, { attributeFilter: ['style'] });
+// The webview sets the classes of the body together with the variables of a new theme
+new MutationObserver(updatePageColors).observe(document.body, { attributeFilter: ['class'] });
 
 const toolbar = document.getElementById('toolbar')!;
 const pageInput = document.getElementById('pageInput') as HTMLInputElement;
