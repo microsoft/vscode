@@ -98,7 +98,8 @@ class EditorOpener implements IOpener {
 				}
 			},
 			this._editorService.getFocusedCodeEditor(),
-			options?.openToSide
+			options?.openToSide,
+			options?.openInModal
 		);
 
 		return true;
@@ -280,6 +281,7 @@ export class OpenerService implements IOpenerService {
 				sourceHref: target.sourceHref,
 				preferredOpenerId,
 				viewColumn: options?.openToSide ? ViewColumn.Beside : undefined,
+				...(options?.openInModal ? { openInModal: true } : undefined),
 				sourceWindowId: options?.sourceWindowId,
 			}, CancellationToken.None);
 			if (didOpen) {

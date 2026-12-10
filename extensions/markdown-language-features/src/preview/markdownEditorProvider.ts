@@ -16,6 +16,7 @@ import { encodeWebviewInitialState } from './webviewInitialState';
 import type { ILogger } from '../logging';
 import type { ResolvedDocumentLinkTarget } from '../client/protocol';
 import {
+	codeBlockEditorInsertActionsEqual,
 	codeBlockEditorPresentationEqual,
 	type MarkdownCodeBlockEditorProvider,
 	type MarkdownCodeBlockEditorSandbox,
@@ -691,6 +692,10 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				richLinks.updateSubscriptions(message);
 			},
 
+			insertActionTelemetry: message => {
+				telemetry?.session.recordInsertAction(message);
+			},
+
 			editorFocusChanged: async message => {
 				if (message.focused) {
 					this.#focusedWebviewPanels.add(webviewPanel);
@@ -737,7 +742,9 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				signal.throwIfAborted();
 				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
 				signal.throwIfAborted();
-				if (!message.openToSide && message.href.includes('#')) {
+				const openInModal = Boolean(message.middleClick) && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('openLinksInModalOnMiddleClick', false);
+				const openToSide = !openInModal && Boolean(message.openToSide);
+				if (!openToSide && !openInModal && message.href.includes('#')) {
 					const range = getInDocumentLinkTargetRange(document, target, sync.text);
 					const version = sync.version;
 					if (range && version) {
@@ -745,8 +752,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						return;
 					}
 				}
-				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
-				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
+				const viewColumn = openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn, openInModal);
 			},
 			addComment: comments.addComment,
 			deleteComment: comments.deleteComment,
@@ -989,6 +996,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					id: provider.id,
 					selector: provider.selector,
 					source: { kind: 'exportApi' },
+					insertActions: provider.insertActions,
 				});
 				continue;
 			}
@@ -1009,6 +1017,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 							sandbox: provider.sandbox,
 						},
 					},
+					insertActions: provider.insertActions,
 				});
 			} catch (error) {
 				this.#logger.trace('Markdown code block editor', `Failed to load ${provider.id} from ${provider.source.resource.toString()}`, error);
@@ -1400,6 +1409,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 
 const markdownEditorConfigurationSettings: readonly string[] = [
 	'markdown.editor.highlightActiveBlock',
+	'markdown.editor.insertActions.enabled',
 	'markdown.editor.renderWhitespace',
 	'markdown.editor.zoom',
 	'markdown.preview.fontFamily',
@@ -1415,6 +1425,7 @@ export function getMarkdownEditorConfiguration(document: vscode.TextDocument, do
 	const { fontFamily, fontSize, lineHeight } = MarkdownPreviewConfiguration.getForResource(document.uri);
 	return {
 		highlightActiveBlock: config.get<boolean>('highlightActiveBlock', true),
+		insertActionsEnabled: config.get<boolean>('insertActions.enabled', true),
 		renderWhitespace: config.get<boolean>('renderWhitespace', false),
 		lineBreak: vsCodeLineBreak(document),
 		zoomPercent: clampMarkdownEditorZoomPercent(config.get<number>('zoom', DEFAULT_MARKDOWN_EDITOR_ZOOM_PERCENT) + zoomDelta),
@@ -1447,6 +1458,7 @@ function codeBlockEditorDefinitionsEqual(
 			&& editor.selector.language === other.selector.language
 			&& editor.selector.languagePrefix === other.selector.languagePrefix
 			&& editor.source.kind === other.source.kind
+			&& codeBlockEditorInsertActionsEqual(editor.insertActions, other.insertActions)
 			&& (editor.source.kind !== 'static'
 				|| (other.source.kind === 'static' && resolvedCodeBlockEditorsEqual(editor.source.descriptor, other.source.descriptor)));
 	});

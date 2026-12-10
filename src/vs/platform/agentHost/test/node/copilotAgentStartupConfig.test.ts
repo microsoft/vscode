@@ -47,6 +47,20 @@ suite('CopilotAgentStartupConfig', () => {
 		});
 	});
 
+	test('restarts for client decisions only when they change the decisions flag', () => {
+		const config = (modelRouter: boolean, clientDecisions: boolean) => new CopilotAgentStartupConfig(
+			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,
+			false, '', false, false, undefined, false, undefined, false, modelRouter, clientDecisions,
+		);
+		assert.deepStrictEqual({
+			withRouters: config(true, true).equals(config(true, false)),
+			withoutRouters: config(false, true).describeChangesFrom(config(false, false)),
+		}, {
+			withRouters: true,
+			withoutRouters: 'clientDecisions=true',
+		});
+	});
+
 	test('compares policy helper additions, changes and removal without disclosing values', () => {
 		const config = (policyHelper?: string) => new CopilotAgentStartupConfig(
 			true, false, false, 30_000, 'info', undefined, undefined, true, true, {}, true,

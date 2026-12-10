@@ -13,6 +13,7 @@ import { FileSystemProviderErrorCode } from '../../files/common/files.js';
 import { IMissionControlEnvironment } from './cloudSandboxAgentHost.js';
 import { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import { CategorizedConnectionError, type CategorizedConnectionErrorCode } from './connectionTelemetry.js';
+import type { IAgentHostDevTunnel } from './meta/agentHostDevTunnelMeta.js';
 
 export const AgentHostRemoteConnectionsSettingId = 'chat.agentHost.remoteConnections';
 export const AgentHostDefaultCloneDirectorySettingId = 'chat.agentHost.defaultCloneDirectory';
@@ -100,6 +101,12 @@ export const IMissionControlSharingService = createDecorator<IMissionControlShar
 export interface IMissionControlSharingService {
 	readonly _serviceBrand: undefined;
 	readonly state: IObservable<'disabled' | 'connecting' | 'enabled'>;
+	/**
+	 * Whether this computer is to be shared as a GitHub environment: the user chose to share it, as remembered across
+	 * restarts, and GitHub environments are not unavailable. Unlike {@link state}, it stays `true` while the environment
+	 * connects or registers again, e.g. after a rename.
+	 */
+	readonly enabled: IObservable<boolean>;
 	/** Machine-local name override used when registering this environment. */
 	readonly environmentName: IObservable<string | undefined>;
 	setEnvironmentName(name: string): Promise<void>;
@@ -153,6 +160,53 @@ export interface IRemoteGitHubEnvironmentSharingService {
 
 export interface IMissionControlHost extends IMissionControlEnvironment {
 	readonly displayName?: string;
+}
+
+export const IGitHubEnvironmentDevTunnelService = createDecorator<IGitHubEnvironmentDevTunnelService>('gitHubEnvironmentDevTunnelService');
+
+/**
+ * Whether the computer of a GitHub environment can be shared through a Dev Tunnel: `available` while the environment is
+ * connected and its agent host supports it, `disconnected` while it isn't connected, and `unsupported` while its agent
+ * host doesn't support it.
+ */
+export type GitHubEnvironmentDevTunnelAvailability = 'available' | 'disconnected' | 'unsupported';
+
+/**
+ * Shares computers reached through their GitHub environments through Dev Tunnels as well, so that editor windows can
+ * connect to them. Each computer uses its own Dev Tunnels sign-in. Such a Dev Tunnel is listed by its GitHub
+ * environment rather than on its own, until the user disconnects the environment and keeps the tunnel.
+ */
+export interface IGitHubEnvironmentDevTunnelService {
+	readonly _serviceBrand: undefined;
+	/** IDs of the Dev Tunnels that their GitHub environments list instead. */
+	readonly tunnelIds: IObservable<ReadonlySet<string>>;
+	/**
+	 * IDs of all Dev Tunnels shared next to GitHub environments, also of environments that are not listed now, until the
+	 * user keeps or stops them when disconnecting their environments. These don't connect automatically, unless the
+	 * user connects them.
+	 */
+	readonly pairedTunnelIds: IObservable<ReadonlySet<string>>;
+	/**
+	 * Whether the computer of a GitHub environment can be shared through a Dev Tunnel, or `undefined` if the address is
+	 * not of a listed GitHub environment.
+	 */
+	getSharingAvailability(address: string): GitHubEnvironmentDevTunnelAvailability | undefined;
+	/** The Dev Tunnel the computer of a connected GitHub environment is shared through, if any. */
+	getTunnel(address: string): IAgentHostDevTunnel | undefined;
+	/** Shares the computer of a connected GitHub environment through a Dev Tunnel, or resolves to the one it is shared through. */
+	share(address: string): Promise<IAgentHostDevTunnel>;
+	/**
+	 * Before the user disconnects from a GitHub environment whose computer is shared through a Dev Tunnel as well, asks
+	 * whether to keep the Dev Tunnel and stops it if not. Until its computer confirms the stop, the tunnel stays listed by
+	 * the environment, and the user can try again or disconnect without stopping it. Resolves to `false` if the user
+	 * cancels the disconnect.
+	 */
+	confirmDisconnect(address: string, name: string): Promise<boolean>;
+	/**
+	 * Called when the user keeps the Dev Tunnel on disconnect, before the GitHub environment disconnects, so that its
+	 * sessions can continue through the Dev Tunnel.
+	 */
+	registerKeepTunnelHandler(handler: (address: string, tunnelId: string) => void): IDisposable;
 }
 
 export const IMissionControlEnvironmentService = createDecorator<IMissionControlEnvironmentService>('missionControlEnvironmentService');

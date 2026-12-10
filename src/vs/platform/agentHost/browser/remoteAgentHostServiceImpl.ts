@@ -13,7 +13,7 @@ import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
 import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
-import { autorun, derived, IObservable, observableValue } from '../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, observableFromEvent, observableValue } from '../../../base/common/observable.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { IInstantiationService } from '../../instantiation/common/instantiation.js';
 import { ILabelService } from '../../label/common/label.js';
@@ -26,6 +26,7 @@ import { hasKey } from '../../../base/common/types.js';
 import { type IAgentConnection } from '../common/agentService.js';
 import { resolveRemoteAgentHostTrustAuthorities } from '../common/remoteAgentHostAuthority.js';
 import {
+	DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY,
 	IRemoteAgentHostService,
 	RemoteAgentHostConnectionStatus,
 	RemoteAgentHostAutoConnectSettingId,
@@ -34,6 +35,7 @@ import {
 	WorkspaceRemoteAgentHostsSettingId,
 	getEntryTypeConfig,
 	parseWebSocketRemoteAgentHostEntries,
+	readDisconnectedRemoteAgentHostAddresses,
 	type IRemoteAgentHostConnectionAttempt,
 	type IRemoteAgentHostConnectionFactory,
 	type IRemoteAgentHostConnectionInfo,
@@ -142,6 +144,7 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private readonly _entries = new Map<string, IConnectionEntry>();
 	private readonly _connectionFactories = new Map<RemoteAgentHostEntryType, IRemoteAgentHostConnectionFactory>();
 	private readonly _connectionFactoriesObservable = observableValue(this, [] as readonly IRemoteAgentHostConnectionFactory[]);
+	private readonly _autoConnectExclusions = observableValue(this, [] as readonly IObservable<(entry: IRemoteAgentHostEntry) => boolean>[]);
 	private readonly _remoteAgentHostsEnabled: IObservable<boolean>;
 	private readonly _remoteAgentHostsAutoConnect: IObservable<boolean>;
 	private readonly _configuredEntries = derived(this, reader => {
@@ -216,6 +219,11 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		return RemoteAgentHostsSettingId;
 	}
 
+	/** Whether this window skips the WebSocket hosts the user disconnected, which stay listed in their setting. */
+	protected get skipsDisconnectedWebSocketHosts(): boolean {
+		return true;
+	}
+
 	constructor(
 		@IConfigurationService private readonly _configurationService: IConfigurationService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
@@ -245,15 +253,30 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		// lifetime too; `registerConnectionFactory` only manages registry
 		// membership so externally-supplied factories stay owned by their producer.
 		const rawWebSocketEntries = observableConfigValue<unknown>(this.webSocketEntriesSettingId, [], this._configurationService);
+		const webSocketEntries = derived(this, reader => parseWebSocketRemoteAgentHostEntries(rawWebSocketEntries.read(reader)));
+		const disconnectedAddresses = this.skipsDisconnectedWebSocketHosts
+			? observableFromEvent(
+				this,
+				this._storageService.onDidChangeValue(StorageScope.APPLICATION, DISCONNECTED_REMOTE_AGENT_HOSTS_STORAGE_KEY, this._store),
+				() => readDisconnectedRemoteAgentHostAddresses(this._storageService),
+			)
+			: constObservable<ReadonlySet<string>>(new Set());
 		this._register(this.registerConnectionFactory(this._register(this._instantiationService.createInstance(WebSocketConnectionFactory,
 			RemoteAgentHostEntryType.WebSocket,
-			derived(this, reader => parseWebSocketRemoteAgentHostEntries(rawWebSocketEntries.read(reader))),
+			derived(this, reader => {
+				const disconnected = disconnectedAddresses.read(reader);
+				return webSocketEntries.read(reader).filter(entry => !disconnected.has(this._entryAddress(entry)));
+			}),
 			() => this.clientInfo,
+			webSocketEntries,
 		))));
 		this._register(autorun(reader => {
 			this._configuredEntries.read(reader);
 			this._remoteAgentHostsEnabled.read(reader);
 			this._remoteAgentHostsAutoConnect.read(reader);
+			for (const excludes of this._autoConnectExclusions.read(reader)) {
+				excludes.read(reader);
+			}
 			this._reconcileConnections();
 		}));
 		this._register(autorun(reader => {
@@ -401,6 +424,11 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 				this._connectionFactoriesObservable.set([...this._connectionFactories.values()], undefined);
 			}
 		});
+	}
+
+	registerAutoConnectExclusion(excludes: IObservable<(entry: IRemoteAgentHostEntry) => boolean>): IDisposable {
+		this._autoConnectExclusions.set([...this._autoConnectExclusions.get(), excludes], undefined);
+		return toDisposable(() => this._autoConnectExclusions.set(this._autoConnectExclusions.get().filter(candidate => candidate !== excludes), undefined));
 	}
 
 	getConnection(address: string): IAgentConnection | undefined {
@@ -676,6 +704,16 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 		const desired = new Set(entriesWithAddress.map(e => e.address));
 		for (const address of this._pendingConnects.keys()) {
 			if (!desired.has(address)) {
+				this._cancelReconnect(address);
+				this._resetReconnectAttempts(address);
+				this._removeConnection(address);
+			}
+		}
+		// An exclusion can start to match while its entry dials automatically, e.g. when it is registered after the entry's
+		// factory. Dials the user started or joined continue.
+		for (const [address, attempt] of [...this._pendingConnects]) {
+			const entry = entriesWithAddress.find(candidate => candidate.address === address)?.entry;
+			if (entry && !attempt.info.userInitiated && !attempt.userJoined && this._isAutoConnectExcluded(entry)) {
 				this._cancelReconnect(address);
 				this._resetReconnectAttempts(address);
 				this._removeConnection(address);
@@ -1133,7 +1171,12 @@ export class RemoteAgentHostService extends Disposable implements IRemoteAgentHo
 	private _shouldAutoConnect(entry: IRemoteAgentHostEntry): boolean {
 		const config = getEntryTypeConfig(entry.connection.type);
 		return config.dialedFromEntries
-			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get());
+			&& (!config.autoConnectGated || this._remoteAgentHostsAutoConnect.get())
+			&& !this._isAutoConnectExcluded(entry);
+	}
+
+	private _isAutoConnectExcluded(entry: IRemoteAgentHostEntry): boolean {
+		return this._autoConnectExclusions.get().some(excludes => excludes.get()(entry));
 	}
 
 	/** Cancel a pending reconnect timeout for the given address. */
@@ -1299,6 +1342,11 @@ export class EditorWindowRemoteAgentHostService extends RemoteAgentHostService {
 	/** Editor windows dial the WebSocket hosts their workspace lists; the user's belong to the Agents window. */
 	protected override get webSocketEntriesSettingId(): string {
 		return WorkspaceRemoteAgentHostsSettingId;
+	}
+
+	/** Disconnects are recorded for the user's hosts, so the hosts a workspace lists are dialed regardless. */
+	protected override get skipsDisconnectedWebSocketHosts(): boolean {
+		return false;
 	}
 }
 

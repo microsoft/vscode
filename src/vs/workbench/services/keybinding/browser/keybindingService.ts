@@ -19,7 +19,7 @@ import { UserSettingsLabelProvider } from '../../../../base/common/keybindingLab
 import { KeybindingParser } from '../../../../base/common/keybindingParser.js';
 import { Keybinding, KeyCodeChord, ResolvedKeybinding, ScanCodeChord } from '../../../../base/common/keybindings.js';
 import { IMMUTABLE_CODE_TO_KEY_CODE, KeyCode, KeyCodeUtils, KeyMod, ScanCode, ScanCodeUtils } from '../../../../base/common/keyCodes.js';
-import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
+import { combinedDisposable, Disposable, DisposableStore, IDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import * as objects from '../../../../base/common/objects.js';
 import { isMacintosh, OperatingSystem, OS } from '../../../../base/common/platform.js';
 import { dirname } from '../../../../base/common/resources.js';
@@ -172,6 +172,30 @@ otherMacNumpadMapping.set(ScanCode.Numpad8, KeyCode.Digit8);
 otherMacNumpadMapping.set(ScanCode.Numpad9, KeyCode.Digit9);
 otherMacNumpadMapping.set(ScanCode.Numpad0, KeyCode.Digit0);
 
+/**
+ * Ends the second in which the last chord of a keybinding that repeats runs it alone (see `IKeybindingRule.repeat`) on input
+ * of `window` that its keybinding service does not dispatch: a key that a widget stopped, a key in a contenteditable field,
+ * AltGr, a click, focus leaving the window, or the window closing. Register it before the listener that dispatches keys.
+ */
+export function endKeybindingRepeatOnInput(window: Window, end: () => void): IDisposable {
+	// Whether the last key has yet to bubble to the window, which it never does once a widget stopped it.
+	let keyUnseen = false;
+	return combinedDisposable(
+		dom.addDisposableListener(window, dom.EventType.KEY_DOWN, e => {
+			// After a key that a widget stopped, for a key in a contenteditable field other than an editor's, which `inputFocus`
+			// misses, or for AltGr, which on Linux sets no modifier.
+			if (keyUnseen || e.key === 'AltGraph' || (dom.isHTMLElement(e.target) && e.target.isContentEditable && !e.target.editContext)) {
+				end();
+			}
+			keyUnseen = true;
+		}, true),
+		dom.addDisposableListener(window, dom.EventType.KEY_DOWN, () => keyUnseen = false),
+		dom.addDisposableListener(window, dom.EventType.POINTER_DOWN, end, true),
+		dom.addDisposableListener(window, dom.EventType.BLUR, end),
+		toDisposable(end),
+	);
+}
+
 export class WorkbenchKeybindingService extends AbstractKeybindingService {
 
 	private _keyboardMapper: IKeyboardMapper;
@@ -202,7 +226,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 
 		this.isComposingGlobalContextKey = contextKeyService.createKey(EditorContextKeys.isComposing.key, false);
 
-		this.kbsJsonSchema = new KeybindingsJsonSchema();
+		this.kbsJsonSchema = new KeybindingsJsonSchema(this._store);
 		this.updateKeybindingsJsonSchema();
 
 		this._keyboardMapper = this.keyboardLayoutService.getKeyboardMapper();
@@ -225,7 +249,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 			this.updateResolver();
 		}));
 
-		keybindingsExtPoint.setHandler((extensions) => {
+		this._register(keybindingsExtPoint.setHandler((extensions) => {
 
 			const keybindings: IExtensionKeybindingRule[] = [];
 			for (const extension of extensions) {
@@ -234,7 +258,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 
 			KeybindingsRegistry.setExtensionKeybindings(keybindings);
 			this.updateResolver();
-		});
+		}));
 
 		this.updateKeybindingsJsonSchema();
 		this._register(extensionService.onDidRegisterExtensions(() => this.updateKeybindingsJsonSchema()));
@@ -274,6 +298,8 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 	private _registerKeyListeners(window: Window): IDisposable {
 		const disposables = new DisposableStore();
 
+		disposables.add(endKeybindingRepeatOnInput(window, () => this._cancelRepeat()));
+
 		// for standard keybindings
 		disposables.add(dom.addDisposableListener(window, dom.EventType.KEY_DOWN, (e: KeyboardEvent) => {
 			if (this._keybindingHoldMode) {
@@ -283,7 +309,8 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 			const keyEvent = new StandardKeyboardEvent(e);
 			this._log(`/ Received  keydown event - ${printKeyboardEvent(e)}`);
 			this._log(`| Converted keydown event - ${printStandardKeyboardEvent(keyEvent)}`);
-			const shouldPreventDefault = this._dispatch(keyEvent, keyEvent.target);
+			// A key that a widget handled, or that a webview forwards once it handled it, neither runs nor starts a repeat.
+			const shouldPreventDefault = this._dispatch(keyEvent, keyEvent.target, !e.defaultPrevented && keyEvent.target.tagName !== 'IFRAME');
 			if (shouldPreventDefault) {
 				keyEvent.preventDefault();
 			}
@@ -475,7 +502,7 @@ export class WorkbenchKeybindingService extends AbstractKeybindingService {
 				const resolvedKeybindings = this._keyboardMapper.resolveKeybinding(keybinding);
 				for (let i = resolvedKeybindings.length - 1; i >= 0; i--) {
 					const resolvedKeybinding = resolvedKeybindings[i];
-					result[resultLen++] = new ResolvedKeybindingItem(resolvedKeybinding, item.command, item.commandArgs, when, isDefault, item.extensionId, item.isBuiltinExtension, item.systemWide);
+					result[resultLen++] = new ResolvedKeybindingItem(resolvedKeybinding, item.command, item.commandArgs, when, isDefault, item.extensionId, item.isBuiltinExtension, item.systemWide, item.repeat);
 				}
 			}
 		}
@@ -950,8 +977,8 @@ class KeybindingsJsonSchema {
 
 	private readonly schemaRegistry = Registry.as<IJSONContributionRegistry>(Extensions.JSONContribution);
 
-	constructor() {
-		this.schemaRegistry.registerSchema(KeybindingsJsonSchema.schemaId, this.schema);
+	constructor(store: DisposableStore) {
+		this.schemaRegistry.registerSchema(KeybindingsJsonSchema.schemaId, this.schema, store);
 	}
 
 	// TODO@ulugbekna: can updates happen incrementally rather than rebuilding; concerns:

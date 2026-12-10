@@ -57,6 +57,7 @@ import { ChatConfiguration, ChatDefaultPermissionLevel, ChatModeKind, ChatPermis
 import { CopilotChatSessionsProvider, CopilotCloudSessionType, CopilotSandboxSessionType, RemoteNewSession } from '../../../../../../workbench/contrib/sessions/providers/copilotChatSessions/browser/copilotChatSessionsProvider.js';
 import { ChatAIDisabledSettingId } from '../../../../../../platform/chat/common/chatSettings.js';
 import { ILogService, NullLogService } from '../../../../../../platform/log/common/log.js';
+import { NullManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { IProgress } from '../../../../../../platform/progress/common/progress.js';
 import { ITelemetryService } from '../../../../../../platform/telemetry/common/telemetry.js';
@@ -756,6 +757,7 @@ suite('CopilotChatSessionsProvider', () => {
 	for (const providerMode of ['default', 'sandbox'] as const) {
 		(isWeb ? test : test.skip)(`uses the entry-selected repository picker after authentication (${providerMode})`, async () => {
 			const steps: string[] = [];
+			let recentFolders = ['example/recent', 'EXAMPLE/Recent'].map(repo => URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: `/${repo}/HEAD` }));
 			const gitHubService = new class extends TestGitHubService {
 				override async authenticateForRepositoryAccess(): Promise<void> {
 					steps.push('authenticate');
@@ -770,6 +772,8 @@ suite('CopilotChatSessionsProvider', () => {
 					steps.push('presentation');
 					if (providerMode === 'sandbox') {
 						steps.push(`recent:${(await getRepositories('', token)).join(',')}`);
+						recentFolders = [];
+						steps.push(`fallback:${(await getRepositories('', token)).join(',')}`);
 					}
 					const repositories = await getRepositories('https://github.com/microsoft/vscode.git', token);
 					return repositories[0];
@@ -780,11 +784,11 @@ suite('CopilotChatSessionsProvider', () => {
 				repositoryPicker: { pickRepository: async () => assert.fail('Must not open the default picker'), dispose: () => { } },
 			});
 			const workspace = await provider.browseActions[0].run(undefined, providerMode === 'sandbox' ? {
-				recentFolders: [URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/example/recent/HEAD' })],
+				getRecentFolders: () => { steps.push('history'); return recentFolders; },
 				token: CancellationToken.None,
 			} : undefined);
 			assert.deepStrictEqual({ steps, uri: workspace?.uri.toString() }, {
-				steps: ['authenticate', 'presentation', ...(providerMode === 'sandbox' ? ['recent:example/recent'] : []), 'search:microsoft/vscode'],
+				steps: ['authenticate', 'presentation', ...(providerMode === 'sandbox' ? ['history', 'recent:example/recent', 'history', 'search:', 'fallback:microsoft/vscode'] : []), 'search:microsoft/vscode'],
 				uri: 'https://github.com/microsoft/vscode',
 			});
 		});
@@ -3109,7 +3113,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable(session)), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const selected = selection.selectModel(rawModel);
 			assert.deepStrictEqual({
@@ -3134,7 +3138,7 @@ suite('CopilotChatSessionsProvider', () => {
 			});
 			const selection = disposables.add(new SessionModelSelection(
 				testChatSourceOf(constObservable<ITestShownChat>({ session: draft, chat: draft.mainChat.get() })), { modelConfiguration: true }, providers,
-				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()),
+				disposables.add(new TestStorageService()), configurationService, disposables.add(new NullLogService()), new NullManagedSettingsService(),
 			));
 			const restored = await provider.getAutomationSessionConfiguration(draft.sessionId);
 			const selected = selection.selectModel(rawModel);

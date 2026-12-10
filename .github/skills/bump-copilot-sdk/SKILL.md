@@ -37,7 +37,7 @@ npm view @microsoft/copilot-sdk@<version> copilotCliVersion --registry=$FEED
 ```
 
 Query the VS Code feed (step 2 explains why) rather than the default registry, which can be days behind.
-Use the version the user asked for. For "latest", compare the stable and prerelease tags with the current pin in the root `package.json`, and don't downgrade.
+Use the exact version the user asked for, if specified. Otherwise, choose the highest stable or preview version by semantic version, without asking the user to choose a channel. For example, `2.1.0-preview.0` is newer than `2.0.9`, and `2.1.0` is newer than `2.1.0-preview.0`. The feed's `latest` and `prerelease` tags can lag: if a newer upstream run completed, check that exact version and all eight platform packages in the VS Code feed. Do not downgrade from the current pin in the root `package.json`.
 
 Then confirm that upstream finished publishing. Find the `publish.yml` run in `github/copilot-agent-runtime` that released this SDK version and check that it succeeded, including both Node SDK publish jobs: public npm and the internal feed. VS Code's CI installs from the internal feed, so a package that's only on public npm still breaks CI. One commit can produce several releases, so match the run by the version in its title or inputs, not just by commit.
 

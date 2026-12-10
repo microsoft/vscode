@@ -810,7 +810,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.strictEqual(second.logOutputChannelId, first.logOutputChannelId);
 	});
 
-	function createMcpLogsSut(level: LogLevel) {
+	function createMcpLogsSut(level: LogLevel, session = URI.parse('client-session://selection/opaque')) {
 		const records: { level: LogLevel; message: string }[] = [];
 		const loggerService = store.add(new class extends NullLoggerService {
 			protected override doCreateLogger() {
@@ -837,7 +837,6 @@ suite('AbstractAgentHostCustomizationService', () => {
 				operations.push(`unsubscribe:${resource.toString()}`);
 			}
 		}();
-		const session = URI.parse('client-session://selection/opaque');
 		const servers = ['first', 'second'].map(id => ({
 			...mcpServer(id, id),
 			_meta: { [MCP_SERVER_LOGS_META_KEY]: `other-logs://tenant/${id}%20diagnostics/{level}?opaque=value` },
@@ -951,6 +950,20 @@ suite('AbstractAgentHostCustomizationService', () => {
 		sut.updateTarget(target, [{ ...plugin, load: { kind: CustomizationLoadStatus.Loading }, children: undefined }]);
 		sut.updateTarget(target, [plugin]);
 		assert.deepStrictEqual(operations, ['subscribe:other-logs://tenant/declared/info']);
+	});
+
+	test('Show Output retains the runtime error reported before the server recovered', async () => {
+		const { sut, session, target, records } = createMcpLogsSut(LogLevel.Info, URI.parse('agent-host-copilotcli:///session'));
+		const server = mcpServer('opaque/server', 'context7');
+		const message = 'The server returned HTTP 503.';
+		target.customizations = [{ ...server, state: { kind: McpServerStatus.Error, error: { errorType: 'mcp-server-failed', message } } }];
+		const [failed] = sut.getMcpServers(session);
+		sut.updateTarget(target, [{ ...server, state: { kind: McpServerStatus.Ready } }]);
+		await sut.showMcpServerLog(session, failed.id);
+		assert.deepStrictEqual(records, [
+			{ level: LogLevel.Error, message: `Server 'context7' failed: ${message}` },
+			{ level: LogLevel.Info, message: `Server 'context7' is running` },
+		]);
 	});
 
 	test('MCP diagnostics without advertised logs retain state-only output', async () => {
