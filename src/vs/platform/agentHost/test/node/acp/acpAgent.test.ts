@@ -281,24 +281,34 @@ suite('AcpAgent', () => {
 		assert.ok(!agentProcess.received.some(m => m.method === 'session/prompt'));
 	});
 
-	test('cancelling during mode confirmation does not send a prompt', async () => {
-		const option = { ...modelOption, id: 'workflow', category: 'mode' };
-		const ack = new DeferredPromise<void>();
-		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [option] }));
-		agentProcess.handlers.set('session/set_config_option', async params => {
-			await ack.p;
-			return { configOptions: [{ ...option, currentValue: params.value }] };
+	for (const legacy of [false, true]) {
+		test(`cancels a stalled ${legacy ? 'legacy' : 'config-backed'} mode setter and allows the next turn`, async () => {
+			const option = { ...modelOption, id: 'workflow', category: 'mode' };
+			const ack = new DeferredPromise<void>();
+			const method = legacy ? 'session/set_mode' : 'session/set_config_option';
+			agentProcess.handlers.set('session/new', () => ({
+				sessionId: 'native-1', ...(legacy ? { modes: { currentModeId: option.currentValue, availableModes: option.options.map(o => ({ id: o.value, name: o.name })) } } : { configOptions: [option] }),
+			}));
+			agentProcess.handlers.set(method, async () => { await ack.p; return { configOptions: [{ ...option, currentValue: 'qwen3-max' }] }; });
+			await createChat();
+			configValues.acpMode = 'qwen3-max';
+			const sending = agent.chats.sendMessage(chat, 'cancel me', undefined, undefined, 'cancelled-mode');
+			await agentProcess.nextMessage(method);
+			await agent.chats.abort(chat, session);
+			await sending;
+			assert.ok(!agentProcess.received.some(m => m.method === 'session/prompt'));
+			assert.ok(signals.some(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnCancelled));
+			configValues.acpMode = option.currentValue;
+			agentProcess.handlers.set(method, () => ({ configOptions: [option] }));
+			agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+			await agent.chats.sendMessage(chat, 'retry', undefined, undefined, 'next');
+			assert.strictEqual(agentProcess.received.filter(m => m.method === method).length, 2);
+			await ack.complete();
+			await timeout(0);
+			assert.strictEqual(agent.getBoundChatConfig(chat, undefined)?.values.acpMode, option.currentValue);
+			assert.strictEqual(agentProcess.received.filter(m => m.method === 'session/prompt').length, 1);
 		});
-		await createChat();
-		configValues.acpMode = 'qwen3-max';
-		const sending = agent.chats.sendMessage(chat, 'cancel me', undefined, undefined, 'cancelled-mode');
-		await agentProcess.nextMessage('session/set_config_option');
-		await agent.chats.abort(chat, session);
-		await ack.complete();
-		await sending;
-		assert.ok(!agentProcess.received.some(m => m.method === 'session/prompt'));
-		assert.ok(signals.some(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnCancelled));
-	});
+	}
 
 	test('legacy mode updates between turns follow the native chat without echoing a setter', async () => {
 		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', modes: { currentModeId: 'x', availableModes: [{ id: 'x', name: 'X' }, { id: 'y', name: 'Y' }] } }));

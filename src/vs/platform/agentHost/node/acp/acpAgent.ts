@@ -67,6 +67,7 @@ interface IAcpConnection {
 
 interface IAcpChatState {
 	modes?: IAcpModes;
+	modeConfirmationPending?: boolean;
 	preparingTurn?: CancellationTokenSource;
 	defaultModelId?: string;
 	readonly owner: () => URI;
@@ -346,7 +347,7 @@ export class AcpAgent extends Disposable implements IAgent {
 			this._applySetup(state, setup);
 			const mode = selectedAcpMode(options?.config, this._modeHints);
 			if (mode) {
-				await this._setMode(state, connection, mode);
+				await this._setMode(state, connection, mode, token);
 			}
 			if (options?.model) {
 				await this._setModel(state, connection, options.model);
@@ -592,7 +593,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		try {
 			connection = await this._ensureBound(state);
 			if (selected !== undefined && !preparingTurn.token.isCancellationRequested) {
-				await this._setMode(state, connection, selected);
+				await this._setMode(state, connection, selected, preparingTurn.token);
 			}
 			if (connection !== previousConnection) {
 				this._refreshModeConfig(state);
@@ -601,6 +602,12 @@ export class AcpAgent extends Disposable implements IAgent {
 				this._fire(mapper.finish('cancelled'));
 				return;
 			}
+		} catch (error) {
+			if (!preparingTurn.token.isCancellationRequested) {
+				throw error;
+			}
+			this._fire(mapper.finish('cancelled'));
+			return;
 		} finally {
 			state.preparingTurn = undefined;
 			preparingTurn.dispose();
@@ -656,22 +663,23 @@ export class AcpAgent extends Disposable implements IAgent {
 		}
 	}
 
-	private async _setMode(state: IAcpChatState, connection: IAcpConnection, mode: string): Promise<void> {
+	private async _setMode(state: IAcpChatState, connection: IAcpConnection, mode: string, token = CancellationToken.None): Promise<void> {
 		const modes = state.modes;
 		if (!modes?.choices.some(choice => choice.id === mode)) {
 			throw new Error(localize('acp.missingMode', "{0} does not offer mode \"{1}\" for this session.", this._displayName, mode));
 		}
-		if (mode === modes.current) {
+		if (mode === modes.current && !state.modeConfirmationPending) {
 			return;
 		}
+		state.modeConfirmationPending = true;
 		if (modes.configId !== undefined) {
-			const result = await connection.client.request('session/set_config_option', { sessionId: state.sessionId, configId: modes.configId, value: mode });
+			const result = await connection.client.request('session/set_config_option', { sessionId: state.sessionId, configId: modes.configId, value: mode }, token);
 			if (state.connection === connection) {
 				this._applySetup(state, { configOptions: result.configOptions });
 				this._publishModeChange(state, modes);
 			}
 		} else {
-			await connection.client.request('session/set_mode', { sessionId: state.sessionId, modeId: mode });
+			await connection.client.request('session/set_mode', { sessionId: state.sessionId, modeId: mode }, token);
 			if (state.connection === connection) {
 				state.modes = { ...modes, current: mode };
 			}
@@ -679,6 +687,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		if (state.connection !== connection || state.modes?.current !== mode) {
 			throw new Error(localize('acp.unconfirmedMode', "{0} did not confirm the selected mode.", this._displayName));
 		}
+		state.modeConfirmationPending = false;
 	}
 
 	private _publishModeChange(state: IAcpChatState, previous: IAcpModes | undefined): void {
