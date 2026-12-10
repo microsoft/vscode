@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
@@ -120,6 +121,32 @@ suite('AgentHostCustomizationService', () => {
 		));
 		return { service, sessionResource, session, shown };
 	}
+
+	test('customization readiness waits for the Agents provider snapshot and honors cancellation and failure', async () => {
+		const snapshot = observableValue<boolean | undefined>('snapshot', undefined);
+		const provider = new class extends mock<IAgentHostSessionsProvider>() {
+			override readonly id = 'agenthost-test';
+			override readonly onDidChangeCustomAgents = Event.None;
+			override readonly onDidChangeCustomizations = Event.None;
+			override observeCustomizationSnapshot() { return snapshot; }
+		}();
+		const { service, sessionResource } = createSut(provider);
+		const abandoned = store.add(new CancellationTokenSource());
+		const abandonedWait = service.whenCustomizationsReady(sessionResource, abandoned.token);
+		let loaded: boolean | undefined;
+		const activeWait = service.whenCustomizationsReady(sessionResource).then(ready => { loaded = ready; });
+		abandoned.cancel();
+		const canceled = await abandonedWait;
+		const beforeSnapshot = loaded;
+		snapshot.set(true, undefined);
+		await activeWait;
+		snapshot.set(undefined, undefined);
+		const failedWait = service.whenCustomizationsReady(sessionResource);
+		snapshot.set(false, undefined);
+		assert.deepStrictEqual({ canceled, beforeSnapshot, loaded, failed: await failedWait }, {
+			canceled: false, beforeSnapshot: undefined, loaded: true, failed: false,
+		});
+	});
 
 	test('resolves custom agents from a hidden Automation draft', () => {
 		const agent: AgentCustomization = {
