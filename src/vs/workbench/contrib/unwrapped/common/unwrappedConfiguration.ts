@@ -21,3 +21,18 @@ export function affectsUnwrappedEnabled(event: IConfigurationChangeEvent): boole
 export function isUnwrappedEnabled(configurationService: IConfigurationService): boolean {
 	return !!configurationService.getValue<boolean>(unwrappedEnabledSetting) && configurationService.getValue<boolean>(legacyUnwrappedEnabledSetting) !== false;
 }
+
+/** Which way VS Code Unwrapped celebrates the year. Experimental: each one is an exploration. */
+export const unwrappedExperienceSetting = 'workbench.unwrapped.experience';
+
+/** The celebrations, in the order the switcher lists them. */
+export const unwrappedCelebrationIds = ['fireworks', 'skyline', 'mixtape', 'arcade', 'crowd'] as const;
+export type UnwrappedCelebrationId = typeof unwrappedCelebrationIds[number];
+export type UnwrappedExperienceId = UnwrappedCelebrationId | 'story';
+export const unwrappedExperienceIds: readonly UnwrappedExperienceId[] = [...unwrappedCelebrationIds, 'story'];
+export const defaultUnwrappedExperience: UnwrappedExperienceId = 'fireworks';
+
+export function getUnwrappedExperience(configurationService: IConfigurationService): UnwrappedExperienceId {
+	const value = configurationService.getValue<string>(unwrappedExperienceSetting);
+	return unwrappedExperienceIds.find(id => id === value) ?? defaultUnwrappedExperience;
+}

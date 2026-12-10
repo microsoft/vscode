@@ -51,10 +51,24 @@ import { IUnwrappedPage, UnwrappedAccent, unwrappedPaletteCommand, unwrappedPale
 
 export const UNWRAPPED_VIEW_ID = 'sessions.unwrapped';
 export const UnwrappedFocused = new RawContextKey<boolean>('sessionsUnwrappedFocused', false);
-let focusedView: UnwrappedView | undefined;
+/** A recap surface that can describe itself in the Accessible View and Accessible Help. */
+export interface IUnwrappedAccessibleSurface {
+	createAccessibleProvider(type: AccessibleViewType): AccessibleContentProvider;
+}
 
-export function getFocusedUnwrappedView(): UnwrappedView | undefined {
+let focusedView: IUnwrappedAccessibleSurface | undefined;
+
+export function getFocusedUnwrappedView(): IUnwrappedAccessibleSurface | undefined {
 	return focusedView;
+}
+
+/** Records which recap surface has focus, for the Accessible View. */
+export function setFocusedUnwrappedSurface(surface: IUnwrappedAccessibleSurface, focused: boolean): void {
+	if (focused) {
+		focusedView = surface;
+	} else if (focusedView === surface) {
+		focusedView = undefined;
+	}
 }
 
 type UnwrappedState =
@@ -91,7 +105,7 @@ interface IPageView {
  * closing card. It moves at the reader's pace: click the right side to go on, the left side to go back, or let
  * autoplay turn the pages.
  */
-export class UnwrappedView extends AbstractCustomView {
+export class UnwrappedView extends AbstractCustomView implements IUnwrappedAccessibleSurface {
 	readonly title = constObservable(localize('unwrapped.title', "VS Code Unwrapped"));
 	override readonly maxWidth = 4096;
 	private readonly state = observableValue<UnwrappedState>(this, { kind: 'loading' });
@@ -295,7 +309,7 @@ export class UnwrappedView extends AbstractCustomView {
 		const tracker = this._register(DOM.trackFocus(root));
 		this._register(tracker.onDidFocus(() => {
 			focused.set(true);
-			focusedView = this;
+			setFocusedUnwrappedSurface(this, true);
 			if (!this.helpHintAnnounced && this.accessibilityService.isScreenReaderOptimized() && this.configurationService.getValue<boolean>(AccessibilityVerbositySettingId.SessionsUnwrapped)) {
 				const key = this.keybindingService.lookupKeybinding('editor.action.accessibilityHelp')?.getAriaLabel();
 				if (key) {
@@ -306,9 +320,7 @@ export class UnwrappedView extends AbstractCustomView {
 		}));
 		const reset = () => {
 			focused.reset();
-			if (focusedView === this) {
-				focusedView = undefined;
-			}
+			setFocusedUnwrappedSurface(this, false);
 		};
 		this._register(tracker.onDidBlur(reset));
 		this._register(toDisposable(reset));

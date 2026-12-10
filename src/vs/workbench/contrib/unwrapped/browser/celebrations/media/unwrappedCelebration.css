@@ -1,0 +1,112 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* The host: the chosen celebration fills the editor, with a small switcher in the top left corner. */
+.unwrapped-host {
+	position: relative;
+	width: 100%;
+	height: 100%;
+}
+
+.unwrapped-host-body {
+	width: 100%;
+	height: 100%;
+}
+
+.unwrapped-switcher {
+	position: absolute;
+	top: var(--vscode-spacing-size120);
+	left: var(--vscode-spacing-size120);
+	z-index: 3;
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	height: 24px;
+	padding: 0 var(--vscode-spacing-size60) 0 var(--vscode-spacing-size80);
+	border: 1px solid var(--vscode-widget-border, transparent);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: var(--vscode-editorWidget-background);
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-label2);
+	box-shadow: var(--vscode-shadow-sm);
+	cursor: pointer;
+}
+
+.unwrapped-switcher:hover {
+	background: color-mix(in srgb, var(--vscode-editorWidget-background) 85%, var(--vscode-foreground));
+}
+
+.unwrapped-switcher:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+.hc-black .unwrapped-switcher,
+.hc-light .unwrapped-switcher {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+/* A celebration owns the whole stage. */
+.unwrapped-celebration {
+	position: relative;
+	overflow: hidden;
+	outline: none;
+	color: var(--vscode-editor-foreground);
+	background: var(--vscode-editor-background);
+}
+
+.unwrapped-celebration-stage,
+.unwrapped-celebration-experience {
+	position: absolute;
+	inset: 0;
+}
+
+.unwrapped-celebration-message {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size240);
+	text-align: center;
+}
+
+.unwrapped-celebration-logo {
+	width: 48px;
+	height: 48px;
+}
+
+.unwrapped-celebration-message h2 {
+	margin: var(--vscode-spacing-size80) 0 0;
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-celebration-message p {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-celebration-message .monaco-button {
+	width: auto;
+	margin-top: var(--vscode-spacing-size80);
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}
+
+/* The real share actions, placed by each celebration on its finale. */
+.unwrapped-celebration-share {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size80);
+}
+
+.unwrapped-celebration-share .monaco-button {
+	width: auto;
+	padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+}
