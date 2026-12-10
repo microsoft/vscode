@@ -12,7 +12,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { localize } from '../../../../../nls.js';
 import { AcknowledgeDocCommentsToken, IAccessibilitySignalService, Sound } from '../../../../../platform/accessibilitySignal/browser/accessibilitySignalService.js';
 import { formatUnwrappedNumber } from '../unwrappedPresentation.js';
-import { IUnwrappedColors, IUnwrappedExperience, IUnwrappedExperienceContext, IUnwrappedExperienceDescriptor, UnwrappedCanvas, UnwrappedLoop, unwrappedEase } from './unwrappedCelebration.js';
+import { IUnwrappedColors, IUnwrappedDay, IUnwrappedExperience, IUnwrappedExperienceContext, IUnwrappedExperienceDescriptor, UnwrappedCanvas, UnwrappedLoop, unwrappedEase } from './unwrappedCelebration.js';
 import { ArcadeBoard, arcadeBoardRuns, ArcadeGame, arcadeDemoRoute, arcadeDown, arcadeLeft, arcadeMod, arcadeRight, arcadeRoutePoints, arcadeRows, arcadeUp, IArcadeDemoStep, IArcadeEat, IArcadePoint } from './unwrappedArcadeGame.js';
 import { arcadeCalloutLife, arcadeDarkText, ArcadeEffects, ArcadeRenderer, arcadeLerpView, arcadeTextOn, IArcadeCallout, IArcadeGhost, IArcadeHint, IArcadeHover, IArcadeLens, IArcadeView } from './unwrappedArcadeRender.js';
 import { renderArcadePoster } from './unwrappedArcadePoster.js';
@@ -96,7 +96,6 @@ function playStepDuration(daysEaten: number): number {
 /** Arcade: Play your year. The contribution graph is a Snake board, the snake is a selection, and every day you showed up is food. */
 class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	readonly moments: readonly string[] = ['board', 'attract', 'streak', 'highscores'];
-	readonly help: readonly string[];
 
 	private readonly element: HTMLElement;
 	private readonly canvas: UnwrappedCanvas;
@@ -296,17 +295,6 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 		this.demoButton = this.statusButton(right, () => this.restart());
 		this.soundButton = this.statusButton(right, () => this.toggleSound());
 
-		this.help = [
-			year.hasChat
-				? localize('unwrapped.arcade.help.board', "Your year is a game of Snake: one cell per day, weeks left to right. Every day you showed up is food, brighter when you were busier, and eating it scores its chat turns. The high score to beat is your whole year.")
-				: localize('unwrapped.arcade.help.boardSaves', "Your year is a game of Snake: one cell per day, weeks left to right. Every day you saved something is food, brighter when you were busier, and eating it scores its saves. The high score to beat is your whole year."),
-			localize('unwrapped.arcade.help.keys', "Arrow keys or W, A, S and D: play, and steer. Space: pause. Enter: new game. Escape: back to Attract, the demo of your year. M: sound on or off; it starts off and plays VS Code's own sounds. Running into your own tail ends the game. The board wraps around at every edge."),
-			localize('unwrapped.arcade.help.pointer', "Click the board or an arrow keycap to play. While playing, click a day to turn toward it. Hover a day to see its chat turns, saves and commits."),
-			localize('unwrapped.arcade.help.commits', "A green bar at the edge of a day means you committed that day, like the source control marks in the editor's gutter."),
-			localize('unwrapped.arcade.help.ghost', "After your first game, your best game replays beside you, step for step, like a collaborator's cursor."),
-			localize('unwrapped.arcade.help.reduced', "With reduced motion, the snake moves one step each time you press an arrow key."),
-		];
-
 		this.loop = this._register(new UnwrappedLoop(this.element, (_time, delta) => this.tick(delta)));
 		this.registerInput();
 		this._register(autorun(reader => {
@@ -418,11 +406,11 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 			this.setButton(this.demoButton, Codicon.game, attract, escape);
 		} else if (over) {
 			this.setButton(this.primaryButton, Codicon.debugRestart, localize('unwrapped.arcade.playAgain', "Play Again"), enter);
-			this.newGameButton.style.display = 'none';
+			this.hideNewGame();
 			this.setButton(this.demoButton, Codicon.game, attract, escape);
 		} else {
 			this.setButton(this.primaryButton, Codicon.play, localize('unwrapped.arcade.play', "Play"), enter);
-			this.newGameButton.style.display = 'none';
+			this.hideNewGame();
 			this.demoButton.style.display = 'none';
 		}
 	}
@@ -553,6 +541,14 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 			this.keyboardFocus = false;
 			this.draw();
 		}));
+		// Leaving the game for the Command Palette or another part of the window pauses it, so the snake never crashes
+		// while you can't steer it.
+		this._register(DOM.addDisposableListener(this.element, DOM.EventType.FOCUS_OUT, (e: FocusEvent) => {
+			const next = e.relatedTarget;
+			if ((this.phase === 'play' || this.phase === 'ready') && !this.reduced && !(DOM.isHTMLElement(next) && this.element.contains(next))) {
+				this.togglePause();
+			}
+		}));
 		this._register(DOM.addDisposableListener(this.stage, DOM.EventType.POINTER_MOVE, e => {
 			this.hoverPoint = { x: e.offsetX, y: e.offsetY };
 			this.updateCursor();
@@ -614,7 +610,7 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 			if (!e.repeat) {
 				this.togglePause();
 			}
-		} else if (e.code === 'KeyM') {
+		} else if (e.key === 'm' || e.key === 'M') {
 			DOM.EventHelper.stop(e, true);
 			if (!e.repeat) {
 				this.toggleSound();
@@ -628,6 +624,24 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 			DOM.EventHelper.stop(e, true);
 			this.restart();
 		}
+	}
+
+	get help(): readonly string[] {
+		const chat = this.context.year.hasChat;
+		return [
+			chat
+				? localize('unwrapped.arcade.help.board', "Your year is a game of Snake: one cell per day, weeks left to right. Every day you showed up is food, brighter when you were busier, and eating it scores its chat turns. The high score to beat is your whole year.")
+				: localize('unwrapped.arcade.help.boardSaves', "Your year is a game of Snake: one cell per day, weeks left to right. Every day you saved something is food, brighter when you were busier, and eating it scores its saves. The high score to beat is your whole year."),
+			this.reduced
+				? localize('unwrapped.arcade.help.keysReduced', "Arrow keys or W, A, S and D: play, and move one step. Enter: new game. Escape: back to Attract, the demo of your year. M: sound on or off; it starts off and plays VS Code's own sounds. Running into your own tail ends the game. The board wraps around at every edge.")
+				: localize('unwrapped.arcade.help.keys', "Arrow keys or W, A, S and D: play, and steer. Space: pause. Enter: new game. Escape: back to Attract, the demo of your year. M: sound on or off; it starts off and plays VS Code's own sounds. Running into your own tail ends the game. The board wraps around at every edge."),
+			chat
+				? localize('unwrapped.arcade.help.pointer', "Click the board or an arrow keycap to play. While playing, click a day to turn toward it. Hover a day to see its chat turns, saves and commits.")
+				: localize('unwrapped.arcade.help.pointerSaves', "Click the board or an arrow keycap to play. While playing, click a day to turn toward it. Hover a day to see its saves and commits."),
+			localize('unwrapped.arcade.help.commits', "A green bar at the edge of a day means you committed that day, like the source control marks in the editor's gutter."),
+			localize('unwrapped.arcade.help.ghost', "After your first game, your best game replays beside you, step for step, like a collaborator's cursor."),
+			localize('unwrapped.arcade.help.reduced', "With reduced motion, the snake moves one step each time you press an arrow key."),
+		];
 	}
 
 	private isPlaying(): boolean {
@@ -704,7 +718,7 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	}
 
 	private togglePause(): void {
-		if (this.phase === 'play' && !this.reduced) {
+		if ((this.phase === 'play' || this.phase === 'ready') && !this.reduced) {
 			this.setPhase('paused');
 			this.play(Sound.break);
 			this.context.announce(localize('unwrapped.arcade.announce.paused', "Paused."));
@@ -729,12 +743,28 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 		}
 	}
 
+	/** Hides New Game; if it had focus, the board takes it, so the keys keep working. */
+	private hideNewGame(): void {
+		if (DOM.getActiveElement() === this.newGameButton) {
+			this.stage.focus();
+		}
+		this.newGameButton.style.display = 'none';
+	}
+
 	private onPrimary(): void {
-		if (this.phase === 'play' || this.phase === 'paused') {
+		if (this.isPlaying()) {
 			this.togglePause();
 		} else {
 			this.newGame();
 		}
+	}
+
+	/** What a day with nothing to eat says: a day off only when nothing happened at all. */
+	private zeroLabel(day: IUnwrappedDay): string {
+		if (!day.turns && !day.saves && !day.commits) {
+			return localize('unwrapped.arcade.dayOff', "A day off");
+		}
+		return this.context.year.hasChat ? localize('unwrapped.arcade.noTurns', "No chat turns") : localize('unwrapped.arcade.noSaves', "No saves");
 	}
 
 	/** The day under a point on the minimap, as the copy of it nearest the caret. */
@@ -855,7 +885,9 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 		this.finaleFromDemo = false;
 		this.pushCallout({ text: localize('unwrapped.arcade.callout.turn', "Your turn"), caption: localize('unwrapped.arcade.callout.turnCaption', "Eat your days. Don't run into your tail."), at: this.time, ink: 0 });
 		this.camera = this.targetCamera(this.game, 1);
-		this.context.announce(localize('unwrapped.arcade.announce.start', "Game on. Steer with the arrow keys, Space pauses."));
+		this.context.announce(this.reduced
+			? localize('unwrapped.arcade.announce.startReduced', "Game on. Each arrow key moves the snake one step.")
+			: localize('unwrapped.arcade.announce.start', "Game on. Steer with the arrow keys, Space pauses."));
 		this.play(Sound.requestSent);
 		if (this.game.won) {
 			// The day you started on was the whole year.
@@ -917,8 +949,12 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 		this.context.announce(won
 			? localize('unwrapped.arcade.announce.won', "You ate your whole year: {0}.", this.unit(game.score))
 			: newBest
-				? localize('unwrapped.arcade.announce.newBest', "Game over. A new best: {0} in {1} days.", this.unit(game.score), formatUnwrappedNumber(game.daysEaten))
-				: localize('unwrapped.arcade.announce.over', "Game over. You scored {0} in {1} days.", this.unit(game.score), formatUnwrappedNumber(game.daysEaten)));
+				? game.daysEaten === 1
+					? localize('unwrapped.arcade.announce.newBestOne', "Game over. A new best: {0} in 1 day.", this.unit(game.score))
+					: localize('unwrapped.arcade.announce.newBest', "Game over. A new best: {0} in {1} days.", this.unit(game.score), formatUnwrappedNumber(game.daysEaten))
+				: game.daysEaten === 1
+					? localize('unwrapped.arcade.announce.overOne', "Game over. You scored {0} in 1 day.", this.unit(game.score))
+					: localize('unwrapped.arcade.announce.over', "Game over. You scored {0} in {1} days.", this.unit(game.score), formatUnwrappedNumber(game.daysEaten)));
 		this.play(won ? Sound.confetti : Sound.error);
 		this.bannerValue.textContent = formatUnwrappedNumber(game.score);
 		this.bannerTitle.textContent = won ? localize('unwrapped.arcade.won', "You ate your whole year.") : newBest ? localize('unwrapped.arcade.newBestTitle', "New best.") : localize('unwrapped.arcade.over', "Game over.");
@@ -1090,6 +1126,16 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	 * moment. Returns when it shows, or undefined when it gave way.
 	 */
 	private pushCallout(callout: IArcadeCallout): number | undefined {
+		// Running totals that haven't had their moment give way to what's happening now: a newer total replaces the one
+		// waiting, and a milestone clears them all, so the queue never falls behind the score.
+		if (callout.minor) {
+			const waiting = this.callouts[this.callouts.length - 1];
+			if (waiting?.minor && waiting.at > this.time) {
+				this.callouts.pop();
+			}
+		} else {
+			this.callouts = this.callouts.filter(queued => !queued.minor || queued.at <= this.time);
+		}
 		let last = this.callouts[this.callouts.length - 1];
 		if (last?.minor && !callout.minor && callout.at - last.at < 500) {
 			this.callouts.pop();
@@ -1251,8 +1297,10 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 			return false;
 		}
 		this.draw();
-		// Nothing moves on the settled high scores, so the loop rests until something does.
-		return !(this.phase === 'scores' && !this.effects.busy && this.shake === 0);
+		// Nothing moves on the settled high scores, so the loop rests until something does, once every callout and hint
+		// has landed.
+		const landing = this.callouts.some(callout => this.time - callout.at < arcadeCalloutLife) || this.hints.some(hint => this.time - hint.at < 300);
+		return !(this.phase === 'scores' && !this.effects.busy && this.shake === 0 && !landing);
 	}
 
 	private advanceDemo(delta: number): void {
@@ -1303,6 +1351,9 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	}
 
 	private finishDemo(): void {
+		// The total has the stage now: callouts still waiting give way, and their hints show at once.
+		this.callouts = this.callouts.filter(callout => callout.at <= this.time);
+		this.hints = this.hints.map(hint => hint.at > this.time ? { ...hint, at: this.time } : hint);
 		// Today lands with the high scores, once the total has had the stage.
 		this.hints.push(this.todayHint(this.time + finalDuration));
 		const year = this.context.year;
@@ -1522,7 +1573,7 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 					ink: this.isPlaying() ? 3 : -1,
 					title: this.dayLabel(slot),
 					detail: kind === 'future' ? localize('unwrapped.arcade.future', "Not here yet")
-						: value === 0 ? localize('unwrapped.arcade.dayOff', "A day off")
+						: value === 0 ? this.zeroLabel(day)
 							: game.chain >= 3 ? localize('unwrapped.arcade.detailChain', "{0}, chain x{1}", this.unit(value), game.chain) : this.unit(value),
 				};
 			}
@@ -1730,7 +1781,7 @@ class UnwrappedArcade extends Disposable implements IUnwrappedExperience {
 	setVisible(visible: boolean): void {
 		this.visible = visible;
 		this.loop.setVisible(visible);
-		if (!visible && this.phase === 'play') {
+		if (!visible && (this.phase === 'play' || this.phase === 'ready')) {
 			this.setPhase('paused');
 		}
 		if (!visible) {

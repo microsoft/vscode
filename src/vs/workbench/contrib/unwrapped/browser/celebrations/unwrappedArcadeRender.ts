@@ -1468,6 +1468,19 @@ export class ArcadeRenderer {
 			const point = board.pointOf(slot);
 			const x = minimap.x + point.x * pitch;
 			const y = minimap.y + point.y * pitch;
+			if (p.highContrast) {
+				// High contrast has one ink, so the states differ by shape: the snake in the focus color, eaten days
+				// filled, days still to eat outlined and days off left empty.
+				if (game?.occupies(slot) || state === 'lit') {
+					ctx.fillStyle = game?.occupies(slot) ? p.focus : p.foreground;
+					ctx.fillRect(x, y, m, m);
+				} else if (state === 'ghost') {
+					ctx.strokeStyle = p.foreground;
+					ctx.lineWidth = 1;
+					ctx.strokeRect(x + 0.5, y + 0.5, Math.max(1, m - 1), Math.max(1, m - 1));
+				}
+				continue;
+			}
 			let fill: string;
 			if (game?.occupies(slot)) {
 				fill = slot === board.slotOf(game.head) ? p.cursor : p.selection;
