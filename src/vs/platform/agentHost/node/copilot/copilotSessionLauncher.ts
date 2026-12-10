@@ -1688,10 +1688,12 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const memoryEnabled = !plan.isEphemeral;
 		const localMemoryEnabled = plan.workspace?.kind !== 'virtual' && memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.LocalMemory) === true;
 		const memoryUserPromptMode = memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryMode) === 'user-prompt';
+		const contextManagementVariant = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant);
+		const contextManagementVariantDefaultControlled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariantDefaultControlled) === true;
 		// The mode is fixed with the SDK config, so the experiment's provenance must be too.
 		runtime.setMemoryModeEligible?.(memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryModeDefaultControlled) === true);
 		// The variant is fixed with the SDK assignments, so its experiment provenance must be too.
-		runtime.setContextManagementVariantEligible?.(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariantDefaultControlled) === true);
+		runtime.setContextManagementVariantEligible?.(contextManagementVariantDefaultControlled);
 		const searchSubagentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SearchSubagent) === true;
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
@@ -2032,7 +2034,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
-					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
+					contextManagementVariant,
 				),
 			},
 			github: {
