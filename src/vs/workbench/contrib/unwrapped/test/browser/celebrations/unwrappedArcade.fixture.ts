@@ -8,4 +8,4 @@ import { unwrappedArcade } from '../../../browser/celebrations/unwrappedArcade.j
 import { unwrappedCelebrationFixtures } from './unwrappedCelebrationFixtureUtils.js';
 
 // Keep this list in step with the celebration's moments: each gets a settled still.
-export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedArcade, ['finale']));
+export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedArcade, ['board', 'attract', 'streak', 'highscores']));

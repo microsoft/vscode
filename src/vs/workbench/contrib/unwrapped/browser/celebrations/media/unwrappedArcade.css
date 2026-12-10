@@ -3,9 +3,584 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Arcade: the board is drawn on a canvas; the scoreboard, banners, high scores and status bar are real elements on top. */
 .unwrapped-arcade {
 	position: absolute;
 	inset: 0;
-	padding: var(--vscode-spacing-size400);
+	overflow: hidden;
+	user-select: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-canvas {
+	position: absolute;
+	top: 0;
+	left: 0;
+}
+
+.unwrapped-arcade .unwrapped-arcade-stage {
+	position: absolute;
+	inset: 0;
 	outline: none;
+}
+
+/* The stage fills the editor, so the workbench's focus outline would frame everything; the board draws its own. */
+.monaco-workbench .unwrapped-arcade .unwrapped-arcade-stage:focus,
+.monaco-workbench .unwrapped-arcade .unwrapped-arcade-stage:focus-visible {
+	outline: none;
+}
+
+/* The scoreboard and title. */
+.unwrapped-arcade .unwrapped-arcade-header {
+	position: absolute;
+	inset: 0 0 auto;
+	pointer-events: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-heading {
+	position: absolute;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.2;
+	white-space: nowrap;
+}
+
+.unwrapped-arcade .unwrapped-arcade-heading.hidden {
+	opacity: 0;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scoreboard {
+	position: absolute;
+	top: var(--vscode-spacing-size160);
+	display: flex;
+	gap: var(--vscode-spacing-size240);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scoreboard-item {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: var(--vscode-spacing-size20);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scoreboard-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scoreboard-value {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1;
+	transform-origin: right center;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* The title over the board while it types itself in. */
+.unwrapped-arcade .unwrapped-arcade-marquee {
+	position: absolute;
+	transform: translateY(-100%);
+	opacity: 0;
+	pointer-events: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-marquee.shown {
+	opacity: 1;
+}
+
+.unwrapped-arcade .unwrapped-arcade-marquee-title {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.05;
+	letter-spacing: -0.02em;
+}
+
+.unwrapped-arcade .unwrapped-arcade-marquee-caret {
+	display: inline-block;
+	width: 0.06em;
+	height: 0.92em;
+	margin-left: 0.04em;
+	vertical-align: -0.1em;
+	background: var(--vscode-editorCursor-foreground);
+}
+
+.monaco-enable-motion .unwrapped-arcade[data-phase="title"] .unwrapped-arcade-marquee-caret {
+	animation: unwrapped-arcade-blink 1060ms steps(1) infinite;
+}
+
+@keyframes unwrapped-arcade-blink {
+	50% {
+		opacity: 0;
+	}
+}
+
+.unwrapped-arcade .unwrapped-arcade-marquee-caption {
+	margin-top: var(--vscode-spacing-size120);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-heading2);
+}
+
+.unwrapped-arcade .unwrapped-arcade-marquee-goal {
+	margin-top: var(--vscode-spacing-size40);
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* The year's total when the demo reaches today, and the score when a game ends. */
+.unwrapped-arcade .unwrapped-arcade-banner {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size80);
+	text-align: center;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-banner.shown {
+	opacity: 1;
+}
+
+.unwrapped-arcade .unwrapped-arcade-banner-value {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-arcade .unwrapped-arcade-banner-title {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.2;
+}
+
+.unwrapped-arcade .unwrapped-arcade-banner-caption {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-heading2);
+}
+
+.unwrapped-arcade .unwrapped-arcade-banner-caption:empty {
+	display: none;
+}
+
+/* Which keys to press. */
+.unwrapped-arcade .unwrapped-arcade-prompt {
+	position: absolute;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	white-space: nowrap;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-prompt.shown {
+	opacity: 1;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores .unwrapped-arcade-prompt {
+	position: static;
+}
+
+/* Narrow stages keep just the keycaps next to the minimap. */
+.unwrapped-arcade.narrow > .unwrapped-arcade-prompt .unwrapped-arcade-prompt-text {
+	display: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-keys {
+	display: inline-flex;
+	gap: var(--vscode-spacing-size40);
+}
+
+.unwrapped-arcade .unwrapped-arcade-key {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 22px;
+	height: 22px;
+	padding: 0 var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid var(--vscode-keybindingLabel-border);
+	border-bottom-color: var(--vscode-keybindingLabel-bottomBorder);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-keybindingLabel-background);
+	color: var(--vscode-keybindingLabel-foreground);
+	box-shadow: inset 0 -1px 0 var(--vscode-widget-shadow);
+	font-family: inherit;
+}
+
+/* The keycaps press like real keys when you click them. */
+.unwrapped-arcade .unwrapped-arcade-prompt.shown .unwrapped-arcade-key {
+	cursor: pointer;
+	pointer-events: auto;
+}
+
+.unwrapped-arcade .unwrapped-arcade-prompt.shown .unwrapped-arcade-key:hover {
+	border-color: var(--vscode-focusBorder);
+}
+
+.unwrapped-arcade .unwrapped-arcade-prompt.shown .unwrapped-arcade-key:active {
+	box-shadow: none;
+	transform: translateY(1px);
+}
+
+/* The high scores. */
+.unwrapped-arcade .unwrapped-arcade-scores {
+	position: absolute;
+	display: none;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size120);
+	overflow: hidden;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores.shown {
+	display: flex;
+}
+
+/* The verdict and its tagline caption the table on one line. */
+.unwrapped-arcade .unwrapped-arcade-scores-heading {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: var(--vscode-spacing-size120);
+	row-gap: var(--vscode-spacing-size20);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores-tagline {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-heading2);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores-tagline:empty {
+	display: none;
+}
+
+/* Right under the table: share actions, with the keys to play again at the far end. */
+.unwrapped-arcade .unwrapped-arcade-scores-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores-actions .unwrapped-arcade-prompt {
+	margin-left: auto;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores.narrow .unwrapped-arcade-scores-actions .unwrapped-arcade-prompt {
+	display: none;
+}
+
+/* Narrow stages: tighter columns, the short name on each flag, and labels that wrap instead of cutting off. */
+.unwrapped-arcade .unwrapped-arcade-scores.narrow .unwrapped-arcade-score-row {
+	grid-template-columns: 20px 16px auto minmax(0, 1fr) auto;
+	column-gap: var(--vscode-spacing-size80);
+	padding-right: var(--vscode-spacing-size80);
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores.narrow .unwrapped-arcade-score-label {
+	line-height: 1.2;
+	white-space: normal;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-flag-short,
+.unwrapped-arcade .unwrapped-arcade-scores.narrow .unwrapped-arcade-score-flag-long {
+	display: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores.narrow .unwrapped-arcade-score-flag-short {
+	display: inline;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores-verdict {
+	font-size: var(--vscode-fontSize-heading1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.2;
+}
+
+.unwrapped-arcade .unwrapped-arcade-scores-list {
+	display: flex;
+	flex: 0 1 auto;
+	flex-direction: column;
+	min-height: 0;
+	margin: 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+
+/* On a short editor the rows scroll, so the verdict and the share actions always stay in view. */
+.unwrapped-arcade .unwrapped-arcade-scores-heading,
+.unwrapped-arcade .unwrapped-arcade-scores-actions {
+	flex: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row {
+	position: relative;
+	display: grid;
+	grid-template-columns: 28px 16px auto minmax(0, 1fr) auto;
+	align-items: center;
+	column-gap: var(--vscode-spacing-size120);
+	padding: var(--vscode-spacing-size60) var(--vscode-spacing-size120) var(--vscode-spacing-size60) 0;
+	border-radius: var(--vscode-cornerRadius-small);
+	isolation: isolate;
+	opacity: 0;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row.shown {
+	opacity: 1;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row:first-child {
+	background: var(--vscode-editor-selectionBackground);
+}
+
+.hc-black .unwrapped-arcade .unwrapped-arcade-score-row:first-child,
+.hc-light .unwrapped-arcade .unwrapped-arcade-score-row:first-child {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-contrastActiveBorder);
+	outline-offset: calc(var(--vscode-strokeThickness) * -1);
+	background: none;
+}
+
+/* Your game, highlighted like a find match. */
+.unwrapped-arcade .unwrapped-arcade-score-row.run {
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row.run::before {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	border: var(--vscode-strokeThickness) solid var(--vscode-editor-findMatchHighlightBorder, transparent);
+	border-radius: inherit;
+	background: var(--vscode-editor-findMatchHighlightBackground);
+	content: '';
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-rank {
+	color: var(--vscode-editorLineNumber-foreground);
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-icon {
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-value {
+	display: inline-flex;
+	align-items: center;
+	min-height: 1.15em;
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.15;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-typing {
+	display: none;
+	width: 2px;
+	height: 0.9em;
+	margin-left: var(--vscode-spacing-size20);
+	background: var(--vscode-editorCursor-foreground);
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row.shown:not(.typed) .unwrapped-arcade-score-typing {
+	display: inline-block;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-label {
+	min-width: 0;
+	overflow: hidden;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* A collaborator's cursor with its name flag, signing each total. */
+.unwrapped-arcade .unwrapped-arcade-score-badge {
+	display: inline-flex;
+	align-items: center;
+	opacity: 0;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-row.typed .unwrapped-arcade-score-badge {
+	opacity: 1;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-caret {
+	width: 2px;
+	height: 20px;
+}
+
+.unwrapped-arcade .unwrapped-arcade-score-flag {
+	padding: 0 var(--vscode-spacing-size40);
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: 0 var(--vscode-cornerRadius-small) var(--vscode-cornerRadius-small) 0;
+	font-size: var(--vscode-fontSize-label3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 14px;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	white-space: nowrap;
+}
+
+/* The status bar, like VS Code's: blue in the demo, debug orange while you play. */
+.unwrapped-arcade .unwrapped-arcade-status {
+	position: absolute;
+	right: 0;
+	bottom: 0;
+	left: 0;
+	display: flex;
+	justify-content: space-between;
+	height: 22px;
+	border-top: var(--vscode-strokeThickness) solid transparent;
+	font-size: var(--vscode-fontSize-label1);
+	line-height: 22px;
+	white-space: nowrap;
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-left,
+.unwrapped-arcade .unwrapped-arcade-status-right {
+	display: flex;
+	align-items: stretch;
+	min-width: 0;
+	overflow: hidden;
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-mode {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	padding: 0 var(--vscode-spacing-size100);
+	background: rgba(0, 0, 0, 0.18);
+}
+
+.hc-black .unwrapped-arcade .unwrapped-arcade-status-mode,
+.hc-light .unwrapped-arcade .unwrapped-arcade-status-mode {
+	background: none;
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-item {
+	padding: 0 var(--vscode-spacing-size80);
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-button {
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+	padding: 0 var(--vscode-spacing-size80);
+	border: none;
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-button:hover {
+	background: rgba(255, 255, 255, 0.12);
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-button:focus-visible {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+.unwrapped-arcade .unwrapped-arcade-status-key {
+	opacity: 0.75;
+}
+
+/* Small stages keep each button's icon and key; the next step keeps its label unless you're mid game. */
+.unwrapped-arcade .unwrapped-arcade-status.compact .unwrapped-arcade-status-button:not(.primary) .unwrapped-arcade-status-label,
+.unwrapped-arcade .unwrapped-arcade-status.compact.playing .unwrapped-arcade-status-button.primary .unwrapped-arcade-status-label {
+	display: none;
+}
+
+/* Motion: things fade and slide into place, only when motion is on. */
+.monaco-enable-motion .unwrapped-arcade .unwrapped-arcade-marquee,
+.monaco-enable-motion .unwrapped-arcade .unwrapped-arcade-banner,
+.monaco-enable-motion .unwrapped-arcade .unwrapped-arcade-prompt,
+.monaco-enable-motion .unwrapped-arcade .unwrapped-arcade-heading {
+	transition: opacity 260ms ease-out;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion .unwrapped-arcade-status {
+	transition: background-color 320ms ease-out;
+}
+
+/* On the title the arrow keys press themselves, one after another, like an arcade cabinet asking you to play. */
+.monaco-enable-motion .unwrapped-arcade.motion[data-phase="title"] .unwrapped-arcade-key {
+	animation: unwrapped-arcade-key-press 1200ms ease-in-out 2;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion[data-phase="title"] .unwrapped-arcade-key:nth-child(2) {
+	animation-delay: 150ms;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion[data-phase="title"] .unwrapped-arcade-key:nth-child(3) {
+	animation-delay: 300ms;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion[data-phase="title"] .unwrapped-arcade-key:nth-child(4) {
+	animation-delay: 450ms;
+}
+
+@keyframes unwrapped-arcade-key-press {
+	0%,
+	30%,
+	100% {
+		transform: none;
+	}
+
+	15% {
+		transform: translateY(2px);
+		box-shadow: none;
+	}
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion .unwrapped-arcade-score-row.shown {
+	animation: unwrapped-arcade-row-in 380ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion .unwrapped-arcade-score-row.typed .unwrapped-arcade-score-badge {
+	animation: unwrapped-arcade-badge-in 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.monaco-enable-motion .unwrapped-arcade.motion .unwrapped-arcade-score-row.run.typed::before {
+	animation: unwrapped-arcade-row-flash 460ms ease-in-out 3;
+}
+
+@keyframes unwrapped-arcade-row-in {
+	from {
+		opacity: 0;
+		transform: translateY(12px);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes unwrapped-arcade-badge-in {
+	from {
+		opacity: 0;
+		transform: scale(0.5);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes unwrapped-arcade-row-flash {
+	50% {
+		opacity: 0.15;
+	}
 }
