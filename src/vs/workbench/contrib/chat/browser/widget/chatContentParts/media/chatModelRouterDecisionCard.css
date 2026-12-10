@@ -189,7 +189,7 @@
 	margin-left: var(--vscode-spacing-size40);
 }
 
-.chat-model-router-decision-request-guidance {
+.chat-model-router-decision-request-text {
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }

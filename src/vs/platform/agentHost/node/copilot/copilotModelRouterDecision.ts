@@ -367,7 +367,8 @@ function fenced(text: string, language: string): string {
 
 /**
  * The request to the decision model as text, for a client that does not draw it: what the model read, each
- * question with its instructions and the answers it offers, and what the router's file says in them once.
+ * question with its instructions and the answers it offers, and what the router's file says in them once, in
+ * the words it was sent.
  * A chat shows the first line, and the others folded under it.
  */
 function describeDetails(input: IModelRouterDecisionInput): string {
@@ -379,7 +380,7 @@ function describeDetails(input: IModelRouterDecisionInput): string {
 	}
 	blocks.push(`**${localize('modelRouterDecision.input', "Input")}**`, fenced(request.input, request.inputKind === 'json' ? 'json' : ''));
 	const guidanceBelow = localize('modelRouterDecision.guidanceBelow', "(Your guidance, below.)");
-	const routesBelow = localize('modelRouterDecision.routesBelow', "(Your routes, below.)");
+	const routesBelow = localize('modelRouterDecision.routesBelow', "(Your routes as instructions, below.)");
 	request.questions.forEach((question, index) => {
 		const name = localize('modelRouterDecision.question', "Question {0}: {1}", index + 1, inline(question.name));
 		blocks.push(
@@ -397,6 +398,10 @@ function describeDetails(input: IModelRouterDecisionInput): string {
 		`**${localize('modelRouterDecision.routes', "Your routes ({0})", request.routes.length)}**`,
 		request.routes.map(offered => `- **${inline(offered.id)}**: ${inline(offered.description)}`).join('\n'),
 	);
+	// The instructions say the routes in other words than the options do, so they are not the list above.
+	if (request.routesText) {
+		blocks.push(`**${localize('modelRouterDecision.routesText', "Your routes, as instructions")}**`, request.routesText.split(/\n+/).map(inline).filter(line => line).map(line => `- ${line}`).join('\n'));
+	}
 	return blocks.filter(block => block).join('\n\n');
 }
 

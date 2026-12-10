@@ -180,7 +180,7 @@ suite('CopilotModelRouter', () => {
 						'- **opus**: Carries on with opus.\n- **other**: New work.',
 						'**Question 3: effort. How much effort the work needs**',
 						'How much effort?',
-						'(Your routes, below.)',
+						'(Your routes as instructions, below.)',
 						'The guidance:',
 						'(Your guidance, below.)',
 						'- **Low**: A lookup.',
@@ -188,6 +188,9 @@ suite('CopilotModelRouter', () => {
 						'Prefer \\*opus\\* &#124; always.',
 						'**Your routes (2)**',
 						'- **opus**: Opus. Use for: Planning.\n- **haiku**: Haiku. Use for: Small edits.',
+						// The instructions say the routes in other words than the options do.
+						'**Your routes, as instructions**',
+						'- Opus: Planning.\n- Haiku: Small edits.',
 					].join('\n\n'),
 				],
 			}],

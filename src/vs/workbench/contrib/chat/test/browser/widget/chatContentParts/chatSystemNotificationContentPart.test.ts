@@ -349,25 +349,28 @@ suite('ChatSystemNotificationContentPart', () => {
 			links: links.map(link => link.textContent),
 			after: state(),
 			focused,
-			guidance: folds[3].querySelector('.chat-model-router-decision-request-guidance')?.textContent,
+			guidance: folds[3].querySelector('.chat-model-router-decision-request-text')?.textContent,
 			routes: [...folds[4].querySelectorAll('[role="listitem"]')].map(row => [...row.children].map(cell => cell.textContent).join(' | ')),
+			// The effort question has the routes in other words than the options, which are shown as they were sent.
+			routesAsInstructions: folds[5].querySelector('.chat-model-router-decision-request-text')?.textContent,
 			// The request is copied as it was sent: each question's instructions whole, and the routes as the options of the question that picks one.
 			copied: copied.map(text => JSON.parse(text)),
 		}, {
 			cardFolds: ['Request to the decision model'],
 			meta: 'decider · answered in 785ms',
-			before: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2', 'Your routes2 routes, sent with questions 1, 2'],
+			before: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2', 'Your routes2 routes, the options of question 1', 'Your routes, as instructionssent with question 2'],
 			input: '{\n  "request": "rename this"\n}',
 			questions: [
 				['Instructions', ['Pick a model.', 'The guidance: [Your guidance]', 'A follow-up.'], 'Options', '[Your routes]each with its model and when to use it'.replace('[Your routes]', 'Your routes')],
-				['Instructions', ['How much effort?', '[Your routes]', 'The guidance: [Your guidance]'], 'Levels', 'LowA lookup.'],
+				['Instructions', ['How much effort?', '[Your routes, as instructions]', 'The guidance: [Your guidance]'], 'Levels', 'LowA lookup.'],
 			],
 			labels: ['From your router'],
 			links: ['Your guidance', 'Your routes'],
-			after: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2 (open)', 'Your routes2 routes, sent with questions 1, 2'],
+			after: ['Inputwhat the model read (open)', 'Question 1 · modelWhich route the message fits', 'Question 2 · effort', 'Your guidancesent with questions 1, 2 (open)', 'Your routes2 routes, the options of question 1', 'Your routes, as instructionssent with question 2'],
 			focused: true,
 			guidance: 'Prefer quick.\nUnless it is big.',
 			routes: ['quick | Haiku. Use for: Lookups.', 'feature | Opus. Use for: Building.'],
+			routesAsInstructions: 'Haiku: Lookups.\nOpus: Building.',
 			copied: [{
 				model: 'decider',
 				context: { kind: 'json', value: { request: 'rename this' } },
