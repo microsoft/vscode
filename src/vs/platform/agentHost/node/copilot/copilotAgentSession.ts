@@ -181,6 +181,7 @@ import { reportCopilotTodoStoreOperation } from './copilotTodoStoreTelemetry.js'
 import { ModelCallTurnCorrelation } from './modelCallTurnCorrelation.js';
 import { TurnInteractionCorrelation, type ISteeringTurnContext } from './turnInteractionCorrelation.js';
 import { CompactionTurnCorrelation } from './compactionTurnCorrelation.js';
+import { getTelemetryChatIdentity } from '../../common/agentTelemetryCorrelation.js';
 import { CopilotSubagentTracking } from './copilotSubagentTracking.js';
 import { getCopilotSkillTelemetry } from './copilotSkillTelemetry.js';
 import { agentModelCallMetaKey, readAgentModelCallDiagnostics } from '../../common/meta/agentModelCallMeta.js';
@@ -1433,11 +1434,8 @@ export class CopilotAgentSession extends Disposable {
 	get workingDirectory(): URI | undefined { return this._workingDirectory; }
 
 	/**
-	 * Whether the trust the SDK session was created with for its working
-	 * directory still matches what a create would grant under `trust` now. A
-	 * resumed session never has a grant, so it matches only while no grant
-	 * would be made. It also checks whether custom agent hooks, which need
-	 * every session folder to be trusted, would still be sent.
+	 * Whether the working-directory grant and custom agent hooks applied at
+	 * launch still match the current workspace trust.
 	 */
 	isWorkingDirectoryTrustCurrent(trust: IAgentHostWorkspaceTrust | undefined): boolean {
 		return this._wrapper?.launchWorkingDirectoryTrust === getCopilotWorkingDirectoryTrust(this._launchPlan, trust)
@@ -3918,7 +3916,10 @@ export class CopilotAgentSession extends Disposable {
 		}
 		const parentToolCallId = this._parentToolCallIdForSubagentEvent(e);
 		const turn = e.agentId && !parentToolCallId ? undefined : this._owningRootTurn(parentToolCallId);
-		this.compactionTurnCorrelation.record(attemptId, turn?.id);
+		// Subagent compaction currently carries the owning root turnId (not the subagent's remapped turnId),
+		// so omit chatSessionId on subagent compactions rather than pairing a subagent chat hash with a root turnId.
+		const chatIdentity = getTelemetryChatIdentity(this._ownerSessionUri, e.agentId ? undefined : this._chatChannelUri);
+		this.compactionTurnCorrelation.record(attemptId, turn?.id, chatIdentity);
 	}
 
 	private _shouldDropUnmappedSubagentEvent(e: { readonly agentId?: string }, eventName: string): boolean {

@@ -9,7 +9,7 @@ import { isHighSurrogate } from '../../../../base/common/strings.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../common/agent.js';
-import { AgentSystemNotificationKind, toAgentSystemNotificationMeta, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type IAgentModelRouterDecisionCard, type IAgentModelRouterDecisionMatch, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { getReasoningEffortLabel } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo } from '../../common/state/sessionState.js';
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
@@ -50,12 +50,19 @@ const MAX_QUOTED_WHEN_LENGTH = 120;
 /**
  * A decision model call as a chat shows it: the message is what was sent, and the reply is the model the
  * turn runs on and why, and how well each route matched. The routes that did not match and the rest of the
- * decision are each folded away under a line of their own.
+ * decision are each folded away under a line of their own. The last part marks the turn as a decision and
+ * says the same as a card, for a client that draws the decision itself.
  */
 export function describeModelRouterDecision(input: IModelRouterDecisionInput): IAgentTurnModelDecision {
 	const { call, pick, routed, reason } = input;
 	const action = actionOf(input);
-	const scores = usedScores(reason) ? describeScores(input) : undefined;
+	const scores = describeScores(input);
+	const decided = usedScores(reason);
+	const matches = matchesOf(input);
+	// A message that carries on with earlier work has every route under one fold, as none of them decided.
+	const folded = decided
+		? scores?.others
+		: scores && `${localize('modelRouterDecision.matchNotUsed', "How well each route matched the message on its own, which was not used")}\n\n${scores.all}`;
 	return {
 		decider: input.router,
 		label: input.routerLabel,
@@ -65,10 +72,10 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 			id: generateUuid(),
 			message: { text: call.text, origin: { kind: MessageKind.Tool } },
 			responseParts: [
-				{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: describeAnswer(input, action, scores?.matched) },
-				...(scores?.others ? [{
+				{ kind: ResponsePartKind.Markdown, id: generateUuid(), content: describeAnswer(input, action, decided ? scores?.matched : undefined) },
+				...(folded ? [{
 					kind: ResponsePartKind.SystemNotification as const,
-					content: { markdown: scores.others },
+					content: { markdown: folded },
 					_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.ModelRouterDecisionDetail }),
 				}] : []),
 				{
@@ -80,6 +87,8 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 							router: input.routerModelId, action, reason, route: input.route,
 							...(routed.routeName ? { routeName: routed.routeName } : {}),
 							...(routed.routeReference ? { routeReference: routed.routeReference } : {}),
+							...(matches.length ? { matches } : {}),
+							card: describeCard(input, action),
 						},
 					}),
 				},
@@ -89,6 +98,41 @@ export function describeModelRouterDecision(input: IModelRouterDecisionInput): I
 			state: TurnState.Complete,
 		},
 	};
+}
+
+/** The decision as a client draws it itself: what the text of the turn says, with every route's match as a number. */
+function describeCard(input: IModelRouterDecisionInput, action: ModelRouterDecisionAction): IAgentModelRouterDecisionCard {
+	const { pick, routed, routeModels } = input;
+	const previous = previousRouteOf(input);
+	return {
+		title: describeModelChange(action, input.model, input.route, input.lastModel === routed.chosenModel),
+		...(routed.effort ? { effort: routed.effort } : {}),
+		reason: describeReason(input, action),
+		routes: sortedScores(pick).map(([route, probability]) => {
+			const model = routeModels.get(route);
+			return { route, ...(model ? { model } : {}), percent: toPercent(probability) };
+		}),
+		matchDecided: usedScores(input.reason),
+		...(previous ? { previousRoute: previous } : {}),
+	};
+}
+
+/** The route the chat was on, when the turn moved it. */
+function previousRouteOf({ routed, request }: IModelRouterDecisionInput): string | undefined {
+	return routed.kept ? undefined : request.followUp?.currentModel;
+}
+
+/** Every route's score, best first. */
+function sortedScores(pick: IModelRouterPick | undefined): [string, number][] {
+	return Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a);
+}
+
+/** The routes that matched the message best on its own, best first, which a client says to whoever is asked to change the router. */
+function matchesOf({ pick }: IModelRouterDecisionInput): IAgentModelRouterDecisionMatch[] {
+	return sortedScores(pick)
+		.map(([route, probability]) => ({ route, percent: toPercent(probability) }))
+		.filter(match => match.percent > 0)
+		.slice(0, MAX_MODEL_ROUTER_DECISION_MATCHES);
 }
 
 /** What the router did with the turn, from how it was routed. */
@@ -202,9 +246,13 @@ function describeAnswer(input: IModelRouterDecisionInput, action: ModelRouterDec
 	return [describeModel(action, input), '', describeReason(input, action), ...(matched ? ['', localize('modelRouterDecision.scores', "How well each route matched:"), '', matched] : [])].join('\n');
 }
 
-/** A score as a share, which reads as how sure the router was. */
+/** A score as a share out of a hundred, which reads as how sure the router was. */
+function toPercent(probability: number): number {
+	return Math.round(Math.max(0, Math.min(1, probability)) * 100);
+}
+
 function percent(probability: number): string {
-	return `${Math.round(Math.max(0, Math.min(1, probability)) * 100)}%`;
+	return `${toPercent(probability)}%`;
 }
 
 interface IRouteScores {
@@ -217,12 +265,13 @@ interface IRouteScores {
 }
 
 /** How well each route matched, with the route the turn runs on marked. */
-function describeScores({ pick, request, route, routed, routeModels }: IModelRouterDecisionInput): IRouteScores | undefined {
-	const scores = Object.entries(pick?.probabilities ?? {}).sort(([, a], [, b]) => b - a);
+function describeScores(input: IModelRouterDecisionInput): IRouteScores | undefined {
+	const { pick, route, routeModels } = input;
+	const scores = sortedScores(pick);
 	if (!scores.length) {
 		return undefined;
 	}
-	const previous = routed.kept ? undefined : request.followUp?.currentModel;
+	const previous = previousRouteOf(input);
 	const rows = (listed: typeof scores) => table(
 		[localize('modelRouterDecision.route', "Route"), localize('modelRouterDecision.model', "Model"), localize('modelRouterDecision.match', "Match"), ''],
 		listed.map(([name, probability]) => {
@@ -259,10 +308,6 @@ function describeDetails(input: IModelRouterDecisionInput): string {
 			: input.continuesEarlierWork
 				? localize('modelRouterDecision.continues.yes', "Does it continue earlier work? Yes, the {0} work ({1}).", earlier, share)
 				: localize('modelRouterDecision.continues.unsure', "Does it continue earlier work? Not clearly: the {0} work came closest ({1}), which is too unsure to go by.", earlier, share));
-	}
-	const unusedScores = usedScores(input.reason) ? undefined : describeScores(input)?.all;
-	if (unusedScores) {
-		blocks.push(localize('modelRouterDecision.matchNotUsed', "How well each route matched the message on its own, which was not used because the message continues earlier work:"), unusedScores);
 	}
 	if (pick?.effortScore !== undefined) {
 		const estimate = pick.effortScore.toFixed(1);

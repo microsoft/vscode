@@ -91,6 +91,26 @@ export function isModelRouterListed(languageModelsService: Pick<ILanguageModelsS
 	});
 }
 
+/**
+ * The model a chat about changing the router of `file` starts on: the model of the router's first route, which
+ * is the one the router falls back to. A chat on the router itself would be routed by the router it is asked to
+ * change. None when the router is not listed, or its agent does not say which model its first route runs on.
+ */
+export function getModelRouterTuningModel(languageModelsService: Pick<ILanguageModelsService, 'getLanguageModelIds' | 'lookupLanguageModel'>, file: URI): string | undefined {
+	const identifiers = languageModelsService.getLanguageModelIds();
+	const router = identifiers
+		.map(identifier => languageModelsService.lookupLanguageModel(identifier))
+		.find((metadata): metadata is ILanguageModelChatMetadata => isListedModelRouter(metadata) && !!metadata.detailsResource && isEqual(URI.revive(metadata.detailsResource), file));
+	const modelId = router?.modelRouterRoutes?.at(0)?.modelId;
+	if (!router || modelId === undefined) {
+		return undefined;
+	}
+	return identifiers.find(identifier => {
+		const metadata = languageModelsService.lookupLanguageModel(identifier);
+		return metadata?.id === modelId && metadata.vendor === router.vendor && metadata.targetChatSessionType === router.targetChatSessionType;
+	});
+}
+
 /** A router's file as it was read to be changed. */
 export interface IOpenedModelRouter {
 	readonly file: URI;
@@ -130,6 +150,11 @@ export class ModelRoutersViewModel extends Disposable {
 			this._routers = this.readRouters();
 			this._onDidChange.fire();
 		}));
+	}
+
+	/** The model a chat about changing `item` starts on, if its agent says which model its first route runs on. */
+	getTuningModel(item: IModelRouterItem): string | undefined {
+		return item.file ? getModelRouterTuningModel(this.languageModelsService, item.file) : undefined;
 	}
 
 	private readRouters(): IModelRouterItem[] {

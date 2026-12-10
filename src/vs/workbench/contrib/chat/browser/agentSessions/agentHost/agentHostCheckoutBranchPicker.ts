@@ -5,18 +5,19 @@
 
 import * as dom from '../../../../../../base/browser/dom.js';
 import { Event } from '../../../../../../base/common/event.js';
-import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, IDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { isEqual } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import type { ResolveSessionConfigResult, SessionConfigPropertySchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
+import { getSessionCheckoutBranchProperty } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
+import type { ResolveSessionConfigResult, SessionConfigSchema } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
 import type { SessionState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { type IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import type { IChatWidget } from '../../chat.js';
-import { AgentHostChatInputPicker, isGenericConfigPickerProperty } from './agentHostChatInputPicker.js';
+import { AgentHostChatInputPicker } from './agentHostChatInputPicker.js';
 import { IAgentHostSessionWorkingDirectoryResolver } from './agentHostSessionWorkingDirectoryResolver.js';
 import { IAgentHostNewSessionFolderService } from './agentHostNewSessionFolderService.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
@@ -28,23 +29,14 @@ import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { affectsAgentHostProviderPreference, IAgentHostService, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 
-/**
- * Direct-render chip lane for agent-host session-config properties that are
- * advertised by the agent's schema but are NOT handled by a dedicated
- * well-known picker (e.g. Claude's custom approval-mode property).
- *
- * Unlike the dedicated chips, this lane is not registered with
- * `MenuId.ChatInputSecondary`. It owns its own DOM container and creates
- * one {@link AgentHostChatInputPicker} per generic property, syncing the
- * set of chips whenever the active session's schema changes.
- */
-export class AgentHostGenericConfigChips extends Disposable {
+/** Mounts the checkout branch picker only while the host offers it. */
+export class AgentHostCheckoutBranchPicker extends Disposable {
 
 	private _container: HTMLElement | undefined;
 
-	private readonly _chips = this._register(new DisposableMap<string>());
+	private readonly _chip = this._register(new MutableDisposable<DisposableStore>());
 	private readonly _draftListeners = this._register(new DisposableStore());
-	private readonly _chipElements = new Map<string, HTMLElement>();
+	private _slot: HTMLElement | undefined;
 
 	/** Subscription to the active session, replaced when its resource or owning connection changes. */
 	private readonly _subRef = this._register(new MutableDisposable<IDisposable & IAgentHostSessionResolution & {
@@ -69,7 +61,7 @@ export class AgentHostGenericConfigChips extends Disposable {
 		@IWorkspaceTrustManagementService workspaceTrustManagementService: IWorkspaceTrustManagementService,
 	) {
 		super();
-		this._initialConfig = this._register(new AgentHostInitialSessionConfig(error => this._logService.warn('[AgentHostGenericConfigChips] Failed to resolve initial session configuration', error), workspaceTrustManagementService));
+		this._initialConfig = this._register(new AgentHostInitialSessionConfig(error => this._logService.warn('[AgentHostCheckoutBranchPicker] Failed to resolve initial session configuration', error), workspaceTrustManagementService));
 		this._register(this._initialConfig.onDidInvalidate(() => this._invalidateInitialResolve()));
 		this._register(this._widget.onDidChangeViewModel(() => this._reattach()));
 		this._register(this._configurationService.onDidChangeConfiguration(event => {
@@ -118,7 +110,7 @@ export class AgentHostGenericConfigChips extends Disposable {
 	}
 
 	getCompactableElements(): readonly HTMLElement[] {
-		return Array.from(this._chipElements.values()).filter(element => element.classList.contains('agent-host-chat-input-picker-has-icon'));
+		return this._slot?.classList.contains('agent-host-chat-input-picker-has-icon') ? [this._slot] : [];
 	}
 
 	private _reattach(): void {
@@ -173,7 +165,7 @@ export class AgentHostGenericConfigChips extends Disposable {
 			this._sync();
 			return;
 		}
-		const ref = resolution.connection.getSubscription(StateComponents.Session, resolution.backendSession, 'AgentHostGenericConfigChips');
+		const ref = resolution.connection.getSubscription(StateComponents.Session, resolution.backendSession, 'AgentHostCheckoutBranchPicker');
 		const sub = ref.object;
 		const listener = Event.any(sub.onDidChange, sub.onDidError ?? Event.None)(() => this._sync());
 		const creationListener = retrySessionConfigSubscriptionOnCreation(resolution.connection, resolution.backendSession, sub, () => this._reattach());
@@ -220,7 +212,7 @@ export class AgentHostGenericConfigChips extends Disposable {
 			?? this._workspaceContextService.getWorkspace().folders[0]?.uri;
 	}
 
-	private _readSchemaProperties(): readonly [string, SessionConfigPropertySchema][] | undefined {
+	private _readSchema(): SessionConfigSchema | undefined {
 		const sessionResource = this._widget.viewModel?.sessionResource;
 		if (this._subRef.value && this._subRef.value.sub.value !== undefined) {
 			const state = this._subRef.value.sub.value;
@@ -228,10 +220,10 @@ export class AgentHostGenericConfigChips extends Disposable {
 				return undefined;
 			}
 			const overlay = sessionResource ? this._provisional.getResolvedConfig(sessionResource) : undefined;
-			return Object.entries((overlay?.schema ?? state.config.schema).properties);
+			return overlay?.schema ?? state.config.schema;
 		}
 		if (this._initialResolved && sessionResource && this._initialResolved.sessionResource.toString() === sessionResource.toString()) {
-			return Object.entries(this._initialResolved.result.schema.properties);
+			return this._initialResolved.result.schema;
 		}
 		return undefined;
 	}
@@ -240,49 +232,22 @@ export class AgentHostGenericConfigChips extends Disposable {
 		if (!this._container) {
 			return;
 		}
-		const entries = this._readSchemaProperties();
 		const sessionResource = this._widget.viewModel?.sessionResource;
 		const isStartedSession = !!sessionResource && !(isUntitledChatSession(sessionResource) && toAgentHostBackendSessionUri(sessionResource, this._connectionsService));
-		const desired = new Set<string>();
-		if (entries) {
-			const configSchema = { type: 'object' as const, properties: Object.fromEntries(entries) };
-			for (const [property, schema] of entries) {
-				if (!isGenericConfigPickerProperty(property, schema, isStartedSession, configSchema)) {
-					continue;
-				}
-				desired.add(property);
-			}
+		const schema = this._readSchema();
+		const checkout = schema && getSessionCheckoutBranchProperty(schema);
+		if (!checkout || (isStartedSession && checkout.schema.sessionMutable !== true)) {
+			this._chip.clear();
+			return;
 		}
-
-		// Remove chips for properties no longer in the schema (or now claimed
-		// by a dedicated picker).
-		for (const property of [...this._chips.keys()]) {
-			if (!desired.has(property)) {
-				this._chips.deleteAndDispose(property);
-				this._chipElements.delete(property);
-			}
+		if (this._chip.value) {
+			return;
 		}
-
-		// Add chips for newly-appearing generic properties.
-		for (const property of desired) {
-			if (this._chips.has(property)) {
-				continue;
-			}
-			const chip = this._instantiationService.createInstance(AgentHostChatInputPicker, this._widget, property);
-			// `chat-input-picker-item` matches the class that
-			// `ChatInputPickerActionViewItem` applies to the dedicated
-			// chips' container — required so the secondary-toolbar styling
-			// in `chat.css` (height, padding, chevron) applies here too.
-			const slot = dom.append(this._container, dom.$('.agent-host-generic-chip-slot.chat-input-picker-item'));
-			this._chips.set(property, {
-				dispose: () => {
-					chip.dispose();
-					slot.remove();
-					this._chipElements.delete(property);
-				},
-			});
-			this._chipElements.set(property, slot);
-			chip.render(slot, true);
-		}
+		const store = new DisposableStore();
+		this._chip.value = store;
+		const chip = store.add(this._instantiationService.createInstance(AgentHostChatInputPicker, this._widget, checkout.key));
+		const slot = this._slot = dom.append(this._container, dom.$('.agent-host-generic-chip-slot.chat-input-picker-item'));
+		store.add({ dispose: () => { slot.remove(); this._slot = undefined; } });
+		chip.render(slot);
 	}
 }

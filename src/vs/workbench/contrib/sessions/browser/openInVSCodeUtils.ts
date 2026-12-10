@@ -230,9 +230,9 @@ function describeDevTunnelError(error: unknown, name: string): string {
 		case 'unsupported':
 			return localize('openInVSCode.devTunnelUnsupportedByVSCode', "VS Code on '{0}' doesn't support Dev Tunnels.", name);
 		case 'signInRequired':
-			return localize('openInVSCode.devTunnelSignInRequired', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with. On '{0}', turn on Remote Tunnel Access once with that account, then try again.", name);
+			return localize('openInVSCode.devTunnelSignInRequired', "VS Code on '{0}' has no Dev Tunnels sign-in for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.", name);
 		case 'signInRejected':
-			return localize('openInVSCode.devTunnelSignInRejected', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with. On '{0}', turn on Remote Tunnel Access with that account to sign in again, then try again.", name);
+			return localize('openInVSCode.devTunnelSignInRejected', "Dev Tunnels rejected the sign-in that VS Code on '{0}' has for the GitHub account that '{0}' is shared with. On '{0}', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account again, then retry.", name);
 		case 'failed':
 			return localize('openInVSCode.devTunnelFailed', "The Dev Tunnel on '{0}' couldn't start. See the Remote Tunnel Service log on '{0}' for details.", name);
 		default:

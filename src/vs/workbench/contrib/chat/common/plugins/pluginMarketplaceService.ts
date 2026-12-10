@@ -62,6 +62,7 @@ export const enum PluginSourceKind {
 	GitUrl = 'url',
 	Npm = 'npm',
 	Pip = 'pip',
+	Archive = 'archive',
 }
 
 export interface IRelativePathPluginSource {
@@ -102,12 +103,31 @@ export interface IPipPluginSource {
 	readonly registry?: string;
 }
 
+interface IArchivePluginSource {
+	readonly kind: PluginSourceKind.Archive;
+}
+
 export type IPluginSourceDescriptor =
 	| IRelativePathPluginSource
 	| IGitHubPluginSource
 	| IGitUrlPluginSource
 	| INpmPluginSource
-	| IPipPluginSource;
+	| IPipPluginSource
+	| IArchivePluginSource;
+
+/**
+ * Whether the workbench can install plugins of the given source kind. Archive
+ * entries are only retained so that install attempts can explain why they fail.
+ */
+export function isPluginSourceSupported(kind: PluginSourceKind): boolean {
+	return kind !== PluginSourceKind.Archive;
+}
+
+export function checkPluginSourceSupported(kind: PluginSourceKind): void {
+	if (!isPluginSourceSupported(kind)) {
+		throw new Error(localize('archivePluginNotSupported', "Archive-based plugins cannot be installed by the Local harness. Switch to the Copilot harness to install this plugin."));
+	}
+}
 
 export interface IMarketplacePlugin {
 	readonly name: string;
@@ -148,6 +168,7 @@ export function getMarketplacePluginRepositoryUri(plugin: Pick<IMarketplacePlugi
 			return getGitHubRepositoryUri(plugin.marketplaceReference.githubRepo);
 		case PluginSourceKind.Npm:
 		case PluginSourceKind.Pip:
+		case PluginSourceKind.Archive:
 			return undefined;
 	}
 }
@@ -988,17 +1009,12 @@ export class PluginMarketplaceService extends Disposable implements IPluginMarke
 
 			try {
 				const plugins = await this._readPluginsForInstalledEntry(reference, CancellationToken.None);
-				// A marketplace that resolves but no longer lists the entry (a renamed or
-				// removed plugin) must not fall back: marketplace plugin directories
-				// usually hold a manifest too, and reading it would reclassify the entry
-				// as a direct source rooted at the marketplace repository, sending later
-				// updates to the wrong place. Only an absent marketplace index means the
-				// entry came from a single-plugin repo installed via
-				// `installPluginFromSource`, whose descriptor lives in the recorded
-				// install directory.
-				const match = plugins.length === 0
+				// Preserve the manifest fallback for single-plugin sources without reclassifying removed or renamed entries.
+				const onlyPlugin = plugins.length === 1 ? plugins[0] : undefined;
+				const useInstalledManifest = plugins.length === 0 || (onlyPlugin?.sourceDescriptor.kind === PluginSourceKind.Archive && (!entry.name || onlyPlugin.name === entry.name));
+				const match = useInstalledManifest
 					? await this.readSinglePluginManifest(entry.pluginUri, reference)
-					: plugins.find(p => entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri));
+					: plugins.find(p => isPluginSourceSupported(p.sourceDescriptor.kind) && (entry.name ? p.name === entry.name : isEqual(this._pluginRepositoryService.getPluginInstallUri(p), entry.pluginUri)));
 				if (match) {
 					this._pluginMetadata.set(key, match);
 					hydrated++;
@@ -1365,6 +1381,9 @@ export function parsePluginSource(
 	}
 
 	switch (rawSource.source) {
+		case 'archive':
+			// Retain unsupported entries so installation can explain why they cannot be installed.
+			return { kind: PluginSourceKind.Archive };
 		case 'github': {
 			if (typeof rawSource.repo !== 'string' || !rawSource.repo) {
 				logContext.logService.warn(`${logContext.logPrefix} Skipping plugin '${logContext.pluginName}': github source is missing required 'repo' field`);
@@ -1520,6 +1539,10 @@ export function hasSourceChanged(installed: IPluginSourceDescriptor, marketplace
 }
 
 function getMarketplaceReadmeUri(sourceDescriptor: IPluginSourceDescriptor, reference: IMarketplaceReference, source: string, repoDir?: URI): URI | undefined {
+	if (sourceDescriptor.kind === PluginSourceKind.Archive) {
+		return undefined;
+	}
+
 	if (sourceDescriptor.kind === PluginSourceKind.GitHub) {
 		const ref = sourceDescriptor.sha ?? sourceDescriptor.ref ?? 'main';
 		const normalizedPath = sourceDescriptor.path?.trim().replace(/^\.?\/+|\/+$/g, '');

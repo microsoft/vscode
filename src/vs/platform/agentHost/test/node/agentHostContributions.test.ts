@@ -37,6 +37,7 @@ import { createTestSessionStateStore } from './chatMetadataTestHelpers.js';
 import { createNullSessionDataService } from '../common/sessionTestHelpers.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 class TestChangesetOperationService extends Disposable implements IAgentHostChangesetOperationService {
 	declare readonly _serviceBrand: undefined;
@@ -111,7 +112,7 @@ suite('AgentHostContributions', () => {
 			[IArtifactIntegrationRegistry, artifacts],
 			[IAgentHostGitHubService, github],
 			[IAgentHostGitHubEndpointService, new class extends mock<IAgentHostGitHubEndpointService>() { }()],
-			[IAgentHostGitService, new class extends mock<IAgentHostGitService>() { }()],
+			[IAgentHostGitService, new TestAgentHostGitService()],
 			[IAgentHostArtifactEventService, disposables.add(new AgentHostArtifactEventService())],
 			[ISessionDataService, sessionDataService],
 			[IAgentHostSessionStateStore, createTestSessionStateStore(disposables.add(new AgentHostDatabase(':memory:')), sessionDataService)],

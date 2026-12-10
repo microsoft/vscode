@@ -843,19 +843,6 @@ function parseModelRouterText(content: string, fileName: string, maxBytes: numbe
 	};
 }
 
-/**
- * A route's `when` with `request` as one more of the example requests it ends with, in the words a route's
- * examples are written in: `<when> Examples: "…"; "…"`.
- */
-export function withModelRouteExample(when: string, request: string): string {
-	const text = when.trim();
-	const example = JSON.stringify(request);
-	if (/Examples: "(?:[^"\\]|\\.)*"(?:; "(?:[^"\\]|\\.)*")*$/.test(text)) {
-		return `${text}; ${example}`;
-	}
-	return text ? `${text} Examples: ${example}` : `Examples: ${example}`;
-}
-
 /** The size of the router text sent with each decision, measured as the runtime measures requests. */
 export function modelRouterDecisionTextBytes(guidance: string, routes: readonly Pick<IModelRouterRoute, 'when'>[]): number {
 	return VSBuffer.fromString(JSON.stringify([guidance, routes.map(route => route.when)])).byteLength;
@@ -1506,6 +1493,7 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 		return {
 			...(route.name ? { name: route.name } : {}),
 			model: model.name,
+			modelId: model.id,
 			...(route.when ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
 			...(contextTokens ? { contextTokens } : {}),
