@@ -414,6 +414,11 @@ const registry = Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Con
 					mode: 'startup'
 				}
 			},
+			'workbench.editor.openLinksInModalOnMiddleClick': {
+				'type': 'boolean',
+				'description': localize('openLinksInModalOnMiddleClick', "Controls whether middle-clicking a link in chat or the Markdown editor opens the target in a modal editor overlay."),
+				'default': false
+			},
 			'workbench.editor.swipeToNavigate': {
 				'type': 'boolean',
 				'description': localize('swipeToNavigate', "Navigate between open files using three-finger swipe horizontally. Note that System Preferences > Trackpad > More Gestures > 'Swipe between pages' must be set to 'Swipe with two or three fingers'."),

@@ -34,6 +34,10 @@ import { IContextMenuMenuDelegate, IContextMenuService, IContextViewService } fr
 import { IHoverService } from '../../../platform/hover/browser/hover.js';
 import { HoverService } from '../../../platform/hover/browser/hoverService.js';
 import { INotificationService, NotificationsFilter, Severity } from '../../../platform/notification/common/notification.js';
+import { asCssVariableName, DEFAULT_COLOR_CONFIG_VALUE } from '../../../platform/theme/common/colorUtils.js';
+import { iconForeground } from '../../../platform/theme/common/colors/baseColors.js';
+import { toolbarActiveBackground } from '../../../platform/theme/common/colors/editorColors.js';
+import { listInactiveSelectionBackground } from '../../../platform/theme/common/colors/listColors.js';
 import { IThemeService } from '../../../platform/theme/common/themeService.js';
 import { TestThemeService } from '../../../platform/theme/test/common/testThemeService.js';
 import { ILayoutService } from '../../../platform/layout/browser/layoutService.js';
@@ -62,7 +66,9 @@ import { IsSessionsWindowContext, LayoutModeContext, NotificationsCenterVisibleC
 import { IWindowCommandContext } from '../../../workbench/common/windowCommandContext.js';
 import { stubSessionsHostLayout } from './sessionsHostLayoutTestUtils.js';
 import { ColorThemeData } from '../../../workbench/services/themes/common/colorThemeData.js';
-import { MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
+import { ExtensionData } from '../../../workbench/services/themes/common/workbenchThemeService.js';
+import { agentsActivityBarBackground, agentsBackground } from '../../../workbench/common/agentsColors.js';
+import { ACTIVITY_BAR_ACTIVE_BACKGROUND, ACTIVITY_BAR_FOREGROUND, ACTIVITY_BAR_INACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_BACKGROUND, MODERN_ACTIVITY_BAR_ITEM_HOVER_FOREGROUND, MODERN_TAB_ACTIVE_BACKGROUND, MODERN_TAB_ACTIVE_FOREGROUND, MODERN_TAB_HOVER_BACKGROUND } from '../../../workbench/common/theme.js';
 import { getNotificationsActivityBarFocusRestorer, NotificationsActivityBarContribution, NotificationsActivityBarStatus } from '../../browser/notificationsActivityBar.contribution.js';
 import { HIDE_NOTIFICATIONS_CENTER, INotificationsToastController, registerNotificationCommands, TOGGLE_NOTIFICATIONS_CENTER } from '../../../workbench/browser/parts/notifications/notificationsCommands.js';
 import { NotificationsCenter } from '../../../workbench/browser/parts/notifications/notificationsCenter.js';
@@ -294,6 +300,138 @@ suite('Sessions - Session Activity Bar', () => {
 		disposables.add(new NotificationsActivityBarContribution(service));
 		return service;
 	}
+
+	test('keeps resting and checked docked icons legible on the light Agents shell', () => {
+		const theme = ColorThemeData.createUnloadedTheme('vs', {
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#e4e6f122',
+		});
+		theme.settingsId = 'Visual Studio Light';
+		theme.extensionData = ExtensionData.fromName('vscode', 'theme-defaults', true);
+		const themeService = new TestThemeService(theme);
+		const { root, activityBar } = createActivityBar(store, [changes, { ...browser, checked: true }], { themeService });
+		root.classList.add('vs');
+		root.style.backgroundColor = `var(${asCssVariableName(agentsBackground)})`;
+		for (const [name, value] of [['spacing-size240', '24px'], ['spacing-size60', '6px'], ['strokeThickness', '1px']]) {
+			root.style.setProperty(`--vscode-${name}`, value);
+		}
+		activityBar.setFloating(false);
+
+		const resting = activityBar.element.querySelector<HTMLElement>('.codicon-git-compare')!;
+		const checked = activityBar.element.querySelector<HTMLElement>('.action-label.checked')!;
+		const palette = () => {
+			const currentTheme = themeService.getColorTheme();
+			for (const id of [agentsBackground, agentsActivityBarBackground, ACTIVITY_BAR_FOREGROUND, ACTIVITY_BAR_INACTIVE_FOREGROUND, ACTIVITY_BAR_ACTIVE_BACKGROUND, iconForeground, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND, MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND, toolbarActiveBackground]) {
+				root.style.setProperty(asCssVariableName(id), currentTheme.getColor(id)?.toString() ?? '');
+			}
+			const parse = Color.Format.CSS.parse;
+			const shell = parse(mainWindow.getComputedStyle(root).backgroundColor)!.makeOpaque(Color.white);
+			const chatWindow = activityBar.element.closest('.agents-chat-window');
+			const backdrop = chatWindow ? parse(mainWindow.getComputedStyle(chatWindow).backgroundColor)!.makeOpaque(shell) : shell;
+			const rail = parse(mainWindow.getComputedStyle(activityBar.element).backgroundColor)!.makeOpaque(backdrop);
+			const selectedStyle = mainWindow.getComputedStyle(checked, '::after');
+			const selectedFill = parse(selectedStyle.backgroundColor)!;
+			const selectedBackground = selectedFill.makeOpaque(rail);
+			const restingColor = parse(mainWindow.getComputedStyle(resting).color)!;
+			const checkedColor = parse(mainWindow.getComputedStyle(checked).color)!;
+			return {
+				colors: [restingColor.toString(), checkedColor.toString(), selectedFill.toString()],
+				contrast: [restingColor.makeOpaque(rail).getContrastRatio(rail) >= 3, checkedColor.makeOpaque(selectedBackground).getContrastRatio(selectedBackground) >= 3],
+				hasHighlight: parseFloat(selectedStyle.width) > 0 && parseFloat(selectedStyle.height) > 0,
+				hasSelectionOutline: selectedStyle.outlineStyle === 'solid' && parseFloat(selectedStyle.outlineWidth) > 0,
+			};
+		};
+		const customize = (colors: Parameters<ColorThemeData['setCustomColors']>[0]) => {
+			theme.setCustomColors(colors);
+			themeService.fireThemeChange();
+			return palette();
+		};
+		const initial = palette();
+		const darkRail = customize({ [agentsActivityBarBackground]: '#000000f0' });
+		const midtoneRail = customize({ [agentsActivityBarBackground]: '#666666' });
+		const transparentSelection = customize({ [agentsActivityBarBackground]: '#666666', [ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#00000000' });
+		const fillOnly = customize({ [ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#e4e6f1' });
+		const activeForegroundOnly = customize({ [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#223344' });
+		const inheritedInactive = customize({ [ACTIVITY_BAR_FOREGROUND]: '#00ff00' });
+		const transparentToolbarFill = customize({ [toolbarActiveBackground]: '#00000000' });
+		const inheritedListFill = customize({
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: DEFAULT_COLOR_CONFIG_VALUE,
+			[listInactiveSelectionBackground]: '#ffff00',
+		});
+		const restored = customize({});
+
+		assert.deepStrictEqual({
+			initial,
+			darkRail: [darkRail.colors.slice(0, 2), darkRail.contrast],
+			midtoneRail: [midtoneRail.colors[0], midtoneRail.contrast[0]],
+			transparentSelection: [transparentSelection.colors, transparentSelection.contrast, transparentSelection.hasSelectionOutline],
+			fillOnly: [fillOnly.colors, fillOnly.contrast],
+			activeForegroundOnly: activeForegroundOnly.colors[1],
+			inheritedInactive: inheritedInactive.colors[0],
+			transparentToolbarFill: [transparentToolbarFill.colors.slice(1), transparentToolbarFill.contrast[1]],
+			inheritedListFill: [inheritedListFill.colors.slice(1), inheritedListFill.contrast[1]],
+			restored,
+		}, {
+			initial: { colors: ['#424242', '#424242', theme.getColor(toolbarActiveBackground)!.toString()], contrast: [true, true], hasHighlight: true, hasSelectionOutline: false },
+			darkRail: [['rgba(255, 255, 255, 0.4)', '#ffffff'], [true, true]],
+			midtoneRail: ['#ffffff', true],
+			transparentSelection: [['#ffffff', '#ffffff', Color.transparent.toString()], [true, true], true],
+			fillOnly: [['#424242', '#424242', '#e4e6f1'], [true, true]],
+			activeForegroundOnly: '#223344',
+			inheritedInactive: 'rgba(0, 255, 0, 0.4)',
+			transparentToolbarFill: [['#424242', theme.getColor(MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND)!.toString()], true],
+			inheritedListFill: [['#424242', '#ffff00'], true],
+			restored: initial,
+		});
+
+		const aliasTheme = ColorThemeData.createUnloadedTheme('vs');
+		aliasTheme.setCustomColors({
+			[MODERN_TAB_ACTIVE_FOREGROUND]: '#ffffff',
+			[MODERN_TAB_ACTIVE_BACKGROUND]: '#e4e6f1',
+		});
+		themeService.setTheme(aliasTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#ffffff', '#e4e6f1']);
+
+		const inheritedFillTheme = ColorThemeData.createUnloadedTheme('vs', { [MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff' });
+		inheritedFillTheme.settingsId = 'Light+';
+		inheritedFillTheme.extensionData = theme.extensionData;
+		inheritedFillTheme.setCustomColors({ [MODERN_TAB_ACTIVE_BACKGROUND]: '#e4e6f1' });
+		themeService.setTheme(inheritedFillTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#424242', '#e4e6f1']);
+
+		const extensionTheme = ColorThemeData.createUnloadedTheme('vs', {
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_FOREGROUND]: '#ffffff',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#e4e6f122',
+		});
+		extensionTheme.settingsId = 'Light+';
+		extensionTheme.extensionData = ExtensionData.fromName('example', 'theme-defaults');
+		themeService.setTheme(extensionTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#ffffff', Color.fromHex('#e4e6f122').toString()]);
+
+		const extensionFillTheme = ColorThemeData.createUnloadedTheme('vs', {
+			[agentsActivityBarBackground]: '#acacac',
+			[MODERN_ACTIVITY_BAR_ITEM_ACTIVE_BACKGROUND]: '#acacac',
+		});
+		themeService.setTheme(extensionFillTheme);
+		assert.deepStrictEqual(palette().colors.slice(1), ['#424242', '#acacac']);
+
+		const chatWindow = append(root, $('.agents-chat-window'));
+		chatWindow.style.backgroundColor = root.style.backgroundColor;
+		append(chatWindow, activityBar.element);
+		themeService.setTheme(theme);
+		const translucentShell = customize({ [agentsBackground]: '#0000006b' });
+		const opaqueSelectedFill = customize({ [agentsBackground]: '#ffffff80', [ACTIVITY_BAR_ACTIVE_BACKGROUND]: '#f3f3f3' });
+		const opaqueRail = customize({ [agentsBackground]: '#0000006b', [agentsActivityBarBackground]: '#f3f3f3' });
+		assert.deepStrictEqual({
+			translucentShell: [translucentShell.colors[1], translucentShell.contrast[1]],
+			opaqueSelectedFill: [opaqueSelectedFill.colors.slice(1), opaqueSelectedFill.contrast[1]],
+			opaqueRail: [opaqueRail.colors[1], opaqueRail.contrast[1]],
+		}, {
+			translucentShell: ['#ffffff', true],
+			opaqueSelectedFill: [['#424242', '#f3f3f3'], true],
+			opaqueRail: ['#424242', true],
+		});
+	});
 
 	test('preserves customized activity bar hover colors and restores the toolbar palette', () => {
 		const theme = ColorThemeData.createUnloadedTheme('vs', {

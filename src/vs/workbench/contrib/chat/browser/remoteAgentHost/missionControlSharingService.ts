@@ -11,7 +11,7 @@ import { getErrorMessage, isCancellationError } from '../../../../../base/common
 import { Disposable, DisposableStore, MutableDisposable } from '../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../base/common/map.js';
 import { Schemas } from '../../../../../base/common/network.js';
-import { autorun, observableValue } from '../../../../../base/common/observable.js';
+import { autorun, derived, IObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isWindows } from '../../../../../base/common/platform.js';
 import { extUriBiasedIgnorePathCase } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -49,7 +49,11 @@ export class MissionControlSharingService extends Disposable implements IMission
 	declare readonly _serviceBrand: undefined;
 	readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 	readonly environmentName = observableValue<string | undefined>(this, undefined);
-	private _enabled = false;
+	private readonly _enabledValue = observableValue<boolean>(this, false);
+	readonly enabled: IObservable<boolean> = derived(this, reader => this._enabledValue.read(reader) && this._availabilityService.available.read(reader) !== false);
+	/** The user's choice to share, as remembered across restarts. */
+	private get _enabled(): boolean { return this._enabledValue.get(); }
+	private set _enabled(enabled: boolean) { this._enabledValue.set(enabled, undefined); }
 	private _configured = false;
 	private _generation = 0;
 	private _accountId: string | undefined;

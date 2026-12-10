@@ -32,7 +32,7 @@ import { IAgentHostCompletions } from '../agentHostCompletions.js';
 import { IAgentHostProviderService } from '../agentHostProviderService.js';
 import { IAgentHostProxyResolver } from '../agentHostProxyResolver.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../agentHostStateManager.js';
-import { ProtocolServerHandler } from '../protocolServerHandler.js';
+import { ProtocolServerHandler, type IProtocolServerDevTunnel } from '../protocolServerHandler.js';
 import { MissionControlAccountPolicy } from './missionControlAccountPolicy.js';
 import { MissionControlEnvironment, type IMissionControlRelayDiagnostic } from './missionControlEnvironment.js';
 import { toMissionControlSocket, type MissionControlProtocolServer, type MissionControlPublishDiagnostic, type MissionControlRelayCloseReason } from './missionControlProtocolServer.js';
@@ -58,6 +58,8 @@ interface IMissionControlHostOptions {
 	readonly publishTelemetryClock?: StopWatch;
 	readonly clientFileSystemProvider: AgentHostClientFileSystemProvider;
 	readonly trackProtocolHandler: (handler: ProtocolServerHandler) => IDisposable;
+	/** Shares this host through a Dev Tunnel next to its GitHub environment, at the request of a relay client. */
+	readonly devTunnel?: IProtocolServerDevTunnel;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -469,6 +471,7 @@ export class MissionControlHost extends Disposable {
 						? { principal, getCredential: request => this._authenticationService.getSharedCredential(request) }
 						: undefined;
 				} : undefined,
+				relayAutomationsUseHostCredentials: this._authenticationService.useLocalCredentials,
 				relayRoots: relay.rootMeta ? undefined : roots,
 				relayRootMeta: relay.rootMeta,
 				ahpLogDirectory: this._ahpLogDirectory,
@@ -478,6 +481,7 @@ export class MissionControlHost extends Disposable {
 				sessionSummaryFilter: summary => !readSessionExternal(summary._meta),
 				sessionListAdapter: toMissionControlSessionList,
 				extension: relay.rootMeta ? this._instantiationService.createInstance(MissionControlCopilotExtension, this._projects) : undefined,
+				devTunnel: this._options.devTunnel,
 				relayResourceRoots: readOnly => this._resourceRoots(readOnly, getRoots()),
 				defaultDirectory: directory ? URI.file(directory).toString() : undefined,
 				completionTriggerCharacters: this._completions.triggerCharacters,

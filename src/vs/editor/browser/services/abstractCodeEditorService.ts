@@ -279,9 +279,9 @@ export abstract class AbstractCodeEditorService extends Disposable implements IC
 
 	abstract getActiveCodeEditor(): ICodeEditor | null;
 
-	async openCodeEditor(input: IResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean): Promise<ICodeEditor | null> {
+	async openCodeEditor(input: IResourceEditorInput, source: ICodeEditor | null, sideBySide?: boolean, modal?: boolean): Promise<ICodeEditor | null> {
 		for (const handler of this._codeEditorOpenHandlers) {
-			const candidate = await handler(input, source, sideBySide);
+			const candidate = await handler(input, source, sideBySide, modal);
 			if (candidate !== null) {
 				return candidate;
 			}

@@ -737,7 +737,9 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 				signal.throwIfAborted();
 				const target = await this.#linkOpener.resolveDocumentLink(message.href, document.uri);
 				signal.throwIfAborted();
-				if (!message.openToSide && message.href.includes('#')) {
+				const openInModal = Boolean(message.middleClick) && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('openLinksInModalOnMiddleClick', false);
+				const openToSide = !openInModal && Boolean(message.openToSide);
+				if (!openToSide && !openInModal && message.href.includes('#')) {
 					const range = getInDocumentLinkTargetRange(document, target, sync.text);
 					const version = sync.version;
 					if (range && version) {
@@ -745,8 +747,8 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 						return;
 					}
 				}
-				const viewColumn = message.openToSide ? vscode.ViewColumn.Beside : undefined;
-				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn);
+				const viewColumn = openToSide ? vscode.ViewColumn.Beside : undefined;
+				await this.#linkOpener.openResolvedDocumentLink(message.href, document.uri, target, viewColumn, openInModal);
 			},
 			addComment: comments.addComment,
 			deleteComment: comments.deleteComment,
