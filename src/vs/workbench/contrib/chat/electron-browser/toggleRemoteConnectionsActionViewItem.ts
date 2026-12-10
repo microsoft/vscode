@@ -134,10 +134,12 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		}));
 		// The offered methods and the rename target are also resolved when the menu opens, e.g. while the Dev Tunnel state loads.
 		const openMenu = this._register(new MutableDisposable());
-		const getOffer = () => `${this._sharing.offersDevTunnel()}:${this._sharing.nameMethod}`;
+		const getOffer = () => `${this._sharing.gitHubEnvironmentsAvailability}:${this._sharing.offersDevTunnel()}:${this._sharing.nameMethod}`;
 		this._register(this._dropdown.onDidChangeMenuVisibility(visible => {
 			const shown = visible ? getOffer() : undefined;
 			openMenu.value = shown !== undefined ? this._sharing.onDidChange(() => {
+				// Logged in every experiment arm, as the arms keep or close the open menu.
+				this._sharing.logOfferDevTunnelExperimentTrigger();
 				if (getOffer() !== shown) {
 					this._dropdown.hide();
 				}

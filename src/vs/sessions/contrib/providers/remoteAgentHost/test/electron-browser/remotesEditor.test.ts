@@ -884,6 +884,7 @@ suite('RemotesEditor', () => {
 			const inspect = configuration.inspect.bind(configuration);
 			configuration.inspect = <T>(key: string) => key === RemoteConnectionsOfferDevTunnelSettingId ? { ...inspect<T>(key), userValue: undefined, userLocalValue: undefined } : inspect<T>(key);
 			tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
+			// The editor pane is still hidden.
 			await editor.setInput(input, undefined, {}, CancellationToken.None);
 			await timeout(0);
 			const options = () => [...container.querySelectorAll<HTMLElement>(describeMethods ? '.remotes-this-computer-options > .monaco-button' : '.remotes-segmented-this-computer .monaco-custom-radio > .monaco-button')];
@@ -900,9 +901,12 @@ suite('RemotesEditor', () => {
 			options().find(button => method(button) === 'githubEnvironment')!.focus();
 			// Another window stops sharing through the Dev Tunnel.
 			tunnel.fireStatus({ type: 'disconnected' });
-			assert.deepStrictEqual({ sharing, stopped: read() }, {
+			const stopped = read();
+			editor.setVisible(true);
+			assert.deepStrictEqual({ sharing, stopped, shown: read() }, {
 				sharing: { options: 'off, githubEnvironment, devTunnel', selected: 'devTunnel', focused: undefined, triggered: false },
-				stopped: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: true },
+				stopped: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: false },
+				shown: { options: 'off, githubEnvironment', selected: 'off', focused: 'githubEnvironment', triggered: true },
 			});
 		});
 	}

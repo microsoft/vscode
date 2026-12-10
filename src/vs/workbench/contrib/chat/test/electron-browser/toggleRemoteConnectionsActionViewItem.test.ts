@@ -599,20 +599,29 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	}
 
-	test('offers Dev Tunnels until their sharing state loads, closing a menu opened before then', async () => {
-		const { openMenu, isMenuOpen, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
-		const read = () => ({
-			methods: openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', '),
-			triggers: experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length,
+	for (const offerDevTunnel of [true, false]) {
+		test(`offers Dev Tunnels until their sharing state loads, then logs the trigger and closes a menu that no longer matches (offerDevTunnel: ${offerDevTunnel})`, async () => {
+			const { openMenu, closeMenu, isMenuOpen, experimentTriggers } = fixture('devTunnel', { quality: 'insider', offerDevTunnel });
+			const methods = () => openMenu().map(action => action.id.replace('remoteConnections.', '')).join(', ');
+			const triggers = () => experimentTriggers().filter(trigger => equals(trigger, { treatmentName: `config.${RemoteConnectionsOfferDevTunnelSettingId}` })).length;
+			const loading = { methods: methods(), triggers: triggers() };
+			await timeout(0);
+			const loaded = { open: isMenuOpen(), triggers: triggers() };
+			closeMenu();
+			assert.deepStrictEqual({ loading, loaded, reopened: methods() }, {
+				loading: { methods: 'off, githubEnvironment, devTunnel', triggers: 0 },
+				loaded: { open: offerDevTunnel, triggers: 1 },
+				reopened: offerDevTunnel ? 'off, githubEnvironment, devTunnel' : 'off, githubEnvironment',
+			});
 		});
-		const loading = read();
-		await timeout(0);
-		const open = isMenuOpen();
-		assert.deepStrictEqual({ loading, open, loaded: read() }, {
-			loading: { methods: 'off, githubEnvironment, devTunnel', triggers: 0 },
-			open: false,
-			loaded: { methods: 'off, githubEnvironment', triggers: 1 },
-		});
+	}
+
+	test('closes the menu when GitHub Environments become unavailable while it is open', () => {
+		const { openMenu, isMenuOpen, availability } = fixture('devTunnel', { quality: 'insider' });
+		openMenu();
+		const opened = isMenuOpen();
+		availability.set(false, undefined);
+		assert.deepStrictEqual({ opened, open: isMenuOpen() }, { opened: true, open: false });
 	});
 
 	test('the compact menu shows single-line choices with explanations on hover and as accessible descriptions when it next opens', async () => {
