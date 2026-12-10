@@ -179,6 +179,14 @@ suite('CopilotModelRouter', () => {
 			// The decision itself is the last part, which a client's buttons go by.
 			return (decisions?.[0].turn.responseParts.slice(0, -1) ?? []).flatMap(part => part.kind === ResponsePartKind.Markdown ? part.content.split('\n') : part.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? ['(folded)', ...part.content.markdown.split('\n')] : []);
 		};
+		const details = async (previousTurns: Turn[], asked: IModelRouterPicker) => {
+			const { decisions } = await engine.resolve({ chat: 'chat-1', modelId: 'model-router:daily', file, text: 'fix the crash', models, previousTurns, picker: asked });
+			const part = decisions?.[0].turn.responseParts.at(-1);
+			return part?.kind === ResponsePartKind.SystemNotification && typeof part.content !== 'string' ? part.content.markdown.split('\n\n')[2] : undefined;
+		};
+		const onFeature = [routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })];
+		// An earlier turn's work the decision is not sure of is not a continuation, and the chat moves.
+		const unsure = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'feature', probability: 0.4 }, call });
 		// A chat stays on a named route by its name, and the route can by now run on another model.
 		const continues = new FakePicker({ model: 'bug-fix', confidence: 0.97, probabilities: { 'bug-fix': 0.97 }, carriesOn: { route: 'bug-fix', probability: 0.9 }, call });
 		assert.deepStrictEqual({
@@ -186,6 +194,8 @@ suite('CopilotModelRouter', () => {
 			moved: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'feature' })])).slice(0, 1),
 			stayed: (await answer([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues)).slice(0, 1),
 			stayedOnAnotherModel: (await answer([routedTurn({ router: 'daily', chosenModel: 'haiku', routeName: 'bug-fix' })], continues)).slice(0, 1),
+			continues: await details([routedTurn({ router: 'daily', chosenModel: 'opus', routeName: 'bug-fix' })], continues),
+			unsure: [(await answer(onFeature, unsure))[0], await details(onFeature, unsure)],
 		}, {
 			first: [
 				'**Sent to OPUS**',
@@ -209,6 +219,8 @@ suite('CopilotModelRouter', () => {
 			moved: ['**Moved to the bug-fix route, still on OPUS**'],
 			stayed: ['**Stayed on OPUS**'],
 			stayedOnAnotherModel: ['**Stayed on the bug-fix route, now on OPUS**'],
+			continues: 'Does it continue earlier work? Yes, the **bug-fix** work (90%).',
+			unsure: ['**Moved to the bug-fix route, still on OPUS**', 'Does it continue earlier work? Not clearly: the **feature** work came closest (40%), which is too unsure to go by.'],
 		});
 	});
 

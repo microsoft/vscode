@@ -399,7 +399,9 @@ function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteCo
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, routeEffort: route.effort, reason: asked.reason })] };
+	const carriesOn = asked.pick?.carriesOn;
+	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, routeEffort: route.effort, reason: asked.reason })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {

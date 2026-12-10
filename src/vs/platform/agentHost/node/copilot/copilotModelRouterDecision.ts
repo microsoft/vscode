@@ -35,6 +35,8 @@ export interface IModelRouterDecisionInput {
 	/** The name of each route's model, by the route as the decision names it. */
 	readonly routeModels: ReadonlyMap<string, string>;
 	readonly routed: IModelRoutedInfo;
+	/** The decision named an earlier turn's work the message carries on with, and was sure enough of it for the router to go by. */
+	readonly continuesEarlierWork: boolean;
 	/** The effort the route sets itself, which the decision's effort does not change. */
 	readonly routeEffort: string | undefined;
 	readonly reason: ModelRouterDecisionReason;
@@ -250,9 +252,13 @@ function describeDetails(input: IModelRouterDecisionInput): string {
 		blocks.push(localize('modelRouterDecision.decidedIn', "Decided by {0} in {1}.", inline(call.decisionModel), getDurationString(call.durationMs)));
 	}
 	if (pick?.carriesOn) {
-		blocks.push(pick.carriesOn.route
-			? localize('modelRouterDecision.continues.yes', "Does it continue earlier work? Yes, the {0} work ({1}).", `**${inline(pick.carriesOn.route)}**`, percent(pick.carriesOn.probability))
-			: localize('modelRouterDecision.continues.no', "Does it continue earlier work? No, it is new work ({0}).", percent(pick.carriesOn.probability)));
+		const share = percent(pick.carriesOn.probability);
+		const earlier = pick.carriesOn.route ? `**${inline(pick.carriesOn.route)}**` : undefined;
+		blocks.push(!earlier
+			? localize('modelRouterDecision.continues.no', "Does it continue earlier work? No, it is new work ({0}).", share)
+			: input.continuesEarlierWork
+				? localize('modelRouterDecision.continues.yes', "Does it continue earlier work? Yes, the {0} work ({1}).", earlier, share)
+				: localize('modelRouterDecision.continues.unsure', "Does it continue earlier work? Not clearly: the {0} work came closest ({1}), which is too unsure to go by.", earlier, share));
 	}
 	const unusedScores = usedScores(input.reason) ? undefined : describeScores(input)?.all;
 	if (unusedScores) {
