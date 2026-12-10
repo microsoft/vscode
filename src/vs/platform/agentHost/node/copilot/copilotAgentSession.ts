@@ -8719,10 +8719,10 @@ export class CopilotAgentSession extends Disposable {
 		const displayName = attachment.label ?? path;
 		const isSnapshot = isHostSnapshotAttachment(attachment);
 
-		// Verified host-created snapshots (pasted images, and non-image snapshots when the sandbox
-		// policy makes the session attachments folder unreadable) are delivered inline as `blob`
-		// attachments so the runtime's sandbox filesystem gate does not withhold user-supplied bytes
-		// (#352803). Selections already inline their text on the `selection` path below.
+		// Verified host-created snapshots are delivered inline as `blob` attachments only when the
+		// effective sandbox policy makes the session attachments folder unreadable, so the runtime's
+		// sandbox filesystem gate does not withhold user-supplied bytes without affecting normal
+		// sessions (#352803). Selections already inline their text on the `selection` path below.
 		if (!attachment.selection && isSnapshot) {
 			const inlineBlob = await this._tryInlineHostSnapshot(attachment, uri, displayName);
 			if (inlineBlob) {
@@ -8764,25 +8764,20 @@ export class CopilotAgentSession extends Disposable {
 
 	/**
 	 * Reads a verified host-created snapshot under this chat's session attachments directory and
-	 * returns it as an inline SDK `blob` attachment. Raster images are always inlined (the runtime
-	 * already base64-encodes them into the prompt); non-image snapshots (pasted text, unsaved
-	 * editors, SVG, native documents) are inlined only when the effective sandbox policy blocks
-	 * reading the snapshot path. Returns `undefined` to keep the normal file path when the URI is
-	 * outside session attachment storage, unreadable, or outside inline size/MIME limits.
+	 * returns it as an inline SDK `blob` attachment when the effective sandbox policy blocks
+	 * reading the snapshot path. Returns `undefined` to keep the normal file path when the
+	 * snapshot path is readable, outside session attachment storage, unreadable on disk, or
+	 * outside inline size/MIME limits.
 	 */
 	private async _tryInlineHostSnapshot(attachment: MessageResourceAttachment, uri: URI, displayName: string): Promise<CopilotSdkAttachment | undefined> {
-		if (attachment.displayKind === 'directory' || !this._sandbox.isSessionAttachmentUri(uri)) {
+		if (attachment.displayKind === 'directory' || !this._sandbox.isSessionAttachmentUri(uri) || !this._sandbox.isPathUnreadable(uri)) {
 			return undefined;
 		}
 		const metaContentType = normalizeAttachmentMimeType(readHostSnapshotAttachmentMeta(attachment)?.contentType);
 		const detectedMediaMime = normalizeAttachmentMimeType(getMediaMime(uri.path));
 		const nativeDocMime = COPILOT_SDK_NATIVE_DOCUMENT_MIME_BY_EXTENSION[extname(uri).toLowerCase()];
 		const declaredMime = metaContentType ?? detectedMediaMime ?? nativeDocMime;
-
 		const isBinaryImage = declaredMime !== undefined && COPILOT_SDK_BINARY_IMAGE_MIME_TYPES.has(declaredMime);
-		if (!isBinaryImage && !this._sandbox.isPathUnreadable(uri)) {
-			return undefined;
-		}
 
 		try {
 			const stat = await this._fileService.stat(uri);

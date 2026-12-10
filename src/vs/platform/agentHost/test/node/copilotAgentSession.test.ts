@@ -9256,12 +9256,11 @@ suite('CopilotAgentSession', () => {
 		};
 	}
 
-	test('sends a verified host-snapshotted image as an inline blob without a read-only path reminder (#352803)', async () => {
+	test('sends a snapshotted image as a read-only file reference when sandbox is off (#331154)', async () => {
 		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
-		const imagePayload = 'fake-png-bytes';
 		const { session, mockSession } = await createAgentSession(disposables, {
 			sessionDataService: createFileSessionDataService(),
-			fileContents: { [snapshotUri.toString()]: imagePayload },
+			fileContents: { [snapshotUri.toString()]: 'fake-png-bytes' },
 		});
 
 		await session.send('what is in this image?', [{
@@ -9272,27 +9271,27 @@ suite('CopilotAgentSession', () => {
 			_meta: toHostSnapshotAttachmentMeta('image/png'),
 		}]);
 
+		// When the attachments folder is readable (sandbox off), the runtime materializes the
+		// image from its on-disk path rather than re-encoding it into an inline blob; the
+		// read-only signal rides the additionalContext note.
 		assert.deepStrictEqual({
 			sendRequests: mockSession.sendRequests,
 			additionalContext: session.handleUserPromptSubmitted(),
 		}, {
 			sendRequests: [{
 				prompt: 'what is in this image?',
-				attachments: [{
-					type: 'blob',
-					data: encodeBase64(VSBuffer.fromString(imagePayload)),
-					mimeType: 'image/png',
-					displayName: 'Pasted Image',
-				}],
+				attachments: [{ type: 'file', path: snapshotUri.fsPath, displayName: 'Pasted Image' }],
 			}],
-			additionalContext: undefined,
+			additionalContext: { additionalContext: expectedSnapshotReadonlyNote([snapshotUri.fsPath]) },
 		});
 	});
 
-	test('falls back to a file reference when reading a verified image snapshot fails (#352803)', async () => {
+	test('falls back to a file reference when reading a blocked verified image snapshot fails (#352803)', async () => {
 		const snapshotUri = URI.file('/session-data/test-session-1/attachments/id/Pasted Image.png');
 		const { session, mockSession } = await createAgentSession(disposables, {
 			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
 			fileReadErrors: [snapshotUri.toString()],
 		});
 
@@ -9320,6 +9319,8 @@ suite('CopilotAgentSession', () => {
 		const externalUri = URI.file('/data/attachments/id/Pasted Image.png');
 		const { session, mockSession } = await createAgentSession(disposables, {
 			sessionDataService: createFileSessionDataService(),
+			sandboxPolicy: { enabled: true, readonlyPaths: [] },
+			rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
 			fileContents: { [externalUri.toString()]: 'secret-bytes' },
 		});
 
@@ -19115,16 +19116,21 @@ suite('CopilotAgentSession', () => {
 				});
 			});
 
-			test(`sandbox keeps non-image host snapshots as on-demand file references when attachments folder is readable on ${platform}`, async () => {
-				const textUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted text #1.txt');
+			test(`sandbox keeps image and non-image host snapshots as file references when attachments folder is readable on ${platform}`, async () => {
+				const imageUri = URI.file('/session-data/test-session-1/attachments/id-1/Pasted Image.png');
+				const textUri = URI.file('/session-data/test-session-1/attachments/id-2/Pasted text #1.txt');
 				const { session, mockSession } = await createAgentSession(disposables, {
 					platform,
 					sessionDataService: createFileSessionDataService(),
 					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
-					fileContents: { [textUri.toString()]: 'pasted text' },
+					fileContents: {
+						[imageUri.toString()]: 'png-bytes',
+						[textUri.toString()]: 'pasted text',
+					},
 				});
 
 				await session.send('summarize', [
+					{ type: MessageAttachmentKind.Resource, uri: imageUri.toString(), label: 'Pasted Image', displayKind: 'image', _meta: toHostSnapshotAttachmentMeta('image/png') },
 					{ type: MessageAttachmentKind.Resource, uri: textUri.toString(), label: 'Pasted text #1', displayKind: 'document', _meta: toHostSnapshotAttachmentMeta('text/plain') },
 				], 'turn-1');
 
@@ -19132,8 +19138,11 @@ suite('CopilotAgentSession', () => {
 					attachments: (mockSession.sendRequests[0] as MessageOptions).attachments,
 					additionalContext: session.handleUserPromptSubmitted(),
 				}, {
-					attachments: [{ type: 'file', path: textUri.fsPath, displayName: 'Pasted text #1' }],
-					additionalContext: { additionalContext: expectedSnapshotReadonlyNote([textUri.fsPath]) },
+					attachments: [
+						{ type: 'file', path: imageUri.fsPath, displayName: 'Pasted Image' },
+						{ type: 'file', path: textUri.fsPath, displayName: 'Pasted text #1' },
+					],
+					additionalContext: { additionalContext: expectedSnapshotReadonlyNote([imageUri.fsPath, textUri.fsPath]) },
 				});
 			});
 
