@@ -12,6 +12,8 @@ import { URI } from '../../../../../base/common/uri.js';
 import { extUri } from '../../../../../base/common/resources.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import { IEditorMouseEvent, MouseTargetType } from '../../../../../editor/browser/editorBrowser.js';
+import { Position } from '../../../../../editor/common/core/position.js';
 import { IRange, Range } from '../../../../../editor/common/core/range.js';
 import { Selection } from '../../../../../editor/common/core/selection.js';
 import { CommentThread } from '../../../../../editor/common/languages.js';
@@ -19,7 +21,9 @@ import { ITestCodeEditor, withAsyncTestCodeEditor } from '../../../../../editor/
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
-import { IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
+import { IMenuService, MenuId, MenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { IContextMenuDelegate } from '../../../../../base/browser/contextmenu.js';
+import { IContextMenuMenuDelegate, IContextMenuService } from '../../../../../platform/contextview/browser/contextView.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
@@ -27,7 +31,7 @@ import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/
 import { IsSessionsWindowContext } from '../../../../common/contextkeys.js';
 import { IEditorService } from '../../../../services/editor/common/editorService.js';
 import { IViewsService } from '../../../../services/views/common/viewsService.js';
-import { CommentController } from '../../browser/commentsController.js';
+import { CommentController, isContextMenuMouseEvent } from '../../browser/commentsController.js';
 import { CommentGlyphWidget } from '../../browser/commentGlyphWidget.js';
 import { ICommentInfo, ICommentService, CommentUserAction } from '../../browser/commentService.js';
 import { ReviewZoneWidget } from '../../browser/commentThreadZoneWidget.js';
@@ -57,7 +61,7 @@ suite('CommentController', () => {
 	 * updated and disposed, and runs the test with a way to compute the comments again.
 	 * @param display Lets the test decide when displaying a thread's widget finishes.
 	 */
-	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController) => Promise<void>, options?: { isAgentsWindow?: boolean; telemetryService?: ITelemetryService; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }): Promise<void> {
+	async function withCommentWidgets(getThreads: () => readonly CommentThread<IRange>[], display: () => Promise<void>, run: (recompute: () => Promise<void>, events: readonly string[], add: (thread: CommentThread<IRange>) => void, change: (thread: CommentThread<IRange>) => void, editor: ITestCodeEditor, controller: CommentController, mouse: { down: (e: IEditorMouseEvent) => void; up: (e: IEditorMouseEvent) => void }) => Promise<void>, options?: { isAgentsWindow?: boolean; telemetryService?: ITelemetryService; menuService?: IMenuService; contextMenuService?: IContextMenuService; assignedSettings?: Record<string, unknown>; userSettings?: Record<string, unknown> }): Promise<void> {
 		const events: string[] = [];
 		const onDidUpdateCommentingRanges = store.add(new Emitter<{ uniqueOwner: string }>());
 		const onDidUpdateCommentThreads = store.add(new Emitter<ICommentThreadChangedEvent>());
@@ -96,7 +100,8 @@ suite('CommentController', () => {
 			[ICommentService, commentService],
 			[IConfigurationService, new TestExperimentConfigurationService({ 'diffEditor.renderSideBySide': true, [AGENTS_WINDOW_EDITOR_COMMENTS_SETTING]: true, ...options?.assignedSettings }, options?.userSettings)],
 			[IContextKeyService, contextKeyService],
-			[IContextMenuService, new class extends mock<IContextMenuService>() { }()],
+			[IContextMenuService, options?.contextMenuService ?? new class extends mock<IContextMenuService>() { }()],
+			[IMenuService, options?.menuService ?? new class extends mock<IMenuService>() { }()],
 			[IQuickInputService, new class extends mock<IQuickInputService>() { }()],
 			[IViewsService, new class extends mock<IViewsService>() { }()],
 			[IEditorService, new class extends mock<IEditorService>() { }()],
@@ -139,6 +144,12 @@ suite('CommentController', () => {
 				createInstance.withArgs(widgetCtor).callsFake((_ctor, _editor, uniqueOwner, thread) => createWidget(uniqueOwner as string, thread as CommentThread<IRange>));
 			}
 
+			// A test editor has no view to send mouse events, so the test sends them.
+			const mouseDown = store.add(new Emitter<IEditorMouseEvent>());
+			const mouseUp = store.add(new Emitter<IEditorMouseEvent>());
+			sinon.replace(editor, 'onMouseDown', mouseDown.event);
+			sinon.replace(editor, 'onMouseUp', mouseUp.event);
+
 			const controller = instantiationService.createInstance(CommentController, editor);
 			try {
 				await timeout(0);
@@ -151,12 +162,79 @@ suite('CommentController', () => {
 				}, thread => {
 					thread.resource = editor.getModel().uri.toString();
 					onDidUpdateCommentThreads.fire({ uniqueOwner: 'test', owner: 'test', ownerLabel: 'Test', added: [], removed: [], changed: [thread], pending: [] });
-				}, editor, controller);
+				}, editor, controller, { down: e => mouseDown.fire(e), up: e => mouseUp.fire(e) });
 			} finally {
 				controller.dispose();
 			}
 		});
 	}
+
+	test('opens the comment glyph menu on a right click, and on a Ctrl-click on macOS', () => {
+		const clicks = {
+			left: { leftButton: true, rightButton: false, ctrlKey: false },
+			right: { leftButton: false, rightButton: true, ctrlKey: false },
+			ctrlLeft: { leftButton: true, rightButton: false, ctrlKey: true },
+		};
+		const opens = (macintosh: boolean) => Object.fromEntries(Object.entries(clicks).map(([name, click]) => [name, isContextMenuMouseEvent(click, macintosh)]));
+
+		assert.deepStrictEqual({ macOS: opens(true), other: opens(false) }, {
+			macOS: { left: false, right: true, ctrlLeft: true },
+			other: { left: false, right: true, ctrlLeft: false },
+		});
+	});
+
+	test('a right click on a comment glyph opens its menu instead of adding a comment, and a left click adds one', async () => {
+		const menus: string[] = [];
+		const menuService = new class extends mock<IMenuService>() {
+			override getMenuActions(id: MenuId) {
+				menus.push(`menu:${id.id}`);
+				return [['inline', ['workbench.action.collapseAllComments', 'workbench.action.expandAllComments'].map(commandId => upcastPartial<MenuItemAction>({ id: commandId }))]] satisfies [string, MenuItemAction[]][];
+			}
+		}();
+		const contextMenuService = new class extends mock<IContextMenuService>() {
+			override showContextMenu(delegate: IContextMenuDelegate | IContextMenuMenuDelegate): void {
+				menus.push(`shown:${(delegate.getActions?.() ?? []).map(action => action.id).join(',')}`);
+			}
+		}();
+		const click = (line: number, button: { leftButton: boolean; rightButton: boolean }) => {
+			const glyph = document.createElement('div');
+			glyph.className = 'comment-range-glyph comment-diff-added';
+			return upcastPartial<IEditorMouseEvent>({
+				event: upcastPartial<IEditorMouseEvent['event']>({ ...button, ctrlKey: false, posx: 0, posy: 0, preventDefault: () => { }, stopPropagation: () => { } }),
+				target: {
+					type: MouseTargetType.GUTTER_LINE_DECORATIONS,
+					element: glyph,
+					position: new Position(line, 1),
+					range: new Range(line, 1, line, 1),
+					mouseColumn: 1,
+					detail: { isAfterLines: false, glyphMarginLeft: 0, glyphMarginWidth: 0, lineNumbersWidth: 0, offsetX: 0 },
+				},
+			});
+		};
+
+		await withCommentWidgets(() => [], () => Promise.resolve(), async (_recompute, events, _add, _change, _editor, _controller, mouse) => {
+			const right = click(2, { leftButton: false, rightButton: true });
+			mouse.down(right);
+			mouse.up(right);
+			const afterRightClick = { menus: [...menus], events: [...events] };
+
+			const left = click(2, { leftButton: true, rightButton: false });
+			mouse.down(left);
+			mouse.up(left);
+			await timeout(0);
+
+			assert.deepStrictEqual({ afterRightClick, afterLeftClick: { menus, events } }, {
+				afterRightClick: {
+					menus: [`menu:${MenuId.CommentGlyphContext.id}`, 'shown:workbench.action.collapseAllComments,workbench.action.expandAllComments'],
+					events: [],
+				},
+				afterLeftClick: {
+					menus: [`menu:${MenuId.CommentGlyphContext.id}`, 'shown:workbench.action.collapseAllComments,workbench.action.expandAllComments'],
+					events: ['action:test:startThread:0', 'template:[2,1 -> 2,1]'],
+				},
+			});
+		}, { menuService, contextMenuService });
+	});
 
 	test('keeps the widgets of the threads that are still shown when the comments are computed again', async () => {
 		const [first, second, third] = [1, 2, 3].map(createThread);
@@ -293,6 +371,7 @@ suite('CommentController', () => {
 			[IConfigurationService, configurationService],
 			[IContextKeyService, contextKeyService],
 			[IContextMenuService, new class extends mock<IContextMenuService>() { }()],
+			[IMenuService, new class extends mock<IMenuService>() { }()],
 			[IQuickInputService, new class extends mock<IQuickInputService>() { }()],
 			[IViewsService, new class extends mock<IViewsService>() { }()],
 			[IEditorService, new class extends mock<IEditorService>() { }()],

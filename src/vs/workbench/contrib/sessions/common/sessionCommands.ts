@@ -122,6 +122,8 @@ export const OPEN_REMOTES_EDITOR_COMMAND_ID = 'sessions.openRemotes';
 export function getManageRemoteEnvironmentsDescription(): string {
 	return localize('manageRemoteEnvironmentsDescription', "Add, connect, and manage remote environments");
 }
+/** Connects the remote behind an agent host sessions provider, given the provider's id. Resolves to whether it found that remote. */
+export const CONNECT_REMOTE_COMMAND_ID = 'sessions.connectRemote';
 /** Turns this computer's remote connections on or off from the Agents window. */
 export const TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID = 'sessions.tunnelHost.toggleSharingFromAgents';
 /** Asks to share this computer as a GitHub environment and resolves to whether it is shared afterwards. */

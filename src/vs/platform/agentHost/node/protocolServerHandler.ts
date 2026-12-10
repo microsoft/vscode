@@ -39,7 +39,7 @@ import { Emitter, Event } from '../../../base/common/event.js';
 import { isJsonRpcResponse } from '../../../base/common/jsonRpcProtocol.js';
 import type { ILoadEstimator } from '../../../base/parts/ipc/common/ipc.net.js';
 import { ProtocolLivenessMonitor } from '../common/protocolLivenessMonitor.js';
-import { Disposable, DisposableMap, DisposableStore, type IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, DisposableMap, DisposableStore, dispose, type IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { hasKey, isDefined } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
@@ -69,7 +69,7 @@ import { isAnnotationsUri } from '../common/annotationsUri.js';
 import { hasChangesetPath } from '../common/changesetUri.js';
 import { type AutomationOperationPrecondition, type IAgentService } from '../common/agentService.js';
 import { getModelSourceRegistrationDigest } from '../common/agentHostCredentialSealing.js';
-import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
+import { AgentHostChatStateFileCapabilityMetaKey, AcknowledgeAutomationDeletionExtensionMethod, acknowledgeAutomationDeletionParamsValidator, CancelWorktreeDiskUsageExtensionMethod, cancelWorktreeDiskUsageParamsValidator, MeasureWorktreeDiskUsageExtensionMethod, measureWorktreeDiskUsageParamsValidator, MoveAgentHostSessionExtensionMethod, moveSessionParamsValidator, SetChatWorkspaceExtensionMethod, setChatWorkspaceParamsValidator, CompleteSavedChatContinuationExtensionMethod, completeSavedChatContinuationParamsValidator, CancelAgentHostDebugLogsExtensionMethod, ClaimAgentHostDetachedWorktreeExtensionMethod, collectAgentHostDebugLogsParamsValidator, CollectAgentHostDebugLogsExtensionMethod, CreateAgentHostDetachedWorktreeExtensionMethod, DeleteAgentHostDetachedWorktreeExtensionMethod, getAgentHostExtensionInitializeResultMeta, GetAgentHostSessionStateFileExtensionMethod, ImportSessionExtensionMethod, importSessionParamsValidator, ListAgentExtensionsExtensionMethod, listAgentExtensionsParamsValidator, ReadAgentHostDebugLogsChunkExtensionMethod, ReconcileAgentHostDetachedWorktreesExtensionMethod, RemoveSessionArtifactExtensionMethod, removeSessionArtifactParamsValidator, DetachSessionsFromWorkspaceExtensionMethod, detachSessionsFromWorkspaceParamsValidator, ReportAgentHostFirstResponseExtensionMethod, ReportChatUserInteractionExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, ListClientRecentFoldersExtensionMethod, listClientRecentFoldersResultValidator, SetAgentExtensionEnabledExtensionMethod, setAgentExtensionEnabledParamsValidator, SetAgentHostDetachedWorktreeArchivedExtensionMethod, StopBackgroundWorkExtensionMethod, stopBackgroundWorkParamsValidator, AnswerShellAuthenticationExtensionMethod, answerShellAuthenticationParamsValidator, type IAgentHostExtensionInitializeResult, type IAgentHostExtensionServerCommandMap, type IAgentHostMcpAuthenticationRequest, type IAgentHostWorkspaceTrustRequest, ReadSavedChatExtensionMethod, readSavedChatParamsValidator, ArtifactIntegrationExtensionMethod, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, DeleteAutomationExtensionMethod, deleteAutomationParamsValidator, RegisterGitHubEnvironmentExtensionMethod, registerGitHubEnvironmentParamsValidator, UnregisterGitHubEnvironmentExtensionMethod, unregisterGitHubEnvironmentParamsValidator, type IAgentHostGitHubEnvironmentRegistration, GitHubEnvironmentChangedNotification, type IAgentHostExtensionInitializeResultMeta, AskDecisionsExtensionMethod, AgentHostDecisionsCapabilityMetaKey, ShareDevTunnelExtensionMethod, StopDevTunnelExtensionMethod, RequestDevTunnelSignInExtensionMethod, DevTunnelChangedNotification } from '../common/agentHostExtensionProtocol.js';
 import { CleanupManagedWorktreeExtensionMethod, cleanupManagedWorktreeParamsValidator, ListManagedWorktreesExtensionMethod, listManagedWorktreesParamsValidator, PrepareSessionWorktreeCleanupExtensionMethod, prepareSessionWorktreeCleanupParamsValidator, SessionWorktreeCleanupExtensionMethod, sessionWorktreeCleanupParamsValidator } from '../common/agentHostWorktreeCleanup.js';
 import { AgentHostWorktreeCleanupCapabilityMetaKey, ForceWorktreeCleanupCapabilityMetaKey, ManagedWorktreesCapabilityMetaKey, PrepareSessionWorktreeCleanupCapabilityMetaKey } from '../common/meta/agentHostWorktreeCleanupMeta.js';
 import { savedChatToDto } from '../common/agentHostSavedChat.js';
@@ -131,6 +131,8 @@ import { IAgentHostManagedSettingsService } from './agentHostManagedSettingsServ
 import { AgentHostStateManager } from './agentHostStateManager.js';
 import { AgentHostWorktreeDiskUsageCapabilityMetaKey } from '../common/meta/agentHostWorktreeDiskUsageMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../common/meta/agentHostGitHubEnvironmentMeta.js';
+import { type IAgentHostCustomChannel, type IAgentHostCustomChannelAction, type IAgentHostCustomChannelProvider } from '../common/agentHostCustomChannel.js';
+import { AgentHostCustomChannelsMetaKey } from '../common/meta/agentHostCustomChannelsMeta.js';
 import { AgentHostDevTunnelCapabilityMetaKey, type IAgentHostDevTunnel, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import { parseMcpServerLogsChannel } from '../common/otlp/mcpServerLogsChannel.js';
 import {
@@ -541,6 +543,10 @@ interface IConnectedClient {
 	 */
 	readonly subscriptions: Map<string, ChannelSubscription>;
 	expiredChatViews?: Map<string, ChatHistoryView>;
+	/** The custom channels this connection subscribed to, by channel URI. */
+	customChannels?: DisposableMap<string, { readonly channel: IAgentHostCustomChannel; dispose(): void }>;
+	/** The last action sequence number of each custom channel, which its next subscription continues. */
+	customChannelSeqs?: Map<string, number>;
 	readonly channels: AgentHostConnectionChannels;
 	readonly knownSessionSummaries: Set<string>;
 	readonly pendingAuthenticationSubscriptions: Set<string>;
@@ -788,6 +794,8 @@ export interface IProtocolServerDevTunnel {
 	share(checkAuthorization: () => void): Promise<IAgentHostDevTunnel>;
 	/** Stops a Dev Tunnel shared with {@link share}. */
 	stop(checkAuthorization: () => void): Promise<void>;
+	/** Asks the user of this host's application to sign in to Dev Tunnels, so that {@link share} can succeed. */
+	requestSignIn(checkAuthorization: () => void): Promise<void>;
 }
 
 /**
@@ -1386,6 +1394,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 							&& transport.relayClientId === undefined && !transport.relayPassive
 							? { [agentHostRestartCapability]: true } : {}),
 						...this._getSharingMeta(transport),
+						...(this._agentService.customChannels?.size && !this._config.relayRoots ? { [AgentHostCustomChannelsMetaKey]: [...this._agentService.customChannels.keys()] } : {}),
 						// Relay clients can't request an upgrade, see the request handler.
 						...(getAgentHostManagementSocketPath() && transport.relayClientId === undefined && !transport.relayPassive
 							? this._getUpgradeMeta() : {}),
@@ -1441,6 +1450,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	 * remain subscribed even when their snapshot has not materialized yet.
 	 */
 	private _addInitialSubscription(client: IConnectedClient, channel: string): IStateSnapshot | undefined | Promise<IStateSnapshot | undefined> {
+		if (this._customChannelProvider(channel)) {
+			return undefined;
+		}
 		if (!this._isChannelVisible(client, channel)) {
 			this._logService.info(`[ProtocolServer] Legacy VS Code client cannot subscribe to ${channel}`);
 			return undefined;
@@ -1885,7 +1897,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const missing = [...new Set([
 			...params.subscriptions,
 			...(params.windows?.items.map(item => item.channel) ?? []),
-		].filter(channel => channel.startsWith('ahp-tcp:')))];
+		].filter(channel => channel.startsWith('ahp-tcp:') || this._customChannelProvider(channel)))];
 		const negotiatedWindows = new Map<string, ChannelFlowControl>();
 		for (const item of params.windows?.items ?? []) {
 			if (!params.subscriptions.includes(item.channel) || negotiatedWindows.has(item.channel) || views?.has(item.channel)) {
@@ -1904,7 +1916,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		const pendingSubscriptions: { readonly pending: ChannelSubscription; readonly active: ChannelSubscription }[] = [];
 		const snapshots = await Promise.all(params.subscriptions.map(async sub => {
 			const key = sub.toString();
-			if (key.startsWith('ahp-tcp:')) {
+			if (key.startsWith('ahp-tcp:') || this._customChannelProvider(key)) {
 				return undefined;
 			}
 			const classified = classifyChannel(key);
@@ -2320,6 +2332,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private _releaseClientSubscriptions(client: IConnectedClient, record: IActiveClientRecord, retainRoot = false): void {
 		client.channels.clear();
+		client.customChannels?.clearAndDisposeAll();
 		for (const sub of client.subscriptions.values()) {
 			if (retainRoot && sub.kind === ChannelKind.State && isAhpRootChannel(sub.uri)) {
 				continue;
@@ -2650,6 +2663,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		subscribe: async (client, params) => {
 			if (params.channel.startsWith('ahp-tcp:')) {
 				return client.channels.tcp.subscribe(params);
+			}
+			const customChannelProvider = this._customChannelProvider(params.channel);
+			if (customChannelProvider) {
+				return this._subscribeCustomChannel(client, customChannelProvider, params.channel);
 			}
 			const classified = classifyChannel(params.channel);
 			if (!classified) {
@@ -3399,6 +3416,17 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 
 	private async _dispatchClientActionNow(client: IConnectedClient, params: DispatchActionParams, checkAuthorization: () => void, telemetryContext: IAgentHostClientTelemetryContext): Promise<void> {
 		checkAuthorization();
+		const customChannel = client.customChannels?.get(params.channel);
+		if (customChannel || this._customChannelProvider(params.channel)) {
+			if (!customChannel) {
+				this._logService.warn(`[ProtocolServer] Dropping ${params.action.type} on ${params.channel}, which is not open`);
+			} else if (client.transport.relayAuthentication?.authenticated === false || client.transport.relayPassive) {
+				this._logService.warn(`[ProtocolServer] Ignoring ${params.action.type} on ${params.channel} from a read-only or unauthenticated relay client`);
+			} else {
+				customChannel.channel.dispatch(params.action as IAgentHostCustomChannelAction);
+			}
+			return;
+		}
 		this._logService.trace(`[ProtocolServer] dispatchAction: ${JSON.stringify(params.action.type)}`);
 		let action = params.action;
 		const origin = { clientId: client.clientId, clientSeq: params.clientSeq };
@@ -4944,7 +4972,7 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			}
 			return githubEnvironment.unregister(validated.content.accountId);
 		}
-		if (method === ShareDevTunnelExtensionMethod || method === StopDevTunnelExtensionMethod) {
+		if (method === ShareDevTunnelExtensionMethod || method === StopDevTunnelExtensionMethod || method === RequestDevTunnelSignInExtensionMethod) {
 			const devTunnel = this._config.devTunnel;
 			if (!devTunnel || !this._servesDevTunnel(client.transport)) {
 				return Promise.reject(new ProtocolError(AhpErrorCodes.PermissionDenied, 'Dev Tunnel sharing is not available on this connection'));
@@ -4955,7 +4983,9 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 			} catch (error) {
 				return Promise.reject(error);
 			}
-			return method === ShareDevTunnelExtensionMethod ? devTunnel.share(checkAuthorization) : devTunnel.stop(checkAuthorization);
+			return method === ShareDevTunnelExtensionMethod ? devTunnel.share(checkAuthorization)
+				: method === StopDevTunnelExtensionMethod ? devTunnel.stop(checkAuthorization)
+					: devTunnel.requestSignIn(checkAuthorization);
 		}
 		if (client.transport.relayClientId !== undefined) {
 			const request = this._config.extension?.requests.get(method);
@@ -5832,6 +5862,36 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		}
 	}
 
+	private _customChannelProvider(channel: string): IAgentHostCustomChannelProvider | undefined {
+		return this._agentService.customChannels?.get(channel.slice(0, channel.indexOf(':')));
+	}
+
+	/**
+	 * Opens a custom channel for this connection only. It shows only what the client may see, as a subscription to
+	 * the chat or session it shows would, and closes when the client unsubscribes, subscribes again or disconnects.
+	 */
+	private _subscribeCustomChannel(client: IConnectedClient, provider: IAgentHostCustomChannelProvider, channel: string): SubscribeResult {
+		const opened = provider.open(channel, client.clientId);
+		const visible = () => opened.resource === undefined || this._isChannelVisible(client, opened.resource);
+		if (!visible()) {
+			opened.dispose();
+			throw new ProtocolError(AHP_SESSION_NOT_FOUND, `Resource not available to this client: ${channel}`);
+		}
+		// The channel's actions have a sequence of their own, apart from the host's state. It continues across the
+		// connection's subscriptions, so an earlier subscription's action never applies after a later one's snapshot.
+		const seqs = client.customChannelSeqs ??= new Map();
+		const listener = opened.onDidAction(action => {
+			if (visible()) {
+				const serverSeq = (seqs.get(channel) ?? 0) + 1;
+				seqs.set(channel, serverSeq);
+				client.channels.send({ jsonrpc: '2.0', method: 'action', params: { channel, serverSeq, action } });
+			}
+		});
+		// Replaces an earlier subscription to the channel, which a failed one leaves in place.
+		(client.customChannels ??= client.disposables.add(new DisposableMap())).set(channel, { channel: opened, dispose: () => dispose([listener, opened]) });
+		return { snapshot: { resource: channel, state: opened.state as IStateSnapshot['state'], fromSeq: seqs.get(channel) ?? 0 } };
+	}
+
 	/**
 	 * Drop a subscription identified by `channel` from `client`. Handles
 	 * canonicalisation for OTLP URIs (so an `unsubscribe` with a URI
@@ -5841,6 +5901,10 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 	private _removeSubscription(client: IConnectedClient, channel: string): void {
 		client.expiredChatViews?.delete(channel);
 		client.channels.remove(channel);
+		if (client.customChannels?.has(channel)) {
+			client.customChannels.deleteAndDispose(channel);
+			return;
+		}
 		const classified = classifyChannel(channel);
 		if (!classified) {
 			// OTLP-flavoured URI with an unknown level — there can never

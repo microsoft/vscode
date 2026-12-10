@@ -7,7 +7,7 @@ import { IGitHubService } from '../../../../../workbench/contrib/sessions/browse
 import { IAgentFeedbackService } from '../../../../../workbench/contrib/sessions/browser/agentFeedback.js';
 import assert from 'assert';
 import sinon from 'sinon';
-import { $, addDisposableListener, append, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, isHTMLElement, scheduleAtNextAnimationFrame } from '../../../../../base/browser/dom.js';
 import { DeferredPromise, retry, timeout } from '../../../../../base/common/async.js';
 import { IDelayedHoverOptions, isManagedHoverTooltipMarkdownString } from '../../../../../base/browser/ui/hover/hover.js';
 import { HoverPosition } from '../../../../../base/browser/ui/hover/hoverWidget.js';
@@ -21,7 +21,7 @@ import { extractChatReferenceDropData } from '../../../../../platform/dnd/browse
 import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
 import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
-import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, ITransaction, observableFromEvent, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { isMacintosh, isWindows, OS } from '../../../../../base/common/platform.js';
 import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -33,7 +33,7 @@ import { EditorMarkdownCodeBlockRenderer } from '../../../../../editor/browser/w
 import { IAccessibilityService } from '../../../../../platform/accessibility/common/accessibility.js';
 import { TestAccessibilityService } from '../../../../../platform/accessibility/test/common/testAccessibilityService.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
-import { IMenu, IMenuChangeEvent, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
+import { IMenu, IMenuChangeEvent, IMenuCreateOptions, IMenuService, MenuId, MenuItemAction, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { ChatSessionArchiveActionWording, ChatSessionArchiveActionWordingSettingId, SESSIONS_MARK_AS_DONE_CONFETTI_SETTING } from '../../../../../platform/chat/common/sessionArchiveActions.js';
 import { IAction, Separator, SubmenuAction } from '../../../../../base/common/actions.js';
@@ -134,7 +134,7 @@ import { OPEN_SESSION_COMPARISON_COMMAND_ID } from '../../../../../workbench/con
 import { BlockedSessionReason, BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
-import { buildTestSession } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
+import { buildTestSession, buildTestWorkspace } from '../../../../../workbench/contrib/sessions/test/common/testSessionBuilder.js';
 import { TestSessionsList } from '../../../../../workbench/contrib/sessions/test/browser/views/testSessionsList.js';
 import { getInboxWorkspaceFilter, getSessionEnvironments } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListFilters.js';
 import { getSessionInboxSection, SessionInboxSection } from '../../../../../workbench/contrib/sessions/common/sessionInbox.js';
@@ -153,6 +153,7 @@ import '../../browser/views/sessionsViewActions.js';
 import '../../../../browser/mobile/media/mobileDrawer.css';
 import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
+import { IChatSessionAttentionService } from '../../../../../workbench/contrib/chat/common/sessionObserver/chatSessionObserver.js';
 
 /** The environment of the Agents window, which adopts the Sessions list state of older builds. */
 const agentsWindowEnvironment = upcastPartial<IWorkbenchEnvironmentService>({ isSessionsWindow: true });
@@ -569,7 +570,7 @@ suite('Sessions - SessionsList', () => {
 				approvalRowMaxLines: 0,
 				aggregateChatApprovals: false,
 				nestedStatus: { ...nestedStatus, mainChatFailingCI: constObservable(new Set([fixture.session.sessionId])) },
-			});
+			}, undefined, undefined, new class extends mock<IChatSessionAttentionService>() { override readonly onDidChangeAttention = Event.None; override getAttention() { return undefined; } }());
 			const label = provider.getAriaLabel(fixture.session);
 			assert.ok(label && typeof label !== 'string');
 			assert.deepStrictEqual({
@@ -1669,6 +1670,357 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 		}
+
+		test('a change of session data renders again only the rows it changes, in both sidebar layouts', async () => {
+			const pin = upcastPartial<IPinnedCanvas>({
+				id: 'plan',
+				title: constObservable('Canvas plan'),
+				chatTitle: constObservable('Fix login bug'),
+				state: constObservable(PinnedCanvasState.Live),
+				canvas: constObservable(undefined),
+			});
+			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
+			const results = [];
+			for (const [separateNavigation, nestedStatus] of [[false, false], [true, false], [false, true], [true, true]]) {
+				const title = observableValue('title', 'Session 0');
+				const sessions = ['app', 'app', 'docs', 'web'].map((workspace, index) => createTestSession(`Session ${index}`, {
+					workspaceLabel: workspace,
+					workspaceResource: URI.parse(`test-workspace://${workspace}`),
+					createdAt: new Date(Date.now() - index * 60_000),
+				}).session).map((session, index) => index === 0 ? { ...session, title } : session);
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+						// A new array on every call, as the real service returns
+						override getSessions(): ISession[] {
+							return [...super.getSessions()];
+						}
+					}(sessions));
+					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+					instantiationService.stub(IContextKeyService, contextKeyService);
+					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+					instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+						override readonly activeCustomView = constObservable(undefined);
+					});
+				});
+				const container = harness.createContainer(300, 800);
+				const navigationContainer = mainWindow.document.createElement('div');
+				const listContainer = mainWindow.document.createElement('div');
+				container.append(navigationContainer, listContainer);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+					enableNestedStatus: nestedStatus,
+					grouping: () => SessionsGrouping.Workspace,
+					sorting: () => SessionsSorting.Created,
+					showNavigationShortcuts: () => separateNavigation,
+					navigationContainer,
+					pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+					onSessionOpen: () => { },
+				}));
+				list.layout(800, 300);
+				// The list lays itself out again once its resize observers first report, so measure a change after another one
+				title.set('Warm', undefined);
+				changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				await nextFrame();
+				await nextFrame();
+				const records: MutationRecord[] = [];
+				const observer = new MutationObserver(mutations => records.push(...mutations));
+				observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+				title.set('Renamed', undefined);
+				changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				await nextFrame();
+				records.push(...observer.takeRecords());
+				observer.disconnect();
+				// A write outside every row, such as to the tree itself, shows up as `undefined`
+				const writtenRows = [...new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))))];
+				results.push({ separateNavigation, nestedStatus, writtenRows });
+			}
+
+			// The Agents window shows nested status, which every change of sessions computes again
+			assert.deepStrictEqual(results, [
+				{ separateNavigation: false, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ separateNavigation: true, nestedStatus: false, writtenRows: ['Renamed'] },
+				{ separateNavigation: false, nestedStatus: true, writtenRows: ['Renamed'] },
+				{ separateNavigation: true, nestedStatus: true, writtenRows: ['Renamed'] },
+			]);
+		});
+
+		test('a change of session data sets the height of a row whose height changed while the tree did not show it', async () => {
+			const sessions = [0, 1, 2, 3, 4].map(index => createTestSession(`Session ${index}`, { createdAt: new Date(Date.now() - index * 60_000) }).session);
+			const target = sessions[4];
+			// The row of a session that asks for an approval grows, and its renderer keeps its height in sync only while the tree shows it
+			const pending = observableValue<IAgentSessionApprovalInfo | undefined>('pending', undefined);
+			const approvalModel = new class extends mock<AgentSessionApprovalModel>() {
+				override getApproval(resource: URI): IObservable<IAgentSessionApprovalInfo | undefined> {
+					return resource.toString() === target.mainChat.get().resource.toString() ? pending : constObservable(undefined);
+				}
+			}();
+			const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+			const harness = createListHarness(disposables, sessions, instantiationService => {
+				instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+					override readonly onDidChangeSessions = changes.event;
+				}(sessions));
+			});
+			const container = harness.createContainer(300, 900);
+			const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+				grouping: () => SessionsGrouping.Date,
+				sorting: () => SessionsSorting.Created,
+				onSessionOpen: () => { },
+				approvalModel,
+			}));
+			const rowHeight = () => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
+				.find(row => row.querySelector('.session-title')?.textContent === target.title.get())?.style.height;
+			list.layout(900, 300);
+			await nextFrame();
+			const before = rowHeight();
+			pending.set({ approvalId: 'build', kind: AgentSessionApprovalKind.Terminal, label: 'npm run build', languageId: 'shellscript', since: new Date(), confirm: () => { } }, undefined);
+			const withApproval = rowHeight();
+
+			// Too short to show the row, so the approval goes away while the tree does not show it
+			list.layout(100, 300);
+			pending.set(undefined, undefined);
+			changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+			await nextFrame();
+			list.layout(900, 300);
+
+			assert.deepStrictEqual({ grew: withApproval !== before, after: rowHeight() }, { grew: true, after: before });
+		});
+
+		test('a change of session data renders every row again when another update in the same frame calls for that, in either order', async () => {
+			const label = (row: Element | null | undefined) => row?.querySelector('.session-title, .session-section-label')?.textContent;
+			const results = [];
+			for (const sessionDataFirst of [true, false]) {
+				const title = observableValue('title', 'Session 0');
+				const sessions = [0, 1, 2].map(index => createTestSession(`Session ${index}`, { createdAt: new Date(Date.now() - index * 60_000) }).session)
+					.map((session, index) => index === 0 ? { ...session, title } : session);
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+					}(sessions));
+				});
+				// Offering the worktree filter or not calls for an update that renders every row, and leaves the rows as they are
+				const offersWorktreeFilter = observableValue('offersWorktreeFilter', true);
+				const container = harness.createContainer(300, 800);
+				const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, container, {
+					grouping: () => SessionsGrouping.Date,
+					sorting: () => SessionsSorting.Created,
+					offersWorktreeFilter,
+					onSessionOpen: () => { },
+				}));
+				list.layout(800, 300);
+				title.set('Warm', undefined);
+				changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				await nextFrame();
+				await nextFrame();
+				const records: MutationRecord[] = [];
+				const observer = new MutationObserver(mutations => records.push(...mutations));
+				observer.observe(container, { subtree: true, childList: true, attributes: true, characterData: true });
+				const changeSessionData = () => {
+					title.set('Renamed', undefined);
+					changes.fire({ added: [], removed: [], changed: [sessions[0]] });
+				};
+				const changeOffer = () => offersWorktreeFilter.set(false, undefined);
+				if (sessionDataFirst) {
+					changeSessionData();
+					changeOffer();
+				} else {
+					changeOffer();
+					changeSessionData();
+				}
+				await nextFrame();
+				records.push(...observer.takeRecords());
+				observer.disconnect();
+				const writtenRows = new Set(records.map(record => label((isHTMLElement(record.target) ? record.target : record.target.parentElement)?.closest('.monaco-list-row'))));
+				results.push({ sessionDataFirst, writtenRows: [...container.querySelectorAll('.monaco-list-row')].map(label).filter(row => writtenRows.has(row)) });
+			}
+
+			const writtenRows = ['Recent', 'Renamed', 'Session 1', 'Session 2'];
+			assert.deepStrictEqual(results, [
+				{ sessionDataFirst: true, writtenRows },
+				{ sessionDataFirst: false, writtenRows },
+			]);
+		});
+
+		test('rows that a change of session data keeps look as they would after rendering every row again, in both sidebar layouts', async () => {
+			const pin = upcastPartial<IPinnedCanvas>({
+				id: 'plan',
+				title: constObservable('Canvas plan'),
+				chatTitle: constObservable('Fix login bug'),
+				state: constObservable(PinnedCanvasState.Live),
+				canvas: constObservable(undefined),
+			});
+			// Compares rows by their structure, attributes and text, not by the order in which their classes, styles and attributes were
+			// set, nor by the IDs of their list and of their templates' context key scopes. Nor by a status icon that fades out after its
+			// row showed another icon: it goes away when its fade ends, and which icon it is depends on what the row's template showed.
+			const serialize = (node: Node): string => {
+				if (!(node instanceof Element)) {
+					return node.nodeType === Node.TEXT_NODE ? node.textContent ?? '' : '';
+				}
+				if (node.getAttribute('data-icon-fading-out') === '1') {
+					return '';
+				}
+				const attributes = [...node.attributes].flatMap(attribute => {
+					const value = attribute.name === 'data-keybinding-context' ? undefined
+						: attribute.name === 'class' ? [...node.classList].sort().join(' ')
+							: attribute.name === 'style' ? attribute.value.split(';').map(part => part.trim()).filter(part => part).sort().join(';')
+								: attribute.value.replace(/list_id_\d+/g, 'list_id');
+					return value ? [`${attribute.name}="${value}"`] : [];
+				}).sort();
+				return `<${node.localName} ${attributes.join(' ')}>${[...node.childNodes].map(serialize).join('')}</${node.localName}>`;
+			};
+			const rows = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>('.monaco-list-row')]
+				.sort((first, second) => Number(first.dataset.index) - Number(second.dataset.index))
+				.map(serialize);
+			// Rows are long, so a mismatch shows where they first differ
+			const firstDifference = (actual = '', expected = '') => {
+				let index = 0;
+				while (index < actual.length && actual[index] === expected[index]) {
+					index++;
+				}
+				return { actual: actual.slice(Math.max(0, index - 60), index + 140), expected: expected.slice(Math.max(0, index - 60), index + 140) };
+			};
+			// The Agents window shows nested status, which keeps session row heights in sync itself; other windows don't
+			const configurations = [SessionsGrouping.Workspace, SessionsGrouping.Date, SessionsGrouping.Inbox].flatMap(grouping => [false, true].flatMap(separateNavigation => [false, true].map(nestedStatus => ({ grouping, separateNavigation, nestedStatus }))));
+			// The configurations run side by side, as each waits for the menus of its rows to update after every step
+			const results = await Promise.all(configurations.map(async ({ grouping, separateNavigation, nestedStatus }) => {
+				const mismatches: { step: number; rows: { index: number; label: string; actual: string; expected: string }[] }[] = [];
+				let steps = 0;
+				const built = ['app', 'app', 'docs', 'web', 'docs'].map((workspace, index) => buildTestSession({
+					id: `s${index}`,
+					title: `Session ${index}`,
+					workspace,
+					createdMinutesAgo: index + 1,
+					minutesAgo: index + 1,
+					chats: index === 0 ? [{ id: 'peer', title: 'Peer' }] : undefined,
+				}));
+				const live = built.map(({ session, mainChat }) => ({
+					workspace: observableValue<ISessionWorkspace | undefined>('workspace', session.workspace.get()),
+					isQuickChat: observableValue('isQuickChat', false),
+					isExternal: observableValue('isExternal', false),
+					chats: observableValue<readonly IChat[]>('chats', [mainChat.chat]),
+					updatedAt: observableValue('updatedAt', session.updatedAt.get()),
+					description: observableValue<IMarkdownString | undefined>('description', undefined),
+				}));
+				const sessions = built.map(({ session }, index) => ({ ...session, ...live[index] }));
+				const changes = disposables.add(new Emitter<ISessionsChangeEvent>());
+				const harness = createListHarness(disposables, sessions, instantiationService => {
+					instantiationService.stub(ISessionsManagementService, new class extends TestSessionsManagementService {
+						override readonly onDidChangeSessions = changes.event;
+					}(sessions));
+					const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+					ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+					instantiationService.stub(IContextKeyService, contextKeyService);
+					(instantiationService.get(IConfigurationService) as TestConfigurationService).setUserConfiguration(SESSIONS_LIST_CANVASES_SECTION_SETTING, true);
+					// A toolbar shows the actions of its menu only once the menu's debounced change event fires, so a row that renders into a
+					// template that showed another row shows that row's actions until then. Without the debounce, the rows of both lists
+					// settle within a task, whenever each renders.
+					instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(class extends MenuService {
+						override createMenu(id: MenuId, contextKeyService: IContextKeyService, options?: IMenuCreateOptions): IMenu {
+							return super.createMenu(id, contextKeyService, { ...options, eventDebounceDelay: 0 });
+						}
+					})));
+					instantiationService.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
+						override readonly activeCustomView = constObservable(undefined);
+					});
+				});
+				if (grouping === SessionsGrouping.Inbox) {
+					harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
+				}
+				// One list takes only the updates that session data causes; the other renders every row again after each change
+				const [kept, full] = [0, 1].map(() => {
+					const container = harness.createContainer(300, 900);
+					const navigationContainer = mainWindow.document.createElement('div');
+					const listContainer = mainWindow.document.createElement('div');
+					container.append(navigationContainer, listContainer);
+					const list = harness.store.add(harness.instantiationService.createInstance(TestSessionsList, listContainer, {
+						enableNestedStatus: nestedStatus,
+						grouping: () => grouping,
+						sorting: () => grouping === SessionsGrouping.Inbox ? SessionsSorting.Updated : SessionsSorting.Created,
+						showNavigationShortcuts: () => separateNavigation,
+						navigationContainer,
+						pinnedCanvases: upcastPartial<IPinnedCanvasService>({ enabled: constObservable(true), entries: constObservable([pin]), selected: constObservable(undefined) }),
+						onSessionOpen: () => { },
+					}));
+					list.setExcludeArchived(false);
+					list.layout(900, 300);
+					return { list, navigationContainer, listContainer };
+				});
+				const [a, b, c, d, e] = built;
+				const compare = async () => {
+					full.list.update();
+					// The same frames that the other list rendered in after the change, then a task for the menus of the rows' toolbars
+					await nextFrame();
+					await nextFrame();
+					await timeout(0);
+					steps++;
+					const actual = [...rows(kept.navigationContainer), ...rows(kept.listContainer)];
+					const expected = [...rows(full.navigationContainer), ...rows(full.listContainer)];
+					const differing = [...new Array(Math.max(actual.length, expected.length)).keys()].filter(index => actual[index] !== expected[index]);
+					if (differing.length) {
+						mismatches.push({ step: steps, rows: differing.map(index => ({ index, label: /aria-label="([^"]*)"/.exec(expected[index] ?? actual[index] ?? '')?.[1] ?? '', ...firstDifference(actual[index], expected[index]) })) });
+					}
+				};
+				const change = async (index: number, apply: (tx: ITransaction) => void) => {
+					transaction(apply);
+					changes.fire({ added: [], removed: [], changed: [sessions[index]] });
+					await nextFrame();
+					await nextFrame();
+					await compare();
+				};
+				// What the user does in the tree, which does not update the list
+				const act = async (apply: (list: TestSessionsList) => void) => {
+					apply(kept.list);
+					apply(full.list);
+					await nextFrame();
+					await compare();
+				};
+				await nextFrame();
+				await change(0, tx => a.title.set('Renamed', tx));
+				await change(1, tx => {
+					b.status.set(SessionStatus.InProgress, tx);
+					b.mainChat.status.set(SessionStatus.InProgress, tx);
+					live[1].description.set(new MarkdownString('Running tests'), tx);
+				});
+				await change(1, tx => {
+					b.status.set(SessionStatus.NeedsInput, tx);
+					b.mainChat.status.set(SessionStatus.NeedsInput, tx);
+				});
+				await change(2, tx => {
+					c.isRead.set(false, tx);
+					c.mainChat.isRead.set(false, tx);
+				});
+				await change(1, tx => {
+					b.status.set(SessionStatus.Completed, tx);
+					b.mainChat.status.set(SessionStatus.Completed, tx);
+					live[1].description.set(undefined, tx);
+				});
+				await change(0, tx => live[0].chats.set([a.mainChat.chat, a.chats.get('peer')!.chat], tx));
+				await act(list => list.setItemCollapsed({ session: sessions[0].resource }, true));
+				await change(4, tx => {
+					live[4].isQuickChat.set(true, tx);
+					live[4].workspace.set(undefined, tx);
+				});
+				await change(2, tx => live[2].workspace.set(buildTestWorkspace('web'), tx));
+				await change(3, tx => live[3].isExternal.set(true, tx));
+				await change(0, tx => {
+					// Hours ahead, so that the time that rows read out does not change while the test runs
+					const updatedAt = new Date(Date.now() + 2 * 60 * 60_000);
+					live[0].updatedAt.set(updatedAt, tx);
+					a.mainChat.updatedAt.set(updatedAt, tx);
+				});
+				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.NeedsInput, tx));
+				await act(list => list.setItemCollapsed({ session: sessions[0].resource }, false));
+				await change(0, tx => a.chats.get('peer')!.status.set(SessionStatus.Completed, tx));
+				await change(3, tx => d.isArchived.set(true, tx));
+				await change(4, tx => e.title.set('Quick question', tx));
+				return { grouping, separateNavigation, nestedStatus, steps, mismatches };
+			}));
+
+			assert.deepStrictEqual(results, configurations.map(configuration => ({ ...configuration, steps: 16, mismatches: [] })));
+		});
 	});
 
 	test('uses the large radius token for list hovers even when pointer styles load later', () => {
@@ -9897,6 +10249,37 @@ suite('Sessions - SessionsList', () => {
 				});
 			});
 		}
+
+		test('a row that the Inbox keeps follows whether its session is external', async () => {
+			// The Inbox has no External section, so a session that stops being external keeps its row, which has to update its context itself
+			const session = createTestSession('Session', { workspaceLabel: 'Alpha', isExternal: true });
+			const harness = createListHarness(disposables, [session.session]);
+			const configurationService = harness.instantiationService.get(IConfigurationService) as TestConfigurationService;
+			await configurationService.setUserConfiguration(SESSIONS_LIST_GROUP_EXTERNAL_SESSIONS_SETTING, true);
+			const contextKeyService = harness.store.add(new ContextKeyService(configurationService));
+			harness.instantiationService.stub(IContextKeyService, contextKeyService);
+			harness.instantiationService.stub(ISessionsListModelService, harness.store.add(harness.instantiationService.createInstance(SessionsListModelService)));
+			const container = harness.createContainer(400, 700);
+			const list = harness.store.add(harness.instantiationService.createInstance(SessionsList, container, {
+				grouping: () => SessionsGrouping.Inbox,
+				sorting: () => SessionsSorting.Updated,
+				onSessionOpen: () => { },
+			}));
+			list.layout(700, 400);
+			// Updates that the list schedules as it starts would render every row again in the same frame
+			for (let frame = 0; frame < 2; frame++) {
+				await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+			}
+			const inExternalSection = () => {
+				const row = container.querySelector<HTMLElement>('.session-item');
+				return row ? contextKeyService.getContext(row).getValue(SessionItemInExternalSectionContext.key) : 'no row';
+			};
+			const before = inExternalSection();
+			session.isExternal.set(false, undefined);
+			await new Promise<void>(resolve => mainWindow.requestAnimationFrame(() => resolve()));
+
+			assert.deepStrictEqual({ before, after: inExternalSection() }, { before: true, after: false });
+		});
 
 		test('reacts to external identity and hides the section when its sessions are filtered out', async () => {
 			const session = createTestSession('Session', { workspaceLabel: 'Alpha' });

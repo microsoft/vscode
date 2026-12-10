@@ -66,6 +66,7 @@ import './services/secrets/electron-browser/secretStorageService.js';
 import './services/localization/electron-browser/languagePackService.js';
 import './services/telemetry/electron-browser/telemetryService.js';
 import './services/extensions/electron-browser/extensionHostStarter.js';
+import './services/extensions/electron-browser/extensionLockService.js';
 import '../platform/extensionResourceLoader/common/extensionResourceLoaderService.js';
 import './services/localization/electron-browser/localeService.js';
 import './services/extensions/electron-browser/extensionsScannerService.js';
@@ -121,6 +122,9 @@ import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';
 
 // Logs
 import './contrib/logs/electron-browser/logs.contribution.js';
+
+// Telemetry
+import './contrib/telemetry/electron-browser/telemetry.contribution.js';
 
 // Localizations
 import './contrib/localization/electron-browser/localization.contribution.js';

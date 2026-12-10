@@ -85,6 +85,7 @@ import { ExtensionEditorTab, IExtensionsWorkbenchService } from '../../../extens
 import { ActiveSessionMcpServerMatcher, type AgentHostMcpServer, getRuntimeServerMatchKeys, getUniqueMcpMatchKeys, isMcpServerInUse } from './mcpServerCount.js';
 import { getConnectorActionLabel } from './connectorPresentation.js';
 import { ICopilotConnector, ICopilotConnectorsService, IConnectedCopilotConnectorMcpServer } from './copilotConnectorsService.js';
+import { isCopilotExtension } from './mcpServerProvenance.js';
 import { CustomizationGroupHeaderRenderer, CUSTOMIZATION_GROUP_HEADER_HEIGHT, CUSTOMIZATION_GROUP_HEADER_HEIGHT_WITH_SEPARATOR, getCustomizationGroupAriaLabel, ICustomizationGroupHeaderEntry } from './customizationGroupHeaderRenderer.js';
 import { asTreeRenderer, customizationTreeStyles, getCustomizationTreeContentHeight, ICustomizationTreeGroup, isCustomizationTreeEntryVisible } from './customizationTree.js';
 import { getCustomizationContributionSourceLabel } from './customizationContributionSource.js';
@@ -123,12 +124,6 @@ export function getMarketplaceMcpManagementAction(
 	marketplaceUninstall.tooltip = action.tooltip;
 	marketplaceUninstall.checked = action.checked;
 	return marketplaceUninstall;
-}
-
-const COPILOT_EXTENSION_IDS = ['github.copilot', 'github.copilot-chat'];
-
-function isCopilotExtension(id: ExtensionIdentifier): boolean {
-	return COPILOT_EXTENSION_IDS.some(copilotId => ExtensionIdentifier.equals(id, copilotId));
 }
 
 function getPluginUriFromCollectionId(collectionId: string | undefined): string | undefined {

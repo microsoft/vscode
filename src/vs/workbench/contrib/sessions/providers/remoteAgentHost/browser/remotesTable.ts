@@ -417,7 +417,7 @@ export function getRemoteRowMenuActions(entry: RemoteTableEntry, onAction: (entr
 	const showDistribution = remote.kind === 'wsl' && canConnectToRemote(remote);
 	const distributionStopped = showDistribution && getRemoteStatusGroup(remote) === 'stopped';
 	const share = remote.gitHubEnvironment;
-	const showGitHubEnvironment = (remote.kind === 'ssh' || remote.kind === 'wsl' || remote.kind === 'tunnel') && (!!remote.canShareAsGitHubEnvironment || !!share);
+	const showGitHubEnvironment = (remote.kind === 'ssh' || remote.kind === 'wsl' || remote.kind === 'tunnel' || remote.kind === 'devContainer') && (!!remote.canShareAsGitHubEnvironment || !!share);
 	const showDelete = (remote.kind === 'environment' || remote.kind === 'webSocket') && remote.canRemove || (remote.kind === 'tunnel' || remote.kind === 'ssh' || remote.kind === 'devContainer') && !!remote.canDelete;
 	const offerShowInPicker = !!remote.pickerUnavailableReason || !!remote.hidden;
 	// A folder's Dev Container is an option of its folder rather than an entry of its own in the environment picker.

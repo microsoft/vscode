@@ -10,6 +10,8 @@ import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSe
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
 import { IAutomationDialogService } from '../../../../workbench/contrib/chat/common/automations/automationDialogService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../../workbench/contrib/chat/common/automations/automationsEnabled.js';
@@ -42,6 +44,8 @@ registerAction2(class ManageAutomationsAction extends Action2 {
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
+		// Every arm opens Automations here, before the modal or the cards view is chosen.
+		logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, AUTOMATIONS_MODAL_SETTING);
 		if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
 			if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true || configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
 				return;

@@ -8,6 +8,8 @@ import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions.js';
 import { EditorContextKeys } from '../../../../../editor/common/editorContextKeys.js';
+import { InlineCompletionContextKeys } from '../../../../../editor/contrib/inlineCompletions/browser/controller/inlineCompletionContextKeys.js';
+import { Context as SuggestContext } from '../../../../../editor/contrib/suggest/browser/suggest.js';
 import { localize, localize2 } from '../../../../../nls.js';
 import { Action2, MenuId, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { ContextKeyExpr } from '../../../../../platform/contextkey/common/contextkey.js';
@@ -18,8 +20,10 @@ import { ChatContextKeys } from '../../common/actions/chatContextKeys.js';
 import { ChatRequestQueueKind, IChatService } from '../../common/chatService/chatService.js';
 import { IChatSideChatService } from '../../common/chatSideChatService.js';
 import { ChatConfiguration } from '../../common/constants.js';
-import { isRequestVM } from '../../common/model/chatViewModel.js';
-import { IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { isSuggestedRequestVM, isRequestVM } from '../../common/model/chatViewModel.js';
+import { ChatSuggestedRequestMenu, IChatWidget, IChatWidgetService, unwrapChatContextMenuActionContext } from '../chat.js';
+import { IChatSuggestedRequestService } from '../../common/sessionObserver/chatSessionObserver.js';
+import { IQuickInputService } from '../../../../../platform/quickinput/common/quickInput.js';
 import { captureSideChatSelection } from '../chatSideChat.js';
 import { CHAT_CATEGORY } from './chatActions.js';
 
@@ -374,7 +378,154 @@ export class ChatRemoveAllPendingRequestsAction extends Action2 {
 	}
 }
 
+function suggestedRequestTarget(accessor: ServicesAccessor, args: unknown[]) {
+	const [context] = args;
+	if (!isSuggestedRequestVM(context)) {
+		return undefined;
+	}
+	const draft = accessor.get(IChatSuggestedRequestService).getSuggestedRequest(context.id);
+	if (!draft) {
+		return undefined;
+	}
+	// The widget whose list shows this row: another widget may show the same chat.
+	const widgets = accessor.get(IChatWidgetService);
+	const widget = widgets.getAllWidgets().find(w => w.viewModel?.getItems().includes(context)) ?? widgets.getWidgetBySessionResource(context.sessionResource);
+	return { draft, widget };
+}
+
+const suggestedRequestMenu = (order: number) => [{ id: ChatSuggestedRequestMenu, group: 'navigation', order }];
+
+export class ChatEditSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.editSuggestedRequest';
+	constructor() {
+		super({ id: ChatEditSuggestedRequestAction.ID, title: localize2('chat.editSuggestedRequest', "Edit"), icon: Codicon.edit, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(1) });
+	}
+	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+		const t = suggestedRequestTarget(accessor, args);
+		t?.widget?.takeSuggestedRequestIntoInput(t.draft.id);
+	}
+}
+
+abstract class ChatSendSuggestedRequestAction extends Action2 {
+	protected abstract readonly queue: ChatRequestQueueKind;
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		const t = suggestedRequestTarget(accessor, args);
+		if (t?.widget) {
+			await t.widget.acceptInput(t.draft.text, { queue: this.queue, suggestedRequestId: t.draft.id, preserveInput: true });
+		}
+	}
+}
+
+export class ChatSteerWithSuggestedRequestAction extends ChatSendSuggestedRequestAction {
+	static readonly ID = 'workbench.action.chat.steerWithSuggestedRequest';
+	protected readonly queue = ChatRequestQueueKind.Steering;
+	constructor() {
+		super({ id: ChatSteerWithSuggestedRequestAction.ID, title: localize2('chat.steerWithSuggestedRequest', "Steer Now"), icon: Codicon.send, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(2) });
+	}
+}
+
+export class ChatQueueSuggestedRequestAction extends ChatSendSuggestedRequestAction {
+	static readonly ID = 'workbench.action.chat.queueSuggestedRequest';
+	protected readonly queue = ChatRequestQueueKind.Queued;
+	constructor() {
+		super({ id: ChatQueueSuggestedRequestAction.ID, title: localize2('chat.queueSuggestedRequest', "Queue"), icon: Codicon.listOrdered, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(3) });
+	}
+}
+
+export class ChatDiscardSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.discardSuggestedRequest';
+	constructor() {
+		super({ id: ChatDiscardSuggestedRequestAction.ID, title: localize2('chat.discardSuggestedRequest', "Discard"), icon: Codicon.closeSmall, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(4) });
+	}
+	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+		const t = suggestedRequestTarget(accessor, args);
+		if (t) {
+			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(t.draft.id, 'discarded', { reason: 'escape' });
+		}
+	}
+}
+
+export class ChatDiscardSuggestedRequestWithReasonAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.discardSuggestedRequestWithReason';
+	constructor() {
+		super({ id: ChatDiscardSuggestedRequestWithReasonAction.ID, title: localize2('chat.discardSuggestedRequestWithReason', "Discard With Reason..."), icon: Codicon.feedback, f1: false, category: CHAT_CATEGORY, menu: suggestedRequestMenu(5) });
+	}
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		const t = suggestedRequestTarget(accessor, args);
+		if (!t) {
+			return;
+		}
+		const drafts = accessor.get(IChatSuggestedRequestService);
+		const pick = await accessor.get(IQuickInputService).pick([
+			{ id: 'wrong', label: localize('draftWrong', "Wrong") },
+			{ id: 'not_now', label: localize('draftNotNow', "Not now") },
+			{ id: 'already_handled', label: localize('draftHandled', "Already handled") },
+			{ id: 'too_pushy', label: localize('draftPushy', "Too pushy") },
+		], { placeHolder: localize('suggestedRequestDiscardReason', "Why discard this suggestion?") });
+		if (pick) {
+			drafts.resolveSuggestedRequest(t.draft.id, 'discarded', { reason: pick.id });
+		}
+	}
+}
+
+function focusedSuggestedRequest(accessor: ServicesAccessor): { widget: IChatWidget; id: string } | undefined {
+	const widget = accessor.get(IChatWidgetService).lastFocusedWidget;
+	const session = widget?.viewModel?.sessionResource;
+	const draft = session ? accessor.get(IChatSuggestedRequestService).getSuggestedRequests(session).at(-1) : undefined;
+	return widget && draft ? { widget, id: draft.id } : undefined;
+}
+
+/** Draft keys act only from an empty, focused chat input with no ghost text or suggest widget showing. */
+const suggestedRequestKeyWhen = ContextKeyExpr.and(
+	ChatContextKeys.inChatInput,
+	ChatContextKeys.hasSuggestedRequest,
+	ChatContextKeys.inputHasText.negate(),
+	InlineCompletionContextKeys.inlineSuggestionVisible.negate(),
+	SuggestContext.Visible.negate(),
+	ChatContextKeys.currentlyEditing.negate(),
+	ChatContextKeys.currentlyEditingInput.negate(),
+);
+
+export class ChatTakeSuggestedRequestIntoInputAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.takeSuggestedRequestIntoInput';
+	constructor() {
+		super({
+			id: ChatTakeSuggestedRequestIntoInputAction.ID, title: localize2('chat.takeSuggestedRequestIntoInput', "Edit Suggested Draft"), f1: false, category: CHAT_CATEGORY,
+			precondition: ChatContextKeys.hasSuggestedRequest,
+			keybinding: { primary: KeyCode.Tab, when: ContextKeyExpr.and(suggestedRequestKeyWhen, ChatContextKeys.inputHasSendableContent.negate(), EditorContextKeys.tabMovesFocus.negate()), weight: KeybindingWeight.WorkbenchContrib },
+		});
+	}
+	override run(accessor: ServicesAccessor): void {
+		const d = focusedSuggestedRequest(accessor);
+		d?.widget.takeSuggestedRequestIntoInput(d.id);
+	}
+}
+
+export class ChatDismissSuggestedRequestAction extends Action2 {
+	static readonly ID = 'workbench.action.chat.dismissSuggestedRequest';
+	constructor() {
+		super({
+			id: ChatDismissSuggestedRequestAction.ID, title: localize2('chat.dismissSuggestedRequest', "Discard Suggested Draft"), f1: false, category: CHAT_CATEGORY,
+			precondition: ChatContextKeys.hasSuggestedRequest,
+			keybinding: { primary: KeyCode.Escape, when: suggestedRequestKeyWhen, weight: KeybindingWeight.WorkbenchContrib },
+		});
+	}
+	override run(accessor: ServicesAccessor): void {
+		const d = focusedSuggestedRequest(accessor);
+		if (d) {
+			accessor.get(IChatSuggestedRequestService).resolveSuggestedRequest(d.id, 'discarded', { reason: 'escape' });
+		}
+	}
+}
+
 export function registerChatQueueActions(): void {
+	registerAction2(ChatEditSuggestedRequestAction);
+	registerAction2(ChatSteerWithSuggestedRequestAction);
+	registerAction2(ChatQueueSuggestedRequestAction);
+	registerAction2(ChatDiscardSuggestedRequestAction);
+	registerAction2(ChatDiscardSuggestedRequestWithReasonAction);
+	registerAction2(ChatTakeSuggestedRequestIntoInputAction);
+	registerAction2(ChatDismissSuggestedRequestAction);
 	registerAction2(ChatQueueMessageAction);
 	registerAction2(ChatSteerWithMessageAction);
 	registerAction2(ChatAskInSideChatAction);

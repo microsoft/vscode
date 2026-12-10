@@ -782,6 +782,70 @@ suite('Mission Control sharing service', () => {
 		]);
 	}));
 
+	test('shares next to the Dev Tunnel only when asked to and restores it after window reload', () => runWithFakedTimers({}, async () => {
+		const first = fixture({ backend: 'devTunnel' });
+		await assert.rejects(first.sharing.setEnabled(true), /GitHub environment sharing is unavailable/);
+		await first.sharing.setEnabled(true, { nextToDevTunnel: true });
+		first.sharing.dispose();
+		const restored = fixture({ backend: 'devTunnel', storage: first.storage });
+		await timeout(0);
+		assert.deepStrictEqual([first, restored].map(({ configuration, sharing, calls }) => ({
+			backend: configuration.getValue(AgentHostRemoteConnectionsSettingId),
+			state: sharing.state.get(),
+			nextToDevTunnel: sharing.nextToDevTunnel.get(),
+			calls,
+		})), [
+			{ backend: 'devTunnel', state: 'enabled', nextToDevTunnel: true, calls: [{ options: expectedOptions, withdrawingAccountId: undefined }] },
+			{ backend: 'devTunnel', state: 'enabled', nextToDevTunnel: true, calls: [{ options: expectedOptions, withdrawingAccountId: undefined }] },
+		]);
+	}));
+
+	test('keeps sharing next to the Dev Tunnel in every window when GitHub Environments become the method', () => runWithFakedTimers({}, async () => {
+		const first = fixture({ backend: 'devTunnel' });
+		await first.sharing.setEnabled(true, { nextToDevTunnel: true });
+		const second = fixture({ storage: first.storage, configuration: first.configuration });
+		await timeout(0);
+		await setBackend(first.configuration, 'githubEnvironment');
+		await timeout(0);
+		const restored = fixture({ storage: first.storage, configuration: first.configuration });
+		await timeout(0);
+		assert.deepStrictEqual([first, second, restored].map(({ sharing, calls }) => ({ state: sharing.state.get(), nextToDevTunnel: sharing.nextToDevTunnel.get(), calls })), [
+			{ state: 'enabled', nextToDevTunnel: false, calls: [{ options: expectedOptions, withdrawingAccountId: undefined }] },
+			{ state: 'enabled', nextToDevTunnel: false, calls: [{ options: expectedOptions, withdrawingAccountId: undefined }] },
+			{ state: 'enabled', nextToDevTunnel: false, calls: [{ options: expectedOptions, withdrawingAccountId: undefined }] },
+		]);
+	}));
+
+	test('disabling GitHub Environments while they become the method withdraws sharing next to the Dev Tunnel', () => runWithFakedTimers({}, async () => {
+		const { calls, configuration, sharing } = fixture({ backend: 'devTunnel' });
+		await sharing.setEnabled(true, { nextToDevTunnel: true });
+		await configuration.setUserConfiguration(AgentHostRemoteConnectionsSettingId, 'githubEnvironment');
+		await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, false);
+		configuration.onDidChangeConfigurationEmitter.fire(new class extends mock<IConfigurationChangeEvent>() {
+			override affectsConfiguration(section: string) { return section === AgentHostRemoteConnectionsSettingId || section === GitHubEnvironmentsEnabledSettingId; }
+		}());
+		await timeout(0);
+		assert.deepStrictEqual({ calls, state: sharing.state.get(), nextToDevTunnel: sharing.nextToDevTunnel.get() }, {
+			calls: [
+				{ options: expectedOptions, withdrawingAccountId: undefined },
+				{ options: undefined, withdrawingAccountId: 'account' },
+			], state: 'disabled', nextToDevTunnel: false,
+		});
+	}));
+
+	test('a failed registration next to the Dev Tunnel is not restored', () => runWithFakedTimers({}, async () => {
+		const { sharing, storage } = fixture({
+			backend: 'devTunnel',
+			configure: async options => { if (options) { throw new Error('Registration failed'); } },
+		});
+		await assert.rejects(sharing.setEnabled(true, { nextToDevTunnel: true }), /Could not set up GitHub environment sharing/);
+		const restored = fixture({ backend: 'devTunnel', storage });
+		await timeout(0);
+		assert.deepStrictEqual({ nextToDevTunnel: sharing.nextToDevTunnel.get(), restored: restored.sharing.nextToDevTunnel.get(), restoredCalls: restored.calls }, {
+			nextToDevTunnel: false, restored: false, restoredCalls: [],
+		});
+	}));
+
 	for (const backend of ['githubEnvironment', 'missionControl'] as const) {
 		test(`restores an explicit sharing choice after window reload (${backend})`, () => runWithFakedTimers({}, async () => {
 			const first = fixture({ backend });

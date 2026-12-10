@@ -7,6 +7,7 @@ import assert from 'assert';
 import { ResourceMap } from '../../../../../base/common/map.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+import '../../../../../editor/common/config/editorConfigurationSchema.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { Configuration, ConfigurationModelParser } from '../../../../../platform/configuration/common/configurationModels.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
@@ -110,6 +111,16 @@ suite('ConfigurationTelemetryContribution', () => {
 		}), [
 			{ name: 'sessions.list.nestedStatus.enabled', data: { settingValue: 'true', source: 'USER_LOCAL' } },
 			{ name: 'sessions.list.nestedStatus.enabled', data: { settingValue: 'false', source: 'WORKSPACE' } },
+		]);
+	});
+
+	test('reports the explicitly configured editor GPU renderer', () => {
+		assert.deepStrictEqual(reportSettings({
+			user: { 'editor.experimentalGpuAcceleration': 'on' },
+			workspace: { 'editor.experimentalGpuAcceleration': 'off' },
+		}), [
+			{ name: 'editor.experimentalGpuAcceleration', data: { settingValue: 'on', source: 'USER_LOCAL' } },
+			{ name: 'editor.experimentalGpuAcceleration', data: { settingValue: 'off', source: 'WORKSPACE' } },
 		]);
 	});
 
