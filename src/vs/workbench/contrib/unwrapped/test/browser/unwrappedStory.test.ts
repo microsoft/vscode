@@ -6,7 +6,7 @@
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { unwrappedChapters } from '../../browser/unwrappedPresentation.js';
-import { unwrappedLongestRun } from '../../browser/unwrappedScenes.js';
+import { unwrappedDailyScene, unwrappedLongestRun } from '../../browser/unwrappedScenes.js';
 import { unwrappedFinaleStats, unwrappedStoryPages } from '../../browser/unwrappedStory.js';
 import { createUnwrappedFixtureHistory } from './unwrappedFixtureData.js';
 
@@ -43,6 +43,16 @@ suite('VS Code Unwrapped story', () => {
 		assert.ok(names.length > 0);
 		assert.deepStrictEqual(names.filter(name => finale.includes(name)), []);
 		assert.ok(unwrappedFinaleStats(history).length <= 5);
+	});
+
+	test('says when a hovered day is part of the longest streak, so it never depends on color alone', () => {
+		const daily = Array.from({ length: 365 }, (_, day) => day === 0 || (day >= 2 && day <= 4) ? 3 : 0);
+		const scene = unwrappedDailyScene({ daily, year: 2026, last: 364, describe: count => `${count} turns` }, { top: 10, bottom: 50 });
+		// January is the first row of the calendar and each column is a date.
+		const row = 10 + Math.floor((50 - 10 - 24) / 2);
+		const at = (date: number) => scene.describe?.(5 + date, row) ?? '';
+		assert.ok(at(4).endsWith('3 turns, day 2 of your 3-day streak'), at(4));
+		assert.ok(at(1).endsWith('3 turns') && !at(1).includes('streak'), at(1));
 	});
 
 	test('finds the longest run of active days, earliest first on ties', () => {

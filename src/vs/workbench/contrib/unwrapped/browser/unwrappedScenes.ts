@@ -288,7 +288,11 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 				return undefined;
 			}
 			const date = new Date(year, cell.month, cell.date).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-			return localize('unwrapped.scene.day', "{0}: {1}", date, options.describe(daily[cell.day] ?? 0));
+			const text = localize('unwrapped.scene.day', "{0}: {1}", date, options.describe(daily[cell.day] ?? 0));
+			// The streak is gold, and it says so too, so it never depends on color alone.
+			return streak && cell.day >= streak.start && cell.day < streak.start + streak.length
+				? localize('unwrapped.scene.streakDay', "{0}, day {1} of your {2}-day streak", text, cell.day - streak.start + 1, streak.length)
+				: text;
 		},
 	};
 }

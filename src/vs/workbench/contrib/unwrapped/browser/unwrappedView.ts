@@ -937,7 +937,8 @@ export class UnwrappedView extends AbstractCustomView {
 			muted: color(descriptionForeground, fg),
 			add: charts.green,
 			remove: charts.red,
-			gold: highContrast ? fg : gold,
+			// High contrast themes still define a strong gold (their warning color), so streaks and trophies keep standing out.
+			gold,
 			blue: charts.blue,
 			purple: charts.purple,
 			green: charts.green,
