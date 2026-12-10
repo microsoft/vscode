@@ -348,9 +348,18 @@
 	padding: 0;
 }
 
-.monaco-workbench .copilot-account-panel-footer .chat-status-bar-entry-tooltip > :not(.contributed-section),
+.monaco-workbench .copilot-account-panel-footer .chat-status-bar-entry-tooltip > :not(.contributed-section, .level-up-entry),
 .monaco-workbench .copilot-account-panel-footer .chat-status-bar-entry-tooltip .contributed-section > div.header {
 	display: none;
+}
+
+/* The row that opens Level Up, like the rows above it, with the chevron of today's dashboard */
+.monaco-workbench .copilot-account-panel-footer .chat-status-bar-entry-tooltip > .level-up-entry {
+	min-height: 20px;
+	padding: 0;
+	border: 0;
+	font-size: var(--vscode-fontSize-label1);
+	line-height: 20px;
 }
 
 .monaco-workbench .copilot-account-panel-footer .chat-status-bar-entry-tooltip .contributed-section,
