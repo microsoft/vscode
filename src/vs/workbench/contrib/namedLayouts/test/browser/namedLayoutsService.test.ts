@@ -127,7 +127,7 @@ suite('NamedLayoutsService', () => {
 
 	/** An editor on a file, as the window restores it: a new instance that shows the same. */
 	function fileEditor(path: string): EditorInput {
-		return upcastPartial<EditorInput>({ typeId: 'file', resource: URI.file(path), canMove: () => true });
+		return upcastPartial<EditorInput>({ typeId: 'file', resource: URI.file(path), canMove: () => true, hasCapability: () => false });
 	}
 
 	/**
@@ -306,6 +306,10 @@ suite('NamedLayoutsService', () => {
 					return true;
 				},
 				getGroups: () => window.groups.map(group => upcastPartial<IEditorGroup>(group)),
+				getGroup: (id: number) => {
+					const group = window.groups.find(candidate => candidate.id === id);
+					return group ? upcastPartial<IEditorGroup>(group) : undefined;
+				},
 				get activeGroup() { return upcastPartial<IEditorGroup>(window.activeGroup); },
 				activateGroup: (group: IEditorGroup | number) => {
 					window.activeGroup = window.groups.find(candidate => candidate.id === (typeof group === 'number' ? group : group.id))!;
@@ -509,6 +513,28 @@ suite('NamedLayoutsService', () => {
 			fromWindow: 'window',
 			movedWhileEditorsOpen: 'view',
 		});
+	});
+
+	test('a switch to a layout that another window deletes while its editors move back leaves the window with the arrangement as its default layout, and reports that the layout is not active', async () => {
+		const { service, window, storageService, removeFromOtherWindow, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[1].add(b);
+		await service.switchLayout(service.layouts[0]);
+
+		window.onWillOpenEditor = () => removeFromOtherWindow(review.id);
+		const switched = await service.switchLayout(review);
+
+		assert.deepStrictEqual({
+			switched,
+			active: service.activeLayout.name,
+			activeLayoutStored: storageService.get('workbench.namedLayouts.activeLayout', StorageScope.WORKSPACE),
+			layouts: service.layouts.map(layout => layout.name),
+			groups: window.groups.length,
+		}, { switched: false, active: 'Default', activeLayoutStored: undefined, layouts: ['Default'], groups: 2 });
 	});
 
 	test('a layout applies its parts only once its editors moved back, as showing an editor shows the editor area again over a maximized panel, and the editors do not take the focus back while it is hidden, also as the active layout is deleted, and what changes meanwhile is not saved into the layout that was active', async () => {

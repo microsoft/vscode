@@ -282,15 +282,18 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			this.storeEditorPlacement();
 
 			const editorHadFocus = this.hasMainEditorFocus();
+			let switched = true;
 			if (layout.id === DEFAULT_NAMED_LAYOUT_ID) {
 				await this.applyDefaultLayout();
 			} else {
 				await this.applyLayoutState(layout.id, this.readLayoutState(layout.id));
-				this.setActiveLayout(layout.id);
+				// Another window can delete the layout while its editors move back: the window keeps its arrangement as its default layout
+				switched = this.hasStoredLayout(layout.id);
+				this.setActiveLayout(switched ? layout.id : DEFAULT_NAMED_LAYOUT_ID);
 			}
 			this.restoreEditorFocus(editorHadFocus);
 
-			return true;
+			return switched;
 		});
 	}
 

@@ -3,8 +3,9 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { Schemas } from '../../../../base/common/network.js';
 import { EditorActivation } from '../../../../platform/editor/common/editor.js';
-import { EditorsOrder, isEditorInputWithDiffResources, isSideBySideEditorInput } from '../../../common/editor.js';
+import { EditorInputCapabilities, EditorsOrder, isEditorInputWithDiffResources, isResourceMergeEditorInput, isSideBySideEditorInput } from '../../../common/editor.js';
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { GroupsOrder, IEditorGroup, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
 
@@ -95,8 +96,9 @@ export async function restoreEditorPlacement(part: IEditorPart, placement: IEdit
 		}
 	}));
 
+	// A group can close while the editors open
 	const activeGroup: IEditorGroup | undefined = groups[placement.activeGroup];
-	if (activeGroup && activeGroup !== part.activeGroup) {
+	if (activeGroup && part.getGroup(activeGroup.id) === activeGroup && activeGroup !== part.activeGroup) {
 		part.activateGroup(activeGroup);
 	}
 }
@@ -140,9 +142,12 @@ type EditorIdentity = (string | null | EditorIdentity)[];
 
 /**
  * Returns a key that is the same for editors of the same type, opened with the same editor, on the same resource, and for side by side
- * editors, such as diff editors, on the same sides, and for editors that compare resources, on the same resources. It does not depend
- * on the editor instance, so it stays the same when the window restores the editor. An editor without a resource, such as the preview
- * of a notebook output, has none, as other editors of its type would have the same.
+ * editors, such as diff editors, on the same sides, for editors that compare resources, on the same resources, and for merge editors,
+ * on the same base, inputs and result. It does not depend on the editor instance, so it stays the same when the window restores the
+ * editor. Some editors have none, as they cannot be told apart from other editors that way: editors without a resource, such as the
+ * preview of a notebook output, as other editors of their type would have the same, editors whose resource the window allocates anew
+ * as it restores them, such as terminals, so that another editor can get it, and editors that show more than one editor that are not
+ * known here.
  */
 function getEditorKey(editor: EditorInput): string | undefined {
 	const identity = getEditorIdentity(editor);
@@ -159,7 +164,11 @@ function getEditorIdentity(editor: EditorInput): EditorIdentity | undefined {
 	if (isEditorInputWithDiffResources(editor)) {
 		return [...identity, editor.diffResources.original.toString(), editor.diffResources.modified.toString()];
 	}
-	return editor.resource ? [...identity, editor.resource.toString()] : undefined;
+	if (editor.hasCapability(EditorInputCapabilities.MultipleEditors)) {
+		const untyped = editor.toUntyped();
+		return isResourceMergeEditorInput(untyped) ? [...identity, ...[untyped.base, untyped.input1, untyped.input2, untyped.result].map(({ resource }) => resource.toString())] : undefined;
+	}
+	return editor.resource && editor.resource.scheme !== Schemas.vscodeTerminal ? [...identity, editor.resource.toString()] : undefined;
 }
 
 /** Whether a value, read from storage, is an editor placement. */

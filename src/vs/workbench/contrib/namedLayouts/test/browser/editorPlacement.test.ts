@@ -4,15 +4,16 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { timeout } from '../../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { Schemas } from '../../../../../base/common/network.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { Registry } from '../../../../../platform/registry/common/platform.js';
-import { EditorExtensions, EditorsOrder, IEditorFactoryRegistry, IEditorInputWithDiffResources } from '../../../../common/editor.js';
+import { EditorExtensions, EditorInputCapabilities, EditorsOrder, IEditorFactoryRegistry, IEditorInputWithDiffResources, IResourceMergeEditorInput } from '../../../../common/editor.js';
 import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { EditorGroupLayout, GroupOrientation, GroupsOrder, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { createEditorParts, registerTestEditor, TestFileEditorInput, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
@@ -45,6 +46,24 @@ suite('Named layouts: editor placement', () => {
 		override getName(): string { return `${this.original.path.slice(1)}-${this.modified.path.slice(1)}`; }
 	}
 
+	/** An editor that merges resources into a result, which is its resource, as the merge editor does. */
+	class MergeEditorLikeInput extends EditorInput {
+		constructor(private readonly input1: URI, private readonly result: URI) { super(); }
+		override get typeId(): string { return OTHER_TYPE_ID; }
+		override get resource(): URI { return this.result; }
+		override get capabilities(): EditorInputCapabilities { return EditorInputCapabilities.MultipleEditors; }
+		override toUntyped(): IResourceMergeEditorInput {
+			return { base: { resource: URI.file('/base') }, input1: { resource: this.input1 }, input2: { resource: URI.file('/mine') }, result: { resource: this.result } };
+		}
+		override getName(): string { return `merge ${this.input1.path.slice(1)}`; }
+	}
+
+	/** An editor that shows only once `opening` resolves, while it is set. */
+	class SlowEditorInput extends TestFileEditorInput {
+		opening: DeferredPromise<null> | undefined;
+		override resolve(): Promise<null> { return this.opening?.p ?? Promise.resolve(null); }
+	}
+
 	/** Creates the main editor part of a window, which records the errors that it shows, such as when an editor refuses to move. */
 	async function createPart(disposables: DisposableStore): Promise<{ part: IEditorPart; errors: string[] }> {
 		const instantiationService = workbenchInstantiationService(undefined, disposables);
@@ -52,7 +71,7 @@ suite('Named layouts: editor placement', () => {
 		instantiationService.stub(IDialogService, new class extends mock<IDialogService>() {
 			override async error(message: string): Promise<void> { errors.push(message); }
 		}());
-		disposables.add(registerTestEditor('namedLayoutsEditorPlacementEditor', [new SyncDescriptor(TestFileEditorInput), new SyncDescriptor(PreviewEditorInput), new SyncDescriptor(ComparisonEditorInput)], TYPE_ID));
+		disposables.add(registerTestEditor('namedLayoutsEditorPlacementEditor', [new SyncDescriptor(TestFileEditorInput), new SyncDescriptor(PreviewEditorInput), new SyncDescriptor(ComparisonEditorInput), new SyncDescriptor(MergeEditorLikeInput)], TYPE_ID));
 		instantiationService.invokeFunction(accessor => Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).start(accessor));
 		const parts = await createEditorParts(instantiationService, disposables);
 		instantiationService.stub(IEditorGroupsService, parts);
@@ -178,18 +197,20 @@ suite('Named layouts: editor placement', () => {
 		});
 	});
 
-	test('an editor without a resource, such as the preview of a notebook output, stays where it is, as others of its type cannot be told apart from it, and editors that compare resources are told apart by both', async () => {
+	test('an editor that cannot be told apart from others stays where it is: one without a resource, such as the preview of a notebook output, and one whose resource the window allocates anew, such as a terminal; editors that compare or merge resources are told apart by all of them', async () => {
 		const disposables = store.add(new DisposableStore());
 		const { part } = await createPart(disposables);
 		part.applyLayout(twoGroups);
 		const [left, right] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
 		const editors = createEditors(disposables, 'a', 'b');
 		const [first, second] = ['first output', 'second output'].map(name => disposables.add(new PreviewEditorInput(name)));
+		const terminal = disposables.add(new TestFileEditorInput(URI.from({ scheme: Schemas.vscodeTerminal, path: '/terminal' }), TYPE_ID));
 		const [withOriginal, withOther] = ['original', 'other'].map(original => disposables.add(new ComparisonEditorInput(URI.file(`/${original}`), URI.file('/modified'))));
-		for (const editor of [first, editors.a, withOriginal]) {
+		const [mergeTheirs, mergeOther] = ['theirs', 'other'].map(input => disposables.add(new MergeEditorLikeInput(URI.file(`/${input}`), URI.file('/result'))));
+		for (const editor of [first, editors.a, withOriginal, mergeTheirs]) {
 			await left.openEditor(editor, { pinned: true });
 		}
-		for (const editor of [second, editors.b, withOther]) {
+		for (const editor of [second, terminal, editors.b, withOther, mergeOther]) {
 			await right.openEditor(editor, { pinned: true });
 		}
 		const placement = captureEditorPlacement(part);
@@ -199,9 +220,36 @@ suite('Named layouts: editor placement', () => {
 		await restoreEditorPlacement(part, placement);
 
 		assert.deepStrictEqual(getPlacement(part).groups, [
-			['first output', 'a', 'original-modified', 'second output'],
-			['b', 'other-modified'],
+			['first output', 'a', 'original-modified', 'merge theirs', 'second output', 'terminal'],
+			['b', 'other-modified', 'merge other'],
 		]);
+	});
+
+	test('a group that closes while the editors open does not become the active group', async () => {
+		const disposables = store.add(new DisposableStore());
+		const { part } = await createPart(disposables);
+		part.applyLayout(twoGroups);
+		const [left, right] = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+		const editors = createEditors(disposables, 'a', 'b');
+		const slow = disposables.add(new SlowEditorInput(URI.file('/slow'), TYPE_ID));
+		await left.openEditor(editors.a, { pinned: true });
+		await left.openEditor(slow, { pinned: true });
+		await right.openEditor(editors.b, { pinned: true });
+		part.activateGroup(right);
+		const placement = captureEditorPlacement(part);
+
+		// The first group shows another editor, so that its active editor opens again, slowly
+		await left.openEditor(editors.a);
+		slow.opening = new DeferredPromise<null>();
+		const restored = restoreEditorPlacement(part, placement);
+		part.removeGroup(right);
+		slow.opening.complete(null);
+		await restored;
+
+		assert.deepStrictEqual({ groups: getPlacement(part).groups, activeGroupInPart: part.getGroups(GroupsOrder.GRID_APPEARANCE).includes(part.activeGroup) }, {
+			groups: [['a', 'slow', 'b']],
+			activeGroupInPart: true,
+		});
 	});
 
 	test('resolves once each group shows its active editor, also a group that shows another editor as its active editor moved out of it', async () => {
