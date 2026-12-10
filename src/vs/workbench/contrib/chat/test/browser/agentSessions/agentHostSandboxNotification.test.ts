@@ -1894,8 +1894,7 @@ suite('AgentHostSandboxNotification', () => {
 				resolution = original;
 				remoteAuthority = host === 'editor remote' ? 'ssh-remote+one' : undefined;
 				instantiationService.stub(IStorageService, store.add(new InMemoryStorageService()));
-				const target = host === 'local' ? StorageTarget.MACHINE : StorageTarget.USER;
-				assert.deepStrictEqual({ windows, reloaded, otherHost, otherProfile: open().notifications.size, stored: storage.keys(StorageScope.PROFILE, target).length }, {
+				assert.deepStrictEqual({ windows, reloaded, otherHost, otherProfile: open().notifications.size, stored: storage.keys(StorageScope.PROFILE, StorageTarget.USER).length }, {
 					windows: [0, 0], reloaded: 0, otherHost: 1, otherProfile: 1, stored: 1,
 				});
 			});

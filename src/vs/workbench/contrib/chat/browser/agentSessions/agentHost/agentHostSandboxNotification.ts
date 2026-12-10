@@ -184,8 +184,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 		this._certificateNotices = notices;
 		this._register(CommandsRegistry.registerCommand(this._muteCertificateCommandId, (_accessor, authority: string) => {
-			const { key, target } = this._certificatePreference(authority);
-			this._storageService.store(key, true, StorageScope.PROFILE, target);
+			this._storageService.store(this._certificateMuteStorageKey(authority), true, StorageScope.PROFILE, StorageTarget.USER);
 		}));
 		let instances = AgentHostSandboxNotification._instances.get(this._notificationService);
 		if (!instances) {
@@ -309,15 +308,11 @@ export class AgentHostSandboxNotification extends Disposable {
 		};
 	}
 
-	private _certificatePreference(authority: string) {
+	private _certificateMuteStorageKey(authority: string): string {
 		// The ambient authority is 'local' even when the editor is connected to a remote host.
-		const ambient = authority === AMBIENT_AGENT_HOST_AUTHORITY;
-		const remote = ambient ? this._environmentService.remoteAuthority : undefined;
+			const remote = authority === AMBIENT_AGENT_HOST_AUTHORITY ? this._environmentService.remoteAuthority : undefined;
 		const identity = JSON.stringify([authority, remote ?? null]);
-		return {
-			key: `chat.agentHost.sandboxCertificateNotification.muted.${encodeURIComponent(identity)}`,
-			target: ambient && !remote ? StorageTarget.MACHINE : StorageTarget.USER,
-		};
+			return `chat.agentHost.sandboxCertificateNotification.muted.${encodeURIComponent(identity)}`;
 	}
 
 	/** Shows optional certificate guidance only in the focused chat, independently of dependency warnings. */
@@ -342,7 +337,7 @@ export class AgentHostSandboxNotification extends Disposable {
 				|| this._certificateRefreshing || (this._certificateOperation !== undefined && certificate.state === 'installed')) && resolution
 				&& readAgentHostChatSandboxState(state, chat)?.enabled !== false) {
 				authority = resolution.connectionAuthority;
-				const host = this._certificatePreference(authority).key;
+				const host = this._certificateMuteStorageKey(authority);
 				const key = JSON.stringify([host, certificate.scopeId, certificate.state]);
 				if (certificate.state === 'notInstalled' && !this._certificateOperation && !this._certificateRefreshing) {
 					muteKey = host;
