@@ -984,6 +984,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 	private _buildDomNode(): void {
 		const flexibleHeight = true;
 		const flexibleWidth = true;
+		const hoverContainer = this._codeEditor.getOverflowWidgetsDomNode();
 		// Find input
 		const findSearchHistoryConfig = this._codeEditor.getOption(EditorOption.find).history;
 		const replaceHistoryConfig = this._codeEditor.getOption(EditorOption.find).replaceHistory;
@@ -1010,6 +1011,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 			flexibleWidth,
 			flexibleMaxHeight: 118,
 			showCommonFindToggles: true,
+			hoverLifecycleOptions: hoverContainer ? { groupId: 'find-input', container: hoverContainer } : undefined,
 			showHistoryHint: () => showHistoryKeybindingHint(this._keybindingService),
 			inputBoxStyles: defaultInputBoxStyles,
 			toggleStyles: defaultToggleStyles,
@@ -1066,7 +1068,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		this._matchesCount.className = 'matchesCount';
 		this._updateMatchesCount();
 
-		const hoverLifecycleOptions: IHoverLifecycleOptions = { groupId: 'find-widget' };
+		const hoverLifecycleOptions: IHoverLifecycleOptions = { groupId: 'find-widget', container: hoverContainer };
 
 		// Previous button
 		this._prevBtn = this._register(new SimpleButton({
@@ -1242,6 +1244,7 @@ export class FindWidget extends Widget implements IOverlayWidget, IVerticalSashL
 		this._toggleReplaceBtn = this._register(new SimpleButton({
 			label: NLS_TOGGLE_REPLACE_MODE_BTN_LABEL,
 			className: 'codicon toggle left',
+			hoverLifecycleOptions: hoverContainer ? { container: hoverContainer } : undefined,
 			onTrigger: () => {
 				this._state.change({ isReplaceRevealed: !this._isReplaceVisible }, false);
 				if (this._isReplaceVisible) {

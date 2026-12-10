@@ -986,6 +986,20 @@ suite('HoverService', () => {
 	});
 
 	suite('setupDelayedHover', () => {
+		test('uses the configured container for a delayed hover', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+			const target = createTarget();
+			const container = fixture.appendChild(document.createElement('div'));
+			const disposable = hoverService.setupDelayedHover(target, { content: 'Overflow hover' }, { container });
+			try {
+				target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+				await timeout(0);
+				assert.ok(container.querySelector('.monaco-hover'));
+			} finally {
+				disposable.dispose();
+				hoverService.hideHover(true);
+			}
+		}));
+
 		test('should evaluate function options on mouseover', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
 			const target = createTarget();
 			let callCount = 0;
