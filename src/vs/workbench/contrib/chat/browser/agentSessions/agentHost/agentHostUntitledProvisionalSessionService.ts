@@ -72,7 +72,7 @@ import { areSessionWorkingDirectoriesEqual } from '../../../../../../platform/ag
 import { MessageKind, StateComponents, withSessionMultiRootMetadata, type Message, type ModelSelection } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
 import { InstantiationType, registerSingleton } from '../../../../../../platform/instantiation/common/extensions.js';
-import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
+import { createDecorator, IInstantiationService } from '../../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IUriIdentityService } from '../../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService, IWorkspaceFoldersChangeEvent, WorkbenchState } from '../../../../../../platform/workspace/common/workspace.js';
@@ -80,7 +80,10 @@ import { IWorkspaceTrustManagementService } from '../../../../../../platform/wor
 import { localize } from '../../../../../../nls.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { ILifecycleService, WillShutdownJoinerOrder } from '../../../../../services/lifecycle/common/lifecycle.js';
+import { COPILOT_CLI_AGENT_PROVIDER_ID } from '../../../../../../platform/agentHost/common/agent.js';
+import { AgentHostSandboxConfigKey } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
 import { getAgentHostApprovalDefault, getChatDefaultConfiguration, resolveInitialAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { isUntitledChatSession } from '../../../common/model/chatUri.js';
 import { IChatService } from '../../../common/chatService/chatService.js';
 import { ChatMode } from '../../../common/chatModes.js';
@@ -461,6 +464,7 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 	private readonly _retired = new ResourceSet();
 	private readonly _sequencer = new SequencerByKey<string>();
 	private readonly _onDidChange = this._register(new Emitter<URI>());
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	readonly onDidChange = this._onDidChange.event;
 
 	constructor(
@@ -477,8 +481,10 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 		@IAgentHostActiveClientService private readonly _activeClientService: IAgentHostActiveClientService,
 		@IUriIdentityService private readonly _uriIdentityService: IUriIdentityService,
 		@ILifecycleService lifecycleService: ILifecycleService,
+		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
+		this._sandboxSource = instantiationService.createInstance(AgentHostSandboxSource);
 
 		// Local host only: quitting waits for it, so start tearing down drafts early (not awaited) to overlap the rest of shutdown.
 		if (!_environmentService.remoteAuthority) {
@@ -944,6 +950,20 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			let created: URI;
 			let launchModel: ModelSelection | undefined;
 			try {
+				if (entry.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+					try {
+						const pendingSource = this._sandboxSource.sync(this._agentHostService);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (this._entries.get(sessionResource) !== entry || entry.disposed) {
+							return undefined;
+						}
+						if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+							config[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source', error);
+					}
+				}
 				config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, entry.provider, workingDirectory, config);
 				if (this._entries.get(sessionResource) !== entry || entry.disposed) {
 					return undefined;
@@ -1133,6 +1153,21 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				if (!reused) {
+					if (provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+						try {
+							const pendingSource = this._sandboxSource.sync(this._agentHostService);
+							const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+							if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
+								this._restoreImportedConversation(newSessionResource, imported);
+								return undefined;
+							}
+							if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+								config[SessionConfigKey.SandboxSource] = sandboxSource;
+							}
+						} catch (error) {
+							this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source for folder change', error);
+						}
+					}
 					if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
 						this._restoreImportedConversation(newSessionResource, imported);
 						return undefined;
@@ -1521,6 +1556,14 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			return undefined;
 		}
 		const config: Record<string, unknown> = { [SessionConfigKey.Isolation]: sessionResource && this._newSessionFolderService.isNewWorktree(sessionResource) ? 'worktree' : 'folder' };
+		const provider = sessionResource && getLocalAgentHostSessionProvider(sessionResource);
+		const root = this._agentHostService.rootState.value;
+		if (provider === COPILOT_CLI_AGENT_PROVIDER_ID && root && !(root instanceof Error) && root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+			const sandboxSource = this._sandboxSource.getSourceId(this._agentHostService.clientConnectionKind);
+			if (sandboxSource) {
+				config[SessionConfigKey.SandboxSource] = sandboxSource;
+			}
+		}
 
 		const configuredDefaults = getChatDefaultConfiguration(this._configurationService);
 		const configuredApprovals = getAgentHostApprovalDefault(this._configurationService);

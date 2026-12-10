@@ -5,6 +5,7 @@
 
 import assert from 'assert';
 import { Event } from '../../../../../base/common/event.js';
+import { CancellationToken } from '../../../../../base/common/cancellation.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -42,8 +43,8 @@ import { ExtensionRunningLocation } from '../../common/extensionRunningLocation.
 import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLocationTracker.js';
 import { ActivationKind, IExtensionHost, IExtensionService, IWillActivateEvent } from '../../common/extensions.js';
 import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
-import { ILifecycleService } from '../../../lifecycle/common/lifecycle.js';
-import { IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
+import { ILifecycleService, IWillShutdownEventJoiner, ShutdownReason } from '../../../lifecycle/common/lifecycle.js';
+import { IRemoteAgentConnection, IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
 import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
 import { WorkspaceTrustEnablementService } from '../../../workspaces/common/workspaceTrust.js';
 import { TestEnvironmentService, TestLifecycleService, TestRemoteAgentService, TestRemoteExtensionsScannerService, TestWebExtensionsScannerService, TestWorkbenchExtensionEnablementService, TestWorkbenchExtensionManagementService } from '../../../../test/browser/workbenchTestServices.js';
@@ -191,6 +192,7 @@ suite('ExtensionService', () => {
 
 		private _extHostId = 0;
 		public readonly order: string[] = [];
+		public readonly stopSteps: string[] = [];
 		public readonly activationEvents: { event: string; activationKind: ActivationKind; kind: ExtensionHostKind }[] = [];
 		public remoteExtHostIsReady = true;
 		public localExtHostIsReady = true;
@@ -199,6 +201,7 @@ suite('ExtensionService', () => {
 		}
 		protected override _doCreateExtensionHostManager(extensionHost: IExtensionHost, initialActivationEvents: string[]): IExtensionHostManager {
 			const order = this.order;
+			const stopSteps = this.stopSteps;
 			const activationEvents = this.activationEvents;
 			const extService = this;
 			const extensionHostId = ++this._extHostId;
@@ -209,7 +212,12 @@ suite('ExtensionService', () => {
 				override onDidChangeResponsiveState = Event.None;
 				override kind = extHostKind;
 				override get isReady() { return extHostKind === ExtensionHostKind.Remote ? extService.remoteExtHostIsReady : extService.localExtHostIsReady; }
+				override drainExtensionLocks() {
+					stopSteps.push(`drain locks ${extensionHostId}`);
+					return Promise.resolve();
+				}
 				override disconnect() {
+					stopSteps.push(`disconnect ${extensionHostId}`);
 					return Promise.resolve();
 				}
 				override start(): Promise<void> {
@@ -298,6 +306,65 @@ suite('ExtensionService', () => {
 	test('issue #152204: Remote extension host not disposed after closing vscode client', async () => {
 		await extService.stopExtensionHosts('foo');
 		assert.deepStrictEqual(extService.order, (['create 1', 'create 2', 'create 3', 'dispose 3', 'dispose 2', 'dispose 1']));
+	});
+
+	test('Extension locks are drained in all extension hosts before any extension host is disconnected', async () => {
+		await extService.stopExtensionHosts('foo');
+		assert.deepStrictEqual(extService.stopSteps, [
+			'drain locks 1',
+			'drain locks 2',
+			'drain locks 3',
+			'disconnect 3',
+			'disconnect 2',
+			'disconnect 1',
+		]);
+	});
+
+	test('In a remote window, extension locks are drained before the joiners that stop the extension hosts last', async () => {
+		const remoteAgentService = <TestRemoteAgentService>instantiationService.get(IRemoteAgentService);
+		remoteAgentService.getConnection = () => new class extends mock<IRemoteAgentConnection>() {
+			override dispose() { }
+		};
+		const joiners: Promise<void>[] = [];
+		const lastJoiners: (() => Promise<void>)[] = [];
+
+		(<TestLifecycleService>instantiationService.get(ILifecycleService)).fireWillShutdown({
+			reason: ShutdownReason.CLOSE,
+			token: CancellationToken.None,
+			joiners: () => [],
+			force: () => { },
+			join(promiseOrPromiseFn: Promise<void> | (() => Promise<void>)) {
+				if (typeof promiseOrPromiseFn === 'function') {
+					lastJoiners.push(promiseOrPromiseFn);
+				} else {
+					joiners.push(promiseOrPromiseFn);
+				}
+			},
+		});
+		await Promise.all(joiners);
+		const stopStepsBeforeLastJoiners = [...extService.stopSteps];
+		await Promise.all(lastJoiners.map(lastJoiner => lastJoiner()));
+
+		assert.deepStrictEqual({ stopStepsBeforeLastJoiners, disconnected: extService.stopSteps.filter(step => step.startsWith('disconnect')) }, {
+			stopStepsBeforeLastJoiners: ['drain locks 1', 'drain locks 2', 'drain locks 3'],
+			disconnected: ['disconnect 3', 'disconnect 2', 'disconnect 1'],
+		});
+	});
+
+	test('A window that is closing waits for the extension locks under a label of its own', () => {
+		const joinerIds: string[] = [];
+
+		(<TestLifecycleService>instantiationService.get(ILifecycleService)).fireWillShutdown({
+			reason: ShutdownReason.CLOSE,
+			token: CancellationToken.None,
+			joiners: () => [],
+			force: () => { },
+			join(_promiseOrPromiseFn: Promise<void> | (() => Promise<void>), joiner: IWillShutdownEventJoiner) {
+				joinerIds.push(joiner.id);
+			},
+		});
+
+		assert.deepStrictEqual(joinerIds, ['join.drainExtensionLocks', 'join.stopExtensionHosts']);
 	});
 
 	test('Extension host disposed when awaited', async () => {

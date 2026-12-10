@@ -218,6 +218,7 @@ export class LocalAgentHostSessionsProvider extends DevContainerAgentHostSession
 				const identity = this._connectionsService.resolveSessionResourceIdentity(resource);
 				return identity?.backendSessionIsAdvertised && identity.connectionAuthority === AMBIENT_AGENT_HOST_AUTHORITY ? identity.backendSession : undefined;
 			},
+			resolveSandboxSource: () => this._resolveSandboxSource(),
 			resolveBackendChat: resource => this.getBackendChatResource(resource),
 			conversationFromHost: (session, chat) => this.getAutomationConversation(session, chat),
 			onDidChangeSessionResolution: this._connectionsService.onDidChangeSessionResolution,

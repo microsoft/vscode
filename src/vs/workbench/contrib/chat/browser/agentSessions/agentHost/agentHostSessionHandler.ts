@@ -158,6 +158,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -1463,6 +1464,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	static readonly QUEUED_TURN_HANDOFF_MS = 10_000;
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
 	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
 	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
@@ -1663,6 +1665,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -2489,6 +2492,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// Creation already recorded the session's sandbox source; replaying draft config on an existing session must not overwrite it.
+				delete sessionConfig[SessionConfigKey.SandboxSource];
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
 				for (const key of [SessionConfigKey.WorktreeFolders, SessionConfigKey.WorktreeFolderBranches]) {
 					if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, key)) {
@@ -3984,6 +3989,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		onFailureStage('prepareTurn');
+		// Ensure this profile's sandboxBySource entry exists on the host (recreating it if missing) before the turn runs.
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				if (pendingSync && typeof pendingSync !== 'string') {
+					await raceCancellationError(pendingSync, cancellationToken);
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return;
+					}
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before turn', error);
+			}
+		}
 		// Synchronous, so the turn dispatched next observes the current script.
 		this._shellInitSynchronizer.reconcile(session);
 		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
@@ -7571,6 +7593,25 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		const workingDirectories = this._resolveRequestedWorkingDirectories(sessionResource);
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
+		}
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				const sandboxSource = typeof pendingSync === 'string' || pendingSync === undefined
+					? pendingSync
+					: await raceCancellationError(pendingSync, cancellationToken);
+				if (this._isInvocationAbandoned(cancellationToken)) {
+					throw new CancellationError();
+				}
+				if (sandboxSource && !config?.[SessionConfigKey.SandboxSource]) {
+					config = { ...config, [SessionConfigKey.SandboxSource]: sandboxSource };
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before creating session', error);
+			}
 		}
 		if (config && Object.keys(config).length > 0) {
 			const resolved = await raceCancellationError(this._config.connection.resolveSessionConfig({
