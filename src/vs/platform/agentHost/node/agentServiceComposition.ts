@@ -18,7 +18,7 @@ import { IAgentHostCheckpointService } from '../common/agentHostCheckpointServic
 import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { IAgentHostReviewService } from '../common/agentHostReviewService.js';
 import { AgentHostLaunchKind } from '../common/agentHostTelemetry.js';
-import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostWorkPresentationConfigKey } from '../common/agentHostSchema.js';
+import { AgentHostAgentOrchestrationLimitsConfigKey, platformRootSchema, platformSessionSchema, AgentHostArtifactIntegrationsConfigKey, AgentHostAutoReplyEnabledConfigKey, AgentHostWorkPresentationConfigKey, AgentHostHandoffsEnabledConfigKey } from '../common/agentHostSchema.js';
 import { IFileService } from '../../files/common/files.js';
 import { SessionConfigKey } from '../common/sessionConfigKeys.js';
 import { AH_META_AUTO_ARCHIVED_AT_DB_KEY, ResponsePartKind } from '../common/state/sessionState.js';
@@ -234,6 +234,7 @@ export function createAgentServiceComposition(
 		const hostArtifactIntegrations: { value: IArtifactIntegrationAccess | undefined } = { value: undefined };
 		const isArtifactIntegrationsEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostArtifactIntegrationsConfigKey) === true;
 		const isWorkPresentationEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostWorkPresentationConfigKey) === true;
+		const isHandoffsEnabled = () => configurationService.getRootValue(platformRootSchema, AgentHostHandoffsEnabledConfigKey) === true;
 		const acquireIntegratedArtifact = (session: string, artifactId: string, chat: string, _turnId: string | undefined) => {
 			if (!hostArtifactIntegrations.value || !isArtifactIntegrationsEnabled()) {
 				throw new Error('Artifact integrations are unavailable in this host.');
@@ -371,9 +372,14 @@ export function createAgentServiceComposition(
 					linkPullRequest: (chat, pullRequestUrl, baseBranch) => agentService!.linkChatPullRequest(URI.parse(chatOwnership.requireChatOwner(chat.toString())), chat, pullRequestUrl, callbackAdapter.sessionServerToolAccessor.getCredentialSource(chat), baseBranch),
 				},
 				{
+					isEnabled: isHandoffsEnabled,
 					canAskUser: chat => sessionServerToolAccessor.canAskUser(chat),
-					setDraftAgent: (chat, agent) => setChatDraftAgent(stateManager, sessionStateStore, chatOwnership.requireChatOwner(chat), chat, agent),
+					setDraftAgent: (chat, agent, model) => setChatDraftAgent(stateManager, sessionStateStore, chatOwnership.requireChatOwner(chat), chat, agent, model),
 					getCredentialSource: chat => callbackAdapter.sessionServerToolAccessor.getCredentialSource(URI.parse(chat)),
+					getModels: async (session, chat, credentials, token) => {
+						const provider = providerService.getProviderForChat(session, chat);
+						return (credentials ? await provider?.getModelsForCredentials?.(credentials, token) : provider?.models.get()) ?? [];
+					},
 				},
 			),
 		);
@@ -381,14 +387,17 @@ export function createAgentServiceComposition(
 		let chatMovesEnabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 		let artifactIntegrationsEnabled = isArtifactIntegrationsEnabled();
 		let workPresentationEnabled = isWorkPresentationEnabled();
+		let handoffsEnabled = isHandoffsEnabled();
 		owned.add(configurationService.onDidRootConfigChange(() => {
 			const enabled = configurationService.getRootValue(chatMoveRootConfigSchema, ChatMoveConfigKey.Enabled) === true;
 			const integrationsEnabled = isArtifactIntegrationsEnabled();
 			const presentationEnabled = isWorkPresentationEnabled();
-			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled || presentationEnabled !== workPresentationEnabled) {
+			const handoffs = isHandoffsEnabled();
+			if (enabled !== chatMovesEnabled || integrationsEnabled !== artifactIntegrationsEnabled || presentationEnabled !== workPresentationEnabled || handoffs !== handoffsEnabled) {
 				chatMovesEnabled = enabled;
 				artifactIntegrationsEnabled = integrationsEnabled;
 				workPresentationEnabled = presentationEnabled;
+				handoffsEnabled = handoffs;
 				for (const session of stateManager.getSessionUris()) {
 					serverToolHost.advertise(session);
 				}

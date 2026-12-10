@@ -5384,6 +5384,49 @@ suite('AgentHostChatContribution', () => {
 			});
 		}));
 
+		test('keeps an incoming handoff model when publishing unsent text edits', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+			const models = ['original', 'peer', 'handoff'].map(id => ({
+				identifier: `agent-host-copilot:${id}`,
+				metadata: upcastPartial<ILanguageModelChatMetadata>({ id, name: id }),
+			}));
+			const [original, peer, handoff] = models;
+			const { sessionHandler, agentHostService, chatService } = createContribution(disposables, {
+				languageModels: new Map(models.map(model => [model.identifier, model.metadata])),
+			});
+			const backendSession = AgentSession.uri('copilot', 'remote-model-dirty');
+			const sessionResource = URI.parse('agent-host-copilot:/remote-model-dirty');
+			const draft = { text: '', origin: { kind: MessageKind.User } as const, model: { id: original.metadata.id } };
+			seedDraftSession(agentHostService, backendSession, 'Remote Model', draft);
+			const { inputModel, inputState } = createDraftInputModel({
+				attachments: [],
+				mode: { id: 'agent', kind: ChatModeKind.Agent },
+				selectedModel: original,
+				selectedModelReason: ModelSelectionReason.UserSelection,
+				inputText: '',
+				selections: [],
+				contrib: {},
+			});
+			chatService.setSession(sessionResource, upcastPartial<IChatModel>({
+				sessionResource, inputModel, onDidChangePendingRequests: Event.None, getPendingRequests: () => [],
+			}));
+			disposables.add(await sessionHandler.provideChatSessionContent(sessionResource, CancellationToken.None));
+			agentHostService.dispatchedActions.length = 0;
+
+			const model = { id: handoff.metadata.id, config: { reasoningEffort: 'high' } };
+			inputModel.setState({ inputText: 'still typing' });
+			fireRemoteDraft(agentHostService, backendSession, { ...draft, model: { id: peer.metadata.id } });
+			fireRemoteDraft(agentHostService, backendSession, { ...draft, model });
+			await timeout(500);
+
+			assert.deepStrictEqual({
+				input: { text: inputState.get()?.inputText, model: inputState.get()?.selectedModel?.identifier, config: inputState.get()?.modelConfiguration },
+				published: agentHostService.dispatchedActions.flatMap(entry => entry.action.type === ActionType.ChatDraftChanged ? [entry.action.draft] : []),
+			}, {
+				input: { text: 'still typing', model: handoff.identifier, config: model.config },
+				published: [{ text: 'still typing', origin: { kind: MessageKind.User }, model }],
+			});
+		}));
+
 		for (const kind of agentHostConnectionKinds) {
 			test(`round trips inline skill and command drafts and clears peers on send (${kind.name})`, () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 				const modelMetadata = upcastPartial<ILanguageModelChatMetadata>({ id: 'shared-model', name: 'Shared Model' });
