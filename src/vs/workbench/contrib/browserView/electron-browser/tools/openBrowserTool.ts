@@ -217,7 +217,7 @@ export class OpenBrowserTool implements IToolImpl {
 			return undefined;
 		}
 
-		const chatSessionResource = getChatResource(invocation);
+		const chatSessionResource = invocation.context?.sessionResource;
 		const chatRequestId = invocation.chatRequestId;
 		const request = this._getRequest(chatSessionResource, chatRequestId);
 

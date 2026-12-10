@@ -161,7 +161,8 @@ suite('OpenBrowserTool', () => {
 		});
 	});
 
-	test('owns a page opened without a chat context by its originating chat', async () => {
+	test('owns a page by its originating chat rather than the chat rendering the call', async () => {
+		const subagent = URI.parse('agent-host-copilot:/session-1#subagent/task');
 		let createOptions: IBrowserViewWorkbenchCreateOptions | undefined;
 		let summarySessionId: string | undefined;
 		const tool = new OpenBrowserTool(
@@ -190,8 +191,8 @@ suite('OpenBrowserTool', () => {
 		await tool.invoke(
 			upcastPartial<IToolInvocation>({
 				parameters: { url: 'https://example.com', forceNew: true },
-				context: undefined,
-				originatingChatResource: URI.parse('agent-host-copilot:/session-1'),
+				context: { sessionResource: URI.parse('agent-host-copilot:/session-1') },
+				originatingChatResource: subagent,
 			}),
 			async () => 0,
 			upcastPartial<ToolProgress>({ report: () => { } }),
@@ -199,8 +200,8 @@ suite('OpenBrowserTool', () => {
 		);
 
 		assert.deepStrictEqual({ owner: createOptions?.owner, summarySessionId }, {
-			owner: { type: 'agent', sessionId: 'agent-host-copilot:/session-1' },
-			summarySessionId: 'agent-host-copilot:/session-1',
+			owner: { type: 'agent', sessionId: subagent.toString() },
+			summarySessionId: subagent.toString(),
 		});
 	});
 

@@ -98,7 +98,7 @@ export class NavigateBrowserTool implements IToolImpl {
 					throw new Error(resourceNavigationError);
 				}
 
-				const pageNetwork = this.getPageNetwork(params.pageId, getSessionIdForResource(context.chatSessionResource ?? context.originatingChatResource));
+				const pageNetwork = this.getPageNetwork(params.pageId, getSessionIdForResource(context.originatingChatResource ?? context.chatSessionResource));
 				// A resource of the page's remote is loaded as a `file:` URL, so the policy applies to that.
 				const networkPolicyError = getBrowserNetworkPolicyError(remoteUrlToFileUrl(pageNetwork, params.url), this.agentNetworkFilterService);
 				if (networkPolicyError) {

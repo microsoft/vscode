@@ -25,12 +25,12 @@ import type { Page } from 'playwright-core';
 export const DEFAULT_ELEMENT_LABEL = localize('browser.element', 'element');
 
 /**
- * The chat a tool invocation runs in: its rendering context, or the chat it
- * originated from when it runs without one (such as an agent host tool call
- * that no chat view has claimed).
+ * The chat that made a tool invocation: its originating chat when known (such
+ * as an agent host subagent, whichever view renders the call), otherwise its
+ * rendering context.
  */
 export function getChatResource(invocation: IToolInvocation): URI | undefined {
-	return invocation.context?.sessionResource ?? invocation.originatingChatResource;
+	return invocation.originatingChatResource ?? invocation.context?.sessionResource;
 }
 
 /**
