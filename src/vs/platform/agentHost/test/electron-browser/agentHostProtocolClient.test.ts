@@ -30,7 +30,8 @@ import { ClientForwardingDataNotification, ClientGitConfigExtensionMethod, Clien
 import { AgentHostClientForwardingCapabilityMetaKey } from '../../common/meta/agentHostClientForwardingMeta.js';
 import { AgentHostClientRecentFoldersCapabilityMetaKey } from '../../common/meta/agentHostClientRecentFoldersMeta.js';
 import { WebPubSubRelayTransport, type IWebSocketLike } from '../../browser/webPubSubRelayTransport.js';
-import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostSessionMoveUnsupportedError, DevContainerConnectExtensionMethod, DevContainerIsDockerAvailableExtensionMethod, DevContainerOutputNotification, DevContainerRelayMessageNotification, DevContainerRelaySendExtensionMethod, DevContainerRemoveExtensionMethod, DevContainerStopExtensionMethod, getAgentHostExtensionInitializeResultMeta, ListClientRecentFoldersExtensionMethod, RequestAgentHostMcpAuthenticationExtensionMethod, RequestAgentHostWorkspaceTrustExtensionMethod, type IAgentHostMcpAuthenticationRequest, ArtifactIntegrationUpdateNotification, ClientArtifactIntegrationExtensionMethod, ClientArtifactIntegrationUpdateExtensionMethod, RegisterClientArtifactIntegrationsExtensionMethod, GitHubEnvironmentChangedNotification, DevTunnelChangedNotification, StopDevTunnelExtensionMethod } from '../../common/agentHostExtensionProtocol.js';
+import { AgentHostDevTunnelCapabilityMetaKey } from '../../common/meta/agentHostDevTunnelMeta.js';
 import { AgentHostGitHubEnvironmentCapabilityMetaKey, type IAgentHostGitHubEnvironmentStatus } from '../../common/meta/agentHostGitHubEnvironmentMeta.js';
 import { McpAuthRequiredReason } from '../../common/state/protocol/channels-session/state.js';
 import { AgentPolicyError, AuthenticateParams, type AuthenticateResult } from '../../common/agent.js';
@@ -585,6 +586,26 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual({ statuses, errors: errors.args.length }, {
 			statuses: [undefined, { instanceId: 'instance' }, registered, registered],
 			errors: 1,
+		});
+	});
+
+	test('stops a Dev Tunnel the host reports as shared, also while it reconnects', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostDevTunnelCapabilityMetaKey]: {} });
+		const stopRequests = () => transport.sentMessages.filter((message): message is JsonRpcRequest => hasKey(message, { method: true, id: true }) && message.method === StopDevTunnelExtensionMethod);
+		await client.stopDevTunnel();
+		const whileNotShared = stopRequests().length;
+		transport.fireExtensionNotification({ jsonrpc: '2.0', method: DevTunnelChangedNotification, params: { shared: true } });
+		const stopping = client.stopDevTunnel();
+		await flushMicrotasks();
+		const request = stopRequests().at(-1);
+		assert.ok(request);
+		transport.fireMessage({ jsonrpc: '2.0', id: request.id, result: null });
+		await stopping;
+		assert.deepStrictEqual({ whileNotShared, status: client.devTunnel.get(), whileReconnecting: stopRequests().length }, {
+			whileNotShared: 0,
+			status: { shared: true },
+			whileReconnecting: 1,
 		});
 	});
 
@@ -4868,6 +4889,67 @@ suite('AgentHostProtocolClient', () => {
 		});
 	});
 
+	test('a custom channel takes the actions after each snapshot, apart from every other action, and subscribes again after a reconnect or relay re-authentication', async () => {
+		const connections: TestProtocolTransport[] = [];
+		const trust = createWorkspaceTrustServices();
+		const client = disposables.add(new AgentHostProtocolClient('test.example:1234', () => {
+			const transport = disposables.add(new class extends TestProtocolTransport implements IClientTransport {
+				async connect(): Promise<void> { }
+				override send(message: ProtocolTransportMessage): void {
+					super.send(message);
+					if (hasKey(message, { id: true, method: true }) && typeof message.id === 'number') {
+						const result = message.method === 'initialize' ? { protocolVersion: PROTOCOL_VERSION, serverSeq: 0, snapshots: [], _meta: { 'vscode.customChannels': ['x-test'] } }
+							: message.method === 'reconnect' ? { type: ReconnectResultType.Replay, actions: [], missing: [] }
+								: message.method === 'subscribe' && (message.params as { channel?: string }).channel?.startsWith('x-test:') ? { snapshot: { resource: 'x-test:/c', state: { connection: connections.indexOf(this) }, fromSeq: 10 } } : {};
+						queueMicrotask(() => this.fireMessage({ jsonrpc: '2.0', id: message.id, result }));
+					}
+				}
+			}());
+			connections.push(transport);
+			return transport;
+		}, { reconnectPolicy: { autoRestore: true, initialDelayMs: 1, maxDelayMs: 1, maxAttempts: 1 } },
+			new NullLogService(), createPermissionService(), new TestConfigurationService(), NullTelemetryService,
+			workspaceTrustEnablementService, trust.management, trust.request, nullAssignmentService));
+		await client.connect();
+		const received: unknown[] = [];
+		const subscription = client.subscribeCustomChannel('x-test:/c');
+		disposables.add(subscription.onDidSnapshot(state => received.push(state)));
+		disposables.add(subscription.onDidAction(action => received.push(action.type)));
+		const others: string[] = [];
+		disposables.add(client.onDidAction(envelope => others.push(envelope.channel)));
+		const action = (serverSeq: number, type: string, channel = 'x-test:/c') => connections.at(-1)!.fireExtensionNotification({ jsonrpc: '2.0', method: 'action', params: { channel, action: { type }, serverSeq } });
+		subscription.dispatch({ type: 'x-test/early' });
+		action(9, 'x-test/stale');
+		action(11, 'x-test/first');
+		await timeout(0);
+		action(12, 'x-test/live');
+		action(13, 'x-test/other', 'x-test:/other');
+		subscription.dispatch({ type: 'x-test/ping' });
+		const reconnected = Event.toPromise(client.onDidReconnect);
+		connections[0].fireClose();
+		// A subscription made while the client reconnects subscribes once.
+		disposables.add(client.subscribeCustomChannel('x-test:/d'));
+		await reconnected;
+		await timeout(0);
+		// A relay client re-authenticates on the same connection, after the host closed its channels.
+		client['_onDidReconnect'].fire();
+		await timeout(0);
+		subscription.dispose();
+		// The host can still send an action while the unsubscribe is on its way.
+		action(14, 'x-test/late');
+		const serverSeq = client['_serverSeq'];
+		const sent = (transport: TestProtocolTransport) => transport.sentMessages.flatMap(message => {
+			const params = (message as { params?: { channel?: string; action?: { type: string } } }).params;
+			return hasKey(message, { method: true }) && params?.channel?.startsWith('x-test:') ? [`${message.method} ${params.action?.type ?? params.channel}`] : [];
+		});
+		assert.deepStrictEqual({ received, others, serverSeq, sent: connections.map(sent) }, {
+			received: [{ connection: 0 }, 'x-test/first', 'x-test/live', { connection: 1 }, { connection: 1 }],
+			others: [],
+			serverSeq: 0,
+			sent: [['subscribe x-test:/c', 'dispatchAction x-test/ping'], ['subscribe x-test:/d', 'subscribe x-test:/c', 'subscribe x-test:/c', 'subscribe x-test:/d', 'unsubscribe x-test:/c']],
+		});
+	});
+
 	test('routes all nine plugin management operations over the existing AHP connection', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostPluginManagementCapability]: true });
@@ -4875,7 +4957,7 @@ suite('AgentHostProtocolClient', () => {
 		const session = URI.parse('vendor-session://host/opaque');
 		const chat = URI.parse('vendor-chat://host/peer');
 		const scope = { provider: 'copilotcli', session: session.toString(), chat: chat.toString() };
-		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true };
+		const marketplace = { name: 'test', source: 'owner/repo', isDefault: false, managed: false, available: true, autoUpdate: true };
 		const operations = [
 			{ method: 'vscode/installPlugin', invoke: () => client.installPlugin!('copilotcli', { source: 'sample@test' }, session, chat), params: { ...scope, source: 'sample@test' }, result: null },
 			{ method: 'vscode/listPluginInstallations', invoke: () => client.listPluginInstallations!('copilotcli', session, chat), params: scope, result: [] },
@@ -4883,7 +4965,7 @@ suite('AgentHostProtocolClient', () => {
 			{ method: 'vscode/setPluginEnabled', invoke: () => client.setPluginEnabled!('copilotcli', 'sample@test', null, 'repository', session, chat), params: { ...scope, plugin: 'sample@test', enabled: null, scope: 'repository' }, result: null },
 			{ method: 'vscode/listPluginMarketplaces', invoke: () => client.listPluginMarketplaces!('copilotcli'), params: { provider: 'copilotcli' }, result: [marketplace] },
 			{ method: 'vscode/addPluginMarketplace', invoke: () => client.addPluginMarketplace!('copilotcli', session, 'owner/repo', chat), params: { ...scope, source: 'owner/repo' }, result: marketplace },
-			{ method: 'vscode/browsePluginMarketplace', invoke: () => client.browsePluginMarketplace!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'sample' }] },
+			{ method: 'vscode/browsePluginMarketplace', invoke: () => client.browsePluginMarketplace!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'sample', managedDesiredEnabled: true, assignment: { state: 'futureState' }, futureField: 1 }] },
 			{ method: 'vscode/removePluginMarketplace', invoke: () => client.removePluginMarketplace!('copilotcli', session, 'test', true, chat), params: { ...scope, name: 'test', force: true }, result: { removed: true } },
 			{ method: 'vscode/refreshPluginMarketplaces', invoke: () => client.refreshPluginMarketplaces!('copilotcli', session, 'test', chat), params: { ...scope, name: 'test' }, result: [{ name: 'test', success: true }] },
 		];
@@ -4898,7 +4980,8 @@ suite('AgentHostProtocolClient', () => {
 			results,
 		}, {
 			requests: operations.map((operation, index) => ({ jsonrpc: '2.0', id: index + 2, method: operation.method, params: operation.params })),
-			results: [null, [], null, null, [marketplace], marketplace, [{ name: 'sample' }], { removed: true }, [{ name: 'test', success: true }]],
+			// Organization information passes through; fields a newer host adds are dropped.
+			results: [null, [], null, null, [marketplace], marketplace, [{ name: 'sample', managedDesiredEnabled: true, assignment: { state: 'futureState' } }], { removed: true }, [{ name: 'test', success: true }]],
 		});
 	});
 

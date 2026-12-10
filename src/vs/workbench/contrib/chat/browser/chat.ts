@@ -239,6 +239,9 @@ export interface IChatFileTreeInfo {
 
 export type ChatTreeItem = ChatViewModelItem;
 
+/** The actions of a suggested request's row in the chat list. */
+export const ChatSuggestedRequestMenu = new MenuId('ChatSuggestedRequest');
+
 export interface IChatContextMenuActionContext {
 	readonly $chatContextMenu: true;
 	readonly item: ChatTreeItem | null;
@@ -321,8 +324,8 @@ export interface IChatWidgetViewOptions {
 	renderArtifactsWidget?: boolean;
 	renderStyle?: 'compact' | 'minimal';
 	renderInputToolbarBelowInput?: boolean;
-	/** Whether to render the secondary toolbar. `'menuOnly'` shows {@link MenuId.ChatInputSecondary} without extra host settings. */
-	renderSecondaryToolbar?: boolean | 'menuOnly';
+	/** Whether to create the toolbar backed by {@link MenuId.ChatInputSecondary}. */
+	renderSecondaryToolbar?: boolean;
 	/** Whether to create the toolbar backed by {@link MenuId.ChatInputStatus}. A host can render its own. */
 	renderStatusToolbar?: boolean;
 	/**
@@ -494,6 +497,7 @@ export interface IChatAcceptInputOptions {
 	 * If Steering, also sets yieldRequested on any active request to signal it should wrap up.
 	 */
 	queue?: ChatRequestQueueKind;
+	suggestedRequestId?: string;
 	/**
 	 * Cancels the current request before sending this message instead of falling back to queueing.
 	 */
@@ -607,6 +611,7 @@ export interface IChatWidget {
 	acceptInput(query?: string, options?: IChatAcceptInputOptions): Promise<IChatResponseModel | undefined>;
 	getSelectedModelRequestOptions(): Pick<IChatSendRequestOptions, 'userSelectedModelId' | 'userSelectedModelConfiguration'>;
 	startEditing(requestId: string): void;
+	takeSuggestedRequestIntoInput(id: string): void;
 	/** Reveals and focuses the active inline editor for a scheduler-owned request ID. */
 	revealScheduledRequest(requestId: string): void;
 	cancelEditing(): Promise<void>;

@@ -72,9 +72,11 @@ import { IAgentHostChatOwnershipService } from './agentHostChatOwnershipService.
 import { IArtifactIntegrationRegistry } from '../../artifactIntegrations/common/artifactIntegrationRegistry.js';
 import type { IArtifactIntegrationAccess } from '../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentHostArtifactRuntime, IAgentHostArtifactEventService } from './artifactIntegrations/agentHostArtifactRuntime.js';
+import { ArtifactIntegrationTelemetry } from './artifactIntegrations/artifactIntegrationTelemetry.js';
 import { acquireComposedArtifact, IAgentHostArtifactIntegrationDirectory } from './artifactIntegrations/agentHostArtifactIntegrationDirectory.js';
 import { getEnabledArtifactAutomation } from './shared/artifactIntegrationServerTools.js';
 import { getArtifactTurnSource } from './shared/artifactTurnProvenance.js';
+import { IAgentServiceNextActionPrediction } from './agentServiceNextActionPrediction.js';
 
 export interface IAgentServiceComposition {
 	readonly artifactRuntime: AgentHostArtifactRuntime;
@@ -446,6 +448,7 @@ export function createAgentServiceComposition(
 			accessor.get(IArtifactIntegrationRegistry), artifactEventService, stateManager, configurationService, logService,
 		));
 		hostArtifactIntegrations.value = artifactRuntime.integrations;
+		owned.add(new ArtifactIntegrationTelemetry(artifactRuntime.integrations.ledger, telemetryReporter, session => stateManager.getSessionState(session)?.provider, logService));
 		services.set(IAgentHostPullRequestAutopilotService, new AgentHostPullRequestAutopilotService(artifactRuntime.integrations, isArtifactIntegrationsEnabled));
 		const collaborators: IAgentServiceCollaborators = {
 			resumeAfterRestart,
@@ -466,6 +469,7 @@ export function createAgentServiceComposition(
 			serverToolHost,
 		};
 		agentService = instantiationService.createInstance(AgentService, core, collaborators, options);
+		services.set(IAgentServiceNextActionPrediction, agentService.nextActionPrediction);
 		owned.add(new AgentHostSessionLifecycle(
 			createSessionLifecycleAccessor(() => agentService!, sessionStateStore),
 			configurationService,

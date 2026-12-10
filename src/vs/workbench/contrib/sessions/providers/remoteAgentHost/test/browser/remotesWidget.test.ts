@@ -3906,6 +3906,50 @@ suite('RemotesWidget', () => {
 		});
 	});
 
+	test('the troubleshooting page keeps explaining a failure while an automatic retry is in flight', async () => {
+		const { parent, model } = createWidget(OperatingSystem.Windows);
+		const setConnection = (connectionStatus: ICustomizationRemote['connectionStatus'], lastConnectionError: string) =>
+			model.remotes.set(model.remotes.get().map(remote => remote.id === 'wsl:Ubuntu' ? { ...remote, connectionStatus, lastConnectionError } : remote), undefined);
+		const withLastStep = (outcome: 'started' | 'failed', timestamp: number, error?: string): IRemoteTroubleshootingInfo => ({
+			canRestartDistribution: true,
+			lastStep: { phase: 'factory.wsl', outcome, timestamp, ...(error ? { error } : {}) },
+		});
+		const time = (timestamp: number) => new Date(timestamp).toLocaleTimeString();
+		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited');
+		model.troubleshootingInfo = withLastStep('failed', 1000, 'The agent host exited');
+		runMenuAction(parent, 'wsl:Ubuntu', 'troubleshoot');
+		await timeout(0);
+		const failed = readTroubleshooting(parent);
+		model.troubleshootingInfo = withLastStep('started', 2000);
+		setConnection(RemoteAgentHostConnectionStatus.connecting, 'The agent host exited');
+		await timeout(0);
+		const retrying = readTroubleshooting(parent);
+		// The retry's transport drops during the handshake while the protocol client restores it.
+		model.troubleshootingInfo = withLastStep('started', 2500);
+		setConnection(RemoteAgentHostConnectionStatus.reconnectingUntil(undefined), 'The agent host exited');
+		await timeout(0);
+		const reconnecting = readTroubleshooting(parent);
+		model.troubleshootingInfo = withLastStep('failed', 3000, 'The agent host exited again');
+		setConnection(RemoteAgentHostConnectionStatus.disconnected, 'The agent host exited again');
+		await timeout(0);
+		const failedAgain = readTroubleshooting(parent);
+		const page = (status: string, step: string, error: string) => ({
+			title: 'Troubleshoot connection',
+			facts: ['Environment: Ubuntu', `Status: ${status}`, 'Connection type: WSL', 'Distribution: Ubuntu', `Last connection step: ${step}`, 'Distribution state: Running'],
+			feedback: `Connection failed: ${error}`,
+			guidance: ['Restart the distribution to stop its agent host, then connect again to start a new one.'],
+			command: undefined,
+			actions: ['Retry Connection', 'Restart Distribution...'],
+			links: ['WSL troubleshooting', 'Open Diagnostic Report'],
+		});
+		assert.deepStrictEqual({ failed, retrying, reconnecting, failedAgain }, {
+			failed: page('Connection failed', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			retrying: page('Connecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			reconnecting: page('Reconnecting', `factory.wsl failed at ${time(1000)}: The agent host exited`, 'The agent host exited'),
+			failedAgain: page('Connection failed', `factory.wsl failed at ${time(3000)}: The agent host exited again`, 'The agent host exited again'),
+		});
+	});
+
 	test('the troubleshooting page shows failed refreshes and deletions on the page instead of notifying', async () => {
 		const { parent, model, errors } = createWidget();
 		model.troubleshootingInfo = { tunnel: { inLastDiscovery: false } };

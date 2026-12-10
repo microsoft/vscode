@@ -5,8 +5,7 @@
 
 import { URI } from '../../../../../../base/common/uri.js';
 import { onUnexpectedError } from '../../../../../../base/common/errors.js';
-import { MutableDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun } from '../../../../../../base/common/observable.js';
+import { IReader } from '../../../../../../base/common/observable.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { localize } from '../../../../../../nls.js';
 import { IActionWidgetService } from '../../../../../../platform/actionWidget/browser/actionWidget.js';
@@ -22,7 +21,7 @@ import { ChatPermissionLevel } from '../../../../chat/common/constants.js';
 import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { IChatPhoneInputPresenter } from '../../../../chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { ISessionHost } from '../../../../../services/sessions/browser/sessionHost.js';
-import { CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, createChatPhoneInputSessionContext } from '../../../browser/chatPhoneInputContext.js';
+import { createChatPhoneInputSessionContext } from '../../../browser/chatPhoneInputContext.js';
 import { IPermissionPickerDelegate, PermissionPicker } from './permissionPicker.js';
 import { isPhoneLayout } from '../../../../../browser/parts/sessions/mobileLayout.js';
 import { IMobilePickerSheetItem, showMobilePickerSheet } from '../../../browser/mobile/mobilePickerSheet.js';
@@ -40,7 +39,6 @@ const LEARN_MORE_ID = 'learn-more';
  */
 export class MobilePermissionPicker extends PermissionPicker {
 	private _configurationOpen = false;
-	private readonly _slotPresentation = this._register(new MutableDisposable());
 
 	constructor(
 		_delegate: IPermissionPickerDelegate,
@@ -63,23 +61,15 @@ export class MobilePermissionPicker extends PermissionPicker {
 		this._showPicker();
 	}
 
-	override render(container: HTMLElement): HTMLElement {
-		const slot = super.render(container);
-		this._slotPresentation.value = autorun(reader => {
-			this._phonePresenter.enabled.read(reader);
-			slot.classList.toggle(CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, this._phonePresenter.supportsUnifiedConfiguration);
-		});
-		return slot;
+	protected override _isTriggerDisabled(reader?: IReader): boolean {
+		return !this._phonePresenter.supportsUnifiedConfiguration?.read(reader) && super._isTriggerDisabled(reader);
 	}
 
 	protected override _showPicker(): void {
-		if (!this._triggerElement || this._configurationOpen || this.actionWidgetService.isVisible) {
+		if (!this._triggerElement || this._configurationOpen || this.actionWidgetService.isVisible || this._isTriggerDisabled()) {
 			return;
 		}
-		// The combined sheet opens even while the session's settings are still
-		// loading: it shows them as unavailable until they arrive, rather than
-		// leaving a tap on the chip without any response.
-		if (this._phonePresenter.supportsUnifiedConfiguration) {
+		if (this._phonePresenter.supportsUnifiedConfiguration?.get()) {
 			const trigger = this._triggerElement;
 			this._configurationOpen = true;
 			trigger.setAttribute('aria-expanded', 'true');
@@ -100,10 +90,6 @@ export class MobilePermissionPicker extends PermissionPicker {
 			super._showPicker();
 			return;
 		}
-		if (this._isResolving()) {
-			return;
-		}
-
 		const items: IMobilePickerSheetItem[] = this._getOfferedLevels().map(level => {
 			const meta = this._getPermissionLevelMeta(level);
 			const unavailable = this._getUnavailablePresentation(level);

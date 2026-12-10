@@ -202,6 +202,8 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				type: 'object', properties: {
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], default: 'interactive', sessionMutable: true },
 					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					customToggle: { type: 'boolean', title: 'Custom Toggle', default: false, sessionMutable: true },
+					customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'], sessionMutable: true },
 					...(options.sandbox ? { [SessionConfigKey.SandboxEnabled]: { type: 'string' as const, title: 'Sandbox', enum: ['on', 'off'], default: 'off', sessionMutable: true } } : {}),
 					...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false } } : {}),
 				}
@@ -635,59 +637,76 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 	}
 
 	for (const control of ['mode', 'permissions'] as const) {
+		function renderChip(harness: ReturnType<typeof createHarness>) {
+			const host = dom.append(harness.container, dom.$('div'));
+			store.add(control === 'mode'
+				? harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource)
+				: harness.instantiationService.createInstance(MobilePermissionPicker, store.add(harness.instantiationService.createInstance(AgentHostPermissionPickerDelegate, harness.inputSource)))
+			).render(host);
+			return host.querySelector<HTMLElement>('.action-label')!;
+		}
+
 		test(`${control} pill opens Configure Session while settings load and enables them once they arrive`, async () => {
 			await runWithFakedTimers({ useFakeTimers: true }, async () => {
 				const harness = createHarness(2, { approvals: true });
 				harness.resolving.set(true, undefined);
-				const host = dom.append(harness.container, dom.$('div'));
-				store.add(control === 'mode'
-					? harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource)
-					: harness.instantiationService.createInstance(MobilePermissionPicker, store.add(harness.instantiationService.createInstance(AgentHostPermissionPickerDelegate, harness.inputSource)))
-				).render(host);
-				const trigger = host.querySelector<HTMLElement>('.action-label')!;
+				const trigger = renderChip(harness);
 				const readSheet = () => ({
 					loading: !!harness.currentSheet()?.querySelector('.mobile-picker-sheet-item[aria-disabled="true"] .codicon-loading'),
 					disabled: ['Plan', 'Allow all'].map(label => harness.row(label).disabled),
 				});
-				const pointerEvents = mainWindow.getComputedStyle(trigger).pointerEvents;
-				trigger.click();
+				const chip = { ariaDisabled: trigger.ariaDisabled, pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents };
+				trigger.dispatchEvent(new mainWindow.Event(TouchEventType.Tap, { bubbles: true }));
+				const openedByTap = !!harness.currentSheet();
+				harness.close();
+				await timeout(500);
+				trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 				const whileLoading = readSheet();
+				harness.row('Plan').click();
+				harness.row('Allow all').click();
 				harness.resolving.set(false, undefined);
 				const loaded = readSheet();
 				harness.close();
 				await timeout(500);
-				assert.deepStrictEqual({ pointerEvents, whileLoading, loaded }, {
-					pointerEvents: 'auto',
+				assert.deepStrictEqual({ chip, openedByTap, whileLoading, loaded, writes: harness.configWrites }, {
+					chip: { ariaDisabled: 'false', pointerEvents: 'auto' }, openedByTap: true,
 					whileLoading: { loading: true, disabled: [true, true] },
-					loaded: { loading: false, disabled: [false, false] },
+					loaded: { loading: false, disabled: [false, false] }, writes: [],
+				});
+			});
+		});
+
+		test(`the full Sessions phone ${control} picker stays disabled until settings arrive`, async () => {
+			await runWithFakedTimers({ useFakeTimers: true }, async () => {
+				const harness = createHarness(2, { approvals: true });
+				harness.resolving.set(true, undefined);
+				const trigger = renderChip(harness);
+				const state = () => ({ ariaDisabled: trigger.ariaDisabled, pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents, open: !!harness.currentSheet() });
+				const unified = state();
+				harness.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(harness.instantiationService.get(ISessionHost)) });
+				store.add(harness.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
+				const pressEnter = () => trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+				trigger.click();
+				pressEnter();
+				const whileLoading = state();
+
+				harness.resolving.set(false, undefined);
+				pressEnter();
+				const loaded = state();
+				if (control === 'mode') {
+					harness.row('Plan').click();
+				}
+				harness.close();
+				await timeout(500);
+				assert.deepStrictEqual({ unified, whileLoading, loaded, writes: harness.configWrites }, {
+					unified: { ariaDisabled: 'false', pointerEvents: 'auto', open: false },
+					whileLoading: { ariaDisabled: 'true', pointerEvents: 'none', open: false },
+					loaded: { ariaDisabled: 'false', pointerEvents: 'auto', open: true },
+					writes: control === 'mode' ? [{ key: 'mode', value: 'plan' }] : [],
 				});
 			});
 		});
 	}
-
-	test('the full Sessions phone mode picker waits for settings before accepting a selection', async () => {
-		await runWithFakedTimers({ useFakeTimers: true }, async () => {
-			const harness = createHarness(2, { approvals: true });
-			harness.contribution.dispose();
-			harness.instantiationService.stub(IFocusedSessionHostService, { focusedHost: constObservable(harness.instantiationService.get(ISessionHost)) });
-			store.add(harness.instantiationService.createInstance(FullSessionsPhonePresenterContribution));
-			harness.resolving.set(true, undefined);
-			const picker = store.add(harness.instantiationService.createInstance(MobileAgentHostModePicker, harness.inputSource));
-			const trigger = picker.render(dom.append(harness.container, dom.$('div')));
-			const pressEnter = () => trigger.dispatchEvent(new mainWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-			pressEnter();
-			const whileLoading = { open: !!harness.currentSheet(), pointerEvents: mainWindow.getComputedStyle(trigger).pointerEvents };
-
-			harness.resolving.set(false, undefined);
-			pressEnter();
-			harness.row('Plan').click();
-			harness.close();
-			await timeout(500);
-			assert.deepStrictEqual({ whileLoading, writes: harness.configWrites }, {
-				whileLoading: { open: false, pointerEvents: 'none' }, writes: [{ key: 'mode', value: 'plan' }],
-			});
-		});
-	});
 
 	test('finds the originating input by provider, session and chat, and removes disposed registrations', () => {
 		const { presenter } = createHarness();
@@ -1102,36 +1121,6 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 		});
 	});
 
-	for (const draft of [false, true]) {
-		test(`Configure Session ${draft ? 'shows extra host settings in a draft' : 'omits extra host settings in a running session'} but keeps mode and permissions`, async () => {
-			const harness = createHarness(2, { approvals: true, unpublishedDraft: draft });
-			harness.updateConfig({
-				schema: {
-					type: 'object', properties: {
-						mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], sessionMutable: true },
-						approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], sessionMutable: true },
-						stayInAutopilot: { type: 'boolean', title: 'Stay in Autopilot', sessionMutable: true },
-						notifications: { type: 'string', title: 'Notifications', enum: ['quiet', 'all'], enumLabels: ['Quiet', 'Every update'], sessionMutable: true },
-					}
-				},
-				values: { mode: 'interactive', approvalMode: 'manual', stayInAutopilot: false, notifications: 'quiet' },
-			});
-			const closed = harness.open(harness.session);
-			const sheet = harness.currentSheet()!;
-			const sections = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-section-title'), element => element.textContent);
-			const labels = Array.from(sheet.querySelectorAll('.mobile-picker-sheet-label'), element => element.textContent);
-			harness.close();
-			await closed;
-			assert.deepStrictEqual({
-				mode: labels.includes('Autopilot'),
-				permissions: labels.includes('Allow all'),
-				extraSections: sections.filter(title => title === 'Stay in Autopilot' || title === 'Notifications'),
-				extraRows: labels.filter(label => label === 'On' || label === 'Off' || label === 'Quiet' || label === 'Every update'),
-				writes: harness.configWrites,
-			}, { mode: true, permissions: true, extraSections: draft ? ['Stay in Autopilot', 'Notifications'] : [], extraRows: draft ? ['On', 'Off', 'Quiet', 'Every update'] : [], writes: [] });
-		});
-	}
-
 	for (const worktreeFolders of [false, true]) {
 		// Without the property (one folder) this is a control; with it, it guards the hidden choice
 		test(`Configure Session has no worktree folders rows for a session of ${worktreeFolders ? 'several folders' : 'one folder'}`, async () => {
@@ -1144,8 +1133,9 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			assert.deepStrictEqual({
 				worktreeFoldersSection: sections.includes('Worktree Folders'),
 				worktreeFoldersRows: labels.filter(label => label === 'Main Folder' || label === 'All Folders'),
+				unrecognizedSections: sections.filter(title => title === 'Custom Toggle' || title === 'Custom Choice'),
 				approvalsShown: labels.includes('Allow all'),
-			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], approvalsShown: true });
+			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], unrecognizedSections: [], approvalsShown: true });
 		});
 	}
 

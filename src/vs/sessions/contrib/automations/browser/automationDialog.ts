@@ -83,6 +83,7 @@ import { showMobileWorkspacePickerSheet, shouldUseMobileWorkspacePickerSheet } f
 import { AutomationInputCompletions } from './automationInputCompletions.js';
 import { AutomationTriggerEditor, IAutomationTriggerFormState } from './automationTriggerEditor.js';
 import { AutomationCronInput } from './automationCronInput.js';
+import { AUTOMATIONS_MODAL_SETTING } from './automationsEditorInput.js';
 import { NewChatModelPickerService, INewChatModelPickerService } from '../../../../workbench/contrib/sessions/browser/chat/newChatModelPicker.js';
 import { createNewSessionControlToolbar } from '../../../../workbench/contrib/sessions/browser/chat/newSessionConfigToolbars.js';
 import { ISessionModelSelection, SessionModelSelection } from '../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
@@ -146,13 +147,18 @@ interface IAutomationDialogKeyboardNavigation extends IDisposable {
 	focusFirst(): void;
 }
 
-/** Keeps keyboard focus within the Automations form while allowing owned popups to handle Escape first. */
+/**
+ * Orders Tab through the Automations form and lets owned popups handle Escape first. A dialog keeps focus within the
+ * form. Inline, with `isInScope`, the form is part of its surface, so Tab past its first or last control continues
+ * in the surface's order.
+ */
 export function registerAutomationDialogKeyboardNavigation(
 	targetWindow: Window & typeof globalThis,
 	getFocusableElements: () => readonly HTMLElement[],
 	isPopupTarget: (target: HTMLElement) => boolean,
 	acceptPromptSuggestion: () => boolean = () => false,
 	cancelInputPopup: () => boolean = () => false,
+	isInScope?: (target: HTMLElement) => boolean,
 ): IAutomationDialogKeyboardNavigation {
 	const store = new DisposableStore();
 	let suppressPopupEscapeKeyUp = false;
@@ -176,6 +182,9 @@ export function registerAutomationDialogKeyboardNavigation(
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_DOWN, (event: KeyboardEvent) => {
 		const target = event.target;
 		const isPopup = target instanceof targetWindow.HTMLElement && isPopupTarget(target);
+		if (isInScope && !isPopup && !(target instanceof targetWindow.HTMLElement && isInScope(target))) {
+			return;
+		}
 		// Keep ownership of the Escape press when the popup closes and key repeat targets the form.
 		if (event.key === 'Escape' && !event.repeat) {
 			const inputPopupCancelled = !isPopup && !event.altKey && !event.ctrlKey && !event.metaKey && cancelInputPopup();
@@ -210,12 +219,13 @@ export function registerAutomationDialogKeyboardNavigation(
 		if (focusedIndex < 0) {
 			focusedIndex = event.shiftKey ? 0 : -1;
 		}
-		const nextIndex = event.shiftKey
-			? (focusedIndex - 1 + focusableElements.length) % focusableElements.length
-			: (focusedIndex + 1) % focusableElements.length;
+		const nextIndex = event.shiftKey ? focusedIndex - 1 : focusedIndex + 1;
+		if (isInScope && (nextIndex < 0 || nextIndex >= focusableElements.length)) {
+			return;
+		}
 		event.preventDefault();
 		event.stopImmediatePropagation();
-		focusableElements[nextIndex].focus();
+		focusableElements[(nextIndex + focusableElements.length) % focusableElements.length].focus();
 	}, true));
 
 	store.add(DOM.addDisposableListener(targetWindow, DOM.EventType.KEY_UP, (event: KeyboardEvent) => {
@@ -333,7 +343,7 @@ interface IRenderFormHandle {
 	readonly refreshDisableConditionsWarning: () => void;
 }
 
-export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'operationError' | 'saveError';
+export type AutomationDialogMessageSource = 'immutableSettings' | 'repositoryWarning' | 'targetValidation' | 'scheduleValidation' | 'toolCatalogError' | 'customizationsError' | 'operationError' | 'saveError';
 
 export interface IAutomationDialogMessage {
 	readonly severity: 'info' | 'warning' | 'error';
@@ -1258,6 +1268,7 @@ export function renderForm(
 	const durationContent = $('.automation-duration-settings');
 	const customizationSelection = disposables.add(new AutomationCustomizationSelection(
 		formContent, customizations?.service, customizations?.hoverService, logService, customizations?.existingId, triggerFields, durationContent,
+		setDialogMessage, () => configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true,
 	));
 
 	const cronGroup = DOM.append(scheduleRow, $('.automation-form-schedule-group.automation-form-cron-group'));
@@ -2430,7 +2441,10 @@ export class AutomationCustomizationSelection extends Disposable {
 	private readonly toggles = new Map<string, boolean>();
 	private choices: readonly IAutomationCustomizationChoice[] | undefined;
 	private loading: Promise<void> = Promise.resolve();
+	private target: AutomationTarget | undefined;
 	private targetKey: string | undefined;
+	/** The first target an edited automation showed, compared instead of its saved definition when that isn't listed. */
+	private savedTarget: AutomationTarget | undefined;
 	private expanded = false;
 
 	constructor(
@@ -2441,6 +2455,9 @@ export class AutomationCustomizationSelection extends Disposable {
 		private readonly existingId?: string,
 		private readonly additionalContent?: HTMLElement,
 		private readonly endDateContent?: HTMLElement,
+		private readonly setDialogMessage: (source: AutomationDialogMessageSource, message: IAutomationDialogMessage | undefined) => void = () => { },
+		/** Whether a failed load says so and offers Retry, as it does with chat.automations.modal on, instead of hiding the section. */
+		private readonly reportsLoadErrors: () => boolean = () => true,
 	) {
 		super();
 		this._register(toDisposable(() => this.request.value?.cancel()));
@@ -2519,12 +2536,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		if (key === this.targetKey) {
 			return;
 		}
+		if (this.existingId !== undefined && this.savedTarget === undefined) {
+			this.savedTarget = target;
+		}
 		this.targetKey = key;
+		this.target = target;
 		this.request.value?.cancel();
 		this.request.clear();
 		this.choices = undefined;
 		this.rows.clear();
 		DOM.clearNode(this.content);
+		if (this.reportsLoadErrors()) {
+			this.setDialogMessage('customizationsError', undefined);
+		}
 		this.customizationsVisible = false;
 		if (!target || !target.providerId || !target.sessionTypeId || !this.service?.getCustomizationChoices) {
 			this.updateVisibility();
@@ -2559,10 +2583,44 @@ export class AutomationCustomizationSelection extends Disposable {
 		} catch (error) {
 			if (!request.token.isCancellationRequested && !this._store.isDisposed) {
 				this.logService.error('[AutomationDialog] Failed to load customization choices.', error);
-				this.customizationsVisible = false;
-				this.updateVisibility();
+				if (this.reportsLoadErrors()) {
+					this.renderLoadError();
+				} else {
+					this.customizationsVisible = false;
+					this.updateVisibility();
+				}
 			}
 		}
+	}
+
+	/**
+	 * A failure is not an empty list: the section says the choices aren't loaded, the dialog's notification
+	 * explains what saving does without them, and Retry loads them again. Saving without them sends no
+	 * selection, so the provider keeps a saved one unless the target changed by its rules, which ignore
+	 * isolation and branch even though they reload the choices.
+	 */
+	private renderLoadError(): void {
+		DOM.clearNode(this.content);
+		const heading = DOM.append(this.content, $('.automation-customizations-message'));
+		DOM.append(heading, $('span.automation-form-label', undefined, localize('automation.customizations.heading', "Customizations")));
+		const notLoaded = localize('automation.customizations.notLoaded', "Not loaded");
+		DOM.append(heading, $('span', undefined, notLoaded));
+		this.summary.textContent = notLoaded;
+		const saved = this.existingId !== undefined ? this.service?.getAutomation?.(this.existingId)?.target ?? this.savedTarget : undefined;
+		const keepsSaved = !!this.target && !!saved && keepsSavedCustomizations(this.target, saved);
+		this.setDialogMessage('customizationsError', {
+			severity: 'error',
+			text: keepsSaved
+				? localize('automation.customizations.errorKeepsSaved', "Customizations couldn't be loaded. Saving keeps the customizations this automation already uses.")
+				: localize('automation.customizations.errorUsesAll', "Customizations couldn't be loaded. Saving includes every enabled customization."),
+			action: { label: localize('automation.customizations.retry', "Retry"), run: () => this.retry() },
+		});
+	}
+
+	private retry(): void {
+		const target = this.target;
+		this.targetKey = undefined;
+		this.updateTarget(target);
 	}
 
 	private updateSummary(): void {
@@ -2620,6 +2678,19 @@ export class AutomationCustomizationSelection extends Disposable {
 		}
 		this.updateSummary();
 	}
+}
+
+/**
+ * Whether a save that sends no customization selection keeps the one saved with `saved`, the saved definition's
+ * target. The provider captures customizations again only when the agent host, harness, or folder changes, not the
+ * isolation or branch. Its session-provider check falls back to the model only without a harness, which a target
+ * that loads customizations always has.
+ */
+function keepsSavedCustomizations(target: AutomationTarget, saved: AutomationTarget): boolean {
+	return target.kind === saved.kind
+		&& target.providerId === saved.providerId
+		&& target.sessionTypeId === saved.sessionTypeId
+		&& (target.kind !== 'workspace' || saved.kind !== 'workspace' || isEqual(target.folderUri, saved.folderUri));
 }
 
 export function createAutomationTarget(state: IFormState, branch: string | undefined): AutomationTarget | undefined {

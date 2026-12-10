@@ -193,7 +193,7 @@ export class SessionsFlatList extends Disposable {
 			this._delegate,
 			[sessionRenderer],
 			{
-				accessibilityProvider: new SessionsAccessibilityProvider(rowConfig),
+				accessibilityProvider: instantiationService.createInstance(SessionsAccessibilityProvider, rowConfig, undefined, undefined),
 				identityProvider: {
 					getId: (element: SessionListItem) => (element as ISession).resource.toString(),
 				},

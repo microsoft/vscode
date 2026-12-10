@@ -66,6 +66,10 @@ import { IFolderIsolationService } from '../../node/chatContributions/folderIsol
 import { AgentHostTurnTracker, IAgentHostTurnTracker } from '../../node/agentHostTurnTracker.js';
 import { AgentHostLocalCommands, IAgentHostLocalCommands } from '../../node/localCommands/localChatCommand.js';
 import { registerBuiltInChatContributions } from '../../node/chatContributions/builtInChatContributions.js';
+import { IAgentServiceNextActionPrediction } from '../../node/agentServiceNextActionPrediction.js';
+import { withNextActionSuggestion } from '../../common/meta/agentNextActionPredictionMeta.js';
+import { NextActionPredictionContribution } from '../../node/chatContributions/nextActionPrediction/nextActionPredictionContribution.js';
+import { nullNextActionPrediction } from './agentServiceTestUtils.js';
 import { IAgentHostPullRequestAutopilotService } from '../../node/agentHostPullRequestAutopilot.js';
 import { nullPullRequestAutopilotService } from './pullRequestAutopilotTestUtils.js';
 import { AgentHostChatInputService, IAgentHostChatInputService } from '../../node/agentHostChatInputService.js';
@@ -1030,6 +1034,7 @@ function createBuiltInContributions(disposables: ReturnType<typeof ensureNoDispo
 		sendTurnMessage: () => observed?.push('queueDrain'),
 	};
 	disposables.add(service.registerHost(host));
+	services.set(IAgentServiceNextActionPrediction, nullNextActionPrediction);
 	disposables.add(registerBuiltInChatContributions(service));
 	return { service, stateManager, database: usageDatabase, sessionDataService, fileService, session: 'agent-host-session://test', worktree, worktreeCleanup, additionalWorktreeLifecycle, sessionRegistry, changesets, checkpointService, logService, gitStateService, gitService, agentConfigService, localTurns, chatRows, sessionStateStore, artifactIntegrationDirectory, providerService };
 }
@@ -2613,6 +2618,21 @@ suite('AgentHostChatContributions', () => {
 		await contributions.outgoingTurn(outgoingTurn('ordered'));
 
 		assert.deepStrictEqual(calls, ['second', 'first', 'third']);
+	});
+
+	test('a queued suggestion that starts its turn at once leaves no record of its take behind', () => {
+		const contributions = createBuiltInContributions(disposables);
+		const chat = buildDefaultChatUri(contributions.session);
+		const action = { ...queuedMessage('taken', 'Yes, go ahead'), message: { text: 'Yes, go ahead', origin: { kind: MessageKind.User }, _meta: withNextActionSuggestion(undefined, { id: 'suggestion' }) } };
+		contributions.stateManager.dispatchServerAction(chat, action);
+		// As the host does: every dispatched envelope reaches the contributions.
+		disposables.add(contributions.stateManager.onDidEmitEnvelope(envelope => contributions.service.didDispatchAction(dispatchedAction(envelope.channel, contributions.session, envelope.action))));
+		contributions.service.didApplyClientAction(appliedClientAction(chat, contributions.session, action));
+		const nap = [...(contributions.service as unknown as { _registeredContributions: Map<unknown, { readonly id: string; readonly context: IAgentHostChatContributionContext }> })._registeredContributions.values()].find(r => r.id === NextActionPredictionContribution.id)!;
+		assert.deepStrictEqual({
+			started: contributions.stateManager.getChatState(chat)?.activeTurn?.message.text,
+			queuedTake: nap.context.memento(createChatMementoKey<boolean, [messageId: string]>('nextActionPrediction.queuedTake', () => false), chat, 'taken').get(),
+		}, { started: 'Yes, go ahead', queuedTake: false });
 	});
 
 	test('runs built-in turn-end contributions in the original sequence', () => {

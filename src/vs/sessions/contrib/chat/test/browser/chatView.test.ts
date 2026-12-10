@@ -69,7 +69,7 @@ import { ISessionsManagementService } from '../../../../../workbench/contrib/ses
 import { ChatInteractivity, IChat, ISession, ISessionPreparationProgress, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ISessionComparison, SessionComparisonParticipantRole } from '../../../../../workbench/contrib/sessions/common/sessionComparison.js';
 import { ISessionsProvidersChangeEvent, ISessionsProvidersService, observeSessionSandboxToggle } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
-import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
 import { SessionsChatBackgroundRenderer, SessionsChatBackgroundReplica } from '../../../../../workbench/contrib/sessions/browser/chatBackgroundRenderer.js';
@@ -77,7 +77,7 @@ import { ISessionsChatBackground, ISessionsChatBackgroundService } from '../../.
 import { DefaultChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chat/defaultChatViewFactory.js';
 import { defaultNewSessionPresentation } from '../../../../../workbench/contrib/sessions/browser/chat/defaultNewSessionPresentation.js';
 import { AGENTS_CENTERED_CONTENT_MAX_WIDTH } from '../../../../../workbench/contrib/sessions/common/layoutConstants.js';
-import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, getRunningSessionSecondaryToolbar, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
+import { ChatView, EXPERIMENTAL_SESSION_CHAT_INPUT_TRAILING_SPACE, findInitialTranscriptContextEntry, getChatRespondent, getInputOnlyProgressMessage, getInputOnlyResponseState, getInputOnlyResponseText, IInputOnlyStatus, needsConversationForInput, findTranscriptContextEntry, getSessionChatItemHorizontalPadding, getSessionComparisonRequestSummary, getTranscriptProgress, isFocusChatPillsKeyDown, NewChatView, observeTranslucentSessionViewBackground, shouldRenderRunningSessionSecondaryToolbar, shouldShowSessionChatTip, shouldShowTranscriptPreparationCompletion, shouldShowTranscriptPreparationProgress, TRANSLUCENT_SESSION_VIEW_BACKGROUND_CLASS } from '../../../../../workbench/contrib/sessions/browser/chat/chatView.js';
 import { activeSessionViewBackground, inactiveSessionViewBackground } from '../../../../../workbench/contrib/sessions/common/theme.js';
 import { SessionsChatViewStateService } from '../../../../../workbench/contrib/sessions/browser/chat/chatViewStateService.js';
 import { NewChatInSessionWidget } from '../../../../../workbench/contrib/sessions/browser/chat/newChatInSessionWidget.js';
@@ -1087,11 +1087,11 @@ suite('Sessions - Chat View', () => {
 		), [undefined, 'Judge Instructions', 'Synthesis Instructions', undefined]);
 	});
 
-	test('running sessions keep only secondary menu actions on phone and no secondary toolbar on desktop', () => {
+	test('does not render the running-session secondary toolbar for the experimental composer', () => {
 		assert.deepStrictEqual([
-			getRunningSessionSecondaryToolbar(false),
-			getRunningSessionSecondaryToolbar(true),
-		], ['menuOnly', false]);
+			shouldRenderRunningSessionSecondaryToolbar(false),
+			shouldRenderRunningSessionSecondaryToolbar(true),
+		], [true, false]);
 	});
 
 	test('reserves only the collapsed context usage widget width in the experimental composer', () => {
@@ -2682,7 +2682,7 @@ suite('Sessions - Chat View', () => {
 			new class extends mock<IFileService>() { }(),
 			new SessionsChatViewStateService(),
 			upcastPartial<ISessionHost>({}),
-			new class extends mock<ISessionWorkspacesService>() { }(),
+			new TestSessionWorkspacesService(),
 		));
 		const beforeChat = inputOptions?.chat?.get();
 		const view: NewChatView = Object.assign(Object.create(NewChatView.prototype), { _widget: widget });
@@ -2731,7 +2731,7 @@ suite('Sessions - Chat View', () => {
 					new class extends mock<IFileService>() { }(),
 					viewStateService,
 					upcastPartial<ISessionHost>({}),
-					new class extends mock<ISessionWorkspacesService>() { }(),
+					new TestSessionWorkspacesService(),
 				));
 				return {
 					widget,

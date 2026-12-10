@@ -286,6 +286,26 @@ suite('ChatListRenderer', () => {
 				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [4, 3, 3, 1]);
 			});
 
+			test('completed response folding keeps the answer above a continuation routing notice', async () => {
+				const tool = new ChatToolInvocation(
+					{ invocationMessage: 'Finish bookkeeping' },
+					{ id: 'test_tool', displayName: 'Test Tool', modelDescription: 'Test tool', source: ToolDataSource.Internal },
+					'bookkeeping', undefined, {},
+				);
+				await tool.didExecuteTool(undefined);
+				const notice = { kind: 'autoModeResolution', resolved: { id: 'gpt-6-luna', name: 'GPT-6 Luna' }, fusion: true } as const;
+				const answer = { kind: 'markdownContent', content: new MarkdownString('Detailed response') } as const;
+				const summary = { kind: 'markdownContent', content: new MarkdownString('Task completed: Done.') } as const;
+				const thinking = { kind: 'thinking', value: 'Reasoning' } as const;
+				const cases: IChatRendererContent[][] = [
+					[notice, answer, notice, summary],
+					[notice, answer, notice, thinking, tool, summary],
+					[notice, answer, notice, tool, tool, summary],
+					[notice, summary],
+				];
+				assert.deepStrictEqual(cases.map(content => getFinalResponseStartIndex(content, true)), [1, 1, 5, 1]);
+			});
+
 			test('preserves the single-tool answer boundary when session outcomes move', async () => {
 				const outcome = new ChatToolInvocation(
 					{ invocationMessage: 'Created session', toolSpecificData: { kind: 'sessionCreated', openLink: 'agent-host-session://local/created', label: 'Created session' } },
@@ -1166,6 +1186,7 @@ suite('ChatListRenderer', () => {
 
 		renderer.renderElement(node(requestViewModel), 0, template);
 		const hadTimestamp = !!template.requestTimestampContainer.querySelector('time');
+		template.rowContainer.classList.add('suggested-request');
 		renderer.renderElement(node({
 			kind: 'pendingDivider',
 			id: 'pending-divider-steering',
@@ -1188,13 +1209,75 @@ suite('ChatListRenderer', () => {
 		assert.deepStrictEqual({
 			hadTimestamp,
 			hasTimestamp: !!template.requestTimestampContainer.querySelector('time'),
+			hasSuggestedRequestClass: template.rowContainer.classList.contains('suggested-request'),
 			steeringDividerLabel,
 			systemNotificationDividerLabel: template.value.textContent,
 		}, {
 			hadTimestamp: true,
 			hasTimestamp: false,
+			hasSuggestedRequestClass: false,
 			steeringDividerLabel: 'Steering',
 			systemNotificationDividerLabel: 'System notification',
+		});
+
+		disposables.dispose();
+	});
+
+	test('a steer the user\'s assistant applied reads as the assistant\'s and, unlike the user\'s own request, offers no edit', () => {
+		const disposables = store.add(new DisposableStore());
+		const instantiationService = workbenchInstantiationService(undefined, disposables);
+		const configurationService = new TestConfigurationService();
+		configurationService.setUserConfiguration('chat.editRequests', 'hover');
+		configurationService.setUserConfiguration('chat.checkpoints.enabled', false);
+		configurationService.setUserConfiguration('chat.checkpoints.showFileChanges', false);
+		instantiationService.stub(IConfigurationService, configurationService);
+		instantiationService.stub(IChatService, new MockChatService());
+		instantiationService.stub(IChatModelFeedbackSurveyService, new MockChatModelFeedbackSurveyService());
+		instantiationService.stub(IChatAgentService, disposables.add(instantiationService.createInstance(ChatAgentService)));
+
+		const model = disposables.add(instantiationService.createInstance(ChatModel, undefined, { initialLocation: ChatAgentLocation.Chat, canUseTools: true }));
+		const viewModel = disposables.add(instantiationService.createInstance(ChatViewModel, model, undefined));
+		const addRequest = (text: string) => model.addRequest({
+			text,
+			parts: [new ChatRequestTextPart(new OffsetRange(0, text.length), new Range(1, 1, 1, text.length + 1), text)]
+		}, { variables: [] }, Date.now());
+		addRequest('Fix the tests');
+		addRequest('Run only the unit tests').agentHostMetadata = { 'copilot.source': 'next-action-prediction' };
+		const [own, steer] = viewModel.getItems().filter(isRequestVM);
+		assert.ok(own && steer);
+
+		const container = mainWindow.document.createElement('div');
+		mainWindow.document.body.appendChild(container);
+		disposables.add(toDisposable(() => container.remove()));
+		const renderer = disposables.add(instantiationService.createInstance(
+			ChatListItemRenderer,
+			{} as ChatEditorOptions,
+			{ editable: true },
+			{
+				getListLength: () => 2,
+				onDidScroll: () => toDisposable(() => { }),
+				container,
+				currentChatMode: () => ChatModeKind.Agent,
+				isStickyScrollEnabled: () => false,
+				refreshStickyScroll: () => { },
+				stickyScrollTopPadding: 0,
+			},
+			undefined,
+			viewModel,
+		));
+		const template = renderer.renderTemplate(container);
+		disposables.add(toDisposable(() => renderer.disposeTemplate(template)));
+		const render = (element: typeof own) => {
+			renderer.renderElement({ element, children: [], depth: 0, visibleChildrenCount: 0, visibleChildIndex: 0, collapsible: false, collapsed: false, visible: true, filterData: undefined }, 0, template);
+			return {
+				label: template.value.querySelector('.chat-request-steered-by-assistant')?.textContent ?? null,
+				editable: !template.requestHover.classList.contains('hidden'),
+			};
+		};
+
+		assert.deepStrictEqual({ own: render(own), steer: render(steer) }, {
+			own: { label: null, editable: true },
+			steer: { label: 'Steered by your assistant', editable: false },
 		});
 
 		disposables.dispose();
@@ -17172,6 +17255,41 @@ suite('ChatListRenderer', () => {
 							selectedButtonKind: selectedOption === 'skip' ? ConfirmationOptionKind.Deny : ConfirmationOptionKind.Approve,
 						},
 					});
+				});
+			}
+		}
+
+		for (const carousel of [true, false]) {
+			for (const terminal of [true, false]) {
+				test(`wraps a long literal ${terminal ? 'terminal' : 'tool'} confirmation message under a short title ${carousel ? 'in the carousel' : 'inline'}`, () => {
+					const context = createConfirmationRenderer();
+					configureTerminalProgressRenderer(context);
+					context.confirmationContainer.style.width = '320px';
+					context.configurationService.setUserConfiguration(ChatConfiguration.ToolConfirmationCarousel, carousel);
+					// A plain string is the model's own text: its Markdown stays literal and its spaces do not break.
+					const message = `Reason: needs **network access** to [install](command:workbench.action.quit) dependencies. ${'It must also write outside the workspace. '.repeat(12)}`.trim();
+					const title = terminal ? 'Run in terminal?' : 'Apply file changes?';
+					const tool = toolCallStateToInvocation({
+						status: ToolCallStatus.PendingConfirmation,
+						toolCallId: 'long-reason',
+						toolName: terminal ? 'shell' : 'fileEdit',
+						displayName: terminal ? 'Run shell command' : 'Apply file changes',
+						invocationMessage: message,
+						toolInput: terminal ? 'npm install' : 'Edit a.ts',
+						confirmationTitle: title,
+						...(terminal ? { _meta: { toolKind: 'terminal' } } : {}),
+					}, undefined, context.model.sessionResource, 'local');
+					context.model.acceptResponseProgress(context.request, tool);
+					context.render();
+
+					const container = carousel ? context.confirmationContainer : context.template.value;
+					const body = container.querySelector<HTMLElement>(terminal ? '.chat-confirmation-message-terminal-reason' : '.message-wrapper');
+					assert.ok(body);
+					assert.deepStrictEqual({
+						title: container.querySelector(carousel ? '.chat-tool-carousel-collapsed-title' : '.chat-confirmation-widget-title .chat-title')?.textContent?.trim(),
+						message: body.textContent?.replaceAll('\u00a0', ' ').trim(),
+						cutOff: body.scrollWidth > body.clientWidth,
+					}, { title, message, cutOff: false });
 				});
 			}
 		}

@@ -17,9 +17,8 @@ import { IChatPetService } from '../../../../../chat/browser/chatPetService.js';
 import { ISessionsProvidersService } from '../../../../browser/sessionsProvidersService.js';
 import { ISessionChatSource } from '../../../../../../services/sessions/browser/sessionHost.js';
 import { AgentHostModePicker } from '../agentHostModePicker.js';
-import { CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
+import { createChatPhoneInputSessionContext } from '../../../../browser/chatPhoneInputContext.js';
 import { onUnexpectedError } from '../../../../../../../base/common/errors.js';
-import { MutableDisposable } from '../../../../../../../base/common/lifecycle.js';
 import { autorun } from '../../../../../../../base/common/observable.js';
 
 /**
@@ -33,7 +32,6 @@ import { autorun } from '../../../../../../../base/common/observable.js';
  */
 export class MobileAgentHostModePicker extends AgentHostModePicker {
 	private _phoneSheetOpen = false;
-	private readonly _slotPresentation = this._register(new MutableDisposable());
 
 	constructor(
 		source: ISessionChatSource,
@@ -49,34 +47,27 @@ export class MobileAgentHostModePicker extends AgentHostModePicker {
 		@IPreferencesService preferencesService: IPreferencesService,
 	) {
 		super(source, actionWidgetService, sessionsProvidersService, telemetryService, hoverService, _chatPetService, instantiationService, configurationService, preferencesService);
+		this._register(autorun(reader => {
+			this._phonePresenter.supportsUnifiedConfiguration?.read(reader);
+			this._updateTrigger();
+		}));
 	}
 
-	override render(container: HTMLElement): HTMLElement {
-		const trigger = super.render(container);
-		const slot = trigger.parentElement;
-		this._slotPresentation.value = slot ? autorun(reader => {
-			this._phonePresenter.enabled.read(reader);
-			slot.classList.toggle(CHAT_PHONE_PICKER_OPENS_WHILE_RESOLVING_CLASS, this._phonePresenter.supportsUnifiedConfiguration);
-		}) : undefined;
-		return trigger;
+	protected override _isTriggerDisabled(): boolean {
+		return !this._phonePresenter.supportsUnifiedConfiguration?.get() && super._isTriggerDisabled();
 	}
 
 	protected override _showPicker(anchor = this._triggerElement, onHide?: () => void, listOptions?: IActionListOptions): boolean {
-		if (!anchor || this._phoneSheetOpen) {
+		if (!anchor || this._phoneSheetOpen || this._isTriggerDisabled()) {
 			return false;
 		}
 		if (this._phonePresenter.enabled.get()) {
-			// Only the unified sheet disables its mode choices while settings load.
-			const unified = this._phonePresenter.supportsUnifiedConfiguration;
-			if (!unified && this._isCurrentlyResolvingConfig()) {
-				return false;
-			}
 			this._phoneSheetOpen = true;
 			this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',
 				initialSection: 'mode',
 				getSessionContext: () => createChatPhoneInputSessionContext(this._session.get(), this._chat.get()),
-				selectModel: unified ? undefined : modelIdentifier => {
+				selectModel: this._phonePresenter.supportsUnifiedConfiguration?.get() ? undefined : modelIdentifier => {
 					const chatResource = this._chat.get()?.resource;
 					const inputPart = chatResource ? this._chatWidgetService.getWidgetBySessionResource(chatResource)?.inputPart : undefined;
 					const previousModelIdentifier = inputPart?.selectedLanguageModel.get()?.identifier;

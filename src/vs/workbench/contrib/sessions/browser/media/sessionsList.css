@@ -492,6 +492,19 @@
 		}
 	}
 
+	.monaco-list-row .session-nap-attention {
+		display: none;
+		height: 16px;
+		align-items: center;
+		margin-left: 4px;
+		color: var(--vscode-charts-blue);
+		font-size: 12px;
+
+		&.visible {
+			display: flex;
+		}
+	}
+
 	.session-inline-rename-input {
 		display: none;
 		flex: 1;
@@ -952,7 +965,8 @@
 		.session-title,
 		.session-compact-hover-description,
 		.session-search-hint-title,
-		.session-pending-voice-indicator {
+		.session-pending-voice-indicator,
+		.session-nap-attention {
 			display: none;
 		}
 

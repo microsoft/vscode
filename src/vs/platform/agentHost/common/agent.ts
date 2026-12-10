@@ -23,6 +23,8 @@ import type { IAgentChatInputResponseMeta } from './meta/agentChatInputResponseM
 import type { AgentPermissionDecisionSource } from './meta/agentPermissionResponseMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
+import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -779,11 +781,54 @@ export interface IAgentPluginMarketplace {
 	readonly available: boolean;
 	/** Set when the signed-in account's GitHub Team provides this marketplace. Absent when the runtime doesn't report it. */
 	readonly team?: boolean;
+	/**
+	 * Whether installed plugins from this marketplace auto-update. Absent when unknown or owned elsewhere (built-in
+	 * marketplaces unless policy turns auto-update off, and Team marketplaces).
+	 */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines `autoUpdate` through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
+}
+
+/**
+ * Update availability for one installed marketplace plugin, compared against the cached catalog.
+ * When `error` is set, availability is unknown and must not be presented as up to date.
+ */
+export interface IAgentPluginUpdateCheck {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly updateAvailable: boolean;
+	readonly installedVersion?: string;
+	readonly latestVersion?: string;
+	readonly error?: string;
+}
+
+export interface IAgentPluginUpdateResult {
+	readonly name: string;
+	readonly marketplace: string;
+	readonly success: boolean;
+	readonly previousVersion?: string;
+	readonly newVersion?: string;
+	readonly changed?: boolean;
+	readonly warnings?: readonly string[];
+	readonly error?: string;
 }
 
 export interface IAgentPluginMarketplaceItem {
 	readonly name: string;
 	readonly description?: string;
+	/** The enabled state the organization's managed settings require for this plugin. `false` means it can't be installed or enabled. */
+	readonly managedDesiredEnabled?: boolean;
+	/** A soft assignment from the organization's managed settings, such as `defaultEnabled`. */
+	readonly assignment?: IAgentPluginAssignment;
+}
+
+/** A soft assignment of a plugin by the organization's managed settings. */
+export interface IAgentPluginAssignment {
+	/** The assignment, such as `defaultEnabled`. Other values may be added. */
+	readonly state: string;
+	/** The administrator's explanation. */
+	readonly reason?: string;
 }
 
 export interface IAgentPluginMarketplaceRemoveResult {
@@ -2328,6 +2373,25 @@ export interface IAgentChatWorkingDirectoryOptions {
 	readonly additionalDirectories?: readonly URI[];
 }
 
+/** `kept` marks the reply a chat keeps after its runtime session was released. */
+export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredictionSnapshot, 'session'> & { readonly kept?: true };
+
+export interface IAgentNextActionPrediction {
+	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
+	snapshots(): readonly IAgentNextActionPredictionChange[];
+	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
+	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
+	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
+	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void;
+	clientDisconnected(clientId: string): void;
+	/** Offers a chat's kept reply again after the host restarted. */
+	restoreKept?(kept: IAgentNextActionPredictionChange): void;
+	/** Drops what it keeps of a chat no runtime session runs, once the host evicted the chat. */
+	forgetReleased?(chat: URI): void;
+	/** The suggestion the user took for the message of a turn the host is about to send. */
+	attribute?(turnId: string, take: INextActionSuggestionTake): void;
+}
+
 export interface IAgent {
 	/** Host-internal opt-in to client-backed, non-file working directories. */
 	readonly supportsVirtualWorkspaces?: true;
@@ -2471,6 +2535,15 @@ export interface IAgent {
 
 	/** Refresh one or all plugin marketplaces through the provider that owns marketplace state. */
 	refreshPluginMarketplaces?(session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+
+	/** Compare installed marketplace plugins with their cached catalogs in a live chat, without fetching. */
+	checkPluginUpdates?(session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+
+	/** Update the given plugin specs, or every installed plugin when `plugins` is omitted, then reload live chats. */
+	updatePlugins?(plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+
+	/** Persist the user's auto-update preference for a marketplace registered in their settings. */
+	setPluginMarketplaceAutoUpdate?(name: string, enabled: boolean): Promise<void>;
 
 	/** Search the provider-native customization catalog for an exact session. */
 	searchCustomizationMarketplace?(session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
@@ -2619,8 +2692,8 @@ export interface IAgent {
 	/** Capture bounded provider interaction and steering lineage from cached state. */
 	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
-	/** Record the host-remapped turn for a completed provider model call. */
-	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;
+	/** Record the host-remapped turn and executing chat for a completed provider model call. */
+	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void;
 
 	// ---- Active clients and interaction ------------------------------------
 
@@ -2834,6 +2907,8 @@ export interface IAgent {
 
 	/** Optional notification stream paired with {@link handleMcpRequest}. */
 	readonly onMcpNotification?: Event<IMcpNotification>;
+
+	readonly nextActionPrediction?: IAgentNextActionPrediction;
 
 	// ---- Provider lifecycle -------------------------------------------------
 

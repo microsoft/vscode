@@ -781,7 +781,9 @@ export class BreadcrumbsControl {
 			}
 		} else {
 			this._editorGroup.focus();
-			element.outline.reveal(element, { pinned }, group === SIDE_GROUP, false);
+			if (element.element !== element.outline) {
+				element.outline.reveal(element.element, { pinned }, group === SIDE_GROUP, false);
+			}
 		}
 	}
 

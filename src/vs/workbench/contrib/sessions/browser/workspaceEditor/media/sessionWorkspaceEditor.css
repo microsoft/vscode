@@ -20,6 +20,19 @@
 	padding: var(--vscode-spacing-size120) 0;
 }
 
+.session-workspace-editor-appearance {
+	padding-top: var(--vscode-spacing-size40);
+}
+
+.session-workspace-editor-body.shared-appearance {
+	/* The shared form insets itself */
+	padding-inline: 0;
+
+	.session-workspace-editor-appearance {
+		padding-top: 0;
+	}
+}
+
 /* A row's label */
 .session-workspace-editor-row-header {
 	display: flex;
@@ -143,6 +156,12 @@
 .session-workspace-editor-icon {
 	border-start-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
 	border-end-start-radius: calc(var(--vscode-cornerRadius-small) - var(--vscode-strokeThickness));
+
+	&.preview {
+		pointer-events: none;
+		cursor: default;
+		border-inline-end: none;
+	}
 }
 
 /* The color button, and the popup of the colors while it is open */
@@ -150,6 +169,10 @@
 	display: flex;
 	flex-shrink: 0;
 	align-self: stretch;
+
+	&[hidden] {
+		display: none;
+	}
 }
 
 .session-workspace-editor-colors {
@@ -425,15 +448,24 @@
 	position: relative;
 
 	display: flex;
+	flex-wrap: wrap;
 	justify-content: flex-end;
 	gap: var(--vscode-spacing-size80);
 	max-width: 900px;
 	padding: 0 var(--vscode-spacing-size280) var(--vscode-spacing-size160);
 	box-sizing: border-box;
 
+	&[hidden] {
+		display: none;
+	}
+
 	> .monaco-button {
 		width: auto;
 		padding: var(--vscode-spacing-size40) var(--vscode-spacing-size120);
+
+		&[hidden] {
+			display: none;
+		}
 	}
 }
 

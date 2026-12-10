@@ -22,7 +22,7 @@ import { readAgentHostResources } from '../../../../../../platform/agentHost/com
 import { IAgentHostBuild, readAgentHostBuild, readAgentHostUpgradeMethod } from '../../../../../../platform/agentHost/common/meta/agentHostUpgradeMeta.js';
 import type { Implementation, InitializeResult } from '../../../../../../platform/agentHost/common/state/protocol/common/commands.js';
 import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
-import { IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IGitHubEnvironmentDevTunnelService, IMissionControlAvailabilityService, IMissionControlEnvironmentService, IMissionControlHost, IRemoteGitHubEnvironmentShare, IRemoteGitHubEnvironmentSharingService } from '../../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { addSSHRemoteAgentHostEntry, getEntryAddress, IRemoteAgentHostEntry, IRemoteAgentHostService, IRemoteAgentHostSSHConnection, parseWebSocketRemoteAgentHostEntries, readSSHRemoteAgentHostEntries, removeSSHRemoteAgentHostEntry, RemoteAgentHostConnectionStatus, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId, RemoteAgentHostsSettingId, setRemoteAgentHostDisconnected } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { computeSSHConnectionKey, ISSHRemoteAgentHostService, ISSHResolvedConfig } from '../../../../../../platform/agentHost/common/sshRemoteAgentHost.js';
 import { ISSHHostKeyTrustService } from '../../../../../../platform/agentHost/common/sshHostKeyTrust.js';
@@ -225,8 +225,8 @@ export interface IRemotesModel extends IDisposable {
 	readonly canCreateDevContainer: IObservable<boolean>;
 	readonly tunnelAuthenticationRequired: IObservable<'github' | 'microsoft' | undefined>;
 	signInToTunnels(): Promise<void>;
-	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. */
-	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]>;
+	/** Returns the kinds that failed to refresh; diagnostic details are written to the log. Discovers only `kinds` when given. */
+	refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]>;
 	setConnected(id: string, connected: boolean): Promise<void>;
 	rename(id: string): Promise<void>;
 	copyAddress(id: string): Promise<void>;
@@ -306,7 +306,8 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 	private readonly pickerVisibility: RemoteAgentHostPickerVisibility;
 	private remoteTunnelStatus: TunnelStatus | undefined;
 	private receivedTunnelStatusEvent = false;
-	private refreshVersion = 0;
+	/** The latest discovery of each kind; an older one neither applies its results nor ends the kind's check. */
+	private readonly refreshVersions = new Map<RemoteKind, number>();
 	private tunnelDiscoveryVersion = 0;
 	/** Account that the most recent successful tunnel discovery listed tunnels for, if any. */
 	private tunnelDiscoveryAuthProvider: 'github' | 'microsoft' | undefined;
@@ -350,6 +351,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		@IProductService private readonly productService: IProductService,
 		@IRemoteTunnelService remoteTunnelService: IRemoteTunnelService,
 		@IRemoteGitHubEnvironmentSharingService private readonly remoteSharing: IRemoteGitHubEnvironmentSharingService,
+		@IGitHubEnvironmentDevTunnelService private readonly devTunnelSharing: IGitHubEnvironmentDevTunnelService,
 		@IExtensionRemoteAgentHostsService private readonly extensionRemoteAgentHostsService: IExtensionRemoteAgentHostsService,
 		@IDevContainerAgentHostService private readonly devContainerService: IDevContainerAgentHostService,
 		@ITelemetryService private readonly telemetryService: ITelemetryService,
@@ -376,6 +378,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			remoteSharing.shareable.read(reader);
 			remoteSharing.shares.read(reader);
 			remoteSharing.environmentIds.read(reader);
+			devTunnelSharing.tunnelIds.read(reader);
 			devContainerService.environments.read(reader);
 			devContainerService.environmentHosts.read(reader);
 			devContainerService.folderContainers.read(reader);
@@ -418,16 +421,20 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			&& this.configurationService.getValue<boolean>('chat.disableAIFeatures') !== true;
 	}
 
-	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>): Promise<readonly RemoteKind[]> {
+	async refresh(token: CancellationToken, progress?: IProgress<IRemoteRefreshProgress>, kinds?: readonly RemoteKind[]): Promise<readonly RemoteKind[]> {
 		if (!this.enabled || token.isCancellationRequested) {
 			return [];
 		}
-		const refreshVersion = ++this.refreshVersion;
 		let discoveredTunnelAuthProvider: 'github' | 'microsoft' | undefined;
 		const discover = async (kind: RemoteKind, task: () => Promise<readonly RemoteTarget[]>, afterApply?: () => Promise<void>): Promise<RemoteKind | undefined> => {
+			if (kinds && !kinds.includes(kind)) {
+				return undefined;
+			}
+			const refreshVersion = (this.refreshVersions.get(kind) ?? 0) + 1;
+			this.refreshVersions.set(kind, refreshVersion);
 			const tunnelDiscoveryVersion = this.tunnelDiscoveryVersion;
 			const sshDiscoveryVersion = this.sshDiscoveryVersion;
-			const isCurrent = () => refreshVersion === this.refreshVersion && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
+			const isCurrent = () => refreshVersion === this.refreshVersions.get(kind) && !token.isCancellationRequested && !this._store.isDisposed && this.enabled
 				&& (kind !== 'tunnel' || tunnelDiscoveryVersion === this.tunnelDiscoveryVersion)
 				&& (kind !== 'ssh' || sshDiscoveryVersion === this.sshDiscoveryVersion);
 			progress?.report({ kind, refreshing: true });
@@ -500,7 +507,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 					return kind;
 				}
 			} finally {
-				if (refreshVersion === this.refreshVersion && !this._store.isDisposed) {
+				if (refreshVersion === this.refreshVersions.get(kind) && !this._store.isDisposed) {
 					this.checkingKinds.delete(kind);
 					this.update();
 				}
@@ -920,6 +927,7 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 		if (this._store.isDisposed || !this.enabled) {
 			throw new CancellationError();
 		}
+		await this.unshareBeforeRemoval(id);
 		await this.devContainerService.deleteEnvironment(id);
 	}
 
@@ -1010,6 +1018,9 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 				this.connectionFailures.delete(failureKey);
 			} else {
 				if (target.kind !== 'environment' && !await this.remoteSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
+					return;
+				}
+				if (target.kind === 'environment' && !await this.devTunnelSharing.confirmDisconnect(id, this._remotes.get().find(remote => remote.id === id)?.name ?? provider?.label ?? id)) {
 					return;
 				}
 				if (provider?.disconnect) {
@@ -1561,7 +1572,12 @@ export class RemotesModel extends Disposable implements IRemotesModel {
 			this.registered.add(id);
 		}
 		const remotes: ICustomizationRemote[] = [];
+		// Dev Tunnels shared next to GitHub environments are listed by their environments, unless connected on their own.
+		const pairedTunnelIds = this.enabled ? this.devTunnelSharing.tunnelIds.read(reader) : new Set<string>();
 		for (const [id, target] of this.targets) {
+			if (target.kind === 'tunnel' && pairedTunnelIds.has(target.tunnel.tunnelId) && !RemoteAgentHostConnectionStatus.isConnected(connectionStatuses.get(id))) {
+				continue;
+			}
 			let name: string;
 			let detail: string;
 			let description: string | undefined;

@@ -2258,6 +2258,15 @@ suite('Response', () => {
 		assert.strictEqual(response.getFinalResponse(), 'See https://example.com/ for details.');
 	});
 
+	test('getFinalResponse is the text of a model router decision drawn as a card, and of no other notification', () => {
+		const card = store.add(new Response([]));
+		card.updateContent({ kind: 'systemNotification', presentation: 'modelRouterDecision', content: new MarkdownString('**Sent to Haiku**\n\nIt matches the quick route.') });
+		const notice = store.add(new Response([]));
+		notice.updateContent({ kind: 'systemNotification', content: new MarkdownString('Background command completed') });
+
+		assert.deepStrictEqual([card.getFinalResponse(), notice.getFinalResponse()], ['**Sent to Haiku**\n\nIt matches the quick route.', '']);
+	});
+
 	test('getFinalResponse returns empty string when no markdown', () => {
 		const response = store.add(new Response([]));
 		response.updateContent({

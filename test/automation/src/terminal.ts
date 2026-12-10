@@ -113,16 +113,13 @@ export class Terminal {
 			if (commandId !== TerminalCommandIdWithValue.ChangeColor || !value) {
 				throw new Error('Appearance customization automation only supports choosing a preset color');
 			}
-			// The command opens the Appearance panel on its own: the combined panel by default, or the Color panel in the separate layout
 			await this.quickaccess.runCommand(commandId);
-			const panel = '.appearance-panel:is(.appearance-combined-panel, .appearance-color-panel)';
+			const editor = '.appearance-editor';
 			// Presets are named by their accessible label, for example "Cyan" for the bright cyan preset
-			await this.code.waitAndClick(`${panel} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(value)}]`);
-			// Choosing keeps the panel open; Escape closes it
-			if (await this.code.waitForElement(panel, element => !!element, 10).then(() => true, () => false)) {
-				await this.code.dispatchKeybinding('escape', async () => { });
-			}
-			await this.code.waitForElement(panel, element => !element);
+			await this.code.waitAndClick(`${editor} .appearance-swatches .appearance-swatch[aria-label=${JSON.stringify(value)}]`);
+			// Changes are staged until the editor's Save button is pressed; Escape discards them.
+			await this.code.waitAndClick(`${editor} .appearance-editor-footer .monaco-button:not(.secondary)`);
+			await this.code.waitForElement(editor, element => !element);
 			return;
 		}
 		const keepOpen = !!value || commandId === TerminalCommandIdWithValue.NewWithProfile || commandId === TerminalCommandIdWithValue.Rename || (commandId === TerminalCommandIdWithValue.SelectDefaultProfile && value !== 'PowerShell');

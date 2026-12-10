@@ -43,7 +43,7 @@ export const DevContainerHandoffEnabledSettingId = 'chat.agentHost.devContainer.
 /** Experimental setting that lists and connects the running Dev Containers of folders, such as those opened in editor windows. */
 export const DevContainerDiscoveryEnabledSettingId = 'chat.agentHost.devContainer.discovery.enabled';
 
-/** Experimental setting that selects the container engine of new Dev Containers: `docker`, `wslc` (WSL containers), or `ask`. */
+/** Experimental setting that selects the container engine of new Dev Containers: `docker`, `wslc` (WSL containers), `appleContainer` (Apple container), or `ask`. */
 export const DevContainerEngineSettingId = 'chat.agentHost.devContainer.containerEngine';
 
 /** Experiment-controlled setting that lets new Dev Containers use WSL containers (`wslc`), so they can be held back without a release. */
@@ -57,9 +57,32 @@ export function isDevContainerWslcEnabled(configurationService: IConfigurationSe
 	return configurationService.getValue<boolean>(DevContainerWslcEnabledSettingId) !== false;
 }
 
-/** The engines of a host that new Dev Containers can use: WSLc only while {@link isDevContainerWslcEnabled}. */
+/** Experiment-controlled setting that lets new Dev Containers use Apple's containerization (Apple's `container` CLI) on macOS, off by default. */
+export const DevContainerAppleContainerEnabledSettingId = 'chat.agentHost.devContainer.appleContainer.enabled';
+
+/**
+ * Whether new Dev Containers can use Apple's container. Read on the client rather than on hosts, like
+ * {@link isDevContainerWslcEnabled}. Existing containers and environments keep their engine.
+ */
+export function isDevContainerAppleContainerEnabled(configurationService: IConfigurationService): boolean {
+	return configurationService.getValue<boolean>(DevContainerAppleContainerEnabledSettingId) === true;
+}
+
+/**
+ * Whether new Dev Containers can use an engine: WSLc only while {@link isDevContainerWslcEnabled}, and Apple's container
+ * only while {@link isDevContainerAppleContainerEnabled}.
+ */
+export function isNewDevContainerEngineEnabled(engine: DevContainerEngine, configurationService: IConfigurationService): boolean {
+	switch (engine) {
+		case 'wslc': return isDevContainerWslcEnabled(configurationService);
+		case 'appleContainer': return isDevContainerAppleContainerEnabled(configurationService);
+		default: return true;
+	}
+}
+
+/** The engines of a host that new Dev Containers can use, see {@link isNewDevContainerEngineEnabled}. */
 export function getNewDevContainerEngines(available: readonly DevContainerEngine[], configurationService: IConfigurationService): readonly DevContainerEngine[] {
-	return isDevContainerWslcEnabled(configurationService) ? available : available.filter(engine => engine !== 'wslc');
+	return available.filter(engine => isNewDevContainerEngineEnabled(engine, configurationService));
 }
 
 /** Whether a host has a container engine that new Dev Containers can use, see {@link getNewDevContainerEngines}. */
@@ -171,7 +194,7 @@ export interface IDevContainerAgentHostConnector {
 	isAvailable(workspaceUri: URI): Promise<boolean>;
 	/** Whether this computer has a container engine for new Dev Containers, see {@link getNewDevContainerEngines}. */
 	isLocalContainerEngineAvailable?(): Promise<boolean>;
-	/** The folder Dev Containers on this computer's container engines, Docker and WSLc, regardless of settings. */
+	/** The folder Dev Containers on this computer's container engines, Docker, WSLc and Apple container, regardless of settings. */
 	listLocalFolderContainers?(): Promise<readonly IDevContainerHostFolderContainer[]>;
 	createConnection(workspaceUri: URI, address: string, token: CancellationToken, options?: IDevContainerAgentHostConnectionOptions): Promise<IDevContainerAgentHostConnection>;
 	stopContainer?(workspaceUri: URI): Promise<boolean>;
