@@ -15,6 +15,7 @@ import { getChatSessionArchiveActionWording } from '../../../../../platform/chat
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { createDecorator } from '../../../../../platform/instantiation/common/instantiation.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IOpenerService, OpenOptions } from '../../../../../platform/opener/common/opener.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IExtensionRemoteAgentHost, IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
@@ -84,7 +85,14 @@ export function setupModalHistoryServices(instantiationService: TestInstantiatio
 	}());
 	instantiationService.stub(IAgentHostConnectionsService, new class extends mock<IAgentHostConnectionsService>() { }());
 	instantiationService.stub(createDecorator<object>('agentSessions'), { model: { observeSession: () => constObservable(undefined) } });
-	return { sessions, sessionsChanged, chatModels };
+	const opened: { resource: string; options: OpenOptions | undefined }[] = [];
+	instantiationService.stub(IOpenerService, new class extends mock<IOpenerService>() {
+		override async open(resource: URI | string, options?: OpenOptions): Promise<boolean> {
+			opened.push({ resource: resource.toString(), options });
+			return true;
+		}
+	}());
+	return { sessions, sessionsChanged, chatModels, opened };
 }
 
 export function tableAutomation(id: string, name: string, overrides: Partial<IAutomationDescriptor> = {}): IAutomationDescriptor {

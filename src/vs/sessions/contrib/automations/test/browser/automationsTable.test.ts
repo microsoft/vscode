@@ -48,7 +48,7 @@ import { AutomationsModalWidget } from '../../browser/automationsModalWidget.js'
 import { TableAutomationService, TableEnvironmentService, TableExtensionRemoteHostsService, TableRemoteService, TableWslService, tableAutomation, setupModalHistoryServices } from './automationsTableTestUtils.js';
 import { createDragEvent, fileDataTransfer, ProtectedModeDataTransfer } from './automationDragTestUtils.js';
 import { createTestSession } from '../../../sessions/test/browser/sessionsListTestUtils.js';
-import { SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
+import { SessionArtifactKind, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { SessionItemIsAutomationContext, SessionItemIsInSessionsListContext } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
 import { SessionIsArchivedContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
@@ -647,6 +647,30 @@ suite('Automations modal table', () => {
 		const menu = contextMenus.at(-1)!;
 		const actions = getFlatActionBarActions(menuService.getMenuActions(menu.menuId!, menu.contextKeyService!, menu.menuActionOptions)).filter(action => action.id !== 'vs.actions.separator');
 		assert.deepStrictEqual(actions.map(action => action.label), ['Turn Off', 'Duplicate...', 'Export...', 'Delete...']);
+	});
+
+	test('details keep the control that has focus when the same automation renders again', () => {
+		const { container, automations } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		container.querySelector<HTMLElement>('.management-modal-collection .monaco-list-row')!.click();
+		const runNow = container.querySelector<HTMLElement>('.automations-modal-detail-actions .monaco-button')!;
+		runNow.focus();
+		automations.automations.set([tableAutomation('alpha', 'Alpha renamed')], undefined);
+		assert.deepStrictEqual({ focused: dom.getActiveElement() === runNow, label: runNow.getAttribute('aria-label') }, { focused: true, label: 'Run Alpha renamed now' });
+	});
+
+	test('a pull request result opens beside the run\'s session the way session results do', async () => {
+		const { container, automations, historyServices, openedRuns } = setup(false, [tableAutomation('alpha', 'Alpha')]);
+		const link = URI.parse('https://github.com/owner/repo/pull/1');
+		const session = { ...createTestSession('Alpha run').session, artifacts: constObservable([{ id: 'pr', kind: SessionArtifactKind.PullRequest, label: 'Fix the build', isArtifact: true, link }]) };
+		historyServices.sessions.sessions = [session];
+		automations.runs.set([{ id: 'run', automationId: 'alpha', sessionResource: session.resource, status: 'completed', trigger: 'manual', startedAt: '2026-02-01T10:00:00Z' }], undefined);
+		container.querySelector<HTMLElement>('.management-modal-collection .monaco-list-row')!.click();
+		container.querySelector<HTMLElement>('.automations-modal-result')!.click();
+		await timeout(0);
+		assert.deepStrictEqual({ openedRuns, opened: historyServices.opened }, {
+			openedRuns: [session.resource.toString()],
+			opened: [{ resource: link.toString(), options: { openExternal: true, allowContributedOpeners: true, fromUserGesture: true } }],
+		});
 	});
 
 	test('missing last-run history is unknown until settled without disabling mutations', () => {

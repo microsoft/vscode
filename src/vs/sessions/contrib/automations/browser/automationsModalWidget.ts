@@ -16,7 +16,7 @@ import { getErrorMessage, isCancellationError } from '../../../../base/common/er
 import { Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
-import { autorun, IReader, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
+import { autorun, IReaderWithStore, observableSignal, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { basename } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
@@ -26,7 +26,6 @@ import { IMissionControlEnvironmentService } from '../../../../platform/agentHos
 import { agentHostAuthority } from '../../../../platform/agentHost/common/agentHostUri.js';
 import { getEntryAddress, IRemoteAgentHostService, readSSHRemoteAgentHostEntries, RemoteAgentHostEntryType, RemoteAgentHostsEnabledSettingId } from '../../../../platform/agentHost/common/remoteAgentHostService.js';
 import { IWSLRemoteAgentHostService, WSL_ADDRESS_PREFIX } from '../../../../platform/agentHost/common/wslRemoteAgentHost.js';
-import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IOpenerService } from '../../../../platform/opener/common/opener.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -62,7 +61,7 @@ import { IAutomationDialogInlineForm, IAutomationDialogInlineSlot, setAutomation
 import { IAutomationRunDispatch } from '../../../../workbench/contrib/chat/common/automations/automationRunner.js';
 import { getAutomationAfterDate } from '../../../../platform/agentHost/common/automationDisableConditions.js';
 import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
-import { GITHUB_REMOTE_FILE_SCHEME, SessionArtifactKind, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
+import { GITHUB_REMOTE_FILE_SCHEME, ISession, SessionArtifactKind, SessionStatus } from '../../../../workbench/services/sessions/common/session.js';
 import { AutomationModalRowCloudContext, AutomationModalRowEventContext, AutomationModalRowExternalContext, AutomationModalRowHasLatestSessionContext, AutomationModalRowHasLimitsContext, AutomationModalRowCanDeleteContext, AutomationModalRowCanRunContext, AutomationModalRowCanUpdateContext, AutomationModalRowEnabledContext, AutomationModalMenuInPanelContext, AutomationsModalContext, AutomationsModalHasOthersContext, createAutomationsModalActionViewItem, IAutomationsModalActionContext } from './automationsModalActions.js';
 import { AutomationCategory, AutomationCellRenderer, AutomationRow, AutomationRunState, automationTableColumns, formatAutomationRunTime, getAutomationEnablementText, getAutomationRunStatePresentation, renderAutomationRunStateIcon } from './automationsTableRenderers.js';
 import { AutomationsModalHistory, IAutomationsModalHistoryRecovery, IAutomationsModalRerun } from './automationsModalHistory.js';
@@ -99,7 +98,7 @@ interface IResultLink {
 	readonly icon: ThemeIcon;
 	readonly label: string;
 	readonly description: string;
-	/** Opens in the integrated browser rather than in the session. */
+	/** Opens in a browser rather than in the session. */
 	readonly web?: boolean;
 	readonly open: () => Promise<void>;
 }
@@ -154,6 +153,16 @@ export class AutomationsModalWidget extends Disposable {
 	private readonly detailFacts: HTMLElement;
 	private readonly detailRender = this._register(new DisposableStore());
 	private readonly promptRender = this._register(new DisposableStore());
+	/**
+	 * Run now, Edit, More and the Latest run line stay while the same automation's details render again, such as every
+	 * minute or on a catalogue change, so the control with focus stays in place. They go when the details clear.
+	 */
+	private detailControls: { readonly run: Button; readonly edit: Button; readonly more: Button; readonly status: HTMLButtonElement } | undefined;
+	private readonly detailControlsRender = this._register(new DisposableStore());
+	/** The prompt, the toggle state and the width the prompt last rendered at. */
+	private renderedPrompt: string | undefined;
+	private readonly resultsRender = this._register(new MutableDisposable());
+	private resultsSession: ISession | undefined;
 	/** The automation whose details last rendered, so opening another one starts with its prompt collapsed. */
 	private detailsFor: string | undefined;
 	private pendingCreation: { readonly id: string; readonly until: number } | undefined;
@@ -202,6 +211,7 @@ export class AutomationsModalWidget extends Disposable {
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IAgentPluginService private readonly agentPluginService: IAgentPluginService,
+		@IOpenerService private readonly openerService: IOpenerService,
 	) {
 		super();
 		let hasOthersContext!: IContextKey<boolean>;
@@ -1152,8 +1162,7 @@ export class AutomationsModalWidget extends Disposable {
 			if (run?.sessionResource) {
 				await this.openRunSession(run.sessionResource);
 			} else if (run?.externalResource) {
-				const openerService = this.scopedInstantiationService.invokeFunction(accessor => accessor.get(IOpenerService));
-				await openerService.open(run.externalResource, { openExternal: true, allowCommands: false });
+				await this.openerService.open(run.externalResource, { openExternal: true, allowCommands: false });
 			}
 		} catch (error) {
 			this.reportError(error);
@@ -1234,6 +1243,10 @@ export class AutomationsModalWidget extends Disposable {
 	private clearDetail(): void {
 		this.history.clear();
 		this.detailRender.clear();
+		this.detailControlsRender.clear();
+		this.detailControls = undefined;
+		this.renderedPrompt = undefined;
+		this.resultsRender.clear();
 		// Reopening an automation starts with its prompt collapsed; hiding it under a filter keeps the prompt as it was.
 		if (!this.widget.selectedId) {
 			this.detailsFor = undefined;
@@ -1249,6 +1262,27 @@ export class AutomationsModalWidget extends Disposable {
 		if (automation) {
 			this.renderPrompt(automation);
 		}
+	}
+
+	/** Run now, Edit, More and the Latest run line for the automation whose details show. */
+	private createDetailControls() {
+		dom.clearNode(this.detailActions);
+		const addButton = (key: string, label: string) => {
+			const button = this.detailControlsRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true }));
+			this.widget.trackDetailsFocus(key, button.element);
+			button.label = label;
+			return button;
+		};
+		const run = addButton('run', `$(${Codicon.play.id}) ${localize('automations.modal.runNow', "Run now")}`);
+		const edit = addButton('edit', `$(${Codicon.edit.id}) ${localize('automations.modal.edit', "Edit")}`);
+		const more = addButton('more', `$(${Codicon.ellipsis.id})`);
+		more.element.classList.add('management-modal-icon-button');
+		this.detailControlsRender.add(this.hoverService.setupDelayedHover(more.element, { content: localize('automations.modal.more', "More actions") }));
+		dom.clearNode(this.detailStatus);
+		this.appendSectionHead(this.detailStatus, localize('automations.modal.latestRun', "Latest run"));
+		const status = dom.append(this.detailStatus, dom.$<HTMLButtonElement>('button.automations-modal-status-row', { type: 'button' }));
+		this.widget.trackDetailsFocus('status', status);
+		return { run, edit, more, status };
 	}
 
 	private renderDetail(row: AutomationRow): void {
@@ -1270,28 +1304,29 @@ export class AutomationsModalWidget extends Disposable {
 
 		this.renderPrompt(automation);
 
-		dom.clearNode(this.detailActions);
-		const addButton = (key: string, label: string, ariaLabel: string, onClick: () => void) => {
-			const button = this.detailRender.add(new Button(this.detailActions, { ...defaultButtonStyles, secondary: true, supportIcons: true, ariaLabel }));
-			this.widget.trackDetailsFocus(key, button.element);
-			button.label = label;
+		const { run, edit, more, status } = this.detailControls ??= this.createDetailControls();
+		run.enabled = this.canRun(automation);
+		edit.enabled = row.canUpdate;
+		const bind = (button: Button, ariaLabel: string, onClick: () => void) => {
+			button.setAriaLabel(ariaLabel);
 			this.detailRender.add(button.onDidClick(onClick));
-			return button;
 		};
-		addButton('run', `$(${Codicon.play.id}) ${localize('automations.modal.runNow', "Run now")}`, localize('automations.modal.runNamed', "Run {0} now", row.name), () => void this.runAutomation(automation)).enabled = this.canRun(automation);
-		addButton('edit', `$(${Codicon.edit.id}) ${localize('automations.modal.edit', "Edit")}`, localize('automations.modal.editNamed', "Edit {0}", row.name), () => void this.execute(AutomationCommands.edit.id, automation)).enabled = row.canUpdate;
-		const more = addButton('more', `$(${Codicon.ellipsis.id})`, localize('automations.modal.moreActions', "More actions for {0}", row.name), () => this.showRowMenu(automation, more.element, () => more.focus(), true));
-		more.element.classList.add('management-modal-icon-button');
-		this.detailRender.add(this.hoverService.setupDelayedHover(more.element, { content: localize('automations.modal.more', "More actions") }));
+		bind(run, localize('automations.modal.runNamed', "Run {0} now", row.name), () => void this.runAutomation(automation));
+		bind(edit, localize('automations.modal.editNamed', "Edit {0}", row.name), () => void this.execute(AutomationCommands.edit.id, automation));
+		bind(more, localize('automations.modal.moreActions', "More actions for {0}", row.name), () => this.showRowMenu(automation, more.element, () => more.focus(), true));
 
-		const latest = this.latestRuns.get(automation.id);
-		const finished = this.latestFinishedRuns.get(automation.id);
-		this.renderStatus(row, latest);
-		this.detailRender.add(autorun(reader => {
-			const focusKey = this.widget.getDetailsFocusKey();
-			this.renderResultItems(finished, reader);
-			this.widget.restoreDetailsFocus(focusKey);
-		}));
+		this.renderStatus(status, row, this.latestRuns.get(automation.id));
+		const resource = this.latestFinishedRuns.get(automation.id)?.sessionResource;
+		const session = resource && this.sessionsManagementService.getSession(resource);
+		// The results stay, with their focus, until the latest finished run's session changes.
+		if (!this.resultsRender.value || this.resultsSession !== session) {
+			this.resultsSession = session;
+			this.resultsRender.value = autorun(reader => {
+				const focusKey = this.widget.getDetailsFocusKey();
+				this.renderResultItems(resource, session, reader);
+				this.widget.restoreDetailsFocus(focusKey);
+			});
+		}
 		this.renderFacts(row);
 		// The header and Next run already say a one-time automation ran; the note explains the other locks.
 		const note = automation.readOnlyReason ?? (row.locked && row.activity !== 'completed' ? row.enablementReason : undefined);
@@ -1309,6 +1344,13 @@ export class AutomationsModalWidget extends Disposable {
 	 * Show less inline after the full text.
 	 */
 	private renderPrompt(automation: IAutomationDescriptor): void {
+		const expanded = this.expandedPrompt === automation.id;
+		// Show more stays, with its focus, until the prompt, its state or the width it fits in changes.
+		const key = [automation.id, expanded, automation.prompt, this.detailPrompt.clientWidth].join('\n');
+		if (key === this.renderedPrompt) {
+			return;
+		}
+		this.renderedPrompt = key;
 		const hadFocus = dom.isAncestorOfActiveElement(this.detailPrompt);
 		this.promptRender.clear();
 		dom.clearNode(this.detailPrompt);
@@ -1318,7 +1360,6 @@ export class AutomationsModalWidget extends Disposable {
 			prompt.textContent = automation.prompt;
 			return;
 		}
-		const expanded = this.expandedPrompt === automation.id;
 		const toggle = dom.$<HTMLButtonElement>('button.automations-modal-prompt-toggle', {
 			type: 'button', 'aria-expanded': String(expanded), 'aria-controls': prompt.id,
 		});
@@ -1351,13 +1392,11 @@ export class AutomationsModalWidget extends Disposable {
 		dom.append(head, dom.$('h3.automations-modal-section-title')).textContent = title;
 	}
 
-	private renderStatus(row: AutomationRow, run: IAutomationRun | undefined): void {
-		dom.clearNode(this.detailStatus);
-		this.appendSectionHead(this.detailStatus, localize('automations.modal.latestRun', "Latest run"));
+	private renderStatus(line: HTMLButtonElement, row: AutomationRow, run: IAutomationRun | undefined): void {
+		dom.clearNode(line);
+		line.nextElementSibling?.remove();
 		const state = row.runState ?? 'unknown';
 		const presentation = getAutomationRunStatePresentation(state);
-		const line = dom.append(this.detailStatus, dom.$<HTMLButtonElement>('button.automations-modal-status-row', { type: 'button' }));
-		this.widget.trackDetailsFocus('status', line);
 		renderAutomationRunStateIcon(line, state);
 		const text = dom.append(line, dom.$('span.automations-modal-status-text'));
 		const time = formatAutomationRunTime(row.lastRunTime);
@@ -1383,10 +1422,8 @@ export class AutomationsModalWidget extends Disposable {
 		}
 	}
 
-	private renderResultItems(run: IAutomationRun | undefined, reader: IReader): void {
+	private renderResultItems(resource: URI | undefined, session: ISession | undefined, reader: IReaderWithStore): void {
 		dom.clearNode(this.detailResults);
-		const resource = run?.sessionResource;
-		const session = resource ? this.sessionsManagementService.getSession(resource) : undefined;
 		if (!resource || !session) {
 			// Results come from the run's session; until it's available, the section stays out of the way.
 			this.detailResults.hidden = true;
@@ -1399,7 +1436,8 @@ export class AutomationsModalWidget extends Disposable {
 			await openSession();
 			await open();
 		};
-		const openWeb = (url: URI) => openBeside(() => this.commandService.executeCommand(BrowserViewCommandId.Open, { url: url.toString(true), openToSide: true }));
+		// Pull requests and websites open the way the session's artifacts list opens them, on desktop and on the web.
+		const openWeb = (url: URI) => openBeside(() => this.openerService.open(url, { openExternal: true, allowContributedOpeners: true, fromUserGesture: true }));
 		for (const artifact of session.artifacts?.read(reader) ?? []) {
 			if (!artifact.isArtifact) {
 				continue;
@@ -1445,7 +1483,7 @@ export class AutomationsModalWidget extends Disposable {
 				dom.append(item, renderIcon(Codicon.chevronRight)).classList.add('automations-modal-row-chevron');
 			}
 			item.setAttribute('aria-label', `${link.label}, ${link.description}`);
-			this.detailRender.add(dom.addDisposableListener(item, dom.EventType.CLICK, () => {
+			reader.store.add(dom.addDisposableListener(item, dom.EventType.CLICK, () => {
 				link.open().catch(error => this.reportError(error));
 			}));
 		}
