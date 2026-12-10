@@ -195,7 +195,7 @@ export class CustomizationsPanelDataSource extends Disposable implements ICustom
 			if (readOnlyReason) {
 				throw new Error(readOnlyReason);
 			}
-			target.server.setEnabled(enabled);
+			await target.server.setEnabled(enabled);
 			status(enabled
 				? localize('customizationsPanel.turnedOnStatus', "{0} turned on for this session.", row.name)
 				: localize('customizationsPanel.turnedOffStatus', "{0} turned off for this session.", row.name));

@@ -97,7 +97,7 @@ suite('CustomizationsPanelDataSource', () => {
 				servers: [upcastPartial<IAgentHostMcpServer>({
 					id: 'server', name: 'Server', enabled: false, status: McpServerStatus.Stopped,
 					enablement: [{ kind: CustomizationEnablementKind.Session, enabled: false }, { kind: CustomizationEnablementKind.Global, enabled: true }],
-					setEnabled: enabled => calls.push(enabled),
+					setEnabled: async enabled => { calls.push(enabled); },
 				})],
 			});
 			const row = getCustomizationsPanelRows(source.input.get())[0];
@@ -106,12 +106,50 @@ suite('CustomizationsPanelDataSource', () => {
 		});
 	}
 
+	test('waits for the host to confirm an enablement change before completing', async () => {
+		let resolveEnablement!: () => void;
+		const confirmation = new Promise<void>(resolve => resolveEnablement = resolve);
+		let confirmed = false;
+		const { source, errors } = createDataSource({
+			servers: [upcastPartial<IAgentHostMcpServer>({
+				id: 'server', name: 'Server', enabled: false, status: McpServerStatus.Stopped,
+				setEnabled: async () => {
+					await confirmation;
+					confirmed = true;
+				},
+			})],
+		});
+		const row = getCustomizationsPanelRows(source.input.get())[0];
+
+		const pending = source.setEnabled(row, true);
+		await Promise.resolve();
+		assert.deepStrictEqual({ confirmed, errors }, { confirmed: false, errors: [] });
+
+		resolveEnablement();
+		await pending;
+		assert.deepStrictEqual({ confirmed, errors }, { confirmed: true, errors: [] });
+	});
+
+	test('reports a rejected enablement change without treating it as successful', async () => {
+		const { source, errors } = createDataSource({
+			servers: [upcastPartial<IAgentHostMcpServer>({
+				id: 'server', name: 'Server', enabled: false, status: McpServerStatus.Stopped,
+				setEnabled: async () => { throw new Error('Rejected by host'); },
+			})],
+		});
+		const row = getCustomizationsPanelRows(source.input.get())[0];
+
+		await source.setEnabled(row, true);
+
+		assert.deepStrictEqual(errors, ['Rejected by host']);
+	});
+
 	test('keeps plugin MCPs flat, explains blocked and pending state, and rejects stale toggles', async () => {
 		const changed = store.add(new Emitter<void>());
 		const calls: boolean[] = [];
 		const servers = [upcastPartial<IAgentHostMcpServer>({
 			id: 'server', name: 'Server', sourcePluginName: 'Security', pluginId: 'plugin', enabled: true,
-			status: McpServerStatus.AuthRequired, setEnabled: enabled => calls.push(enabled),
+			status: McpServerStatus.AuthRequired, setEnabled: async enabled => { calls.push(enabled); },
 		})];
 		const { source, session, errors } = createDataSource({ servers, changed: changed.event });
 		const snapshots: { enabled: boolean; reason: string | undefined; attention: string | undefined }[] = [];

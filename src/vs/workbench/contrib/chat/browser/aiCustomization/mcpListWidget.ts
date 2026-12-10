@@ -1316,8 +1316,9 @@ function getMcpEntryLabel(element: IMcpInstalledEntry): string {
 		case 'session-server-item':
 			return element.label ?? getMcpServerDisplayLabel(element.server);
 		case 'builtin-item':
-			// A server that reports its own display name skips the catalog name and keeps its usual label.
-			return (element.activeSessionServer?.displayName === undefined ? element.marketplaceRecord?.resource.displayName : undefined) ?? element.label;
+			return element.activeSessionServer?.displayName === undefined
+				? element.marketplaceRecord?.resource.displayName ?? element.label
+				: getMcpServerDisplayLabel(element.activeSessionServer);
 		case 'connector-item':
 		case 'provider-item':
 			return element.label;

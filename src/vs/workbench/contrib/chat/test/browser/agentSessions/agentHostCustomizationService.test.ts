@@ -30,7 +30,7 @@ import { IAgentSubscription } from '../../../../../../platform/agentHost/common/
 import { ActionType, type ActionEnvelope } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerCustomization, McpServerStatus, type Customization, type CustomizationEnablement, type PluginCustomization } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createAgentHostResourceUriMapper, identityAgentHostResourceUriMapper, IAgentHostResourceUriMapper } from '../../../../../../platform/agentHost/common/agentHostUri.js';
-import { createSessionState, RootState, SessionState, SessionStatus, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { ComponentToState, createSessionState, RootState, SessionState, SessionStatus, StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IOutputService } from '../../../../../services/output/common/output.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { AbstractMessageLogger, ILogService, ILoggerService, LogLevel, NullLogService, NullLoggerService } from '../../../../../../platform/log/common/log.js';
@@ -113,6 +113,19 @@ class FakeTarget implements IAgentHostCustomizationTarget {
 		return Promise.resolve();
 	}
 	setRootConfigValue(): void { /* no-op */ }
+}
+
+function confirmEnablementChanges(target: FakeTarget): void {
+	target.connection = upcastPartial<IAgentConnection>({
+		getSubscription: <T extends StateComponents>() => ({ object: upcastPartial<IAgentSubscription<ComponentToState[T]>>({}), dispose: () => { } }),
+		dispatchConfirmed: async (_channel, _subscription, action) => {
+			if (action.type !== ActionType.SessionCustomizationToggled) {
+				assert.fail(`Unexpected action: ${action.type}`);
+			}
+			target.enablementChanges.push({ rawId: action.id, enablement: action.enablement });
+			return upcastPartial<ActionEnvelope>({});
+		},
+	});
 }
 
 function mcpServer(id: string, name: string): McpServerCustomization {
@@ -499,14 +512,15 @@ suite('AbstractAgentHostCustomizationService', () => {
 		assert.deepStrictEqual({ missingSessionRoots, emptyRoots: sut.getClientWorkingDirectoryUris(session) }, { missingSessionRoots: [], emptyRoots: [] });
 	});
 
-	test('dispatches complete enablement decisions', () => {
+	test('dispatches complete enablement decisions and waits for host confirmation', async () => {
 		const sut = createSut();
 		const session = URI.parse('vscode-agent-session:///session-1');
 		const target = new FakeTarget([mcpServer('server-1', 'Server One')]);
+		confirmEnablementChanges(target);
 		sut.setTarget(session, target);
 
 		const [server] = sut.getMcpServers(session);
-		server.setEnabled(false);
+		await server.setEnabled(false);
 		sut.setCustomizationEnablement(session, server.id, undefined, CustomizationEnablementKind.Global, true);
 
 		assert.deepStrictEqual(target.enablementChanges, [
@@ -559,7 +573,7 @@ suite('AbstractAgentHostCustomizationService', () => {
 		});
 	}
 
-	test('uses conforming host plugin and child targets verbatim without client identity hints', () => {
+	test('uses conforming host plugin and child targets verbatim without client identity hints', async () => {
 		const sut = createSut();
 		const session = URI.parse('vscode-agent-session:///session-1');
 		const pluginId = 'peer plugin opaque target';
@@ -572,10 +586,11 @@ suite('AbstractAgentHostCustomizationService', () => {
 			type: CustomizationType.Plugin, id: pluginId, uri: 'urn:peer:content:unrelated-root', name: 'Plugin', children: [child],
 		};
 		const target = new FakeTarget([plugin]);
+		confirmEnablementChanges(target);
 		sut.setTarget(session, target);
 		sut.setCustomizationEnablement(session, plugin.id, undefined, CustomizationEnablementKind.Session, false);
 		const [server] = sut.getMcpServers(session);
-		server.setEnabled(false);
+		await server.setEnabled(false);
 
 		assert.deepStrictEqual({
 			plugin: sut.getCustomizations(session).map(customization => ({ id: customization.id, uri: customization.uri })),

@@ -8554,7 +8554,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				disabledReason: getCustomizationDisabledReason(server, plugin),
 				status: server.state.kind,
 				state: server.state,
-				setEnabled: (enabled: boolean) => this.setCustomizationEnablement(sessionId, server.id,
+				setEnabled: enabled => this._setMcpServerEnablement(sessionId, server.id,
 					withCustomizationEnablement(server.enablement, CustomizationEnablementKind.Session, { kind: CustomizationEnablementKind.Session, enabled })),
 				start: async () => {
 					this._assertSessionAvailable(sessionId);
@@ -8608,6 +8608,30 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				? { ...entry, uri: connection.resourceUris.toAgentHost(URI.parse(entry.uri)).toString() }
 				: entry),
 		});
+	}
+
+	private async _setMcpServerEnablement(sessionId: string, customizationId: string, enablement: readonly CustomizationEnablement[]): Promise<void> {
+		this._assertSessionAvailable(sessionId);
+		const sessionUri = this._getBackendSessionUri(sessionId);
+		const connection = this.connection;
+		if (!sessionUri || !connection) {
+			throw new Error(localize('agentHost.mcpEnablementUnavailable', "Connect to this session's host to change MCP server enablement."));
+		}
+		const subscription = connection.getSubscription(StateComponents.Session, sessionUri, 'mcpServerEnablement');
+		try {
+			const result = await connection.dispatchConfirmed(sessionUri.toString(), subscription.object, {
+				type: ActionType.SessionCustomizationToggled,
+				id: customizationId,
+				enablement: enablement.map(entry => entry.kind === CustomizationEnablementKind.Workspace
+					? { ...entry, uri: connection.resourceUris.toAgentHost(URI.parse(entry.uri)).toString() }
+					: entry),
+			}, CancellationToken.None);
+			if (result.rejectionReason) {
+				throw new Error(result.rejectionReason);
+			}
+		} finally {
+			subscription.dispose();
+		}
 	}
 
 	getAgentConnection(): IAgentConnection | undefined {

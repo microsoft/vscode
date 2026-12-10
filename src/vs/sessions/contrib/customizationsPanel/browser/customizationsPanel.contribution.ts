@@ -11,7 +11,7 @@ import { Action2, registerAction2 } from '../../../../platform/actions/common/ac
 import { ChatAIDisabledSettingId } from '../../../../platform/chat/common/chatSettings.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
-import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
+import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
@@ -111,6 +111,10 @@ registerAction2(class OpenCustomizationsPanelAction extends Action2 {
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
+		// A direct command invocation doesn't check the precondition.
+		if (!accessor.get(IContextKeyService).contextMatchesRules(CustomizationsPanelAvailableContext)) {
+			return;
+		}
 		const editorService = accessor.get(IEditorService);
 		const group = accessor.get(IEditorGroupsService).mainPart.activeGroup;
 		const existing = group.getEditors(EditorsOrder.MOST_RECENTLY_ACTIVE).find(editor => editor instanceof CustomizationsPanelInput);

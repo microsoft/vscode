@@ -11,11 +11,15 @@ import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { ChatAIDisabledSettingId } from '../../../../../platform/chat/common/chatSettings.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { EditorsOrder } from '../../../../../workbench/common/editor.js';
+import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
+import { DesktopLayoutContext, IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { EditorService } from '../../../../../workbench/services/editor/browser/editorService.js';
 import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
@@ -45,13 +49,33 @@ suite('Customizations panel contribution', () => {
 
 	ensureNoDisposablesAreLeakedInTestSuite();
 
-	test('opens the panel as a tab that a file opened in preview does not replace', async () => {
-		const service = instantiationService = workbenchInstantiationService(undefined, disposables);
+	async function createWorkbench(settings: Record<string, unknown>) {
+		const configurationService = new TestConfigurationService(settings);
+		const contextKeyService = disposables.add(new ContextKeyService(configurationService));
+		const service = instantiationService = workbenchInstantiationService({
+			configurationService: () => configurationService,
+			contextKeyService: () => contextKeyService,
+		}, disposables);
+		const chatEnabled = ChatContextKeys.enabled.bindTo(contextKeyService);
+		const phoneLayout = IsPhoneLayoutContext.bindTo(contextKeyService);
+		chatEnabled.set(true);
+		IsSessionsWindowContext.bindTo(contextKeyService).set(true);
+		DesktopLayoutContext.bindTo(contextKeyService).set(true);
 		const part = await createEditorPart(service, disposables);
 		service.stub(IEditorGroupsService, part);
 		service.stub(IEditorService, disposables.add(service.createInstance(EditorService, undefined)));
+		const open = () => service.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID)!.handler(accessor));
+		const set = async (key: string, value: boolean) => {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectedKeys: new Set([key]), affectsConfiguration: (affected: string) => affected === key }));
+		};
+		return { service, part, open, set, chatEnabled, phoneLayout };
+	}
 
-		await service.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID)!.handler(accessor));
+	test('opens the panel as a tab that a file opened in preview does not replace', async () => {
+		const { part, open } = await createWorkbench({ [MCP_SERVERS_PANEL_ENABLED_SETTING]: true });
+
+		await open();
 		await part.activeGroup.openEditor(disposables.add(new TestFileEditorInput(URI.file('/repo/README.md'), TEST_FILE_INPUT_ID)), { pinned: false });
 
 		const group = part.activeGroup;
@@ -61,33 +85,52 @@ suite('Customizations panel contribution', () => {
 		]);
 	});
 
+	test('does not open the panel when invoked directly while it is unavailable', async () => {
+		const { part, open, set, chatEnabled, phoneLayout } = await createWorkbench({});
+		const openAndList = async () => {
+			await open();
+			return part.activeGroup.getEditors(EditorsOrder.SEQUENTIAL).map(editor => editor.typeId);
+		};
+
+		const settingOff = await openAndList();
+		await set(MCP_SERVERS_PANEL_ENABLED_SETTING, true);
+		chatEnabled.set(false);
+		const aiOff = await openAndList();
+		chatEnabled.set(true);
+		phoneLayout.set(true);
+		const phone = await openAndList();
+		phoneLayout.set(false);
+		const available = await openAndList();
+
+		assert.deepStrictEqual({ settingOff, aiOff, phone, available }, {
+			settingOff: [],
+			aiOff: [],
+			phone: [],
+			available: [CustomizationsPanelInput.ID],
+		});
+	});
+
 	test('closes the panel when it or AI features are turned off, and restores it only while it is allowed', async () => {
-		const service = instantiationService = workbenchInstantiationService(undefined, disposables);
-		const part = await createEditorPart(service, disposables);
-		service.stub(IEditorGroupsService, part);
-		service.stub(IEditorService, disposables.add(service.createInstance(EditorService, undefined)));
-		const configurationService = service.get(IConfigurationService) as TestConfigurationService;
+		const { service, part, open, set } = await createWorkbench({});
 		disposables.add(service.createInstance(CustomizationsPanelEnablement));
 		const snapshot = () => {
 			const input = new CustomizationsPanelInputSerializer().deserialize(service);
 			input?.dispose();
 			return { restores: !!input, editors: part.activeGroup.getEditors(EditorsOrder.SEQUENTIAL).map(editor => editor.typeId) };
 		};
-		const open = () => service.invokeFunction(accessor => CommandsRegistry.getCommand(OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID)!.handler(accessor));
 		const change = async (key: string, value: boolean) => {
-			await configurationService.setUserConfiguration(key, value);
 			const closed = Event.toPromise(part.activeGroup.onDidCloseEditor);
-			configurationService.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: (affected: string) => affected === key }));
+			await set(key, value);
 			await closed;
 		};
 
-		await configurationService.setUserConfiguration(MCP_SERVERS_PANEL_ENABLED_SETTING, true);
+		await set(MCP_SERVERS_PANEL_ENABLED_SETTING, true);
 		await open();
 		const on = snapshot();
 		await change(MCP_SERVERS_PANEL_ENABLED_SETTING, false);
 		const off = snapshot();
 
-		await configurationService.setUserConfiguration(MCP_SERVERS_PANEL_ENABLED_SETTING, true);
+		await set(MCP_SERVERS_PANEL_ENABLED_SETTING, true);
 		await open();
 		await change(ChatAIDisabledSettingId, true);
 		const aiOff = snapshot();

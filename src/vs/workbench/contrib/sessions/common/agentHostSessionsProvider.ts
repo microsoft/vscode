@@ -186,7 +186,8 @@ export interface IAgentHostMcpServer {
 	 * connection can route MCP requests.
 	 */
 	listTools?(): Promise<readonly AgentHostMcpTool[]>;
-	setEnabled(enabled: boolean): void;
+	/** Sets session enablement and resolves after the host confirms the change. */
+	setEnabled(enabled: boolean): Promise<void>;
 }
 
 /**

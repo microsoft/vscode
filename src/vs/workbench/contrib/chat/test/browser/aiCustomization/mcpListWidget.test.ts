@@ -1424,7 +1424,7 @@ suite('mcpListWidget', () => {
 			return { type: entry.type, label: detail.label, name: detail.name, icon: getMcpInstalledEntryIcon(entry)?.toString() };
 		}), [
 			{ type: 'builtin-item', label: 'Figma MCP Server', name: 'com.figma.mcp/mcp', icon: icon.toString() },
-			{ type: 'builtin-item', label: 'named', name: 'named', icon: icon.toString() },
+			{ type: 'builtin-item', label: 'Host Name (Connector)', name: 'named', icon: icon.toString() },
 			{ type: 'builtin-item', label: 'unrecorded', name: 'unrecorded', icon: undefined },
 		]);
 	});
