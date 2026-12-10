@@ -201,6 +201,8 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 				type: 'object', properties: {
 					mode: { type: 'string', title: 'Mode', enum: ['interactive', 'plan', 'autopilot'], enumLabels: ['Interactive', 'Plan', 'Autopilot'], default: 'interactive', sessionMutable: true },
 					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					customToggle: { type: 'boolean', title: 'Custom Toggle', default: false, sessionMutable: true },
+					customChoice: { type: 'string', title: 'Custom Choice', enum: ['a', 'b'], sessionMutable: true },
 					...(options.sandbox ? { [SessionConfigKey.SandboxEnabled]: { type: 'string' as const, title: 'Sandbox', enum: ['on', 'off'], default: 'off', sessionMutable: true } } : {}),
 					...(options.worktreeFolders ? { [SessionConfigKey.WorktreeFolders]: { type: 'string' as const, title: 'Worktree Folders', enum: ['primary', 'all'], enumLabels: ['Main Folder', 'All Folders'], default: 'primary', sessionMutable: false } } : {}),
 				}
@@ -1058,8 +1060,9 @@ suite('Mobile workbench - MobileChatPhoneInputPresenter', () => {
 			assert.deepStrictEqual({
 				worktreeFoldersSection: sections.includes('Worktree Folders'),
 				worktreeFoldersRows: labels.filter(label => label === 'Main Folder' || label === 'All Folders'),
+				unrecognizedSections: sections.filter(title => title === 'Custom Toggle' || title === 'Custom Choice'),
 				approvalsShown: labels.includes('Allow all'),
-			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], approvalsShown: true });
+			}, { worktreeFoldersSection: false, worktreeFoldersRows: [], unrecognizedSections: [], approvalsShown: true });
 		});
 	}
 
