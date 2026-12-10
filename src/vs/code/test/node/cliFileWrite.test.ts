@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { execFileSync } from 'child_process';
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
@@ -90,6 +90,14 @@ suite('cliFileWrite', () => {
 			assertInvalidArguments(() => readFileWriteArguments(argsFile));
 		});
 
+		test('rejects a symbolic link as arguments file', () => {
+			const real = createArgsFile('real.json', { source: 'a', target: 'b' });
+			const link = join(dir, 'args-link.json');
+			symlinkSync(real, link);
+
+			assertInvalidArguments(() => readFileWriteArguments(link));
+		});
+
 		test('rejects a JSON array', () => {
 			const argsFile = createArgsFile('args.json', []);
 			const { source, target } = readFileWriteArguments(argsFile);
@@ -155,6 +163,22 @@ suite('cliFileWrite', () => {
 			const source = createFile('source.txt', 'new contents');
 
 			assertInvalidArguments(() => validateFileWriteArguments(source, dir));
+		});
+
+		test('rejects a symbolic link as source', () => {
+			const real = createFile('real.txt', 'new contents');
+			const link = join(dir, 'source-link.txt');
+			symlinkSync(real, link);
+
+			assertInvalidArguments(() => validateFileWriteArguments(link, createFile('target.txt', 'old contents')));
+		});
+
+		test('rejects a symbolic link as target', () => {
+			const real = createFile('real.txt', 'old contents');
+			const link = join(dir, 'target-link.txt');
+			symlinkSync(real, link);
+
+			assertInvalidArguments(() => validateFileWriteArguments(createFile('source.txt', 'new contents'), link));
 		});
 	});
 

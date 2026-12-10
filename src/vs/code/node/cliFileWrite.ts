@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { chmodSync, copyFileSync, existsSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, readFileSync, statSync, truncateSync, unlinkSync } from 'fs';
 import { randomPath } from '../../base/common/extpath.js';
 import { dirname, isAbsolute } from '../../base/common/path.js';
 import { isWindows } from '../../base/common/platform.js';
@@ -23,12 +23,14 @@ export interface IFileWriteOptions {
 export interface IFileWriteStats {
 	readonly mode: number;
 	isFile(): boolean;
+	isSymbolicLink(): boolean;
 }
 
 export interface IFileWriteOperations {
 	readonly chmod: (path: string, mode: number) => void;
 	readonly copyFile: (source: string, target: string) => void;
 	readonly exists: (path: string) => boolean;
+	readonly lstat: (path: string) => IFileWriteStats;
 	readonly readFile: (path: string) => Buffer;
 	readonly stat: (path: string) => IFileWriteStats;
 	readonly truncate: (path: string, length: number) => void;
@@ -40,6 +42,7 @@ export const nodeFileWriteOperations: IFileWriteOperations = {
 	chmod: (path, mode) => chmodSync(path, mode),
 	copyFile: (source, target) => copyFileSync(source, target),
 	exists: path => existsSync(path),
+	lstat: path => lstatSync(path),
 	readFile: path => readFileSync(path),
 	stat: path => statSync(path),
 	truncate: (path, length) => truncateSync(path, length),
@@ -54,7 +57,7 @@ export const nodeFileWriteOperations: IFileWriteOperations = {
  * allowlist before they can be checked for existence.
  */
 export function readFileWriteArguments(argsFile: string | undefined, ops: IFileWriteOperations = nodeFileWriteOperations): { source: unknown; target: unknown } {
-	if (!argsFile || !isAbsolute(argsFile) || !ops.exists(argsFile) || !ops.stat(argsFile).isFile()) {
+	if (!argsFile || !isAbsolute(argsFile) || !ops.exists(argsFile) || !ops.lstat(argsFile).isFile() || ops.lstat(argsFile).isSymbolicLink()) {
 		throw new Error(invalidFileWriteArguments);
 	}
 
@@ -73,15 +76,17 @@ export function readFileWriteArguments(argsFile: string | undefined, ops: IFileW
 }
 
 /**
- * Validates the source and target paths of a `--file-write` request.
+ * Validates the source and target paths of a `--file-write` request. Rejects
+ * paths that are symbolic links, so that the elevated process cannot be made
+ * to write through a reparse point to a location the user did not pick.
  */
 export function validateFileWriteArguments(source: unknown, target: unknown, ops: IFileWriteOperations = nodeFileWriteOperations): IFileWriteArguments {
 	if (
 		typeof source !== 'string' || typeof target !== 'string' ||
 		!source || !target || source === target ||				// make sure source and target are provided and are not the same
 		!isAbsolute(source) || !isAbsolute(target) ||			// make sure both source and target are absolute paths
-		!ops.exists(source) || !ops.stat(source).isFile() ||	// make sure source exists as file
-		!ops.exists(target) || !ops.stat(target).isFile()		// make sure target exists as file
+		!ops.exists(source) || !ops.lstat(source).isFile() || ops.lstat(source).isSymbolicLink() ||	// make sure source exists as a regular file
+		!ops.exists(target) || !ops.lstat(target).isFile() || ops.lstat(target).isSymbolicLink()		// make sure target exists as a regular file
 	) {
 		throw new Error(invalidFileWriteArguments);
 	}
