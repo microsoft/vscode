@@ -107,6 +107,9 @@ export class UnwrappedView extends AbstractCustomView {
 	private readonly pageStore = this._register(new DisposableStore());
 	private readonly autoplay = this._register(new MutableDisposable());
 	private readonly hold = this._register(new MutableDisposable());
+	/** The finale's occasional firework, kept apart from the page's timers so it can stop while the view is hidden. */
+	private readonly encore = this._register(new MutableDisposable());
+	private encores = 0;
 	private readonly blobbyAnimation = this._register(new MutableDisposable());
 	private readonly imageExport: UnwrappedImageExport;
 	private root!: HTMLElement;
@@ -317,11 +320,15 @@ export class UnwrappedView extends AbstractCustomView {
 		this.field?.setVisible(visible);
 		if (!visible) {
 			this.pauseTimer();
+			this.encore.clear();
 		} else if (this.current) {
 			// Hiding the editor drops the progress animation, so draw it again from where the timer stopped.
 			this.relayoutScene();
 			this.renderSegments((this.current.page.duration ?? 0) - this.remaining);
 			this.scheduleAutoplay();
+			if (this.current.page.kind === 'finale' && !this.isReduced() && !this.frozen) {
+				this.scheduleEncore();
+			}
 		}
 	}
 
@@ -453,7 +460,8 @@ export class UnwrappedView extends AbstractCustomView {
 		this.field.shatter(isUnwrappedRibbon, center, 0.4, { hide: 5000, bounce: 0.3 });
 		this.field.burst(center.x, center.y, 70, ['gold', 'accent', 'purple', 'green', 'orange'], { speed: 0.42, up: 0.22 });
 		this.cannons(150, 70);
-		this.later(120, () => this.shake(0.7));
+		// A delay on the animation itself, since turning to the next page clears the page's timers.
+		this.shake(0.7, 120);
 	}
 
 	/** Confetti made of bits from both bottom corners of the card. */
@@ -464,7 +472,7 @@ export class UnwrappedView extends AbstractCustomView {
 	}
 
 	/** Shakes the card, from a nudge (0.3) to a thump (1). */
-	private shake(strength = 0.5): void {
+	private shake(strength = 0.5, delay = 0): void {
 		if (this.isReduced()) {
 			return;
 		}
@@ -476,14 +484,23 @@ export class UnwrappedView extends AbstractCustomView {
 			{ transform: `translate(${-d * 0.5}px, ${d * 0.3}px)` },
 			{ transform: `translate(${d * 0.25}px, 0)` },
 			{ transform: 'translate(0, 0)' },
-		], { duration: 260 + 140 * strength, easing: 'ease-out' });
+		], { duration: 260 + 140 * strength, delay, easing: 'ease-out' });
 	}
 
 	/** Runs a callback after a delay, unless the page changes first. */
 	private later(ms: number, callback: () => void): void {
 		const targetWindow = DOM.getWindow(this.card);
-		const handle = targetWindow.setTimeout(callback, ms);
-		this.pageStore.add(toDisposable(() => targetWindow.clearTimeout(handle)));
+		const store = this.pageStore;
+		const timer = toDisposable(() => {
+			targetWindow.clearTimeout(handle);
+			store.delete(timer);
+		});
+		const handle = targetWindow.setTimeout(() => {
+			// Leave the store as it fires, so a page that stays open for long does not collect spent timers.
+			timer.dispose();
+			callback();
+		}, ms);
+		store.add(timer);
 	}
 
 	/** How the artwork arrives: bits fly from one page's art into the next, fall away, or sweep through. */
@@ -528,16 +545,22 @@ export class UnwrappedView extends AbstractCustomView {
 		if (this.isReduced()) {
 			return;
 		}
-		this.cannons(300, 80);
+		// Each launch waits on the page's timers, so leaving the finale early never sets them off over the next page.
+		this.later(300, () => this.cannons(0, 80));
 		this.later(320, () => this.shake(0.5));
 		const rockets: readonly (readonly [number, number, number])[] = [[90, 160, 900], [290, 130, 1250], [190, 90, 1650], [120, 220, 2100], [260, 210, 2450], [190, 150, 2800]];
-		rockets.forEach(([x, y, delay], i) => this.field.firework(x, y, { delay, tones: unwrappedFireworkTones[i % unwrappedFireworkTones.length], size: i === 2 ? 96 : 64 }));
-		let next = 0;
-		const encore = () => this.later(4800 + Math.random() * 1800, () => {
-			this.field.firework(70 + Math.random() * (unwrappedCardWidth - 140), 90 + Math.random() * 150, { tones: unwrappedFireworkTones[next++ % unwrappedFireworkTones.length] });
-			encore();
-		});
-		encore();
+		rockets.forEach(([x, y, delay], i) => this.later(delay, () => this.field.firework(x, y, { tones: unwrappedFireworkTones[i % unwrappedFireworkTones.length], size: i === 2 ? 96 : 64 })));
+		this.scheduleEncore();
+	}
+
+	/** Another firework now and then while the finale stays open and visible. */
+	private scheduleEncore(): void {
+		const targetWindow = DOM.getWindow(this.card);
+		const handle = targetWindow.setTimeout(() => {
+			this.field.firework(70 + Math.random() * (unwrappedCardWidth - 140), 90 + Math.random() * 150, { tones: unwrappedFireworkTones[this.encores++ % unwrappedFireworkTones.length] });
+			this.scheduleEncore();
+		}, 4800 + Math.random() * 1800);
+		this.encore.value = toDisposable(() => targetWindow.clearTimeout(handle));
 	}
 
 	/** The page's toy, played from a click at a point on the card, or from the button or keyboard without one. */
@@ -596,6 +619,7 @@ export class UnwrappedView extends AbstractCustomView {
 		// Re-rendering removes whatever had focus in the page or the controls below it, so focus moves to the new page.
 		const hadFocus = DOM.isAncestorOfActiveElement(this.pageHost) || DOM.isAncestorOfActiveElement(this.middle) || DOM.isAncestorOfActiveElement(this.toyButton);
 		this.pageStore.clear();
+		this.encore.clear();
 		this.blobbyAnimation.clear();
 		this.reading = false;
 		DOM.clearNode(this.pageHost);
@@ -870,6 +894,7 @@ export class UnwrappedView extends AbstractCustomView {
 		this._register(DOM.addDisposableListener(card, DOM.EventType.POINTER_LEAVE, () => {
 			this.field.setPointer(undefined);
 			this.readout.textContent = '';
+			this.card.classList.remove('reading');
 			this.setReading(false);
 		}));
 		let suppressClick = false;
@@ -978,8 +1003,8 @@ export class UnwrappedView extends AbstractCustomView {
 		const description = cell ? scene.describe?.(cell.c, cell.r) : undefined;
 		if (this.readout.textContent !== (description ?? '')) {
 			this.readout.textContent = description ?? '';
-			this.card.classList.toggle('reading', !!description);
 		}
+		this.card.classList.toggle('reading', !!description);
 		this.setReading(!!description);
 		if (!this.blobby.hidden && scene.surface) {
 			// Blobby rides the wave.
@@ -1134,8 +1159,10 @@ export class UnwrappedView extends AbstractCustomView {
 		const ramp = ['=', '+', '*', '#'];
 		const step = () => {
 			const elapsed = Date.now() - start;
+			// Until the drumroll ends, the title holds its place unseen, so the art under it is laid out where it stays.
+			visible.style.visibility = elapsed < 0 ? 'hidden' : '';
 			const front = Math.max(0, elapsed - 500) / 45;
-			visible.textContent = elapsed < 0 ? '' : [...title].map((ch, i) => {
+			visible.textContent = elapsed < 0 ? title : [...title].map((ch, i) => {
 				if (ch === ' ' || i < front - ramp.length) {
 					return ch;
 				}

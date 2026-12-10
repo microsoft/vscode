@@ -422,6 +422,7 @@ export class UnwrappedField extends Disposable {
 			});
 		}
 		// The falling bits clear the stage a beat before the next scene starts to build.
+		this.previous = undefined;
 		this.setScene(scene, now + 160, now);
 		this.render();
 	}

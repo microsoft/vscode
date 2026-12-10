@@ -180,15 +180,18 @@
 	background: color-mix(in srgb, var(--vscode-foreground) 18%, transparent);
 }
 
+/* The fill scales instead of growing in width, so a playing story never lays the card out again on every frame. */
 .unwrapped-view .unwrapped-segments i {
 	display: block;
-	width: 0;
+	width: 100%;
 	height: 100%;
 	background: var(--vscode-foreground);
+	transform: scaleX(0);
+	transform-origin: left center;
 }
 
 .unwrapped-view .unwrapped-segments span.done i {
-	width: 100%;
+	transform: none;
 }
 
 .unwrapped-view .unwrapped-segments span.current.timed i {
@@ -203,11 +206,11 @@
 
 @keyframes unwrapped-progress {
 	from {
-		width: 0;
+		transform: scaleX(0);
 	}
 
 	to {
-		width: 100%;
+		transform: scaleX(1);
 	}
 }
 
@@ -232,6 +235,12 @@
 	outline: none;
 }
 
+/* The same for the story itself: a click on the card focuses it, and the workbench's ring would frame the whole editor. */
+.monaco-workbench .unwrapped-view[tabindex]:focus {
+	outline: none;
+}
+
+.unwrapped-view:focus-visible .unwrapped-card,
 .unwrapped-view .unwrapped-card:has(.unwrapped-title:focus-visible) {
 	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
 	outline-offset: 3px;

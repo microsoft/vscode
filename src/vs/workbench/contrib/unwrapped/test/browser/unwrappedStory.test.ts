@@ -5,7 +5,7 @@
 
 import assert from 'assert';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { IUnwrappedEffects, UnwrappedField, unwrappedMorphPairs, unwrappedRows } from '../../browser/unwrappedField.js';
+import { IUnwrappedEffects, IUnwrappedGlyph, UnwrappedField, unwrappedChars, unwrappedCols, unwrappedMorphPairs, unwrappedRows } from '../../browser/unwrappedField.js';
 import { unwrappedChapters } from '../../browser/unwrappedPresentation.js';
 import { unwrappedDailyScene, unwrappedLongestRun, unwrappedRankingScene } from '../../browser/unwrappedScenes.js';
 import { unwrappedFinaleStats, unwrappedStoryPages } from '../../browser/unwrappedStory.js';
@@ -65,6 +65,25 @@ suite('VS Code Unwrapped story', () => {
 		const pages = unwrappedStoryPages(history, unwrappedChapters(history.snapshot, history.github, history.blobby));
 		const layout = { top: 20, bottom: unwrappedRows - 3 };
 		assert.deepStrictEqual(pages.filter(page => !page.scene(layout).toy?.label).map(page => page.id), ['gift', 'intro']);
+	});
+
+	test('grows ranking bars in with motion on, before anyone races them', () => {
+		const scene = unwrappedRankingScene([{ name: 'TypeScript', count: 10, value: '10' }, { name: 'CSS', count: 5, value: '5' }], { top: 20, bottom: 52 });
+		const out: IUnwrappedGlyph = { ch: '', a: 0, tone: 'fg' };
+		const filled = (t: number) => {
+			let count = 0;
+			for (let r = 0; r < unwrappedRows; r++) {
+				for (let c = 0; c < unwrappedCols; c++) {
+					if (scene.glyph(c, r, t, out, { pointer: undefined, reduced: false }) && out.ch === unwrappedChars.half) {
+						count++;
+					}
+				}
+			}
+			return count;
+		};
+		// Both bars are full once the scene settles: the leader across the track and the runner-up half way.
+		assert.strictEqual(filled(scene.settle), 36 + 18);
+		assert.ok(filled(300) < filled(scene.settle));
 	});
 
 	test('says what a toy did, so playing never depends on seeing it', () => {

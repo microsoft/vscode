@@ -278,6 +278,8 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 			: text;
 	};
 	const streakSweep = 1300;
+	/** How far apart the days of the streak light up when it is popped, in milliseconds. */
+	const streakStep = 55;
 	const settle = streakSweep + (streak?.length ?? 0) * 35 + 300;
 	/** A day that was just popped flashes bright. */
 	let popped: { readonly day: number; readonly at: number } | undefined;
@@ -311,6 +313,13 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 			if (popped && popped.day === cell.day && t - popped.at >= 0 && t - popped.at < 450) {
 				return set(out, '1', 1, 'fg');
 			}
+			if (popped && streak && inStreak(popped.day) && inStreak(cell.day) && !context.reduced) {
+				// Popping the streak lights it like a fuse: each day turns solid gold, one after another, then cools to a 1.
+				const lit = t - popped.at - (cell.day - streak.start) * streakStep;
+				if (lit >= 0 && lit < 520) {
+					return lit < 280 ? set(out, full, 1, 'gold') : set(out, '1', 1, 'fg');
+				}
+			}
 			if (streak && inStreak(cell.day) && t >= streakSweep + (cell.day - streak.start) * 35) {
 				// Every few seconds a spark runs the length of the streak, like a lit fuse.
 				if (!context.reduced && t > settle) {
@@ -328,7 +337,7 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 			return cell && cell.day <= last && cell.day < daily.length ? dayText(cell.day) : undefined;
 		},
 		toy: {
-			label: localize('unwrapped.toy.popDay', "Pop your busiest day"),
+			label: localize('unwrapped.toy.popDay', "Pop a day"),
 			icon: Codicon.sparkle,
 			hit(c, r) {
 				const cell = dayAt(c, r);
@@ -344,12 +353,17 @@ export function unwrappedDailyScene(options: IUnwrappedDailyOptions, layout: IUn
 				const size = count ? 8 + Math.round(34 * Math.log1p(count) / Math.log1p(max)) : 4;
 				field.burst(cellX(c), cellY(r), size, inStreak(day) ? ['gold', 'fg'] : ['accent', 'fg'], { speed: 0.1 + 0.22 * size / 42, up: 0.12 });
 				if (streak && inStreak(day)) {
-					// Popping a streak day lights the whole streak, one day after another.
+					// Popping a streak day lights the whole streak, one day after another, and it ends with a pop of its own.
 					for (let i = 0; i < streak.length; i++) {
 						const cell = cellOf(streak.start + i);
-						effects.later(i * 45, () => field.burst(cellX(cell.c), cellY(cell.r), 4, ['gold'], { speed: 0.14, up: 0.12 }));
+						effects.later(i * streakStep, () => field.burst(cellX(cell.c), cellY(cell.r), 7, ['gold', 'fg'], { speed: 0.16, up: 0.16 }));
 					}
-					effects.later(streak.length * 45, () => effects.shake(0.35));
+					const end = cellOf(streak.start + streak.length - 1);
+					effects.later(streak.length * streakStep, () => {
+						field.burst(cellX(end.c), cellY(end.r), 36, ['gold', 'fg', 'accent'], { speed: 0.3, up: 0.24 });
+						effects.shake(0.45);
+					});
+					field.animateFor(streak.length * streakStep + 1200);
 				}
 				field.animateFor(900);
 				return dayText(day);
@@ -592,7 +606,7 @@ export function unwrappedHourglassScene(duration: string, layout: IUnwrappedScen
 			}
 			if (r === bottom + 2) {
 				if (p < 1) {
-					const status = `${'|/-\\'[Math.floor(t / 90) % 4]}`;
+					const status = `${'|/-\\'[((Math.floor(t / 90) % 4) + 4) % 4]}`;
 					return c === Math.floor(center) ? set(out, status, 0.7, 'muted') : false;
 				}
 				const ch = textAt(done, c, doneColumn);
@@ -639,7 +653,7 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 	const top = layout.top + Math.max(0, Math.floor((layout.bottom - layout.top - shown.length * spacing) / 2));
 	const max = Math.max(1, ...shown.map(item => item.count));
 	const lengthOf = (index: number) => Math.max(1, Math.round(shown[index].count / max * (right - left)));
-	let racedAt = -Infinity;
+	let racedAt: number | undefined;
 	let races = 0;
 	/** In a race every bar sets off at once at its own pace, with a little wobble. */
 	const paceOf = (index: number) => 650 + unwrappedNoise(index, races, 4) * 650;
@@ -647,8 +661,8 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 		if (reduced) {
 			return 1;
 		}
-		const since = t - racedAt;
-		if (since >= 0) {
+		if (racedAt !== undefined && t >= racedAt) {
+			const since = t - racedAt;
 			return Math.min(1, ease(since / paceOf(index)) * (1 + 0.06 * Math.sin(since / 80 + index)));
 		}
 		return ease((t - index * 160 - 200) / 700);
@@ -667,7 +681,7 @@ export function unwrappedRankingScene(items: readonly IUnwrappedRankItem[], layo
 			if (line === 0) {
 				const value = item.value;
 				const name = truncate(item.name, right - left - value.length - 2);
-				const typed = context.reduced || t - racedAt >= 0 ? name.length : Math.floor((t - start) / 22);
+				const typed = context.reduced || (racedAt !== undefined && t >= racedAt) ? name.length : Math.floor((t - start) / 22);
 				const nameCh = textAt(name.slice(0, Math.max(0, typed)), c, left);
 				if (nameCh) {
 					return set(out, nameCh, index === 0 ? 1 : 0.8, index === 0 ? 'accent' : 'fg');
@@ -839,14 +853,13 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 	const header = `+${formatUnwrappedNumber(added)}  ${minus}${formatUnwrappedNumber(removed)}`;
 	const headerColumn = Math.floor((unwrappedCols - header.length) / 2);
 	const plus = header.indexOf(minus);
-	let pushedAt = -Infinity;
+	let pushedAt: number | undefined;
 	/** How tall the pile is: it grows in, and after a push it is gone for a moment, then builds again. */
 	const grown = (t: number, reduced: boolean) => {
 		if (reduced) {
 			return pile;
 		}
-		const since = t - pushedAt;
-		return since >= 0 ? Math.max(0, Math.min(pile, Math.floor((since - 900) / 70))) : Math.min(pile, Math.floor(t / 90));
+		return pushedAt !== undefined && t >= pushedAt ? Math.max(0, Math.min(pile, Math.floor((t - pushedAt - 900) / 70))) : Math.min(pile, Math.floor(t / 90));
 	};
 	const columnHeight = (c: number, t: number, reduced: boolean) => grown(t, reduced) - Math.floor(unwrappedNoise(c, 0, 4) * 3);
 	const inPile = (c: number, r: number) => c >= 2 && c < unwrappedCols - 2 && r > layout.top + 2 && r <= bottom;
@@ -888,7 +901,8 @@ export function unwrappedDiffScene(added: number, removed: number, layout: IUnwr
 				// The pile lifts off like a rocket, with exhaust below, and builds again once it is gone.
 				field.shatter((_glyph, _c, r) => r > layout.top + 2 && r <= bottom, { x: unwrappedCardWidth / 2, y: unwrappedCardHeight + 400 }, 0.42, { gravity: -0.0007 });
 				pushedAt = t;
-				field.burst(unwrappedCardWidth / 2, cellY(bottom), 46, ['orange', 'gold', 'muted'], { speed: 0.2, up: -0.12, chars: '01' });
+				// The exhaust hits the ground under the pile and spreads, so the hint below stays clear.
+				field.burst(unwrappedCardWidth / 2, cellY(bottom) - unwrappedCellHeight, 46, ['orange', 'gold', 'muted'], { speed: 0.2, up: -0.12, chars: '01', bounce: 0.35 });
 				effects.shake(0.8);
 				field.animateFor(900 + pile * 70 + 600);
 				return undefined;
