@@ -53,7 +53,12 @@ suite('AcpAgent', () => {
 		agent = new AcpAgent({ id: 'qwen', displayName: 'Qwen Code', command: 'qwen', args: ['--acp'] }, () => {
 			launches++;
 			return agentProcess.transport;
-		}, new NullLogService(), upcastPartial<IAgentConfigurationService>({ getRootValue: () => undefined, getChatConfigValues: () => configValues, updateChatConfig: (_target, patch) => Object.assign(configValues, patch), refreshChatConfig: () => { } }), upcastPartial<IAgentHostCustomizationEnablementService>({}));
+		}, new NullLogService(), upcastPartial<IAgentConfigurationService>({
+			getRootValue: () => undefined,
+			getChatConfigValues: () => configValues,
+			updateChatConfig: (_target, patch) => Object.assign(configValues, patch),
+			refreshChatConfig: (_target, resolve) => { configValues = resolve({ schema: { type: 'object', properties: {} }, values: configValues }).values; },
+		}), upcastPartial<IAgentHostCustomizationEnablementService>({}));
 		signals = [];
 		agent.onDidChatProgress(s => signals.push(s));
 	});
@@ -271,6 +276,33 @@ suite('AcpAgent', () => {
 		await timeout(0);
 		assert.strictEqual(configValues.acpMode, 'x');
 		assert.strictEqual(agentProcess.received.filter(m => m.method === 'session/set_mode').length, 1);
+	});
+
+	test('a live catalog refresh preserves an available unsent choice but follows the peer when no choice is pending', async () => {
+		const option = { ...modelOption, id: 'workflow', category: 'mode' };
+		agentProcess.handlers.set('session/new', () => ({ sessionId: 'native-1', configOptions: [option] }));
+		await createChat();
+		const choices = [...option.options, { value: 'review', name: 'Review' }];
+		async function publish(options: typeof option[]) {
+			agentProcess.notify('session/update', { sessionId: 'native-1', update: { sessionUpdate: 'config_option_update', configOptions: options } });
+			await timeout(0);
+		}
+		configValues.acpMode = 'qwen3-max';
+		await publish([{ ...option, options: choices }]);
+		assert.strictEqual(configValues.acpMode, 'qwen3-max');
+		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [{ ...option, options: choices, currentValue: params.value }] }));
+		agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+		await agent.chats.sendMessage(chat, 'use my choice', undefined, undefined, 'turn');
+		await untilSignal(s => s.kind === 'action' && s.action.type === ActionType.ChatTurnComplete);
+		assert.deepStrictEqual(agentProcess.received.slice(-2).map(m => m.method), ['session/set_config_option', 'session/prompt']);
+		assert.deepStrictEqual(agentProcess.received.at(-2)?.params, { sessionId: 'native-1', configId: 'workflow', value: 'qwen3-max' });
+		await publish([{ ...option, options: option.options }]);
+		assert.strictEqual(configValues.acpMode, option.currentValue);
+		configValues.acpMode = 'qwen3-max';
+		await publish([{ ...option, options: [option.options[0]] }]);
+		assert.strictEqual(configValues.acpMode, option.currentValue);
+		await publish([]);
+		assert.strictEqual(configValues.acpMode, undefined);
 	});
 
 	test('unsupported peers neither advertise modes nor create a fallback fork', async () => {

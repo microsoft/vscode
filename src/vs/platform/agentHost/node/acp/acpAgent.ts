@@ -627,7 +627,8 @@ export class AcpAgent extends Disposable implements IAgent {
 
 	private _applySetup(state: IAcpChatState, setup: IAcpSessionSetup | null | undefined): void {
 		const modes = readAcpModes(setup);
-		if (modes) {
+		if (modes || (setup?.configOptions && state.modes?.configId !== undefined)) {
+			// Config options are a full snapshot; an omitted select no longer exists.
 			state.modes = modes;
 		}
 		if (setup?.configOptions) {
@@ -662,11 +663,11 @@ export class AcpAgent extends Disposable implements IAgent {
 				state.modes = { ...state.modes, current: params.update.currentModeId };
 			}
 			const hasCurrent = state.modes?.choices.some(choice => choice.id === state.modes?.current);
+			const target = { session: state.owner().toString(), chat: state.chat.toString() };
+			const selected = selectedAcpMode(this._configuration.getChatConfigValues(target), this._modeHints);
 			if (!equals(previous?.choices, state.modes?.choices) || previous?.choices.some(choice => choice.id === before) !== hasCurrent) {
-				this._refreshModeConfig(state);
+				this._refreshModeConfig(state, selected !== undefined && selected !== before);
 			} else if (state.modes && before !== state.modes.current && !state.preparingTurn) {
-				const target = { session: state.owner().toString(), chat: state.chat.toString() };
-				const selected = selectedAcpMode(this._configuration.getChatConfigValues(target), this._modeHints);
 				if (selected === undefined || selected === before) {
 					this._configuration.updateChatConfig(target, acpModeConfig(state.modes, this._modeHints).values);
 				}
