@@ -471,6 +471,7 @@ export class MissionControlHost extends Disposable {
 						? { principal, getCredential: request => this._authenticationService.getSharedCredential(request) }
 						: undefined;
 				} : undefined,
+				relayAutomationsUseHostCredentials: this._authenticationService.useLocalCredentials,
 				relayRoots: relay.rootMeta ? undefined : roots,
 				relayRootMeta: relay.rootMeta,
 				ahpLogDirectory: this._ahpLogDirectory,
