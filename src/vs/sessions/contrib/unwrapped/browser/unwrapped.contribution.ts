@@ -16,7 +16,8 @@ import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actio
 import { ICustomViewService } from '../../../../workbench/contrib/sessions/browser/customView.js';
 import { registerSessionsListNavigationItem } from '../../../../workbench/contrib/sessions/browser/views/sessionsListNavigation.js';
 import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
-import { UNWRAPPED_VIEW_ID, UnwrappedView } from '../../../../workbench/contrib/unwrapped/browser/unwrappedView.js';
+import { UnwrappedHost } from '../../../../workbench/contrib/unwrapped/browser/unwrappedHost.js';
+import { UNWRAPPED_VIEW_ID } from '../../../../workbench/contrib/unwrapped/browser/unwrappedView.js';
 import { UnwrappedEnabled } from '../../../../workbench/contrib/unwrapped/common/unwrappedConfiguration.js';
 
 const sessionsUnwrappedEnabled = ContextKeyExpr.and(ChatContextKeys.enabled, UnwrappedEnabled)!;
@@ -32,7 +33,7 @@ class UnwrappedContribution extends Disposable {
 		const viewRegistration = this._register(new MutableDisposable<IDisposable>());
 		const updateRegistration = () => {
 			if (contextKeyService.contextMatchesRules(sessionsUnwrappedEnabled)) {
-				viewRegistration.value ??= customViewService.registerCustomView({ id: UNWRAPPED_VIEW_ID, ctor: new SyncDescriptor(UnwrappedView) });
+				viewRegistration.value ??= customViewService.registerCustomView({ id: UNWRAPPED_VIEW_ID, ctor: new SyncDescriptor(UnwrappedHost) });
 			} else {
 				if (customViewService.activeCustomView.get()?.id === UNWRAPPED_VIEW_ID) {
 					customViewService.hideCustomView();

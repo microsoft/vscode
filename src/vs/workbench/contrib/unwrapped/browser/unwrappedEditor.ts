@@ -24,7 +24,7 @@ import { EditorInputCapabilities, IEditorOpenContext, IUntypedEditorInput } from
 import { EditorInput } from '../../../common/editor/editorInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { affectsUnwrappedEnabled, isUnwrappedEnabled } from '../common/unwrappedConfiguration.js';
-import { UnwrappedView } from './unwrappedView.js';
+import { UnwrappedHost } from './unwrappedHost.js';
 
 export const unwrappedIcon = registerIcon('unwrapped-view-icon', Codicon.gift, localize('unwrappedViewIcon', "Icon of VS Code Unwrapped."));
 
@@ -68,7 +68,7 @@ export class UnwrappedEditor extends EditorPane {
 
 	static readonly ID = UnwrappedEditorInput.ID;
 
-	private readonly view = this._register(new MutableDisposable<UnwrappedView>());
+	private readonly view = this._register(new MutableDisposable<UnwrappedHost>());
 	private scrollable: DomScrollableElement | undefined;
 	private content: HTMLElement | undefined;
 	private dimension: DOM.Dimension | undefined;
@@ -113,7 +113,7 @@ export class UnwrappedEditor extends EditorPane {
 	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 		await super.setInput(input, options, context, token);
 		if (!token.isCancellationRequested && this.content && !this.view.value && isUnwrappedEnabled(this.configurationService)) {
-			const view = this.view.value = this.instantiationService.createInstance(UnwrappedView);
+			const view = this.view.value = this.instantiationService.createInstance(UnwrappedHost);
 			view.render(this.content);
 			if (this.dimension) {
 				this.layout(this.dimension);
@@ -124,6 +124,11 @@ export class UnwrappedEditor extends EditorPane {
 	override focus(): void {
 		super.focus();
 		this.view.value?.focus();
+	}
+
+	protected override setEditorVisible(visible: boolean): void {
+		super.setEditorVisible(visible);
+		this.view.value?.setVisible(visible);
 	}
 
 	restart(): void {

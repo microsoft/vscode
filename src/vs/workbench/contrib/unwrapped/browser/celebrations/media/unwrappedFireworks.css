@@ -1,0 +1,243 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Fireworks: a night sky on a canvas, with the words of each firework and the finale board on top. */
+.unwrapped-fireworks {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stage {
+	position: absolute;
+	inset: 0;
+	outline: none;
+	cursor: crosshair;
+	touch-action: none;
+}
+
+/* The workbench frames focused elements; the stage fills the editor, so it shows focus on its launch line instead. */
+.monaco-workbench .unwrapped-fireworks .unwrapped-fireworks-stage:focus {
+	outline: none;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-sky {
+	position: absolute;
+	top: 0;
+	left: 0;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-focus {
+	position: absolute;
+	display: none;
+	pointer-events: none;
+	border-radius: var(--vscode-cornerRadius-small);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stage:focus-visible .unwrapped-fireworks-focus {
+	display: block;
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* The words under each number: the chapter's label, its title typing in, then the caption. */
+.unwrapped-fireworks .unwrapped-fireworks-copy {
+	position: absolute;
+	will-change: transform;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size60);
+	text-align: left;
+	pointer-events: none;
+	opacity: 0;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-copy.visible {
+	opacity: 1;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-label {
+	color: var(--vscode-charts-blue);
+	font-size: var(--vscode-fontSize-body1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-title {
+	color: var(--vscode-editor-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.15;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-caret {
+	display: inline-block;
+	width: 2px;
+	height: 0.9em;
+	margin-left: var(--vscode-spacing-size20);
+	vertical-align: -0.08em;
+	background: var(--vscode-editorCursor-foreground);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-copy.complete .unwrapped-fireworks-caret {
+	visibility: hidden;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-caption {
+	color: var(--vscode-editor-foreground);
+	font-size: var(--vscode-fontSize-heading2);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-note {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-caption,
+.unwrapped-fireworks .unwrapped-fireworks-note,
+.unwrapped-fireworks .unwrapped-fireworks-extra {
+	opacity: 0;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-copy.complete .unwrapped-fireworks-caption,
+.unwrapped-fireworks .unwrapped-fireworks-copy.complete .unwrapped-fireworks-note,
+.unwrapped-fireworks .unwrapped-fireworks-copy.complete .unwrapped-fireworks-extra {
+	opacity: 1;
+}
+
+.monaco-enable-motion .unwrapped-fireworks .unwrapped-fireworks-copy,
+.monaco-enable-motion .unwrapped-fireworks .unwrapped-fireworks-caption,
+.monaco-enable-motion .unwrapped-fireworks .unwrapped-fireworks-note,
+.monaco-enable-motion .unwrapped-fireworks .unwrapped-fireworks-extra {
+	transition: opacity 240ms ease-out;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size80) var(--vscode-spacing-size200);
+	margin-top: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-legend-item {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size60);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-swatch {
+	width: 10px;
+	height: 10px;
+	border-radius: var(--vscode-cornerRadius-xSmall);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-swatch.glyph {
+	width: auto;
+	height: auto;
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-legend-name {
+	color: var(--vscode-editor-foreground);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stats {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size120) var(--vscode-spacing-size320);
+	margin-top: var(--vscode-spacing-size80);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stat {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size20);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stat-value {
+	color: var(--vscode-editor-foreground);
+	font-size: var(--vscode-fontSize-heading1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-stat-label {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+/* The finale board: real buttons over the numbers made of sparks, and the share actions. */
+.unwrapped-fireworks .unwrapped-fireworks-board {
+	position: absolute;
+	inset: 0;
+	display: none;
+	pointer-events: none;
+	/* Its own layer, so the sky repainting under it every frame never repaints the board. */
+	will-change: transform;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-board.visible {
+	display: block;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-board-header {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-board-title {
+	margin: 0;
+	color: var(--vscode-editor-foreground);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.15;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-total {
+	position: absolute;
+	margin: 0;
+	padding: 0;
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	pointer-events: auto;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-total:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-total:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* Frames show for hover and keyboard focus only, never at rest or after a click. */
+.monaco-workbench .unwrapped-fireworks .unwrapped-fireworks-total:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.unwrapped-fireworks.high-contrast .unwrapped-fireworks-total:hover {
+	border-style: dashed;
+	border-color: var(--vscode-contrastActiveBorder);
+	background: transparent;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-total-label {
+	position: absolute;
+	left: var(--vscode-spacing-size100);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-heading2);
+	white-space: nowrap;
+}
+
+.unwrapped-fireworks .unwrapped-fireworks-share {
+	position: absolute;
+	pointer-events: auto;
+}

@@ -27,6 +27,7 @@ import { affectsUnwrappedEnabled, isUnwrappedEnabled, UnwrappedEnabled } from '.
 import { UnwrappedEditor, UnwrappedEditorInput, unwrappedIcon } from './unwrappedEditor.js';
 import { OPEN_UNWRAPPED_COMMAND_ID } from './unwrappedCard.js';
 import { UnwrappedChatWelcome } from './unwrappedChatWelcome.js';
+import { unwrappedOpenCommandTitle } from './unwrappedStory.js';
 
 registerWorkbenchContribution2(UnwrappedChatWelcome.ID, UnwrappedChatWelcome, WorkbenchPhase.AfterRestored);
 
@@ -42,7 +43,7 @@ registerAction2(class OpenUnwrappedAction extends Action2 {
 	constructor() {
 		super({
 			id: OPEN_UNWRAPPED_COMMAND_ID,
-			title: localize2('unwrapped.open', "Open VS Code Unwrapped"),
+			title: unwrappedOpenCommandTitle,
 			category: Categories.Help,
 			precondition: UnwrappedEnabled,
 			f1: true,

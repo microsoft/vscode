@@ -1,0 +1,137 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Skyline: the city fills the stage; the tour controls and the share actions sit in the scene's open space. */
+.unwrapped-skyline {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+}
+
+.unwrapped-skyline .unwrapped-skyline-stage {
+	position: absolute;
+	inset: 0;
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.unwrapped-skyline .unwrapped-skyline-stage.pointing {
+	cursor: pointer;
+}
+
+.unwrapped-skyline .unwrapped-skyline-stage.dragging {
+	cursor: grabbing;
+}
+
+/* The city draws its own focus in the scene, so the workbench's frame around the whole editor stays off. */
+.monaco-workbench .unwrapped-skyline .unwrapped-skyline-stage:focus,
+.monaco-workbench .unwrapped-skyline .unwrapped-skyline-stage:focus-visible {
+	outline: none;
+}
+
+.unwrapped-skyline .unwrapped-skyline-canvas {
+	position: absolute;
+	inset: 0;
+	display: block;
+}
+
+.unwrapped-skyline .unwrapped-skyline-share {
+	position: absolute;
+	z-index: 1;
+}
+
+.unwrapped-skyline .unwrapped-skyline-share[hidden] {
+	display: none;
+}
+
+.monaco-enable-motion .unwrapped-skyline:not(.reduced) .unwrapped-skyline-share {
+	animation: unwrapped-skyline-arrive 320ms ease-out;
+}
+
+@keyframes unwrapped-skyline-arrive {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+}
+
+/* The tour's controls, borrowed from the debug toolbar: continue or pause, step back, step over, restart. */
+.unwrapped-skyline .unwrapped-skyline-transport {
+	position: absolute;
+	right: var(--vscode-spacing-size160);
+	bottom: var(--vscode-spacing-size160);
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size20);
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size40);
+	border: 1px solid var(--vscode-debugToolBar-border, var(--vscode-widget-border, transparent));
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: var(--vscode-debugToolBar-background, var(--vscode-editorWidget-background));
+	box-shadow: var(--vscode-shadow-sm);
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	border-radius: var(--vscode-cornerRadius-small);
+	background: transparent;
+	color: var(--vscode-icon-foreground);
+	cursor: pointer;
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: -1px;
+}
+
+/* The glyphs take the debug icon colors (the workbench colors every codicon, so the rules sit on the glyph itself). */
+.unwrapped-skyline .unwrapped-skyline-transport-button.play .codicon {
+	color: var(--vscode-debugIcon-pauseForeground, var(--vscode-icon-foreground));
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button.play.paused .codicon {
+	color: var(--vscode-debugIcon-continueForeground, var(--vscode-icon-foreground));
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button.back .codicon {
+	color: var(--vscode-debugIcon-stepBackForeground, var(--vscode-icon-foreground));
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button.over .codicon {
+	color: var(--vscode-debugIcon-stepOverForeground, var(--vscode-icon-foreground));
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport-button.restart .codicon {
+	color: var(--vscode-debugIcon-restartForeground, var(--vscode-icon-foreground));
+}
+
+/* At the end of the tour, continue and step over have nothing left to do, like the debug toolbar's actions that don't apply. */
+.unwrapped-skyline .unwrapped-skyline-transport .unwrapped-skyline-transport-button.disabled {
+	cursor: default;
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport .unwrapped-skyline-transport-button.disabled .codicon {
+	color: var(--vscode-disabledForeground);
+}
+
+.unwrapped-skyline .unwrapped-skyline-transport .unwrapped-skyline-transport-button.disabled:hover {
+	background: transparent;
+}
+
+.unwrapped-skyline.high-contrast .unwrapped-skyline-transport {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}

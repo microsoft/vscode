@@ -1,0 +1,600 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Microsoft Corporation. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+/* Mixtape: the editor as a music tracker, with the album at the end. */
+.unwrapped-mixtape {
+	position: absolute;
+	inset: 0;
+	overflow: hidden;
+	user-select: none;
+	-webkit-user-select: none;
+	color: var(--vscode-editor-foreground);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-canvas {
+	position: absolute;
+	left: 0;
+	top: 0;
+}
+
+/* The header: Play, the title, where the key and tempo come from, the position and mute. Kept clear of the switcher. */
+.unwrapped-mixtape .unwrapped-mixtape-header {
+	position: absolute;
+	top: var(--vscode-spacing-size120);
+	right: var(--vscode-spacing-size160);
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size160);
+	min-height: 56px;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-play {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	gap: var(--vscode-spacing-size80);
+	height: 44px;
+	padding: 0 var(--vscode-spacing-size240) 0 var(--vscode-spacing-size200);
+	border: 1px solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-heading3);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	cursor: pointer;
+	box-shadow: var(--vscode-shadow-sm);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-play:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-play .codicon {
+	font-size: calc(var(--vscode-codiconFontSize) * 1.25);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-play:focus-visible,
+.unwrapped-mixtape .unwrapped-mixtape-mute:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 2px;
+}
+
+/* Frames show for keyboard focus only, never after a click or when focus moves in code. */
+.monaco-workbench .unwrapped-mixtape button:focus:not(:focus-visible) {
+	outline: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-heading {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size20);
+	min-width: 0;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-title {
+	margin: 0;
+	padding-bottom: var(--vscode-spacing-size20);
+	font-size: var(--vscode-fontSize-heading1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.25;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-meta {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-transport {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	margin-left: auto;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-position {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-body1);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-mute {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	padding: 0;
+	border: var(--vscode-strokeThickness) solid transparent;
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: none;
+	color: var(--vscode-foreground);
+	cursor: pointer;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-mute:hover {
+	background: var(--vscode-toolbar-hoverBackground);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-mute[aria-pressed="true"] {
+	color: var(--vscode-charts-red);
+}
+
+/* The ready screen: the title, big, and Play right under it. The header's own Play and title step aside meanwhile. */
+.unwrapped-mixtape .unwrapped-mixtape-ready {
+	position: absolute;
+	z-index: 1;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: flex-start;
+	gap: var(--vscode-spacing-size80);
+	visibility: hidden;
+	opacity: 0;
+	pointer-events: none;
+}
+
+.unwrapped-mixtape.ready .unwrapped-mixtape-ready {
+	visibility: visible;
+	opacity: 1;
+	pointer-events: auto;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-ready {
+	transform: translateX(-64px);
+	transition: opacity 420ms ease, transform 420ms cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 420ms;
+}
+
+.monaco-enable-motion .unwrapped-mixtape.ready .unwrapped-mixtape-ready {
+	transform: none;
+	transition: opacity 300ms ease, transform 300ms ease;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-ready-year {
+	color: var(--vscode-charts-blue);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 0.95;
+	letter-spacing: -0.02em;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-ready-title {
+	font-size: calc(var(--vscode-fontSize-heading1) * 2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.1;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-ready-caption {
+	max-width: 48ch;
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-heading3);
+	line-height: 1.4;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hero {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size120);
+	height: 64px;
+	margin-top: var(--vscode-spacing-size160);
+	padding: 0 var(--vscode-spacing-size280) 0 var(--vscode-spacing-size240);
+	border: var(--vscode-strokeThickness) solid var(--vscode-button-border, transparent);
+	border-radius: var(--vscode-cornerRadius-circle);
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	cursor: pointer;
+	box-shadow: var(--vscode-shadow-lg);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hero:hover {
+	background: var(--vscode-button-hoverBackground);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hero:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 3px;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hero .codicon {
+	font-size: calc(var(--vscode-codiconFontSize) * 1.75);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hero-key {
+	padding: var(--vscode-spacing-size20) var(--vscode-spacing-size80);
+	border: var(--vscode-strokeThickness) solid var(--vscode-keybindingLabel-border);
+	border-radius: var(--vscode-cornerRadius-small);
+	background: var(--vscode-keybindingLabel-background);
+	color: var(--vscode-keybindingLabel-foreground);
+	font: inherit;
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-regular);
+}
+
+.unwrapped-mixtape.ready .unwrapped-mixtape-header .unwrapped-mixtape-play {
+	display: none;
+}
+
+/* The big title says it while the song waits; the header's title stays for screen readers. */
+.unwrapped-mixtape.ready .unwrapped-mixtape-header .unwrapped-mixtape-title {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-ready-title {
+	font-size: var(--vscode-fontSize-heading1);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-ready-caption {
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-hero {
+	height: 48px;
+	font-size: var(--vscode-fontSize-heading3);
+}
+
+/* The rows and the minimap take the pointer; the canvas draws them. */
+.unwrapped-mixtape .unwrapped-mixtape-surface,
+.unwrapped-mixtape .unwrapped-mixtape-minimap {
+	position: absolute;
+	left: 0;
+	touch-action: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-surface {
+	cursor: grab;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-surface:active {
+	cursor: grabbing;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-minimap {
+	cursor: pointer;
+}
+
+/* The tracker draws its own focus ring on the current row, so the whole surface never gets a frame. */
+.monaco-workbench .unwrapped-mixtape .unwrapped-mixtape-surface:focus,
+.unwrapped-mixtape .unwrapped-mixtape-surface:focus {
+	outline: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-channels {
+	position: absolute;
+	left: 0;
+	right: 0;
+	pointer-events: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-channel {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--vscode-spacing-size40);
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	white-space: nowrap;
+	overflow: hidden;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-channel .codicon {
+	font-size: var(--vscode-codiconFontSize);
+}
+
+/* A day under the pointer, like an editor hover. */
+.unwrapped-mixtape .unwrapped-mixtape-hover {
+	position: absolute;
+	left: 0;
+	top: 0;
+	display: none;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+	max-width: 340px;
+	padding: var(--vscode-spacing-size80) var(--vscode-spacing-size120);
+	border: 1px solid var(--vscode-editorHoverWidget-border);
+	border-radius: var(--vscode-cornerRadius-medium);
+	background: var(--vscode-editorHoverWidget-background);
+	color: var(--vscode-editorHoverWidget-foreground);
+	font-size: var(--vscode-fontSize-body1);
+	box-shadow: var(--vscode-shadow-sm);
+	pointer-events: none;
+	z-index: 2;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hover.visible {
+	display: flex;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hover strong {
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-hover-milestone {
+	color: var(--vscode-charts-blue);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+/* The album: the cover, the title and artist, the track list and the share actions. */
+.unwrapped-mixtape .unwrapped-mixtape-album {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: var(--vscode-spacing-size400);
+	padding: 56px var(--vscode-spacing-size400) var(--vscode-spacing-size160);
+	background: var(--vscode-editor-background);
+	overflow: auto;
+	user-select: text;
+	-webkit-user-select: text;
+	z-index: 1;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album.hidden {
+	display: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-art {
+	flex: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-cover {
+	display: block;
+	border-radius: var(--vscode-cornerRadius-medium);
+	box-shadow: var(--vscode-shadow-lg);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-body {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size80);
+	min-width: 0;
+	max-width: 760px;
+	flex: 1 1 auto;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-eyebrow {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	text-transform: uppercase;
+	letter-spacing: 0.08em;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-title {
+	margin: 0;
+	font-size: calc(var(--vscode-fontSize-heading1) * 1.4);
+	font-weight: var(--vscode-fontWeight-semiBold);
+	line-height: 1.1;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-artist {
+	margin: 0;
+	color: var(--vscode-charts-blue);
+	font-size: var(--vscode-fontSize-heading2);
+	font-weight: var(--vscode-fontWeight-semiBold);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album-meta {
+	margin: 0;
+	color: var(--vscode-descriptionForeground);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-tracks {
+	display: flex;
+	flex-direction: column;
+	gap: var(--vscode-spacing-size40);
+	margin: var(--vscode-spacing-size80) 0;
+	padding: 0;
+	list-style: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-tracks.columns {
+	display: grid;
+	grid-auto-flow: column;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	column-gap: var(--vscode-spacing-size320);
+	row-gap: var(--vscode-spacing-size80);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track {
+	display: grid;
+	grid-template-columns: 2.5ch 1fr auto;
+	align-items: baseline;
+	column-gap: var(--vscode-spacing-size120);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track-number {
+	color: var(--vscode-editorLineNumber-foreground);
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track-text {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track-title {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track-caption {
+	color: var(--vscode-descriptionForeground);
+	font-size: var(--vscode-fontSize-label1);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-track-value {
+	font-weight: var(--vscode-fontWeight-semiBold);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* Reduced motion: the album sits beside the tracker from the start. */
+.unwrapped-mixtape .unwrapped-mixtape-album.side {
+	left: auto;
+	right: 0;
+	flex-direction: column;
+	align-items: stretch;
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size160);
+	padding: var(--vscode-spacing-size240);
+	border-left: 1px solid var(--vscode-widget-border, transparent);
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album.side .unwrapped-mixtape-album-title {
+	font-size: var(--vscode-fontSize-heading1);
+}
+
+/* Beside the tracker the body keeps its own height, so the cover can take the rest. */
+.unwrapped-mixtape .unwrapped-mixtape-album.side .unwrapped-mixtape-album-body {
+	flex: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album.side .unwrapped-mixtape-tracks {
+	gap: var(--vscode-spacing-size20);
+	margin: var(--vscode-spacing-size40) 0;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-album.side .unwrapped-mixtape-track-caption {
+	display: none;
+}
+
+/* Beside the album, the header gives up the position and lets the key and tempo wrap. */
+.unwrapped-mixtape .unwrapped-mixtape-header.beside .unwrapped-mixtape-position,
+.unwrapped-mixtape .unwrapped-mixtape-header.beside .unwrapped-mixtape-title {
+	display: none;
+}
+
+.unwrapped-mixtape .unwrapped-mixtape-header.beside .unwrapped-mixtape-meta {
+	white-space: normal;
+}
+
+/* Small editors: the album stacks. */
+.unwrapped-mixtape.compact .unwrapped-mixtape-album {
+	flex-direction: column;
+	align-items: stretch;
+	justify-content: flex-start;
+	gap: var(--vscode-spacing-size160);
+	padding: 56px var(--vscode-spacing-size160) var(--vscode-spacing-size160);
+}
+
+/* Reduced motion in a small editor opens on the album, under Play. */
+.unwrapped-mixtape.compact .unwrapped-mixtape-album.intro {
+	padding-top: var(--vscode-spacing-size160);
+	border-top: 1px solid var(--vscode-widget-border, transparent);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-album-title {
+	font-size: var(--vscode-fontSize-heading1);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-header {
+	top: 48px;
+	flex-wrap: wrap;
+	gap: var(--vscode-spacing-size80);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-play {
+	height: 36px;
+	padding: 0 var(--vscode-spacing-size160);
+	font-size: var(--vscode-fontSize-body1);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-title {
+	font-size: var(--vscode-fontSize-heading2);
+}
+
+.unwrapped-mixtape.compact .unwrapped-mixtape-meta,
+.unwrapped-mixtape.compact .unwrapped-mixtape-position {
+	display: none;
+}
+
+.hc-black .unwrapped-mixtape .unwrapped-mixtape-ready-year,
+.hc-light .unwrapped-mixtape .unwrapped-mixtape-ready-year {
+	color: var(--vscode-editor-foreground);
+}
+
+.hc-black .unwrapped-mixtape .unwrapped-mixtape-play,
+.hc-light .unwrapped-mixtape .unwrapped-mixtape-play,
+.hc-black .unwrapped-mixtape .unwrapped-mixtape-hero,
+.hc-light .unwrapped-mixtape .unwrapped-mixtape-hero {
+	border-color: var(--vscode-contrastBorder);
+	box-shadow: none;
+}
+
+.hc-black .unwrapped-mixtape .unwrapped-mixtape-cover,
+.hc-light .unwrapped-mixtape .unwrapped-mixtape-cover {
+	box-shadow: none;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-album.entering .unwrapped-mixtape-album-art {
+	animation: unwrapped-mixtape-cover-in 620ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-album.entering .unwrapped-mixtape-album-body > * {
+	animation: unwrapped-mixtape-rise 480ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-album.entering .unwrapped-mixtape-album-body > :nth-child(2) {
+	animation-delay: 80ms;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-album.entering .unwrapped-mixtape-album-body > :nth-child(3) {
+	animation-delay: 160ms;
+}
+
+.monaco-enable-motion .unwrapped-mixtape .unwrapped-mixtape-album.entering .unwrapped-mixtape-album-body > :nth-child(n+4) {
+	animation-delay: 240ms;
+}
+
+@keyframes unwrapped-mixtape-cover-in {
+	from {
+		opacity: 0;
+		transform: scale(0.6) rotate(-6deg);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes unwrapped-mixtape-rise {
+	from {
+		opacity: 0;
+		transform: translateY(16px);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
