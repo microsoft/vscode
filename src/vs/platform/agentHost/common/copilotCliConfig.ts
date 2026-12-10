@@ -75,8 +75,6 @@ export const enum CopilotCliConfigKey {
 	AdaptivePromptCache = 'adaptivePromptCache',
 	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
 	ContextManagementVariant = 'contextManagementVariant',
-	/** Whether the workbench context management variant is controlled by its configuration default. */
-	ContextManagementVariantDefaultControlled = 'contextManagementVariantDefaultControlled',
 	/** Send recent user messages to CAPI so HydraFusion scores short follow-ups in context. Off by default. */
 	HydraFusionHistoryScoring = 'hydraFusionHistoryScoring',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
@@ -184,6 +182,7 @@ export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Promp
 export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
 
 export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
+
 export const CopilotHydraFusionHistoryScoringEnabledSettingId = 'chat.copilot.hydraFusion.historyScoring.enabled';
 
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
@@ -460,12 +459,6 @@ export const copilotCliConfigSchema = createSchema({
 		title: localize('agentHost.config.contextManagementVariant.title', "Context Management Variant"),
 		description: localize('agentHost.config.contextManagementVariant.description', "Selects an experimental context management variant for Copilot SDK sessions. Empty uses the runtime default."),
 		default: '',
-	}),
-	[CopilotCliConfigKey.ContextManagementVariantDefaultControlled]: schemaProperty<boolean>({
-		type: 'boolean',
-		title: localize('agentHost.config.contextManagementVariantDefaultControlled.title', "Context Management Variant Default Control"),
-		description: localize('agentHost.config.contextManagementVariantDefaultControlled.description', "Whether the workbench context management variant setting has no explicit override. Used only to gate setting experiment telemetry."),
-		default: false,
 	}),
 	[CopilotCliConfigKey.HydraFusionHistoryScoring]: schemaProperty<boolean>({
 		type: 'boolean',

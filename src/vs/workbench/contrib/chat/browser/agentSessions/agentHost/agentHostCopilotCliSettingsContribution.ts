@@ -97,11 +97,6 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotAdaptivePromptCacheEnabledSettingId),
 			},
 			{
-				key: CopilotCliConfigKey.ContextManagementVariantDefaultControlled,
-				computeValue: () => this._isDefaultControlled(CopilotContextManagementVariantSettingId),
-				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotContextManagementVariantSettingId),
-			},
-			{
 				key: CopilotCliConfigKey.ContextManagementVariant,
 				computeValue: () => {
 					const value = this._configurationService.getValue<unknown>(CopilotContextManagementVariantSettingId);

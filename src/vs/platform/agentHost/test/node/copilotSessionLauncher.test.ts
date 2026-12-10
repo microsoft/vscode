@@ -3353,7 +3353,7 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** Creates and then resumes a session, and returns the ExP assignment each launch supplied. */
-	async function launchAssignments(rootValues: Record<string, unknown>, runtime: ICopilotSessionRuntime = testRuntime, afterCreateStarted?: () => void): Promise<unknown[]> {
+	async function launchAssignments(rootValues: Record<string, unknown>): Promise<unknown[]> {
 		const configs: ResumeSessionOptions[] = [];
 		const session = {
 			sessionId: 'session-1',
@@ -3387,10 +3387,8 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 			githubCredentials: CopilotGitHubSessionCredentials.fromToken(undefined),
 		};
 
-		const create = launcher.launch({ ...basePlan, kind: 'create', model: undefined }, runtime);
-		afterCreateStarted?.();
-		store.add(await create);
-		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, runtime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'create', model: undefined }, testRuntime));
+		store.add(await launcher.launch({ ...basePlan, kind: 'resume', fallback: { model: undefined } }, testRuntime));
 
 		return configs.map(config => {
 			const experiments: (NonNullable<typeof config.experiments> & { readonly assignments?: unknown }) | undefined = config.experiments;
@@ -3440,30 +3438,6 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 		});
 	});
 
-	test('keeps the context management variant and provenance from the same launch snapshot', async () => {
-		const rootValues: Record<string, unknown> = {
-			[CopilotCliConfigKey.ContextManagementVariant]: '300k',
-			[CopilotCliConfigKey.ContextManagementVariantDefaultControlled]: true,
-			[CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;',
-		};
-		const eligibility: boolean[] = [];
-		const runtime: ICopilotSessionRuntime = {
-			...testRuntime,
-			setContextManagementVariantEligible: eligible => eligibility.push(eligible),
-		};
-		const assignments = await launchAssignments(rootValues, runtime, () => {
-			rootValues[CopilotCliConfigKey.ContextManagementVariant] = 'manual';
-			rootValues[CopilotCliConfigKey.ContextManagementVariantDefaultControlled] = false;
-		});
-
-		assert.deepStrictEqual({ assignments, eligibility }, {
-			assignments: [
-				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
-				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: 'manual' } }], AssignmentContext: 'vscode-flight-a:1;' },
-			],
-			eligibility: [true, false],
-		});
-	});
 });
 
 suite('CopilotSessionLauncher canvas config', () => {

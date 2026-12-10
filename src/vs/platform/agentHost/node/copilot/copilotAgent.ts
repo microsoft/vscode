@@ -196,8 +196,6 @@ import { reportCopilotRuntimeRestart, type CopilotSessionRefreshReason } from '.
 const COPILOT_MANAGED_SETTINGS_DIAGNOSTICS_QUERY_TIMEOUT_MS = 3500;
 const COPILOT_MANAGED_SETTINGS_DIAGNOSTICS_TIMEOUT_MS = 4500;
 const COPILOT_ENABLE_BUILTIN_GITHUB_MCP_ENV_VAR = 'COPILOT_ENABLE_BUILTIN_GITHUB_MCP';
-/** Runtime telemetry event that marks where the context management variants diverge; the runtime emits it in every arm. */
-const CONTEXT_MANAGEMENT_VARIANT_ELIGIBLE_EVENT = 'mai_code_2_rollover_threshold_eligible';
 
 /** Deletes every casing variant of an environment variable (Windows names are case-insensitive). */
 function deleteEnvironmentVariable(env: Record<string, string | undefined>, name: string): void {
@@ -4983,9 +4981,6 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	private async _routeGitHubTelemetry(notification: GitHubTelemetryNotification, credentials: { readonly token: string | undefined }): Promise<void> {
 		this._secondaryAssignmentContext.update(notification);
-		if (notification.event.kind === CONTEXT_MANAGEMENT_VARIANT_ELIGIBLE_EVENT && notification.sessionId) {
-			this._findSessionBySdkId(notification.sessionId)?.reportContextManagementVariantExposure();
-		}
 		// Captured before any correlation wait, so a delayed row keeps the client of the turn that was active when it arrived.
 		const initiatorClientType = this._clientTypeForTelemetry(notification.sessionId);
 		const additionalProperties = { initiatorClientType };
