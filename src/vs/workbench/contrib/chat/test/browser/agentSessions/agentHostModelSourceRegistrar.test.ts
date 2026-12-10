@@ -30,6 +30,7 @@ import { ActionType, type ActionEnvelope, type ClientModelSourceAction, type Roo
 import { rootReducer } from '../../../../../../platform/agentHost/common/state/sessionReducers.js';
 import { ConfigurationTarget } from '../../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../../platform/configuration/test/common/testConfigurationService.js';
+import type { IContextKeyChangeEvent } from '../../../../../../platform/contextkey/common/contextkey.js';
 import type { ICopilotHomeService } from '../../../../../../platform/environment/common/copilotHome.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
@@ -44,7 +45,7 @@ import { InMemoryStorageService } from '../../../../../../platform/storage/commo
 import { TestExperimentTriggerTelemetryService } from '../../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSession, type AuthenticationSessionsChangeEvent, type IAuthenticationGetSessionsOptions } from '../../../../../services/authentication/common/authentication.js';
-import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IPathService } from '../../../../../services/path/common/pathService.js';
 import { ConnectionModelSourceRegistrar, type IModelSourceFormat } from '../../../browser/agentSessions/agentHost/agentHostConnectionModelSourceRegistrar.js';
 import { AgentHostModelRouterRegistrar } from '../../../browser/agentSessions/agentHost/agentHostModelRouterRegistrar.js';
@@ -301,7 +302,7 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
-	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean; readonly sealsModelSourceKeys?: boolean } = {}) {
+	function createRegistrar(options: { readonly kind?: AgentHostClientConnectionKind; readonly formats?: readonly string[]; readonly models?: readonly { readonly id: string; readonly url: string }[]; readonly languageModels?: IFakeLanguageModels; readonly microsoft?: IFakeMicrosoftAccounts; readonly existing?: readonly ModelSource[]; readonly publishAfterConfirming?: boolean; readonly enabled?: boolean; readonly sealsModelSourceKeys?: boolean; readonly signedOut?: boolean } = {}) {
 		const disposables = store.add(new DisposableStore());
 		const root = disposables.add(new FakeRootSubscription({
 			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [], capabilities: { modelSourceRegistration: { formats: (options.formats ?? [BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT]).map(format => ({ format })) } } }],
@@ -325,6 +326,8 @@ suite('AgentHostModelSourceRegistrar', () => {
 		const telemetryService = new TestTelemetryService();
 		const statusService = disposables.add(new AgentHostModelSourceStatusService());
 		const authentication = createAuthenticationServices(options.microsoft ?? { accounts: [] }, disposables.add(new Emitter()));
+		const onDidChangeContext = disposables.add(new Emitter<IContextKeyChangeEvent>());
+		let clientByokEnabled = true;
 
 		const registrar = disposables.add(new AgentHostModelSourceRegistrar(
 			new class extends mock<IAgentHostConnectionsService>() {
@@ -334,12 +337,16 @@ suite('AgentHostModelSourceRegistrar', () => {
 			languageModelsService,
 			languageModelsConfigurationService,
 			new class extends mock<IChatEntitlementService>() {
-				override readonly clientByokEnabled = true;
+				override get clientByokEnabled() { return clientByokEnabled; }
+				override readonly entitlement = options.signedOut ? ChatEntitlement.Unknown : ChatEntitlement.Pro;
+				override readonly onDidChangeEntitlement = Event.None;
 				override readonly sentiment = { hidden: false };
 				override readonly onDidChangeSentiment = Event.None;
 			},
 			configurationService,
-			new MockContextKeyService(),
+			new class extends MockContextKeyService {
+				override get onDidChangeContext() { return onDidChangeContext.event; }
+			},
 			statusService,
 			authentication.authenticationService,
 			authentication.authenticationExtensionsService,
@@ -363,6 +370,12 @@ suite('AgentHostModelSourceRegistrar', () => {
 			async setEnabled(enabled: boolean, setting = AgentHostByokDirectEndpointsSettingId) {
 				await configurationService.setUserConfiguration(setting, enabled);
 				configurationService.onDidChangeConfigurationEmitter.fire({ source: ConfigurationTarget.USER, affectedKeys: new Set([setting]), change: { keys: [setting], overrides: [] }, affectsConfiguration: section => section === setting });
+			},
+			/** The Copilot extension reports whether client BYOK is allowed. */
+			setClientByokEnabled(enabled: boolean) {
+				clientByokEnabled = enabled;
+				const key = ChatEntitlementContextKeys.clientByokEnabled.key;
+				onDidChangeContext.fire({ affectsSome: keys => keys.has(key), allKeysContainedIn: keys => keys.has(key) });
 			},
 		};
 	}
@@ -438,6 +451,8 @@ suite('AgentHostModelSourceRegistrar', () => {
 
 	test('registers a group its configuration describes once the Copilot extension is scanned, without waiting for the vendor\'s provider', async () => {
 		const { connection, root, statusService, contributeVendor } = createRegistrar({
+			// The extension allows client BYOK for a user it knows is signed out.
+			signedOut: true,
 			languageModels: {
 				groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, toolCalling: true, vision: false, maxInputTokens: 100, maxOutputTokens: 20 }] }],
 				// The provider never lists the group's models, as when the extension can't start it.
@@ -464,6 +479,34 @@ suite('AgentHostModelSourceRegistrar', () => {
 			keys: ['key-1'],
 			// The identifier the bridge would list the model under.
 			served: ['customendpoint/Example/gpt-x'],
+		});
+	});
+
+	test('withdraws a group read from the configuration as it does one its provider listed, once client BYOK isn\'t allowed', async () => {
+		const grokId = getByokModelSourceId('copilotcli', { vendor: 'xai', group: 'Grok' });
+		const { connection, modelSources, statusService, setClientByokEnabled } = createRegistrar({
+			signedOut: true,
+			languageModels: {
+				groups: [
+					{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.first}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] },
+					{ name: 'Grok', vendor: 'xai', apiKey: '${input:chat.lm.secret.xai}' },
+				],
+				metadata: new Map([['xai/Grok/grok-4', metadataOf('xai', 'grok-4')]]),
+				// Only xAI's provider has listed its models.
+				resolvedVendors: new Set(['xai']),
+				keys: new Map(),
+			},
+		});
+		await timeout(0);
+		const registered = modelSources().map(modelSource => modelSource.id);
+		setClientByokEnabled(false);
+		await timeout(0);
+
+		assert.deepStrictEqual({ registered, actions: connection.actions.map(action => action.type === ActionType.RootModelSourceRemoved ? `removed ${action.modelSourceId}` : action.type), remaining: modelSources(), served: [...statusService.locallyServedModels] }, {
+			registered: [SOURCE_ID, grokId],
+			actions: [ActionType.RootModelSourceRegisterRequested, ActionType.RootModelSourceRegisterRequested, `removed ${SOURCE_ID}`, `removed ${grokId}`],
+			remaining: [],
+			served: [],
 		});
 	});
 
@@ -1520,9 +1563,9 @@ suite('getByokModelSources', () => {
 		];
 		const sourcesOf = (models: IFakeLanguageModels) => {
 			const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
-			return getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService());
+			return getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, true);
 		};
-		// The extension hasn't started the vendors' providers.
+		// The user is signed out, and the extension hasn't started the vendors' providers.
 		const fromConfiguration = sourcesOf({ groups, metadata: new Map(), resolvedVendors: new Set(), keys: new Map() });
 		// Until the extension is scanned, the window waits for the providers, which list the models with this metadata.
 		const fromProviders = sourcesOf({
@@ -1568,6 +1611,30 @@ suite('getByokModelSources', () => {
 		]);
 	});
 
+	test('reads a group from the configuration only once client BYOK is confirmed allowed: signed out, or once the provider has listed', () => {
+		const models: IFakeLanguageModels = {
+			groups: [{ name: 'Example', vendor: 'customendpoint', apiKey: '${input:chat.lm.secret.example}', models: [{ id: 'gpt-x', name: 'GPT X', url: PUBLIC_URL, maxOutputTokens: 20 }] }],
+			metadata: new Map(),
+			resolvedVendors: new Set(),
+			keys: new Map(),
+			// The provider failed to list the group's models.
+			failedGroups: new Set(['customendpoint/Example']),
+		};
+		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
+		const groups = (signedOut: boolean) => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, signedOut).map(source => `${source.vendor}/${source.group}`);
+		// The extension hasn't checked whether a signed-in user's organization allows client BYOK.
+		const signedInBeforeProviderLists = groups(false);
+		const signedOut = groups(true);
+		// The extension registers the provider only once it allows client BYOK.
+		models.resolvedVendors.add('customendpoint');
+
+		assert.deepStrictEqual({ signedInBeforeProviderLists, signedOut, signedInOnceProviderListed: groups(false) }, {
+			signedInBeforeProviderLists: [],
+			signedOut: ['customendpoint/Example'],
+			signedInOnceProviderListed: ['customendpoint/Example'],
+		});
+	});
+
 	test('waits for the provider of a group whose configuration doesn\'t say how the provider lists its models', () => {
 		const models: IFakeLanguageModels = {
 			groups: [
@@ -1588,7 +1655,8 @@ suite('getByokModelSources', () => {
 			failedGroups: new Set(['azure/Foundry']),
 		};
 		const { languageModelsService, languageModelsConfigurationService } = createLanguageModelServices(models);
-		const summary = () => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService()).map(source => ({ group: `${source.vendor}/${source.group}`, models: source.definition.models.map(model => `${model.name} (${model.maxInputTokens})`) }));
+		// Signed out, the configuration could be read, but doesn't say how the provider lists these models.
+		const summary = () => getByokModelSources(languageModelsService, languageModelsConfigurationService, new NullLogService(), [], undefined, undefined, true).map(source => ({ group: `${source.vendor}/${source.group}`, models: source.definition.models.map(model => `${model.name} (${model.maxInputTokens})`) }));
 		const starting = summary();
 		models.resolvedVendors.add('customendpoint').add('azure');
 

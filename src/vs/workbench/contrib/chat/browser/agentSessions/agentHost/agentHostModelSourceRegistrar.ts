@@ -30,7 +30,7 @@ import { ITelemetryService } from '../../../../../../platform/telemetry/common/t
 import { IWorkbenchContribution } from '../../../../../common/contributions.js';
 import { IAuthenticationAccessService } from '../../../../../services/authentication/browser/authenticationAccessService.js';
 import { IAuthenticationExtensionsService, IAuthenticationService, type AuthenticationSessionAccount } from '../../../../../services/authentication/common/authentication.js';
-import { ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
+import { ChatEntitlement, ChatEntitlementContextKeys, IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { getLanguageModelSecretStorageKey, getModelContextWindowTotal, ILanguageModelsService, type ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { ILanguageModelsConfigurationService, type ILanguageModelsProviderGroup } from '../../../common/languageModelsConfiguration.js';
 import { acceptsModelSourceFormat, ConnectionModelSourceRegistrar, type IDesiredModelSource, type IModelSourceFormat } from './agentHostConnectionModelSourceRegistrar.js';
@@ -345,14 +345,17 @@ function getConfiguredModels(vendor: string, group: ILanguageModelsProviderGroup
  * out without `microsoftAccount`. The models of a vendor that
  * {@link IByokVendorModelSources.listsConfiguredModel} are read from the
  * configuration as its provider lists them, so they don't wait for the Copilot
- * extension to start it. Other models are those the provider listed. While a
- * vendor's provider is (re)starting and hasn't listed its models, or failed to
- * list a group's models, the sources from `previous` are kept if their group's
- * credential is unchanged, so an extension host restart or a network error
- * doesn't withdraw them. `routes`, when given, counts why each model left out
- * keeps using the bridge.
+ * extension to start it, once client BYOK is confirmed allowed for the vendor:
+ * the user is confirmed `signedOut`, whom the extension always allows, or the
+ * vendor's provider has listed its models since it registered, which the
+ * extension registers it for only while it allows client BYOK. Other models
+ * are those the provider listed. While a vendor's provider is (re)starting and
+ * hasn't listed its models, or failed to list a group's models, the sources from
+ * `previous` are kept if their group's credential is unchanged, so an extension
+ * host restart or a network error doesn't withdraw them. `routes`, when given,
+ * counts why each model left out keeps using the bridge.
  */
-export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes): IByokModelSource[] {
+export function getByokModelSources(languageModelsService: ILanguageModelsService, languageModelsConfigurationService: ILanguageModelsConfigurationService, logService: ILogService, previous: readonly IByokModelSource[] = [], microsoftAccount?: AuthenticationSessionAccount, routes?: ByokModelRoutes, signedOut = false): IByokModelSource[] {
 	const configuredGroups = languageModelsConfigurationService.getLanguageModelsProviderGroups();
 	const keepPrevious = (vendor: string, group: string) => previous.filter(source => source.vendor === vendor && source.group === group
 		&& configuredGroups.some(candidate => candidate.vendor === vendor && candidate.name === source.group && getAccountId(candidate, microsoftAccount) === source.accountId));
@@ -362,9 +365,11 @@ export function getByokModelSources(languageModelsService: ILanguageModelsServic
 	const listedMetadata = new Map<string, IByokModelMetadata>();
 	for (const vendorSources of byokVendorModelSources) {
 		const { vendor } = vendorSources;
-		// The provider gets a group's settings only while the extension contributes the vendor with a configuration schema.
-		const listsConfiguredModel = languageModelsService.getVendor(vendor)?.configuration ? vendorSources.listsConfiguredModel : undefined;
 		const providerGroups = languageModelsService.hasResolvedVendor(vendor) ? languageModelsService.getLanguageModelGroups(vendor) : undefined;
+		// Until client BYOK is confirmed allowed, the `clientByokEnabled` gate only has its default, so organization policy
+		// can't be known. The provider gets a group's settings only while the extension contributes the vendor with a
+		// configuration schema.
+		const listsConfiguredModel = (signedOut || providerGroups) && languageModelsService.getVendor(vendor)?.configuration ? vendorSources.listsConfiguredModel : undefined;
 		const groupNames = new Set<string>();
 		// The configuration file has each group's current settings, including a replaced key.
 		for (const configured of configuredGroups) {
@@ -555,7 +560,9 @@ type ByokModelRouteClassification = {
  * Models the runtime can't call the way the vendor's own provider does are left
  * out, and keep using the window's bridge. A group whose models the
  * configuration describes in full is registered without waiting for the
- * Copilot extension to start the vendor's provider.
+ * Copilot extension to start the vendor's provider, once client BYOK is
+ * confirmed allowed: the user is signed out, or the provider has listed its
+ * models.
  *
  * Every window and device that has a group configured registers the same
  * source, by the group's ID and its definition. A window removes a
@@ -622,6 +629,8 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 			Event.debounce(this._languageModelsService.onDidChangeLanguageModels, () => undefined, 500),
 			// The extension contributes the vendors whose groups are read from the configuration as it is scanned, before it starts.
 			this._languageModelsService.onDidChangeLanguageModelVendors,
+			// Whether the user is confirmed signed out, which allows reading the groups from the configuration.
+			this._chatEntitlementService.onDidChangeEntitlement,
 			onDidChangeSettings,
 		)(() => this._update()));
 		// A refreshed token changes neither the accounts nor the choice between them.
@@ -643,10 +652,12 @@ export class AgentHostModelSourceRegistrar extends Disposable implements IWorkbe
 		const enabled = areByokModelSourcesEnabled(this._configurationService, this._chatEntitlementService);
 		const previous = this._sources;
 		const routes = enabled && this._configurationReady ? new ByokModelRoutes() : undefined;
-		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes) : [];
+		// Unresolved, not signed out, until the window has checked whether the user is signed in.
+		const signedOut = this._chatEntitlementService.entitlement === ChatEntitlement.Unknown;
+		this._sources = enabled ? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, this._logService, previous, this._microsoftAccount, routes, signedOut) : [];
 		this._bridgeRoutes = routes;
 		this._candidateSources = !this._experimentTriggerLogged && this._configurationReady && couldEnableByokModelSources(this._configurationService, this._chatEntitlementService)
-			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT)
+			? getByokModelSources(this._languageModelsService, this._languageModelsConfigurationService, new NullLogService(), [], ANY_MICROSOFT_ACCOUNT, undefined, signedOut)
 			: [];
 		this._trackAccountIds();
 		// A source that disappears while this window serves its group's vendor is one the user removed from the
