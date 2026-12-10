@@ -20,7 +20,7 @@ import { CompletionItemKind, type CompletionsResult, type SubscribeResult } from
 import { McpServerStatus } from '../../../../common/state/protocol/state.js';
 import { PROTOCOL_VERSION } from '../../../../common/state/protocol/version/registry.js';
 import { ActionType, type ChatErrorAction, type ChatToolCallCompleteAction, type ChatToolCallContentChangedAction, type ChatToolCallReadyAction, type ChatToolCallStartAction } from '../../../../common/state/sessionActions.js';
-import { CustomizationType, MessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallStatus, ToolResultContentType, type ChangesetState, type ChatState, type SessionState } from '../../../../common/state/sessionState.js';
+import { CustomizationType, MessageKind, ResponsePartKind, ROOT_STATE_URI, ToolCallStatus, ToolResultContentType, type ChangesetState, type ChatState, type SessionState, getTurnResponseParts } from '../../../../common/state/sessionState.js';
 import type { TerminalCommandPart, TerminalState } from '../../../../common/state/protocol/channels-terminal/state.js';
 import { assertToolCallCompleteText, createRealSession, dispatchTurn, driveChatTurnToCompletion, driveTurnToCompletion, getMarkdownResponseText, initTestGitRepo, resolveGitHubToken, terminalResourceFromContent } from '../harness/agentHostE2ETestHarness.js';
 import { expandShellToolName } from '../harness/shellToolNames.js';
@@ -566,7 +566,7 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 		assert.strictEqual(outputText, expected);
 		context.client.notify('unsubscribe', { channel: defaultChatChannel(sessionUri) });
 		const snapshot = await fetchSessionWithChat(context.client, sessionUri);
-		const restoredCall = snapshot.turns.flatMap(turn => turn.responseParts)
+		const restoredCall = snapshot.turns.flatMap(turn => getTurnResponseParts(turn))
 			.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === shellStart?.toolCallId);
 		const restoredTerminal = restoredCall?.kind === ResponsePartKind.ToolCall && restoredCall.toolCall.status === ToolCallStatus.Completed
 			? restoredCall.toolCall.content?.find(content => content.type === ToolResultContentType.Terminal)
@@ -723,10 +723,10 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 		await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
 		const restored = await fetchSessionWithChat(context.client, sessionUri);
 
-		const beforeToolCalls = before.turns.flatMap(turn => turn.responseParts).filter(part => part.kind === ResponsePartKind.ToolCall).length;
+		const beforeToolCalls = before.turns.flatMap(turn => getTurnResponseParts(turn)).filter(part => part.kind === ResponsePartKind.ToolCall).length;
 		assert.ok(beforeToolCalls > 0);
 		assert.deepStrictEqual({
-			restoredToolCalls: restored.turns.flatMap(turn => turn.responseParts).filter(part => part.kind === ResponsePartKind.ToolCall).length,
+			restoredToolCalls: restored.turns.flatMap(turn => getTurnResponseParts(turn)).filter(part => part.kind === ResponsePartKind.ToolCall).length,
 			content: readFileSync(join(workspace, 'history.txt'), 'utf8'),
 		}, {
 			restoredToolCalls: beforeToolCalls,
@@ -740,16 +740,16 @@ export function defineCopilotCoverageTests(context: IAgentHostE2ETestContext): v
 		const turnId = 'turn-shell-history-restart';
 		await driveTurnToCompletion(context.client, sessionUri, turnId, 'Run exactly `node -e "process.exit(5)"` with bash, then reply exactly "failed as expected".', 1);
 		const before = await fetchSessionWithChat(context.client, sessionUri);
-		const beforeToolCall = before.turns.find(turn => turn.id === turnId)?.responseParts
-			.find(part => part.kind === ResponsePartKind.ToolCall);
+		const beforeToolCall = getTurnResponseParts(before.turns.find(turn => turn.id === turnId))
+			?.find(part => part.kind === ResponsePartKind.ToolCall);
 		assert.ok(beforeToolCall?.kind === ResponsePartKind.ToolCall);
 
 		await context.restartServer();
 		await initialize('shell-history-restart-client', workspace);
 		await context.client.call<SubscribeResult>('subscribe', { channel: sessionUri });
 		const restored = await fetchSessionWithChat(context.client, sessionUri);
-		const restoredToolCall = restored.turns.find(turn => turn.id === turnId)?.responseParts
-			.find(part => part.kind === ResponsePartKind.ToolCall);
+		const restoredToolCall = getTurnResponseParts(restored.turns.find(turn => turn.id === turnId))
+			?.find(part => part.kind === ResponsePartKind.ToolCall);
 		const beforeSuccess = beforeToolCall.toolCall.status === ToolCallStatus.Completed ? beforeToolCall.toolCall.success : undefined;
 		const restoredSuccess = restoredToolCall?.kind === ResponsePartKind.ToolCall && restoredToolCall.toolCall.status === ToolCallStatus.Completed ? restoredToolCall.toolCall.success : undefined;
 

@@ -20,7 +20,7 @@ import { runWithFakedTimers } from '../../../../../../base/test/common/virtualSc
 import { CloudSandboxRequestError, ICloudSandboxApiService } from '../../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
 import { toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { RemoteAgentHostConnectionStatus } from '../../../../../../platform/agentHost/common/remoteAgentHostService.js';
-import { createActiveTurn, createChatState, createDefaultChatSummary, createSessionState, MessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { createActiveTurn, createChatState, createDefaultChatSummary, createSessionState, MessageKind, ResponsePartKind, SessionStatus, ToolCallConfirmationReason, ToolCallStatus, ToolResultContentType, TurnState, requireMaterializedTurn } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { IReplayedTaskHistory } from '../../../../../../platform/agentHost/common/taskEventReplay.js';
 import { TestInstantiationService } from '../../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -724,7 +724,7 @@ suite('CloudSandboxSessionHandler', () => {
 		const recorded = recordedHistory();
 		const chat = recorded.sessions[0].chats.get(recorded.sessions[0].defaultChat)!;
 		chat.turns[0] = {
-			...chat.turns[0],
+			...requireMaterializedTurn(chat.turns[0]),
 			message: { ...chat.turns[0].message, model: { id: 'raw-model' } },
 			responseParts: [{ kind: ResponsePartKind.Markdown, id: 'markdown', content: 'Recorded response' }],
 			usage: { model: 'raw-model', inputTokens: 100, outputTokens: 20 },
@@ -1203,7 +1203,7 @@ suite('CloudSandboxSessionHandler', () => {
 
 	test('restores tool-result image bytes without connecting and releases them with the session', async () => {
 		const history = recordedHistory();
-		history.sessions[0].chats.get(history.sessions[0].defaultChat)!.turns[0].responseParts.push({
+		requireMaterializedTurn(history.sessions[0].chats.get(history.sessions[0].defaultChat)!.turns[0]).responseParts.push({
 			kind: ResponsePartKind.ToolCall, toolCall: {
 				toolCallId: 'view', toolName: 'view', displayName: 'View', invocationMessage: 'View', pastTenseMessage: 'Viewed',
 				status: ToolCallStatus.Completed, success: true, confirmed: ToolCallConfirmationReason.NotNeeded,

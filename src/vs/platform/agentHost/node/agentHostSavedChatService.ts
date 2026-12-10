@@ -21,7 +21,7 @@ import { getWorkingDirectoryScopeId } from '../common/agentHostWorkingDirectorie
 import { parseFolderChangesetOwnerUri } from '../common/changesetUri.js';
 import type { IAgentHostSessionStateStore } from '../common/agentHostSessionStateStore.js';
 import type { ISessionDatabase, ISessionDataService } from '../common/sessionDataService.js';
-import { ChatOriginKind, ResponsePartKind, type ChatOrigin, type ResponsePart, type Turn } from '../common/state/protocol/channels-chat/state.js';
+import { ChatOriginKind, ResponsePartKind, type ChatOrigin, type ResponsePart, type MaterializedTurn } from '../common/state/protocol/channels-chat/state.js';
 import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, isAhpChatChannel, readSessionWorkspaceless } from '../common/state/sessionState.js';
 import { decodeAgentHostCatalogPayloadData } from './agentHostCatalogProjection.js';
 import { fromCatalogChatOrigin, isAgentHostChatBacking, toSerializableJsonValue } from './agentHostCatalogSourceResolver.js';
@@ -55,7 +55,7 @@ export interface IAgentHostSavedChatReadContext extends IAgentHostSavedChatBacki
 
 /** A provider-native decoder with no source-session execution surface. */
 export interface IAgentHostSavedChatReader {
-	read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly Turn[]>;
+	read(context: IAgentHostSavedChatReadContext, token: CancellationToken): Promise<readonly MaterializedTurn[]>;
 }
 
 interface IResolvedSavedChat {
@@ -450,7 +450,7 @@ export class AgentHostSavedChatService {
 		return parsed.content.map(entry => ({ ...entry, origin: readOriginValue(entry.origin) }));
 	}
 
-	private async _hydrate(saved: IResolvedSavedChat, nativeTurns: readonly Turn[], worktrees: readonly ISessionAdditionalWorktree[]): Promise<Pick<IAgentHostSavedChat, 'turns' | 'draft'>> {
+	private async _hydrate(saved: IResolvedSavedChat, nativeTurns: readonly MaterializedTurn[], worktrees: readonly ISessionAdditionalWorktree[]): Promise<Pick<IAgentHostSavedChat, 'turns' | 'draft'>> {
 		const { session, chat, storageResource, origin, inheritedTurnId } = saved.context;
 		const owner = await this._sessionDataService.tryOpenDatabase(session);
 		let storage: IReference<ISessionDatabase> | undefined;

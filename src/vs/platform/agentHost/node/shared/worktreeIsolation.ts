@@ -25,7 +25,7 @@ import { IAgentHostSessionStateStore, type ISessionStateWorktreeCoOwner, Session
 import { getSessionPullRequestUrl, SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { DETACHED_WORKTREE_OWNER_SCHEME, DEV_CONTAINER_WORKTREE_DATA_ID_PREFIX, isAgentDevContainerWorktreeHandle } from '../../common/meta/agentDevContainerWorktreeMeta.js';
 import { AGENT_BRANCH_PREFIX, getRepositoryRootFromWorktree, getWorktreesRoot } from '../../common/worktreePaths.js';
-import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, ResponsePart, ResponsePartKind, Turn } from '../../common/state/sessionState.js';
+import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, ResponsePart, ResponsePartKind, MaterializedTurn } from '../../common/state/sessionState.js';
 import { IAgentBranchNameGenerator } from './agentBranchNameGenerator.js';
 import { IAgentHostPullRequestResolver, type IResolvedPullRequest } from './pullRequestResolver.js';
 import type { IAgentHostCredentialSource } from '../../common/agentHostCredentials.js';
@@ -37,7 +37,7 @@ export const IAgentHostWorktreeIsolation = createDecorator<IAgentHostWorktreeIso
 export interface IAgentHostWorktreePendingState {
 	readonly onDidChangeWorkingDirectoryPending: Event<string>;
 	isWorkingDirectoryPending(sessionId: string): boolean;
-	applyRestoreAnnouncement(sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]>;
+	applyRestoreAnnouncement(sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]>;
 }
 
 export interface IAgentHostWorktreeResumeService {
@@ -84,7 +84,7 @@ export interface IAgentHostWorktreeIsolation extends IAgentHostWorktreePendingSt
 	branchCompletions(workingDirectory: URI | undefined): Promise<{ items: { value: string; label: string }[] }>;
 	takePendingAnnouncement(sessionId: string): string | undefined;
 	persistCreationFailure(sessionUri: URI, sessionId: string, diagnostic: string | undefined): Promise<void>;
-	applyRestoreAnnouncement(sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]>;
+	applyRestoreAnnouncement(sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]>;
 	prepareSessionDeletion(sessionUri: URI, sessionId: string): Promise<ISessionWorktree | undefined>;
 	/** Retains the previous checkout under session ownership without using it as the current workspace. */
 	retainSessionWorktree(sessionUri: URI, sessionId: string): Promise<void>;
@@ -510,7 +510,7 @@ async function withPercentProgress<T>(
  * session is reopened. If no assistant content exists yet, a fresh markdown
  * part is inserted at the top of the first turn.
  */
-export function prependAnnouncementToFirstTurn(turns: readonly Turn[], announcement: string): readonly Turn[] {
+export function prependAnnouncementToFirstTurn(turns: readonly MaterializedTurn[], announcement: string): readonly MaterializedTurn[] {
 	if (turns.length === 0) {
 		return turns;
 	}
@@ -531,7 +531,7 @@ export function prependAnnouncementToFirstTurn(turns: readonly Turn[], announcem
 	return result;
 }
 
-function prependPartsToFirstTurn(turns: readonly Turn[], parts: readonly ResponsePart[]): readonly Turn[] {
+function prependPartsToFirstTurn(turns: readonly MaterializedTurn[], parts: readonly ResponsePart[]): readonly MaterializedTurn[] {
 	if (turns.length === 0) {
 		return turns;
 	}
@@ -1788,7 +1788,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 	 * turn while the session is fresh; this path takes over on subsequent loads
 	 * (where the synthetic announcement is not part of the agent transcript).
 	 */
-	async applyRestoreAnnouncement(sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]> {
+	async applyRestoreAnnouncement(sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 		return applySavedWorktreeAnnouncement(worktreeMetadataSource(this._sessionStateStore, this._sessionDataService), sessionUri, turns);
 	}
 
@@ -2536,7 +2536,7 @@ export class NullAgentHostWorktreeIsolation implements IAgentHostWorktreeIsolati
 	async resolveWorkingDirectoryForResume(_sessionUri: URI, _sessionId: string, workingDirectory: URI): Promise<URI> { return workingDirectory; }
 	takePendingAnnouncement(_sessionId: string): string | undefined { return undefined; }
 	async persistCreationFailure(_sessionUri: URI, _sessionId: string, _diagnostic: string | undefined): Promise<void> { }
-	async applyRestoreAnnouncement(_sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]> { return turns; }
+	async applyRestoreAnnouncement(_sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> { return turns; }
 	async prepareSessionDeletion(_sessionUri: URI, _sessionId: string): Promise<ISessionWorktree | undefined> { return undefined; }
 	async retainSessionWorktree(_sessionUri: URI, _sessionId: string): Promise<void> { }
 	async canAutomaticallyDeleteArchivedSession(_sessionUri: URI): Promise<boolean> { return true; }
@@ -2671,7 +2671,7 @@ export async function readPersistedWorktreeMetadata(source: WorktreeMetadataSour
 }
 
 /** Restores the persisted checkout notice without activating worktree lifecycle services. */
-export async function applySavedWorktreeAnnouncement(source: WorktreeMetadataSource, sessionUri: URI, turns: readonly Turn[]): Promise<readonly Turn[]> {
+export async function applySavedWorktreeAnnouncement(source: WorktreeMetadataSource, sessionUri: URI, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]> {
 	const notice = await readPersistedWorktreeNotice(source, sessionUri).catch(() => undefined);
 	if (notice?.kind === 'failure') {
 		return prependPartsToFirstTurn(turns, [buildWorktreeFailureNotification(notice.diagnostic)]);

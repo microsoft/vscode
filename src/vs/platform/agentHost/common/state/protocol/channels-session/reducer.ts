@@ -266,6 +266,13 @@ export function sessionReducer(state: SessionState, action: SessionAction, log?:
 				: stateWithoutChangesets;
 		}
 
+		case ActionType.SessionRepositoriesChanged: {
+			const { repositories: _omit, ...stateWithoutRepositories } = state;
+			return action.repositories
+				? { ...stateWithoutRepositories, repositories: action.repositories }
+				: stateWithoutRepositories;
+		}
+
 		case ActionType.SessionConfigChanged:
 			if (!state.config) {
 				return state;

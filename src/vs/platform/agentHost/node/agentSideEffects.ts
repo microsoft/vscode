@@ -87,6 +87,7 @@ import {
 	type SkillCustomization,
 	type ToolCallContributor,
 	type IModelRoutedInfo,
+	requireMaterializedTurn,
 } from '../common/state/sessionState.js';
 import { AhpErrorCodes } from '../common/state/sessionProtocol.js';
 import { AgentHostInputRequestTracker } from './agentHostInputRequestTracker.js';
@@ -2523,7 +2524,7 @@ export class AgentSideEffects extends Disposable {
 		}
 		let resolution;
 		try {
-			resolution = await agent.resolveTurnModel(chatUri, { turnId, selection, text, previousTurns: this._stateManager.getChatState(turnChannel)?.turns ?? [], situation, ...(customAgent ? { agent: customAgent } : {}) }, context, CancellationToken.None);
+			resolution = await agent.resolveTurnModel(chatUri, { turnId, selection, text, previousTurns: (this._stateManager.getChatState(turnChannel)?.turns ?? []).map(turn => requireMaterializedTurn(turn)), situation, ...(customAgent ? { agent: customAgent } : {}) }, context, CancellationToken.None);
 		} catch (err) {
 			this._turnTracker.updateFusionTelemetry(turnChannel, turnId, { modelRouterOutcome: 'failed' satisfies ModelRouterOutcome });
 			// The router's model source can't serve the turn: it fails, as it does for any model of an unavailable source.

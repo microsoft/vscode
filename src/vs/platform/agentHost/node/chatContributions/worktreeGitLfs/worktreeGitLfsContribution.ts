@@ -10,7 +10,7 @@ import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostC
 import { IAgentHostSessionStateStore } from '../../../common/agentHostSessionStateStore.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../../common/meta/agentSystemNotificationMeta.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { ResponsePartKind, type ResponsePart, type Turn } from '../../../common/state/sessionState.js';
+import { ResponsePartKind, type ResponsePart, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { AgentHostStateManager, IAgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostChatOwnershipService } from '../../agentHostChatOwnershipService.js';
 import { readSessionAdditionalWorktrees } from '../../shared/sessionAdditionalWorktrees.js';
@@ -68,7 +68,7 @@ export class WorktreeGitLfsContribution extends Disposable implements IAgentHost
 		}
 	}
 
-	onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		if (turns.some(turn => turn.responseParts.some(isGitLfsWarning))) {
 			this._context.memento(warnedDirectoryKey, context.chat).set(WARNING_IN_HISTORY, undefined);
 		}

@@ -17,7 +17,7 @@ import { AgentSession } from '../../../common/agent.js';
 import { AgentHostWorkspaceSnapshotEnabledConfigKey, platformRootSchema } from '../../../common/agentHostSchema.js';
 import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostChatContributionContext, type IDispatchedAction, type IHydrationContext, type IOutgoingTurn, type ISendContribution } from '../../../common/agentHostChatContributionsService.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { ChatOriginKind, isAhpChatChannel, type Turn, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
+import { ChatOriginKind, isAhpChatChannel, type MaterializedTurn, type URI as ProtocolURI } from '../../../common/state/sessionState.js';
 import { IAgentConfigurationService } from '../../agentConfigurationService.js';
 import { resolveAgentHostFileCompletionRoots } from '../../agentHostFileCompletionUtils.js';
 import { AgentHostStateManager, ChatRemovalReason, IAgentHostStateManager } from '../../agentHostStateManager.js';
@@ -225,7 +225,7 @@ export class WorkspaceContextContribution extends Disposable implements IAgentHo
 	}
 
 	/** A restored chat with history already has a provider conversation. */
-	onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		if (turns.length > 0) {
 			this._context.memento(providerTurnSeenMemento, context.chat).set(true, undefined);
 		}

@@ -13,7 +13,7 @@ import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
 import { describeModelRouterModel, describeModelRouterSituation, modelRouterSituationFor, type IModelRouterSituation } from '../../common/modelRouterSituation.js';
 import { isReasoningEffortLevel, ReasoningEffortConfigKey, reasoningEffortLevels } from '../../common/reasoningEffort.js';
-import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn } from '../../common/state/sessionState.js';
+import { ResponsePartKind, ToolCallStatus, type IModelRoutedInfo, type ModelSelection, type Turn, getTurnResponseParts } from '../../common/state/sessionState.js';
 import type { IModelRouterFile } from '../../common/modelRouterFiles.js';
 import { firstModelRouterError } from './copilotModelRouterCatalog.js';
 import { describeModelRouterDecision } from './copilotModelRouterDecision.js';
@@ -319,7 +319,7 @@ export class CopilotModelRouter {
 		const { previousTurns } = request;
 		const lastTurn = previousTurns.at(-1);
 		// Only the tools the agent ran: a row the host added to the turn, such as this router's own decision, is not one.
-		const toolCalls = lastTurn?.responseParts.flatMap(part => part.kind === ResponsePartKind.ToolCall && !isPresentationOnlyToolCall(part.toolCall) ? [part.toolCall] : []) ?? [];
+		const toolCalls = getTurnResponseParts(lastTurn)?.flatMap(part => part.kind === ResponsePartKind.ToolCall && !isPresentationOnlyToolCall(part.toolCall) ? [part.toolCall] : []) ?? [];
 		const pickRequest: IModelRouterPickRequest = {
 			text: request.text,
 			candidates: context.candidates,
@@ -479,8 +479,8 @@ function describeFailure(router: IModelRouter, error: unknown, model: string): s
 
 /** The text of a turn's final assistant message: its last markdown part. */
 function finalResponseText(turn: Turn): string {
-	for (let i = turn.responseParts.length - 1; i >= 0; i--) {
-		const part = turn.responseParts[i];
+	for (let i = getTurnResponseParts(turn).length - 1; i >= 0; i--) {
+		const part = getTurnResponseParts(turn)[i];
 		if (part.kind === ResponsePartKind.Markdown) {
 			return part.content;
 		}

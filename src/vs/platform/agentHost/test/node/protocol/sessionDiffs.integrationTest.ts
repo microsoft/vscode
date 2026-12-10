@@ -5,18 +5,19 @@
 
 import assert from 'assert';
 import * as cp from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { timeout } from '../../../../../base/common/async.js';
 import { join } from '../../../../../base/common/path.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { getWorkingDirectoryScopeId } from '../../../common/agentHostWorkingDirectories.js';
-import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildSessionChangesetUri, buildUncommittedChangesetUri, ChangesetKind } from '../../../common/changesetUri.js';
+import { buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildRepositoryChangesetUriTemplate, buildSessionChangesetUri, buildUncommittedChangesetUri, ChangesetKind, expandRepositoryChangesetUriTemplate } from '../../../common/changesetUri.js';
 import { ChangesetOperationTargetKind } from '../../../common/state/protocol/channels-changeset/commands.js';
 import { ListSessionsResult, SubscribeResult } from '../../../common/state/protocol/commands.js';
 import type { ChangesetContentChangedAction, SessionAddedParams, SessionSummaryChangedParams } from '../../../common/state/sessionActions.js';
 import { PROTOCOL_VERSION } from '../../../common/state/protocol/version/registry.js';
-import { ChangesetStatus, ROOT_STATE_URI, type ChangesetState, type ChatState, type SessionState } from '../../../common/state/sessionState.js';
+import { AhpErrorCodes } from '../../../common/state/sessionProtocol.js';
+import { ChangesetStatus, ROOT_STATE_URI, type Changeset, type ChangesetState, type ChatState, type SessionState } from '../../../common/state/sessionState.js';
 import { defaultChatChannel } from '../hostDefaultChats.js';
 import {
 	dispatchTurnStarted,
@@ -438,6 +439,119 @@ const hasGit = (() => {
 				committed: { frontend: withCommit('README.md'), backend: withoutCommit() },
 			},
 			notesExists: false,
+		});
+	});
+
+	/** The state of `channel` once `ready` holds for it, or as it is after a while. */
+	async function waitForState<T>(channel: string, ready: (state: T) => boolean): Promise<T> {
+		let state = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as T;
+		for (let attempt = 0; !ready(state) && attempt < 100; attempt++) {
+			await timeout(100);
+			state = (await client.call<SubscribeResult>('subscribe', { channel })).snapshot!.state as T;
+		}
+		return state;
+	}
+
+	const templatesOf = (changesets: readonly Changeset[] | undefined) => (changesets ?? [])
+		.filter(changeset => changeset.changeKind === ChangesetKind.Branch || changeset.changeKind === ChangesetKind.Uncommitted)
+		.map(changeset => `${changeset.changeKind} ${changeset.uriTemplate}`);
+
+	test('a client with repositoryChangesets gets each repository of a session of several folders, and its own changes and operations under its id', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(60_000, 180_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-repository-changesets-folders', capabilities: { repositoryChangesets: {} } });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [frontend, backend].map(root => URI.file(root).toString()), config: { isolation: 'folder' } });
+		const chat = defaultChatChannel(session);
+		await client.call('subscribe', { channel: chat });
+		await runTerminalEdit(session, 'turn-frontend', join(frontend, 'README.md'));
+		await runTerminalEdit(session, 'turn-backend', join(backend, 'README.md'));
+		const sessionState = await waitForState<SessionState>(session, state => state.repositories?.length === 2);
+		const chatState = await waitForState<ChatState>(chat, state => state.repositories?.length === 2 && templatesOf(state.changesets).length === 2);
+		const [ofFrontend, ofBackend] = sessionState.repositories!;
+		const uncommitted = (id: string) => expandRepositoryChangesetUriTemplate(buildRepositoryChangesetUriTemplate(chat, ChangesetKind.Uncommitted), id);
+		const branch = (id: string) => expandRepositoryChangesetUriTemplate(buildRepositoryChangesetUriTemplate(chat, ChangesetKind.Branch), id);
+
+		const frontendChanges = snapshotOf(await readChangeset(uncommitted(ofFrontend.id), withCommit('README.md')));
+		const backendChanges = await readChangeset(uncommitted(ofBackend.id), withCommit('README.md'));
+		const backendBranch = await waitForState<ChangesetState>(branch(ofBackend.id), state => state.status === ChangesetStatus.Ready && state.files.length > 0);
+		// Discarding through the repository's own changeset changes that repository only
+		await client.call('invokeChangesetOperation', { channel: uncommitted(ofBackend.id), operationId: 'discard-changes', target: { kind: ChangesetOperationTargetKind.Resource, resource: backendChanges.uris[0] } }, getAgentHostE2ETestTimeout(10_000, 30_000));
+
+		assert.deepStrictEqual({
+			roots: sessionState.repositories!.map(repository => repository.root),
+			chatIds: chatState.repositories!.map(repository => repository.id),
+			chatTemplates: templatesOf(chatState.changesets),
+			sessionTemplates: templatesOf(sessionState.changesets),
+			frontend: frontendChanges,
+			backend: snapshotOf(backendChanges),
+			backendBranchFiles: backendBranch.files.map(file => (file.edit.after?.uri ?? file.edit.before?.uri)?.split('/').pop()),
+			backendAfterDiscard: snapshotOf(await readChangeset(uncommitted(ofBackend.id), withoutCommit())),
+			frontendAfterDiscard: snapshotOf(await readChangeset(uncommitted(ofFrontend.id), withCommit('README.md'))),
+		}, {
+			// Git's root of each folder's repository
+			roots: [frontend, backend].map(root => URI.file(realpathSync(root)).toString()),
+			chatIds: [ofFrontend.id, ofBackend.id],
+			chatTemplates: [`branch ${chat}/changeset/branch/{repositoryId}`, `uncommitted ${chat}/changeset/uncommitted/{repositoryId}`],
+			sessionTemplates: [`branch ${session}/changeset/branch/{repositoryId}`, `uncommitted ${session}/changeset/uncommitted/{repositoryId}`],
+			frontend: withCommit('README.md'),
+			backend: withCommit('README.md'),
+			backendBranchFiles: ['README.md'],
+			backendAfterDiscard: withoutCommit(),
+			frontendAfterDiscard: withCommit('README.md'),
+		});
+	});
+
+	test('a client with repositoryChangesets gets the repositories found in a folder, each with its own Uncommitted changes and Commit', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(30_000, 120_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-repository-changesets-nested', capabilities: { repositoryChangesets: {} } });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [URI.file(tmpRoot).toString()], config: { isolation: 'folder' } });
+		const chat = defaultChatChannel(session);
+		await client.call('subscribe', { channel: chat });
+		for (const [turnId, root] of [['turn-frontend', frontend], ['turn-backend', backend]] as const) {
+			await runTerminalEdit(session, turnId, join(root, 'README.md'));
+		}
+		const chatState = await waitForState<ChatState>(chat, state => state.repositories?.length === 2);
+		const uncommitted = (name: string) => expandRepositoryChangesetUriTemplate(buildRepositoryChangesetUriTemplate(chat, ChangesetKind.Uncommitted), chatState.repositories!.find(repository => repository.root.endsWith(`/${name}`))!.id);
+
+		assert.deepStrictEqual({
+			names: chatState.repositories!.map(repository => repository.root.split('/').pop()).sort(),
+			frontend: snapshotOf(await readChangeset(uncommitted('frontend'), withCommit('README.md'))),
+			backend: snapshotOf(await readChangeset(uncommitted('backend'), withCommit('README.md'))),
+		}, {
+			names: ['backend', 'frontend'],
+			frontend: withCommit('README.md'),
+			backend: withCommit('README.md'),
+		});
+	});
+
+	test('an id that is not one of the owner\'s repositories gives an error state and keeps the subscription, and a client without repositoryChangesets keeps the static entries', async function () {
+		this.timeout(getAgentHostE2ETestTimeout(30_000, 120_000));
+		const [frontend, backend] = [createRepository('frontend'), createRepository('backend')];
+		await client.call('initialize', { protocolVersions: [PROTOCOL_VERSION], clientId: 'test-repository-changesets-unknown' });
+		const session = nextSessionUri();
+		await client.call('createSession', { channel: session, provider: 'mock', workingDirectories: [frontend, backend].map(root => URI.file(root).toString()), config: { isolation: 'folder' } });
+		const chat = defaultChatChannel(session);
+		const chatState = await waitForState<ChatState>(chat, state => state.repositories?.length === 2 && templatesOf(state.changesets).length === 2);
+		const unknown = expandRepositoryChangesetUriTemplate(buildRepositoryChangesetUriTemplate(chat, ChangesetKind.Uncommitted), 'unknown');
+		const state = (await client.call<SubscribeResult>('subscribe', { channel: unknown })).snapshot!.state as ChangesetState;
+
+		assert.deepStrictEqual({
+			templates: templatesOf(chatState.changesets).filter(template => template.includes('{repositoryId}')),
+			listsRepositories: chatState.repositories!.length,
+			status: state.status,
+			errorType: state.error?.errorType,
+			errorCode: state.error?.errorCode,
+			files: state.files,
+		}, {
+			templates: [],
+			listsRepositories: 2,
+			status: ChangesetStatus.Error,
+			errorType: 'repositoryNotFound',
+			errorCode: AhpErrorCodes.RepositoryNotFound,
+			files: [],
 		});
 	});
 });

@@ -587,6 +587,9 @@ function isBehaviorSnapshotNoise(type: ActionType): boolean {
 		case ActionType.SessionInputNeededRemoved:
 		case ActionType.SessionCustomizationsChanged:
 		case ActionType.SessionChangesetsChanged:
+		// Repositories come from Git discovery, which completes at no fixed point of a turn
+		case ActionType.SessionRepositoriesChanged:
+		case ActionType.ChatRepositoriesChanged:
 		case ActionType.SessionMetaChanged:
 		case ActionType.SessionActivityChanged:
 		case ActionType.ChatActivityChanged:

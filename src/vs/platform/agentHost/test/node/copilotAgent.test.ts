@@ -91,7 +91,7 @@ import { subagentChatUri } from '../../common/agentHostChatMinting.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, createUnknownAgentHostClientTelemetryContext } from '../../common/agentHostTelemetry.js';
 import { ISessionDataService, type StoredAssistantResponsePart } from '../../common/sessionDataService.js';
 import { buildNonPtyShellTerminalUri } from '../../common/nonPtyShellTerminalUri.js';
-import { buildDefaultChatUri, buildChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, buildSubagentChatUri, buildSubagentSessionUri, CustomizationLoadStatus, MessageKind, readSessionEhcliAdoptable, readSessionWorkspaceless, ResponsePartKind, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, customizationId, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, type ClientPluginCustomization, type Customization, type PluginCustomization, type ToolCallResult, type Turn, RuleCustomization } from '../../common/state/sessionState.js';
+import { buildDefaultChatUri, buildChatUri, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputResponseKind, buildSubagentChatUri, buildSubagentSessionUri, CustomizationLoadStatus, MessageKind, readSessionEhcliAdoptable, readSessionWorkspaceless, ResponsePartKind, ToolCallCancellationReason, ToolCallStatus, ToolResultContentType, TurnState, customizationId, AH_META_EHCLI_ADOPTED_DB_KEY, AH_META_EHCLI_LAST_TURN_DB_KEY, AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_READ_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, type ClientPluginCustomization, type Customization, type PluginCustomization, type ToolCallResult, type MaterializedTurn, RuleCustomization, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { ChatInteractivity, ChatOriginKind, CustomizationEnablementKind, CustomizationType, McpServerStatus, SessionStatus, ToolCallContributorKind, type AgentSelection, type McpServerCustomization, type ModelSelection, type ProtectedResourceMetadata, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { readChatInputState } from '../../common/meta/agentHostChatInputState.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
@@ -1193,7 +1193,7 @@ class RecordingTelemetryService extends CapturingTelemetryService {
 
 interface IFakeAgentSession {
 	send: (prompt: string, attachments?: unknown, turnId?: string, announcement?: string) => Promise<void>;
-	getMessages: () => Promise<readonly Turn[]>;
+	getMessages: () => Promise<readonly MaterializedTurn[]>;
 	adoptRuntimeModes?: () => Promise<void>;
 	readRuntimeSelection?: () => Promise<{ readonly model: { readonly modelId?: string; readonly reasoningEffort?: string; readonly contextTier?: string; readonly autoTier?: string }; readonly agentName: string | undefined }>;
 	dispose: () => void;
@@ -9297,7 +9297,7 @@ suite('CopilotAgent', () => {
 			const session = AgentSession.uri('copilotcli', 'parent-session');
 			const parentChat = defaultChatUri(session);
 			const childChat = URI.parse(buildSubagentChatUri(session.toString(), 'tool-1'));
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'child-turn',
 				state: TurnState.Complete,
 				message: { text: 'child task', origin: { kind: MessageKind.User } },
@@ -9325,7 +9325,7 @@ suite('CopilotAgent', () => {
 			const session = AgentSession.uri('copilotcli', 'origin-required-session');
 			const parentChat = defaultChatUri(session);
 			const childChat = URI.parse(buildSubagentChatUri(session.toString(), 'tool-1'));
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'child-turn',
 				state: TurnState.Complete,
 				message: { text: 'child task', origin: { kind: MessageKind.User } },
@@ -9362,7 +9362,7 @@ suite('CopilotAgent', () => {
 			const session = AgentSession.uri('copilotcli', 'cold-peer-parent-session');
 			const parentChat = URI.parse(buildChatUri(session, 'peer-parent'));
 			const childChat = URI.parse(buildSubagentChatUri(session.toString(), 'tool-3'));
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'peer-child-turn',
 				state: TurnState.Complete,
 				message: { text: 'peer child task', origin: { kind: MessageKind.User } },
@@ -9488,7 +9488,7 @@ suite('CopilotAgent', () => {
 			const session = AgentSession.uri('copilotcli', 'legacy-subagent-session');
 			const parentChat = defaultChatUri(session);
 			const legacyChild = URI.parse(buildSubagentSessionUri(session.toString(), 'tool-7'));
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'legacy-child-turn',
 				state: TurnState.Complete,
 				message: { text: 'legacy child task', origin: { kind: MessageKind.User } },
@@ -11932,7 +11932,7 @@ suite('CopilotAgent', () => {
 				const childAgain = await agent.chats.getMessages(child, {
 					...context, origin: { kind: ChatOriginKind.Tool, chat: chat.toString(), toolCallId: 'task' },
 				});
-				const markdown = (turns: readonly Turn[]) => turns.flatMap(turn => turn.responseParts).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []);
+				const markdown = (turns: readonly MaterializedTurn[]) => turns.flatMap(turn => getTurnResponseParts(turn)).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []);
 				const shell = parent[0].responseParts.find(part => part.kind === ResponsePartKind.ToolCall && part.toolCall.toolCallId === 'shell');
 				assert.deepStrictEqual({
 					requests,
@@ -23696,14 +23696,14 @@ suite('CopilotAgent', () => {
 				async initializeSession(): Promise<void> { },
 				async remapTurnIds(mapping: ReadonlyMap<string, string>): Promise<void> { remaps.push(mapping); },
 				revalidateTelemetryBeforeRegistration,
-				async getMessages(): Promise<readonly Turn[]> { return []; },
+				async getMessages(): Promise<readonly MaterializedTurn[]> { return []; },
 				async destroySession(): Promise<void> { },
 				handleClientToolCallComplete(): void { },
 				dispose(): void { launchPlan.shellManager?.dispose(); },
 			} as unknown as CopilotAgentSession;
 		}
 
-		function makeSourceStub(workingDirectory: URI, turn: Turn, eventId?: string): { getMessages(): Promise<readonly Turn[]>; getTurnEventId(turnId: string): Promise<string | undefined>; workingDirectory: URI; dispose(): void } {
+		function makeSourceStub(workingDirectory: URI, turn: MaterializedTurn, eventId?: string): { getMessages(): Promise<readonly MaterializedTurn[]>; getTurnEventId(turnId: string): Promise<string | undefined>; workingDirectory: URI; dispose(): void } {
 			return {
 				getMessages: async () => [{ ...turn, ...(eventId ? { id: eventId } : {}) }],
 				getTurnEventId: async (turnId: string) => eventId && turnId === turn.id ? eventId : undefined,
@@ -23712,7 +23712,7 @@ suite('CopilotAgent', () => {
 			};
 		}
 
-		const sourceTurn: Turn = {
+		const sourceTurn: MaterializedTurn = {
 			id: 'source-turn',
 			state: TurnState.Complete,
 			message: { text: 'Remember FORK_ALPHA.', origin: { kind: MessageKind.User } },
@@ -23748,7 +23748,7 @@ suite('CopilotAgent', () => {
 				const source = {
 					sessionId: 'source-sdk-session',
 					sessionUri: AgentSession.uri('copilotcli', 'fork-sdk-source'),
-					getMessages: async (): Promise<readonly Turn[]> => [sourceTurn],
+					getMessages: async (): Promise<readonly MaterializedTurn[]> => [sourceTurn],
 					getForkBoundaryEventId: async (turnId: string): Promise<string | undefined> => {
 						boundaryCalls.push(turnId);
 						return options.getForkBoundaryEventId
@@ -26004,7 +26004,7 @@ suite('CopilotAgent', () => {
 				 * and echoes the message as the runtime does for a message that reaches the agent. `told` is the guidance
 				 * the hook adds to the message, or `none` for a note that ends earlier guidance.
 				 */
-				const send = async (turnId: string, router: string | false = 'team', previousTurns: Turn[] = [], reachesAgent = true) => {
+				const send = async (turnId: string, router: string | false = 'team', previousTurns: MaterializedTurn[] = [], reachesAgent = true) => {
 					const resolution = router
 						? await h.agent.resolveTurnModel(h.chat, { turnId, selection: { id: `model-router:${router}` }, text: 'build it', previousTurns }, h.context, CancellationToken.None)
 						: undefined;
@@ -26047,7 +26047,7 @@ suite('CopilotAgent', () => {
 				const unrouted = await h.send('turn-2', false);
 				// The chat has started work without guidance, as it also has after a host restart. Its
 				// saved turn says which route it is on, and routing keeps it there.
-				const saved: Turn = {
+				const saved: MaterializedTurn = {
 					id: 'saved-turn', state: TurnState.Complete, responseParts: [],
 					message: { text: 'build it', origin: { kind: MessageKind.User }, model: { id: 'model-router:team' } },
 					usage: { _meta: { modelRouted: { router: 'team', chosenModel: 'claude-sonnet', routeName: 'feature' } } },
@@ -26925,7 +26925,7 @@ suite('CopilotAgent', () => {
 						}
 					},
 					async remapTurnIds(): Promise<void> { },
-					async getMessages(): Promise<readonly Turn[]> { return []; },
+					async getMessages(): Promise<readonly MaterializedTurn[]> { return []; },
 					async destroySession(): Promise<void> { },
 					handleClientToolCallComplete(): void { },
 					dispose(): void { launchPlan.shellManager?.dispose(); },
@@ -26989,7 +26989,7 @@ suite('CopilotAgent', () => {
 				await disposeAgent(agent);
 			});
 			await agent.authenticate('https://api.github.com', 'token');
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'rollback-import-turn',
 				state: TurnState.Complete,
 				message: { text: 'Remember ROLLBACK_IMPORT.', origin: { kind: MessageKind.User } },
@@ -27184,7 +27184,7 @@ suite('CopilotAgent', () => {
 			};
 
 			afterTest(() => disposeAgent(agent));
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'import-turn-1',
 				state: TurnState.Complete,
 				message: { text: 'Remember IMPORT_ALPHA.', origin: { kind: MessageKind.User } },
@@ -27226,7 +27226,7 @@ suite('CopilotAgent', () => {
 
 			const session = AgentSession.uri('copilotcli', 'import-exact-chat');
 			const chat = defaultChatUri(session);
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'imported-turn-1',
 				state: TurnState.Complete,
 				message: { text: 'Remember IMPORT_ALPHA.', origin: { kind: MessageKind.User } },
@@ -29961,7 +29961,7 @@ suite('CopilotAgent', () => {
 		 * stubbing only the SDK-backed chat. The `_createAgentSession` seam
 		 * returns this.
 		 */
-		function makeFakeChatSession(sessionUri: URI, sdkSessionId: string, getMessages?: () => Promise<readonly Turn[]>, owned?: IDisposable, abort?: () => Promise<void>): { rec: IFakeChatRecorder; fake: CopilotAgentSession } {
+		function makeFakeChatSession(sessionUri: URI, sdkSessionId: string, getMessages?: () => Promise<readonly MaterializedTurn[]>, owned?: IDisposable, abort?: () => Promise<void>): { rec: IFakeChatRecorder; fake: CopilotAgentSession } {
 			let requiresRestartAfterModelChange = false;
 			const rec: IFakeChatRecorder = {
 				initialized: false,
@@ -30709,14 +30709,14 @@ suite('CopilotAgent', () => {
 			await agent.authenticate('https://api.github.com', 'token');
 			const session = AgentSession.uri('copilotcli', 'side-peer');
 			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
-			const sourceTurn: Turn = {
+			const sourceTurn: MaterializedTurn = {
 				id: 't1',
 				state: TurnState.Complete,
 				message: { text: 'source', origin: { kind: MessageKind.User } },
 				responseParts: [],
 				usage: undefined,
 			};
-			const sideTurn: Turn = {
+			const sideTurn: MaterializedTurn = {
 				id: 't2',
 				state: TurnState.Complete,
 				message: { text: 'side', origin: { kind: MessageKind.User } },
@@ -30785,14 +30785,14 @@ suite('CopilotAgent', () => {
 			await agent.authenticate('https://api.github.com', 'token');
 			const session = AgentSession.uri('copilotcli', 'side-local-peer');
 			await provisionSession(agent, { session, workingDirectories: [URI.file('/workspace')] });
-			const sourceTurn: Turn = {
+			const sourceTurn: MaterializedTurn = {
 				id: 't1',
 				state: TurnState.Complete,
 				message: { text: 'source', origin: { kind: MessageKind.User } },
 				responseParts: [],
 				usage: undefined,
 			};
-			const sideTurn: Turn = {
+			const sideTurn: MaterializedTurn = {
 				id: 't2',
 				state: TurnState.Complete,
 				message: { text: 'side', origin: { kind: MessageKind.User } },
@@ -31872,7 +31872,7 @@ suite('CopilotAgent', () => {
 			await agent2.materializeChat(peerA, session, providerData['peer-a']);
 			await agent2.materializeChat(peerB, session, providerData['peer-b']);
 
-			const peerAHistory: readonly Turn[] = [{ id: 'turn-1' } as unknown as Turn];
+			const peerAHistory: readonly MaterializedTurn[] = [{ id: 'turn-1' } as unknown as MaterializedTurn];
 			let resumed: CopilotSessionLaunchPlan | undefined;
 			internals2._createAgentSession = (launchPlan, _dir, _ac, identity) => {
 				resumed = launchPlan;
@@ -32078,7 +32078,7 @@ suite('CopilotAgent', () => {
 				async setAgent(name: string | undefined): Promise<void> { rec.agentCalls.push(name); },
 				async abort(): Promise<void> { rec.aborted++; },
 				cancelConnectorRefresh(): void { },
-				async getMessages(): Promise<readonly Turn[]> { return [{ id: `turn-${key}` } as unknown as Turn]; },
+				async getMessages(): Promise<readonly MaterializedTurn[]> { return [{ id: `turn-${key}` } as unknown as MaterializedTurn]; },
 				async hasRunningDetachedShells(): Promise<boolean> { return false; },
 				handleClientToolCallComplete(): void { },
 				dispose(): void { rec.disposed = true; },
@@ -32121,7 +32121,7 @@ suite('CopilotAgent', () => {
 					setExtensionLaunchAdmission(admission: IDisposable): void { admission.dispose(); },
 					async initializeSession(): Promise<void> { },
 					async remapTurnIds(): Promise<void> { },
-					async getMessages(): Promise<readonly Turn[]> { return []; },
+					async getMessages(): Promise<readonly MaterializedTurn[]> { return []; },
 					async destroySession(): Promise<void> { },
 					handleClientToolCallComplete(): void { },
 					dispose(): void { launchPlan.shellManager?.dispose(); },
@@ -32222,7 +32222,7 @@ suite('CopilotAgent', () => {
 			await agent.authenticate('https://api.github.com', 'token');
 			const session = AgentSession.uri('copilotcli', 'import-backing');
 			const chat = defaultChatUri(session);
-			const turn: Turn = {
+			const turn: MaterializedTurn = {
 				id: 'imported-turn-1',
 				state: TurnState.Complete,
 				message: { text: 'Remember IMPORT_ALPHA.', origin: { kind: MessageKind.User } },
@@ -32261,7 +32261,7 @@ suite('CopilotAgent', () => {
 			});
 			await agent.authenticate('https://api.github.com', 'token');
 			const session = AgentSession.uri('copilotcli', 'import-usage');
-			const turn = (id: string, usage: Turn['usage']): Turn => ({
+			const turn = (id: string, usage: MaterializedTurn['usage']): MaterializedTurn => ({
 				id,
 				state: TurnState.Complete,
 				message: { text: id, origin: { kind: MessageKind.User } },
@@ -32328,7 +32328,7 @@ suite('CopilotAgent', () => {
 				await disposeAgent(agent);
 			});
 			await agent.authenticate('https://api.github.com', 'token');
-			const turns: Turn[] = [{ id: generateUuid(), state: TurnState.Complete, message: { text: 'q', origin: { kind: MessageKind.User } }, responseParts: [{ kind: ResponsePartKind.Markdown, id: 'response', content: 'ready' }], usage: undefined }];
+			const turns: MaterializedTurn[] = [{ id: generateUuid(), state: TurnState.Complete, message: { text: 'q', origin: { kind: MessageKind.User } }, responseParts: [{ kind: ResponsePartKind.Markdown, id: 'response', content: 'ready' }], usage: undefined }];
 
 			await provisionSession(agent, { session: AgentSession.uri('copilotcli', 'import-succeeded'), workingDirectories: [workingDirectory], importConversation: { turns } });
 			// Only an error's code is reported, never its message.
@@ -36814,7 +36814,7 @@ suite('CopilotAgent', () => {
 			}, 'client-1', 1);
 			assert.deepStrictEqual({
 				resumes,
-				error: state.getChatState(chat.toString())?.turns.at(-1)?.responseParts.find(part => part.kind === ResponsePartKind.Error)?.error.errorType,
+				error: getTurnResponseParts(state.getChatState(chat.toString())?.turns.at(-1))?.find(part => part.kind === ResponsePartKind.Error)?.error.errorType,
 			}, { resumes: 0, error: 'sessionAdoptionPending' });
 			inaccessible.restore();
 			await ensureDefaultChatAdopted(agent, session);
@@ -37995,7 +37995,7 @@ suite('CopilotAgent', () => {
 					turns: turnsAfterSendAttempt.map(turn => ({
 						state: turn.state,
 						prompt: turn.message.text,
-						error: turn.responseParts.find(part => part.kind === ResponsePartKind.Error)?.error,
+						error: getTurnResponseParts(turn).find(part => part.kind === ResponsePartKind.Error)?.error,
 					})),
 					resumeCallsAfterRestore,
 					resumeCallsAfterSend: resumeCalls,

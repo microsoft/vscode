@@ -16,7 +16,7 @@ import { Disposable, DisposableMap, DisposableStore, IDisposable, IReference, Mu
 import { CounterSet, mapsStrictEqualIgnoreOrder, ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { deepClone, equals } from '../../../../../../base/common/objects.js';
 import { constObservable, derived, derivedOpts, IObservable, IReader, IReaderWithStore, ISettableObservable, ITransaction, mapObservableArrayCached, observableFromEvent, observableSignal, observableSignalFromEvent, observableValueOpts, recomputeInitiallyAndOnChange, runOnChange, subtransaction, transaction, waitForState, autorun, observableValue } from '../../../../../../base/common/observable.js';
-import { basename, dirname, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath } from '../../../../../../base/common/resources.js';
+import { basename, dirname, extUriIgnorePathCase, getComparisonKey, isEqual, isEqualOrParent, joinPath, relativePath, type IExtUri } from '../../../../../../base/common/resources.js';
 import { themeColorFromId, ThemeIcon } from '../../../../../../base/common/themables.js';
 import { isObject } from '../../../../../../base/common/types.js';
 import { URI } from '../../../../../../base/common/uri.js';
@@ -49,7 +49,7 @@ import { supportsAgentHostWorktreeDiskUsage } from '../../../../../../platform/a
 import { supportsAgentHostManagedWorktrees, supportsAgentHostWorktreeCleanup, supportsForceWorktreeCleanup, supportsPrepareSessionWorktreeCleanup } from '../../../../../../platform/agentHost/common/meta/agentHostWorktreeCleanupMeta.js';
 import { getCustomizationDisabledReason, isCustomizationEnabled, withCustomizationEnablement } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
 import { readCodexAccountInfo } from '../../../../../../platform/agentHost/common/codexAccount.js';
-import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwnerUri, buildUncommittedChangeset, ChangesetKind, isRepositoryChangesetUriTemplate } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
@@ -73,7 +73,7 @@ import { readSessionSandboxPolicy, type ISessionSandboxPolicy } from '../../../.
 import { readChatSandboxState, readChatSandboxStates, readSessionSandboxState, type ISessionSandboxState } from '../../../../../../platform/agentHost/common/meta/agentSandboxStateMeta.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { ResolveSessionConfigResult, type SessionConfigPropertySchema, type SessionConfigSchema, type SessionConfigValueItem } from '../../../../../../platform/agentHost/common/state/protocol/commands.js';
-import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
+import { AgentCustomization, ChangesSummary, type ChatConfigState, ChatInteractivity as ProtocolChatInteractivity, ChatOriginKind as ProtocolChatOriginKind, type CanvasState, type ChatOrigin, type ClientPluginCustomization, Customization, CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, type CustomizationEnablement, McpServerStatus, type Message, MessageKind, ModelSelection, type PluginCustomization, type ProtectedResourceMetadata, SessionStatus as ProtocolSessionStatus, RootConfigState, RootState, type SessionActiveClient, SessionState, SessionSummary, type Changeset, type Repository } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { SessionOriginKind, type SessionOrigin } from '../../../../../../platform/agentHost/common/state/protocol/channels-session/state.js';
 import { isActionKnownToVersion } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { ActionType, isChatAction, isSessionAction, NotificationType, type SessionSummaryChanges } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
@@ -135,7 +135,7 @@ import { IPullRequestIconCache } from '../../../browser/github/pullRequestIconCa
 import { computePullRequestIcon, GitHubPullRequestState } from '../../../common/github/types.js';
 import { getSessionRecordedPullRequests } from '../../../common/github/sessionGitHubReferences.js';
 import { mapProtocolStatus } from './agentHostDiffs.js';
-import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
+import { createActiveSessionSubscriptionObs, createChangesets, createChatChangesets, expandRepositoryChangeset, findHostRepository, type IAgentHostChangeset, type IAgentHostCurrentTurnChanges } from './agentHostSessionChangesets.js';
 import { getSessionWorkingDirectories, readSessionWorkspaceConfig, withSessionFolderState, withSessionWorkspaceConfig } from './agentHostSessionFolders.js';
 import { createSessionOutputObs, ISessionOutputObs } from './agentHostSessionFiles.js';
 import { AgentHostSessionSandbox } from './agentHostSessionSandbox.js';
@@ -1471,6 +1471,24 @@ const REPOSITORY_CHANGESET_ENTRIES: ReadonlyMap<string, (owner: string) => IAgen
 	[UNCOMMITTED_CHANGES_CHANGESET_ID, buildUncommittedChangeset],
 ]);
 
+/** The repositories and changeset catalogue of a backend session, from which the changesets of each repository come. */
+type HostRepositoryCatalog = Pick<SessionState, 'repositories' | 'changesets'>;
+
+/**
+ * The catalogue entry of the changeset `changesetId` of the repository at `repositoryRoot`, in the client's URI space,
+ * from the template that a host that lists the session's repositories offers for each (see
+ * `ClientCapabilities.repositoryChangesets`). `undefined` when the host lists no repository there; `'unsupported'` when
+ * it lists no repositories or offers no such template, as hosts from before it do.
+ */
+function resolveHostRepositoryChangeset(catalog: HostRepositoryCatalog | undefined, backendUri: URI, changesetId: string, repositoryRoot: URI, mapHostUri: (uri: URI) => URI, extUri: IExtUri): IAgentHostChangeset | undefined | 'unsupported' {
+	const kind = changesetId === BRANCH_CHANGES_CHANGESET_ID ? ChangesetKind.Branch : changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? ChangesetKind.Uncommitted : undefined;
+	const template = kind && catalog?.changesets?.find(changeset => changeset.changeKind === kind && isRepositoryChangesetUriTemplate(changeset.uriTemplate));
+	if (!template || !catalog?.repositories) {
+		return 'unsupported';
+	}
+	return expandRepositoryChangeset(template, backendUri, findHostRepository(catalog.repositories, repositoryRoot, mapHostUri, extUri));
+}
+
 export class AgentHostSessionAdapter extends Disposable implements ISession {
 
 	readonly sessionId: string;
@@ -1720,8 +1738,10 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	readonly isActiveSessionObs: IObservable<boolean>;
 	/** How many presentations outside a window, such as Changes editors, observe the changes of any of this session's chats. */
 	private readonly _externalChangesObservers = observableValue(this, 0);
-	/** The changesets of the session's repositories on their own, by changeset id and working-directory scope id: created when first asked for. */
+	/** The changesets of the session's repositories on their own, by change kind and URI: created when first asked for. */
 	private readonly _repositoryChangesets = new Map<string, ISessionChangeset>();
+	/** The session's repositories and changeset catalogue, as the host last reported them. */
+	private readonly _hostRepositoryCatalog = observableValue<HostRepositoryCatalog | undefined>(this, undefined);
 
 	constructor(
 		metadata: IAgentSessionMetadata,
@@ -2054,21 +2074,29 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 		return readSessionGitData(meta).size > 0 || readSessionRepositories(meta) !== undefined || readSessionNonRepositoryFolders(meta).length > 0;
 	}
 
-	getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
+	getRepositoryChangeset(repositoryRoot: URI, changesetId: string, reader?: IReader): ISessionChangeset | undefined {
 		const buildEntry = REPOSITORY_CHANGESET_ENTRIES.get(changesetId);
-		const hostRoot = buildEntry ? this._getRepositoryScopeRoot(repositoryRoot) : undefined;
-		if (!buildEntry || hostRoot === undefined) {
+		if (!buildEntry) {
 			return undefined;
 		}
-		const scopeId = getWorkingDirectoryScopeId([hostRoot]);
-		const key = `${changesetId}:${scopeId}`;
+		const catalog = reader ? this._hostRepositoryCatalog.read(reader) : this._hostRepositoryCatalog.get();
+		const hosted = resolveHostRepositoryChangeset(catalog, this.backendUri, changesetId, repositoryRoot, uri => this._options.mapWorkingDirectoryUri?.(uri) ?? uri, this._uriIdentityService.extUri);
+		if (hosted !== 'unsupported') {
+			return hosted && this._getOrCreateRepositoryChangeset(hosted);
+		}
+		// A host that lists no repositories serves the scope of each folder, which the client names
+		const hostRoot = this._getRepositoryScopeRoot(repositoryRoot, reader);
+		return hostRoot === undefined ? undefined : this._getOrCreateRepositoryChangeset(buildEntry(buildFolderChangesetOwnerUri(this.backendUri.toString(), getWorkingDirectoryScopeId([hostRoot]))));
+	}
+
+	private _getOrCreateRepositoryChangeset(entry: IAgentHostChangeset): ISessionChangeset {
+		const key = `${entry.changeKind}:${entry.uriTemplate}`;
 		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
-			const owner = buildFolderChangesetOwnerUri(this.backendUri.toString(), scopeId);
 			// As the chats' changes: while a window shows the session, or a presentation outside one observes its changes
 			const subscribed = derived(this, reader => this.isActiveSessionObs.read(reader) || this._externalChangesObservers.read(reader) > 0);
 			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
-			changeset = createChangesets(this.backendUri, options, subscribed, [buildEntry(owner)])[0];
+			changeset = createChangesets(this.backendUri, options, subscribed, [entry])[0];
 			this._repositoryChangesets.set(key, changeset);
 		}
 		return changeset;
@@ -2105,6 +2133,10 @@ export class AgentHostSessionAdapter extends Disposable implements ISession {
 	 */
 	applyChatCatalog(state: SessionState): void {
 		this._lastCatalogState = state;
+		const catalog = this._hostRepositoryCatalog.get();
+		if (catalog?.repositories !== state.repositories || catalog?.changesets !== state.changesets) {
+			this._hostRepositoryCatalog.set({ repositories: state.repositories, changesets: state.changesets }, undefined);
+		}
 		if (this._chatCatalogCapabilitiesObserver.value) {
 			this._applyChatCatalog(state);
 		} else {
@@ -3710,6 +3742,7 @@ class NewSession extends Disposable {
 	private readonly _workspace: ISettableObservable<ISessionWorkspace | undefined>;
 	private readonly _changesets = observableValue<readonly ISessionChangeset[] | undefined>(this, undefined);
 	/** The changesets of the draft's repositories on their own, by backend session, changeset id and scope id: created when first asked for. */
+	private readonly _hostRepositoryCatalog = observableValue<HostRepositoryCatalog | undefined>(this, undefined);
 	private readonly _repositoryChangesets = new Map<string, ISessionChangeset>();
 	private readonly _isArchived = observableValue<boolean>(this, false);
 	private readonly _worktreePending = observableValue<boolean>(this, false);
@@ -3950,7 +3983,7 @@ class NewSession extends Disposable {
 				supportsDelete: true,
 				...(ctx.supportsChatFolders.read(reader) ? { supportsChatFolders: true } : {}),
 			})),
-			getRepositoryChangeset: (repositoryRoot, changesetId) => this._getRepositoryChangeset(repositoryRoot, changesetId),
+			getRepositoryChangeset: (repositoryRoot, changesetId, reader) => this._getRepositoryChangeset(repositoryRoot, changesetId, reader),
 		};
 		this.sessionId = this.session.sessionId;
 
@@ -3968,12 +4001,17 @@ class NewSession extends Disposable {
 	 * the draft's backend session, as {@link AgentHostSessionAdapter.getRepositoryChangeset} has it for a created session:
 	 * its Uncommitted changeset offers the draft's Checkout of that repository.
 	 */
-	private _getRepositoryChangeset(repositoryRoot: URI, changesetId: string): ISessionChangeset | undefined {
+	private _getRepositoryChangeset(repositoryRoot: URI, changesetId: string, reader?: IReader): ISessionChangeset | undefined {
 		const buildEntry = REPOSITORY_CHANGESET_ENTRIES.get(changesetId);
 		const backendUri = this._backendUri;
-		const workspace = this._workspace.get();
+		const workspace = reader ? this._workspace.read(reader) : this._workspace.get();
 		if (!buildEntry || !backendUri || !workspace) {
 			return undefined;
+		}
+		const catalog = reader ? this._hostRepositoryCatalog.read(reader) : this._hostRepositoryCatalog.get();
+		const hosted = resolveHostRepositoryChangeset(catalog, backendUri, changesetId, repositoryRoot, uri => this._options.mapWorkingDirectoryUri?.(uri) ?? uri, this._uriIdentityService.extUri);
+		if (hosted !== 'unsupported') {
+			return hosted && this._getOrCreateRepositoryChangeset(backendUri, hosted);
 		}
 		const scopes = workspace.repositories?.map(repository => ({ root: repository.root, scope: repository.kind === SessionRepositoryKind.Nested ? repository.root : repository.folder }))
 			?? workspace.folders.map(folder => ({ root: folder.workingDirectory, scope: folder.workingDirectory }));
@@ -3982,14 +4020,26 @@ class NewSession extends Disposable {
 			return undefined;
 		}
 		const scopeId = getWorkingDirectoryScopeId([(this._options.mapWorkingDirectoryToHost?.(scope) ?? scope).toString()]);
-		const key = `${backendUri.toString()}\0${changesetId}\0${scopeId}`;
+		return this._getOrCreateRepositoryChangeset(backendUri, buildEntry(buildFolderChangesetOwnerUri(backendUri.toString(), scopeId)));
+	}
+
+	private _getOrCreateRepositoryChangeset(backendUri: URI, entry: IAgentHostChangeset): ISessionChangeset {
+		const key = `${backendUri.toString()}\0${entry.changeKind}\0${entry.uriTemplate}`;
 		let changeset = this._repositoryChangesets.get(key);
 		if (!changeset) {
 			const options: IAgentHostAdapterOptions = { ...this._options, onDidInvokeChangesetOperation: (operationId, metadata) => this._options.onDidInvokeChangesetOperation?.(operationId, metadata, true) };
-			changeset = createChangesets(backendUri, options, this._isActiveSessionObs, [buildEntry(buildFolderChangesetOwnerUri(backendUri.toString(), scopeId))])[0];
+			changeset = createChangesets(backendUri, options, this._isActiveSessionObs, [entry])[0];
 			this._repositoryChangesets.set(key, changeset);
 		}
 		return changeset;
+	}
+
+	/** Records the repositories and changeset catalogue the host reports for the draft's backend session. */
+	applyHostRepositoryCatalog(state: SessionState): void {
+		const catalog = this._hostRepositoryCatalog.get();
+		if (catalog?.repositories !== state.repositories || catalog?.changesets !== state.changesets) {
+			this._hostRepositoryCatalog.set({ repositories: state.repositories, changesets: state.changesets }, undefined);
+		}
 	}
 
 	/** Re-reads the isolation pick from the cached config into {@link _worktreePending}. */
@@ -4679,10 +4729,10 @@ class NewSession extends Disposable {
 			this._hasBeenUsed = true;
 			this._onSessionUsed(this.sessionId);
 		}
-		this.updateChangesets(state.changesets);
+		this.updateChangesets(state.changesets, state.repositories);
 	}
 
-	private updateChangesets(changesetsMetadata: readonly Changeset[] | undefined) {
+	private updateChangesets(changesetsMetadata: readonly Changeset[] | undefined, repositories?: readonly Repository[]) {
 		if (!changesetsMetadata) {
 			this._changesets.set(undefined, undefined);
 			return;
@@ -4693,7 +4743,15 @@ class NewSession extends Disposable {
 			this._changesets.set(undefined, undefined);
 			return;
 		}
-		const changesets = createChangesets(this.backendUri, this._options, this._isActiveSessionObs, changesetsMetadata, chatUri);
+		// A changeset of one repository shows the chat's first repository, and none until the chat lists its repositories
+		const catalogue = changesetsMetadata.flatMap(changeset => {
+			if (!isRepositoryChangesetUriTemplate(changeset.uriTemplate)) {
+				return [changeset];
+			}
+			const expanded = expandRepositoryChangeset(changeset, chatUri, repositories?.[0]);
+			return expanded ? [expanded] : [];
+		});
+		const changesets = createChangesets(this.backendUri, this._options, this._isActiveSessionObs, catalogue, chatUri);
 
 		this._changesets.set(changesets, undefined);
 	}
@@ -11033,6 +11091,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		const newSession = this._newSessions.get(sessionId);
 		const previousRepository = newSession?.session.workspace.get()?.folders[0]?.gitRepository;
 		// One update of the draft's workspace for its first folder and the others
+		newSession?.applyHostRepositoryCatalog(state);
 		transaction(tx => {
 			newSession?.applySessionMeta(state._meta, state.workingDirectories?.[0], tx);
 			newSession?.applyFolderState(state._meta, uri => this.mapWorkingDirectoryToHost(uri), uri => this.mapWorkingDirectoryUri(uri), tx);

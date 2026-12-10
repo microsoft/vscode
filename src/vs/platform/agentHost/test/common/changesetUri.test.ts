@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { toAgentMergeMessageMeta } from '../../common/meta/agentMergeMessageMeta.js';
 import { AgentSystemNotificationKind, toAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
-import { buildChatUri, buildDefaultChatUri, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ISessionWithDefaultChat, type Turn } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, MessageKind, ResponsePartKind, SessionLifecycle, SessionStatus, TurnState, withSessionGitState, withSessionWorkspaceless, type ISessionWithDefaultChat, type Turn, requireMaterializedTurn } from '../../common/state/sessionState.js';
 import {
 	AGENT_MERGE_CHANGESET_ID,
 	ChangesetKind,
@@ -23,7 +23,11 @@ import {
 	buildUncommittedChangesetUri,
 	buildWorkingSetChangesetUri,
 	buildFolderChangesetOwnerUri,
+	buildRepositoryChangesetUriTemplate,
+	expandRepositoryChangesetUriTemplate,
 	formatBranchChangesetDescription,
+	parseRepositoryChangesetUri,
+	withRepositoryChangesetTemplates,
 	isChangesetUri,
 	isSessionChangesetUri,
 	isUncommittedChangesetUri,
@@ -254,6 +258,51 @@ suite('changesetUri', () => {
 			implicit: 'Branch',
 			explicit: 'Session',
 			missing: 'Session',
+		});
+	});
+
+	test('a repository changeset expands and parses its percent-encoded repository id, and nothing else parses as one', () => {
+		const chat = buildDefaultChatUri(sessionUri);
+		const template = buildRepositoryChangesetUriTemplate(chat, ChangesetKind.Uncommitted);
+		const expanded = expandRepositoryChangesetUriTemplate(template, 'repo 1?#');
+		assert.deepStrictEqual({
+			template,
+			expanded,
+			parsed: parseRepositoryChangesetUri(expanded),
+			// The generic parser does not take one for an owner's own changeset
+			generic: parseChangesetUri(expanded),
+			rejected: [template, `${chat}/changeset/branch`, `${chat}/changeset/branch/a/b`, `${chat}/changeset/session/a`, `${chat}/changeset/branch/a%2Fb`].map(parseRepositoryChangesetUri),
+		}, {
+			template: `${chat}/changeset/uncommitted/{repositoryId}`,
+			expanded: `${chat}/changeset/uncommitted/repo%201%3F%23`,
+			parsed: { ownerUri: chat, kind: ChangesetKind.Uncommitted, repositoryId: 'repo 1?#' },
+			generic: undefined,
+			rejected: [undefined, undefined, undefined, undefined, undefined],
+		});
+	});
+
+	test('a client with repository changesets sees one Branch and Uncommitted template per owner, a session offering both', () => {
+		const chat = buildDefaultChatUri(sessionUri);
+		const ready = { ...state(), _meta: withSessionGitState(undefined, { branchName: 'feature' }) };
+		const describe = (changesets: readonly { readonly changeKind: string; readonly uriTemplate: string }[]) => changesets.map(changeset => `${changeset.changeKind} ${changeset.uriTemplate}`);
+		assert.deepStrictEqual({
+			chat: describe(withRepositoryChangesetTemplates(chat, buildDefaultChangesetCatalog(chat, true, false, ready, buildFolderChangesetOwnerUri(sessionUri, 'scope')))),
+			session: describe(withRepositoryChangesetTemplates(sessionUri, buildDefaultChangesetCatalog(sessionUri, false, false, ready))),
+			workspacelessSession: describe(withRepositoryChangesetTemplates(sessionUri, buildDefaultChangesetCatalog(sessionUri, false, true, ready))),
+		}, {
+			chat: [
+				`branch ${chat}/changeset/branch/{repositoryId}`,
+				`uncommitted ${chat}/changeset/uncommitted/{repositoryId}`,
+				`turn ${chat}/changeset/turn/{turnId}`,
+				`compare-turns ${chat}/changeset/compare/{originalTurnId}/{modifiedTurnId}`,
+			],
+			session: [
+				`session ${sessionUri}/changeset/session`,
+				`working-set ${sessionUri}/changeset/working-set`,
+				`branch ${sessionUri}/changeset/branch/{repositoryId}`,
+				`uncommitted ${sessionUri}/changeset/uncommitted/{repositoryId}`,
+			],
+			workspacelessSession: [],
 		});
 	});
 
@@ -510,7 +559,7 @@ suite('changesetUri', () => {
 			[SessionConfigKey.AgentMergeFolders]: { [peerFolder]: { enabled: true } },
 		}));
 		const enabledNotice = turn('notice', MessageKind.SystemNotification);
-		enabledNotice.responseParts.push({
+		requireMaterializedTurn(enabledNotice).responseParts.push({
 			kind: ResponsePartKind.SystemNotification,
 			content: 'Agent Merge enabled',
 			_meta: toAgentSystemNotificationMeta({ kind: AgentSystemNotificationKind.AgentMergeEnabled }),

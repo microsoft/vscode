@@ -29,7 +29,7 @@ import type { CanvasState } from './state/protocol/channels-canvas/state.js';
 import { subagentChatUri, type ChatUriFormat } from './agentHostChatMinting.js';
 import { ProtectedResourceMetadata, type AnnotationsSummary, type BackgroundWork, type Changeset, type ChatInteractivity, type ChatOrigin, type ConfigSchema, type MessageAttachment, type ModelSelection, type AgentSelection, type SessionActiveClient, type SessionOrigin, type ToolCallPendingConfirmationState, type ToolDefinition, ChangesSummary } from './state/protocol/state.js';
 import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams } from './state/sessionActions.js';
-import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
+import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type MaterializedTurn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { IModelRouterSituation } from './modelRouterSituation.js';
 
@@ -245,7 +245,7 @@ export interface IAgentImportedChat {
 /** A fresh provider transcript for a chat being observed without running a host turn. */
 export interface IAgentChatHistoryChange {
 	readonly chat: URI;
-	readonly turns: readonly Turn[];
+	readonly turns: readonly MaterializedTurn[];
 	/**
 	 * The provider reloaded the chat from storage, so {@link turns} replace the host's turns instead of being merged
 	 * with them: turns that ran live have host-generated ids, while reloaded turns take the provider's. The turn running
@@ -1059,7 +1059,7 @@ export interface IAgentCreateSessionConfig {
 	 * aligned. Mutually exclusive with {@link fork}.
 	 */
 	readonly importConversation?: {
-		readonly turns: readonly Turn[];
+		readonly turns: readonly MaterializedTurn[];
 		readonly model?: ModelSelection;
 		readonly title?: string;
 	};
@@ -1721,7 +1721,7 @@ export interface IAgentChats {
 	changeAgent(chat: URI, agent: AgentSelection | undefined, context: AgentChatOperationContext): Promise<void>;
 
 	/** Reconstruct the turns for `chat` (used on restore). */
-	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly Turn[]>;
+	getMessages(chat: URI, context: AgentChatOperationContext): Promise<readonly MaterializedTurn[]>;
 
 }
 
@@ -2320,7 +2320,7 @@ export interface IAgentTurnModelRequest {
 	/** The turn's selection, such as `model-router:<name>`. */
 	readonly selection: ModelSelection;
 	readonly text: string;
-	readonly previousTurns: readonly Turn[];
+	readonly previousTurns: readonly MaterializedTurn[];
 	/** The turn's custom agent, whose own model can take the place of a router's pick. */
 	readonly agent?: AgentSelection;
 	/** Facts about the turn besides its message, such as what is attached. Never content. */
@@ -2347,7 +2347,7 @@ export interface IAgentTurnModelDecision {
 	/** What was done with the answer, such as "Picked quick". */
 	readonly outcome: string;
 	/** A finished turn: its message is what was sent, and its response is what came back. */
-	readonly turn: Turn;
+	readonly turn: MaterializedTurn;
 	/** The model did not answer. */
 	readonly failed?: boolean;
 }

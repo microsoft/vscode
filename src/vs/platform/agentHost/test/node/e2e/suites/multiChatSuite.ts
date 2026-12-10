@@ -24,6 +24,7 @@ import {
 	type MessageAttachment,
 	type RootState,
 	type SessionState,
+	getTurnResponseParts,
 } from '../../../../common/state/sessionState.js';
 import { createRealSession } from '../harness/agentHostE2ETestHarness.js';
 import { summarizeAnthropicRequest, summarizeResponsesRequest } from '../harness/capiWireCodec.js';
@@ -753,8 +754,8 @@ export function defineMultiChatTests(context: IAgentHostE2ETestContext): void {
 			state = await chatState(peer);
 		}
 		const forkTurn = state.turns.find(turn => turn.message.text === 'What code word did I ask you to remember? Reply with only the code word.');
-		const response = forkTurn?.responseParts
-			.filter(part => part.kind === ResponsePartKind.Markdown)
+		const response = getTurnResponseParts(forkTurn)
+			?.filter(part => part.kind === ResponsePartKind.Markdown)
 			.map(part => part.content)
 			.join('') ?? '';
 		const messages = observedModelMessages(context.observedModelRequestBodies.at(-1) ?? '');
@@ -824,7 +825,7 @@ export function defineMultiChatTests(context: IAgentHostE2ETestContext): void {
 
 		await driveTurn(peer, 'peer-bang-failure', '!node -e "process.exit(7)"', 1);
 
-		const toolCalls = (await chatState(peer)).turns.flatMap(turn => turn.responseParts)
+		const toolCalls = (await chatState(peer)).turns.flatMap(turn => getTurnResponseParts(turn))
 			.filter(part => part.kind === ResponsePartKind.ToolCall)
 			.map(part => part.toolCall);
 		assert.ok(toolCalls.some(toolCall => toolCall.status === 'completed' && !toolCall.success));

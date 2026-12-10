@@ -9,7 +9,7 @@ import { createChatMementoKey, type IAgentHostChatContribution, type IAgentHostC
 import { resolveLastNonLocalTurnId } from '../../../common/agentHostConversationContext.js';
 import { ChatOriginKind } from '../../../common/state/protocol/state.js';
 import { ISessionDataService } from '../../../common/sessionDataService.js';
-import { TurnState, type Turn } from '../../../common/state/sessionState.js';
+import { requireMaterializedTurn, TurnState, type MaterializedTurn } from '../../../common/state/sessionState.js';
 import { IAgentHostStateManager, AgentHostStateManager } from '../../agentHostStateManager.js';
 import { IAgentHostLocalTurns } from '../../agentHostLocalTurns.js';
 import { buildBoundedSideChatSourceContext, getSideChatPartialResponse, injectSideChatContext, readSideChatSourceContext, resolveSideChatBoundary, sliceSideChatTurns } from './sideChatContext.js';
@@ -47,7 +47,7 @@ export class SideChatContribution extends Disposable implements IAgentHostChatCo
 			? resolveLastNonLocalTurnId(sourceState?.turns ?? [], turnId => this._localTurns.isLocal(origin.chat, turnId))
 			: undefined;
 		const sourceContext = sourceIsToolChat || activeTurn || this._localTurns.isLocal(origin.chat, origin.turnId)
-			? buildBoundedSideChatSourceContext(sourceState?.turns ?? [], origin.turnId, activeTurn, forkAnchorTurnId)
+			? buildBoundedSideChatSourceContext((sourceState?.turns ?? []).map(turn => requireMaterializedTurn(turn)), origin.turnId, activeTurn, forkAnchorTurnId)
 			: undefined;
 		const partialResponse = getSideChatPartialResponse(activeTurn);
 		const includeSourceContext = await readSideChatSourceContext(this._sessionDataService, URI.parse(this._stateManager.resolveChatStorageResource(turn.session, turn.chat)));
@@ -63,7 +63,7 @@ export class SideChatContribution extends Disposable implements IAgentHostChatCo
 		this._context.memento(sideChatSeededMemento, turn.channel).set(true, undefined);
 	}
 
-	onHydrateTurns(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] {
+	onHydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 		const origin = this._stateManager.getChatOrigin(context.chat);
 		if (origin?.kind !== ChatOriginKind.SideChat) {
 			return turns;

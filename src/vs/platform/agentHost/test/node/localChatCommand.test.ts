@@ -11,7 +11,7 @@ import { TestInstantiationService } from '../../../instantiation/test/common/ins
 import { ILogService, NullLogService } from '../../../log/common/log.js';
 import { IAgentHostChatContributions, type ITurnEnd } from '../../common/agentHostChatContributionsService.js';
 import { chatTurnStarted } from '../common/chatActionBuilders.js';
-import { buildChatUri, buildDefaultChatUri, CustomizationType, MessageKind, ResponsePartKind, SessionStatus, type Message } from '../../common/state/sessionState.js';
+import { buildChatUri, buildDefaultChatUri, CustomizationType, MessageKind, ResponsePartKind, SessionStatus, type Message, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { IAgentHostSessionStateStore } from '../../common/agentHostSessionStateStore.js';
 import { AgentCommandCompletionProvider } from '../../node/localCommands/agentLocalCommand.js';
@@ -114,7 +114,7 @@ suite('AgentHostLocalCommands', () => {
 				stateManager.dispatchServerAction(chat, chatTurnStarted(turnId, text, new Date(0).toISOString()));
 				const handled = !!commands.tryHandle({ turnChannel: chat, turnId, origin: { kind: MessageKind.User }, text });
 				await timeout(0);
-				const reply = stateManager.getChatState(chat)?.turns.find(turn => turn.id === turnId)?.responseParts.map(part => part.kind === ResponsePartKind.Markdown ? part.content : '').join('');
+				const reply = getTurnResponseParts(stateManager.getChatState(chat)?.turns.find(turn => turn.id === turnId))?.map(part => part.kind === ResponsePartKind.Markdown ? part.content : '').join('');
 				return { handled, reply, agent: stateManager.getChatState(chat)?.draft?.agent?.uri };
 			};
 			return { stateManager, session, chat, persisted, send };

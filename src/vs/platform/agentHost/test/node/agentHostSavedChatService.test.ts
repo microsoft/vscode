@@ -14,7 +14,7 @@ import { NullLogService } from '../../../log/common/log.js';
 import type { AgentProvider } from '../../common/agent.js';
 import { savedChatToDto } from '../../common/agentHostSavedChat.js';
 import type { ISessionDatabase, ISessionDataService } from '../../common/sessionDataService.js';
-import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, MessageKind, ResponsePartKind, TurnState, type Turn } from '../../common/state/sessionState.js';
+import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_WORKSPACELESS_DB_KEY, buildChatUri, buildDefaultChatUri, ChatInteractivity, ChatOriginKind, MessageKind, ResponsePartKind, TurnState, type MaterializedTurn } from '../../common/state/sessionState.js';
 import { AgentHostDatabase } from '../../node/agentHostDatabase.js';
 import { AgentHostCatalogListReader } from '../../node/agentHostCatalogListReader.js';
 import { encodeAgentHostCatalogPayload } from '../../node/agentHostCatalogProjection.js';
@@ -36,7 +36,7 @@ suite('AgentHostSavedChatService', () => {
 	const peerChat = URI.parse('ahp-chat:/saved-peer');
 	const folder = URI.file('/saved/project');
 
-	function turn(id: string, text: string): Turn {
+	function turn(id: string, text: string): MaterializedTurn {
 		return {
 			id,
 			message: { text, origin: { kind: MessageKind.User } },
@@ -339,7 +339,7 @@ suite('AgentHostSavedChatService', () => {
 	test('rejects a tombstone before reading and one written during native history access', async () => {
 		const { database, readers, calls, createService } = await fixture();
 		const started = new DeferredPromise<void>();
-		const released = new DeferredPromise<readonly Turn[]>();
+		const released = new DeferredPromise<readonly MaterializedTurn[]>();
 		readers.set('claude', { read: async () => { started.complete(); return released.p; } });
 		const pending = createService().readSavedChat(session);
 		await started.p;

@@ -12,7 +12,7 @@ import type { IAgent, IAgentChatUsageSignal, IAgentTurnModelDecision } from './a
 import type { IAgentHostCredentialSource } from './agentHostCredentials.js';
 import type { AgentHostLaunchKind, AgentHostTurnFailureStage, IAgentHostClientTelemetryContext } from './agentHostTelemetry.js';
 import type { ActionOrigin, StateAction } from './state/sessionActions.js';
-import type { ChatConfigState, ErrorInfo, Message, Turn, URI as ProtocolURI } from './state/sessionState.js';
+import type { ChatConfigState, ErrorInfo, Message, MaterializedTurn, URI as ProtocolURI } from './state/sessionState.js';
 
 export const IAgentHostChatContributions = createDecorator<IAgentHostChatContributions>('agentHostChatContributions');
 
@@ -343,7 +343,7 @@ export interface IAgentHostChatContribution extends IDisposable {
 	 * Hydrates the complete restored turn list. Each ordered stage receives the previous stage's output;
 	 * failures preserve that previous list so a failed enrichment never loses chat history.
 	 */
-	onHydrateTurns?(context: IHydrationContext, turns: readonly Turn[]): readonly Turn[] | Promise<readonly Turn[]>;
+	onHydrateTurns?(context: IHydrationContext, turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] | Promise<readonly MaterializedTurn[]>;
 	/**
 	 * Hydrates host-owned chat state before the chat is registered in the
 	 * session catalog. Each ordered stage receives the previous stage's result;
@@ -387,7 +387,7 @@ export interface IAgentHostChatContributions extends IDisposable {
 	willShutdown(event?: IAgentHostWillShutdownEvent): void;
 	outgoingTurn(turn: IOutgoingTurn): Promise<IOutgoingTurnContributionResult>;
 	incomingRequest(request: IIncomingRequest): IncomingRequestDisposition;
-	hydrateTurns(context: IHydrationContext, turns: readonly Turn[]): Promise<readonly Turn[]>;
+	hydrateTurns(context: IHydrationContext, turns: readonly MaterializedTurn[]): Promise<readonly MaterializedTurn[]>;
 	hydrateChat(context: IHydrationContext, restored: IRestoredChat): Promise<IRestoredChat>;
 	disposeChatState(chat: ProtocolURI): void;
 	disposeSessionState(session: ProtocolURI): void;

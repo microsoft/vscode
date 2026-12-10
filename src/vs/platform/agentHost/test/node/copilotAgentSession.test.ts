@@ -78,7 +78,7 @@ import { IAgentHostOTelService } from '../../common/otel/agentHostOTelService.js
 import { ActionType, isChatAction, type ChatDeltaAction, type ChatErrorAction, type ChatInputRequestedAction, type ChatResponsePartAction, type ChatToolCallCompleteAction, type ChatToolCallDeltaAction, type ChatToolCallReadyAction, type ChatToolCallStartAction, type ChatTurnCompleteAction, type ChatUsageAction, type SessionAction, type StateAction } from '../../common/state/sessionActions.js';
 import { chatToolCallComplete, chatToolCallStart, chatTurnComplete, chatTurnStarted } from '../common/chatActionBuilders.js';
 import { TestChatOwnerRef } from './agentChatContextTestUtils.js';
-import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment } from '../../common/state/sessionState.js';
+import { MessageAttachmentKind, MessageKind, ResponsePartKind, ChatInputAnswerState, ChatInputAnswerValueKind, ChatInputQuestionKind, ChatInputResponseKind, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallRiskAssessmentKind, ToolCallRiskAssessmentStatus, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, createChatState, createSessionState, getInlineToolInput, mergeSessionWithDefaultChat, readSessionPromptCacheState, readUsageInfoMeta, SessionStatus, withSessionPromptCacheState, type ToolResultContent, type ToolResultTerminalContent, type Turn, type UsageInfoMeta, type MessageAttachment, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { chatReducer, sessionReducer } from '../../common/state/sessionReducers.js';
 import { BackgroundWorkKind, TerminalClaimKind, type BackgroundWork, type ModelSelection, type ToolDefinition } from '../../common/state/protocol/state.js';
 import { canStopBackgroundWork, toStoppableBackgroundWorkMeta } from '../../common/meta/agentHostBackgroundWorkStopMeta.js';
@@ -8272,7 +8272,7 @@ suite('CopilotAgentSession', () => {
 				]);
 			},
 		});
-		const terminalResources = (turns: readonly Turn[]) => turns.flatMap(turn => turn.responseParts).flatMap(part =>
+		const terminalResources = (turns: readonly Turn[]) => turns.flatMap(turn => getTurnResponseParts(turn)).flatMap(part =>
 			part.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed
 				? (part.toolCall.content ?? []).flatMap(content => content.type === ToolResultContentType.Terminal ? [content.resource] : [])
 				: []);
@@ -8341,7 +8341,7 @@ suite('CopilotAgentSession', () => {
 				if (fail) {
 					await assert.rejects(loading, error => error === failure);
 				} else {
-					const tools = (await loading).flatMap(turn => turn.responseParts).filter(part => part.kind === ResponsePartKind.ToolCall);
+					const tools = (await loading).flatMap(turn => getTurnResponseParts(turn)).filter(part => part.kind === ResponsePartKind.ToolCall);
 					assert.deepStrictEqual(tools.flatMap(part => part.toolCall.status === ToolCallStatus.Completed
 						? part.toolCall.content?.filter(content => content.type === ToolResultContentType.Terminal).map(content => content.resource) ?? []
 						: []), [
@@ -8538,7 +8538,7 @@ suite('CopilotAgentSession', () => {
 				session.getSubagentMessages('nested-task'),
 				session.getSubagentMessages('legacy-task'),
 			]);
-			const markdown = (turns: readonly Turn[]) => turns.flatMap(turn => turn.responseParts)
+			const markdown = (turns: readonly Turn[]) => turns.flatMap(turn => getTurnResponseParts(turn))
 				.flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content] : []);
 			assert.deepStrictEqual({
 				scopes: mockSession.eventLogReadRequests.map(request => request.agentScope),
@@ -26081,7 +26081,7 @@ Use the attached image as context.
 						independentResponses,
 						turns: [...chat.turns, ...(chat.activeTurn ? [chat.activeTurn] : [])].map(turn => ({
 							message: turn.message.text,
-							parts: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content]
+							parts: getTurnResponseParts(turn).flatMap(part => part.kind === ResponsePartKind.Markdown ? [part.content]
 								: part.kind === ResponsePartKind.ToolCall ? [`${part.toolCall.toolCallId}:${part.toolCall.status}:${part.toolCall.status === ToolCallStatus.Completed && part.toolCall.content?.some(content => content.type === ToolResultContentType.FileEdit)}`] : []),
 						})),
 						storedEdits: (await sessionDatabase.getAllFileEdits()).map(edit => edit.toolCallId),

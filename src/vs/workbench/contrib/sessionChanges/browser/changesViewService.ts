@@ -453,8 +453,37 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 		});
 		const changesetObs = derived(reader => activeSessionChangesetProjectionObs.read(reader).changeset);
 
-		const activeChangesStateObs = derivedObservableWithCache<IActiveChangesState>(this, (reader, lastValue) => {
+		// Repositories
+		const repositoriesObs = derivedOpts<readonly IChangesRepository[]>({ equalsFn: (a, b) => this._changesRepositoriesEqual(a, b) }, reader => {
+			const projection = activeSessionChangesetProjectionObs.read(reader);
+			return this._getChangesRepositories(projection.workspace, projection.changeset?.folderFailures?.read(reader) ?? [], reader);
+		});
+		const repositoryObs = derived(reader => {
+			const session = sessionObs.read(reader);
+			const chat = session ? chatOf(reader) : undefined;
+			this._repositorySelectionChanged.read(reader);
+			const root = session && chat ? this._repositorySelectionsBySession.get(session.resource)?.get(chat.resource) : undefined;
+			// The picked repository while the workspace still has it, else all of them, but the default one for a changeset of Git
+			// state, whose branch, base and pull request are each repository's own. The one repository listed only to show why
+			// one of its folders failed is never shown on its own
+			const repositories = repositoriesObs.read(reader);
+			if (repositories.length < 2) {
+				return undefined;
+			}
+			return this._findChangesRepository(repositories, root)
+				?? (isChangesetOfOneRepository(changesetObs.read(reader)) ? this._findDefaultChangesRepository(repositories, activeSessionChangesetProjectionObs.read(reader).workspace) : undefined);
+		});
+		// The repository's own changeset, with its Git state, base branch and pull request; subscribed only while one is shown
+		const repositoryChangesetObs = derived(reader => {
+			const repository = repositoryObs.read(reader);
 			const changeset = changesetObs.read(reader);
+			return repository && changeset ? sessionObs.read(reader)?.getRepositoryChangeset?.(repository.root, changeset.id, reader) : undefined;
+		});
+		const operationsChangesetObs = derived(reader => repositoryChangesetObs.read(reader) ?? changesetObs.read(reader));
+
+		// A repository shown on its own has the changes of its own changeset, when its session has one
+		const activeChangesStateObs = derivedObservableWithCache<IActiveChangesState>(this, (reader, lastValue) => {
+			const changeset = repositoryChangesetObs.read(reader) ?? changesetObs.read(reader);
 			if (!changeset) {
 				const activeSession = sessionObs.read(reader);
 				return {
@@ -496,33 +525,6 @@ export class ChangesViewService extends Disposable implements IChangesViewServic
 			return activeChangesStateObs.read(reader).isLoading;
 		});
 
-		// Repositories
-		const repositoriesObs = derivedOpts<readonly IChangesRepository[]>({ equalsFn: (a, b) => this._changesRepositoriesEqual(a, b) }, reader => {
-			const projection = activeSessionChangesetProjectionObs.read(reader);
-			return this._getChangesRepositories(projection.workspace, projection.changeset?.folderFailures?.read(reader) ?? [], reader);
-		});
-		const repositoryObs = derived(reader => {
-			const session = sessionObs.read(reader);
-			const chat = session ? chatOf(reader) : undefined;
-			this._repositorySelectionChanged.read(reader);
-			const root = session && chat ? this._repositorySelectionsBySession.get(session.resource)?.get(chat.resource) : undefined;
-			// The picked repository while the workspace still has it, else all of them, but the default one for a changeset of Git
-			// state, whose branch, base and pull request are each repository's own. The one repository listed only to show why
-			// one of its folders failed is never shown on its own
-			const repositories = repositoriesObs.read(reader);
-			if (repositories.length < 2) {
-				return undefined;
-			}
-			return this._findChangesRepository(repositories, root)
-				?? (isChangesetOfOneRepository(changesetObs.read(reader)) ? this._findDefaultChangesRepository(repositories, activeSessionChangesetProjectionObs.read(reader).workspace) : undefined);
-		});
-		// The repository's own changeset, with its Git state, base branch and pull request; subscribed only while one is shown
-		const repositoryChangesetObs = derived(reader => {
-			const repository = repositoryObs.read(reader);
-			const changeset = changesetObs.read(reader);
-			return repository && changeset ? sessionObs.read(reader)?.getRepositoryChangeset?.(repository.root, changeset.id) : undefined;
-		});
-		const operationsChangesetObs = derived(reader => repositoryChangesetObs.read(reader) ?? changesetObs.read(reader));
 
 		const changesetOperationsObs = derived(reader => {
 			const repository = repositoryObs.read(reader);

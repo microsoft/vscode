@@ -24,7 +24,7 @@ import { AgentHostMcpConnectorsEnabledConfigKey } from '../../../common/agentHos
 import { CopilotCliConfigKey } from '../../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../../common/sessionConfigKeys.js';
 import { ActionType } from '../../../common/state/sessionActions.js';
-import { buildDefaultChatUri, ChatOriginKind, MessageKind, ToolResultContentType, type Turn } from '../../../common/state/sessionState.js';
+import { buildDefaultChatUri, ChatOriginKind, MessageKind, ToolResultContentType, type Turn, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { AgentHostAuthenticationScope } from '../../../node/agentHostAuthenticationScope.js';
 import { getAppNodeModulesUri } from '../../../node/appNodeModules.js';
 import { resolveCopilotRuntimePaths } from '../../../node/copilot/copilotRuntimePaths.js';
@@ -363,7 +363,7 @@ suite('Copilot Agent credential sponsorship', function () {
 		const transcript = (turns: readonly Turn[]) => turns.map(turn => ({
 			...turn,
 			id: turn.message.origin.kind === MessageKind.Tool ? 'generated-tool-turn' : turn.id,
-			responseParts: turn.responseParts.map(part => {
+			responseParts: getTurnResponseParts(turn).map(part => {
 				if (!hasKey(part, { id: true })) {
 					return part;
 				}

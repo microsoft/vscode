@@ -102,6 +102,15 @@ export const AhpErrorCodes = {
 	 * @see {@link /guide/model-sources#unavailable-sources | Model Sources guide}
 	 */
 	ModelSourceUnavailable: -32013,
+	/**
+	 * A changeset URI was expanded with a `Repository.id` that the owning
+	 * session or chat doesn't list in its `repositories`, for example because
+	 * the repository was removed. A changeset carries it in its
+	 * `ChangesetState.error.errorCode`.
+	 *
+	 * @see {@link /guide/changesets#repository-scoped-changesets | Changesets guide}
+	 */
+	RepositoryNotFound: -32014,
 } as const;
 
 /** Union type of all AHP application error codes. */

@@ -30,7 +30,7 @@ import { IAgentHostConnectionsService, IAgentHostSessionResolution } from '../..
 import { isCopilotAgentHostProvider } from '../../../../../../platform/agentHost/common/agentHostSessionType.js';
 import { toAgentHostUri } from '../../../../../../platform/agentHost/common/agentHostUri.js';
 import { affectsAgentHostProviderPreference, isLocalAgentHostProviderDisabledByPolicy } from '../../../../../../platform/agentHost/common/agentService.js';
-import { ChangesetKind, branchChangesetLabel, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, sessionChangesetLabel, uncommittedChangesetLabel, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
+import { ChangesetKind, branchChangesetLabel, expandRepositoryChangesetUriTemplate, isRepositoryChangesetUriTemplate, resolveChangesetUriTemplate, resolveChatChangesetCatalogue, selectDefaultChangeset, sessionChangesetLabel, uncommittedChangesetLabel, type DefaultChangesetKind } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { supportsAgentHostArtifactRemoval } from '../../../../../../platform/agentHost/common/meta/agentHostArtifactRemovalMeta.js';
 import { isNativeAgentHost } from '../../../../../../platform/agentHost/common/meta/agentHostSessionUrisMeta.js';
 import { ISessionArtifact, SessionArtifactType, isGitHubArtifactLink, readSessionArtifactsNewestFirst } from '../../../../../../platform/agentHost/common/sessionArtifacts.js';
@@ -1422,8 +1422,17 @@ export class AgentHostSessionWorkingSet extends Disposable {
 				return undefined;
 			}
 			const session = sessionState.read(reader);
-			return resolveChatChangesetCatalogue(chat.toString(), chatState.read(reader)?.changesets, session?.changesets, defaultChat.read(reader))
-				?.filter(({ changeset }) => !changeset.uriTemplate.includes('{'));
+			const state = chatState.read(reader);
+			return resolveChatChangesetCatalogue(chat.toString(), state?.changesets, session?.changesets, defaultChat.read(reader))
+				// A changeset of one repository shows the owner's first repository, as in the Changes view
+				?.flatMap(({ changeset, owner }) => {
+					if (!isRepositoryChangesetUriTemplate(changeset.uriTemplate)) {
+						return [{ changeset, owner }];
+					}
+					const repository = (owner === 'session' ? session?.repositories : state?.repositories)?.[0];
+					return repository ? [{ changeset: { ...changeset, uriTemplate: expandRepositoryChangesetUriTemplate(changeset.uriTemplate, repository.id) }, owner }] : [];
+				})
+				.filter(({ changeset }) => !changeset.uriTemplate.includes('{'));
 		});
 		// The session's Working Set, when its host advertises one, holds the changes that haven't been kept.
 		const sessionWorkingSetChangeset = derived(this, reader => sessionState.read(reader)?.changesets

@@ -31,7 +31,7 @@ import { buildNonPtyShellTerminalUri } from '../../../common/nonPtyShellTerminal
 import { IAgentHostOTelService } from '../../../common/otel/agentHostOTelService.js';
 import { ISessionDataService } from '../../../common/sessionDataService.js';
 import { AgentHostFileEditCoordinator, IAgentHostFileEditCoordinator } from '../../../node/agentHostFileEditCoordinator.js';
-import { buildDefaultChatUri, ResponsePartKind, ToolCallStatus, ToolResultContentType } from '../../../common/state/sessionState.js';
+import { buildDefaultChatUri, ResponsePartKind, ToolCallStatus, ToolResultContentType, getTurnResponseParts } from '../../../common/state/sessionState.js';
 import { AgentConfigurationService, IAgentConfigurationService } from '../../../node/agentConfigurationService.js';
 import { IAgentHostCustomizationEnablementService } from '../../../node/agentHostCustomizationEnablementService.js';
 import { IAgentHostGitHubEndpointService } from '../../../node/agentHostGitHubEndpointService.js';
@@ -873,7 +873,7 @@ suite('Codex chat discovery', () => {
 			],
 		});
 		const retainedContent = (turns: readonly import('../../../common/state/sessionState.js').Turn[]) => {
-			const part = turns[0]?.responseParts.find(part => part.kind === ResponsePartKind.ToolCall);
+			const part = getTurnResponseParts(turns[0])?.find(part => part.kind === ResponsePartKind.ToolCall);
 			return part?.kind === ResponsePartKind.ToolCall && part.toolCall.status === ToolCallStatus.Completed ? part.toolCall.content : undefined;
 		};
 		try {

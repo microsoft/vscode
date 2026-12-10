@@ -7,6 +7,7 @@ import assert from 'assert';
 import { encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { parseTaskEventsResponse, replayTaskAhpEvents, TaskEventReplayError } from '../../common/taskEventReplay.js';
+import { getTurnResponseParts } from '../../common/state/sessionState.js';
 
 const SESSION_A = 'ahp-session:/aaaaaaaa-0000-4000-8000-000000000001';
 const SESSION_B = 'ahp-session:/bbbbbbbb-0000-4000-8000-000000000002';
@@ -233,7 +234,7 @@ suite('Task event replay', () => {
 		assert.deepStrictEqual(
 			{
 				truncated: history?.truncated,
-				turns: history?.sessions[0].chats.get(chat)?.turns.map(t => ({ id: t.id, responseParts: t.responseParts })),
+				turns: history?.sessions[0].chats.get(chat)?.turns.map(t => ({ id: t.id, responseParts: getTurnResponseParts(t) })),
 			},
 			{ truncated: false, turns: [{ id: 't1', responseParts: [{ kind: 'markdown', id: 'p1', content: 'first second third' }] }] });
 	});

@@ -23,7 +23,7 @@ import { isModelRouterModelId } from '../../common/modelRouter.js';
 import { ReasoningEffortConfigKey, reasoningEffortLevels, type ReasoningEffortLevel } from '../../common/reasoningEffort.js';
 import type { JsonPrimitive } from '../../common/state/protocol/state.js';
 import { PolicyState } from '../../common/state/protocol/channels-root/state.js';
-import { ChatInteractivity, ChatOriginKind, DEFAULT_CHAT_ID, getAgentHostChatId, getInlineToolInput, getSessionRelatedPullRequestUrls, isAhpChatChannel, isSessionStatusArchived, isSessionStatusRead, MessageKind, PendingMessageKind, readSessionGitState, readSessionGitHubState, getAllSessionRelatedPullRequestUrls, ResponsePartKind, ToolCallStatus, TurnState, withSessionCreationReference, type ConfigPropertySchema, type Message, type ModelSelection, type PendingMessage, type ResponsePart, type SessionActiveClient, type ToolCallState, type ToolDefinition, type Turn, type URI as ProtocolURI } from '../../common/state/sessionState.js';
+import { ChatInteractivity, ChatOriginKind, DEFAULT_CHAT_ID, getAgentHostChatId, getInlineToolInput, getSessionRelatedPullRequestUrls, isAhpChatChannel, isSessionStatusArchived, isSessionStatusRead, MessageKind, PendingMessageKind, readSessionGitState, readSessionGitHubState, getAllSessionRelatedPullRequestUrls, ResponsePartKind, ToolCallStatus, TurnState, withSessionCreationReference, type ConfigPropertySchema, type Message, type ModelSelection, type PendingMessage, type ResponsePart, type SessionActiveClient, type ToolCallState, type ToolDefinition, type MaterializedTurn, type Turn, type URI as ProtocolURI, getTurnResponseParts } from '../../common/state/sessionState.js';
 import { AGENT_HOST_CHAT_LINK_PATTERN, buildOpenSessionLinkForChat, buildOpenSessionLinkUri, parseOpenSessionLinkChatId, parseOpenSessionLinkUri } from '../../common/openSessionLink.js';
 import { SessionServerToolName } from '../../common/serverToolNames.js';
 import { maxSentMessages, orchestrationLimitWindowMs, SessionActionLimiter } from '../../common/sessionActionLimiter.js';
@@ -598,7 +598,7 @@ export interface IChatContextSnapshot {
 	/** Completed turns, oldest first. */
 	readonly turns: readonly Turn[];
 	/** The in-progress turn, if the chat is mid-response. */
-	readonly activeTurn?: Pick<Turn, 'message' | 'responseParts'>;
+	readonly activeTurn?: Pick<MaterializedTurn, 'message' | 'responseParts'>;
 	readonly pendingMessages?: readonly { readonly kind: PendingMessageKind; readonly pending: PendingMessage }[];
 	/** `true` when older completed turns exist beyond the in-memory window. */
 	readonly hasMoreHistory: boolean;
@@ -2124,7 +2124,7 @@ export function serializeSessionContext(session: URI, chatId: string | undefined
 	};
 
 	const entries: { id?: string; message: Message; parts: readonly ResponsePart[]; state: TurnState | 'inProgress' }[] =
-		snapshot.turns.map(t => ({ id: t.id, message: t.message, parts: t.responseParts, state: t.state }));
+		snapshot.turns.map(t => ({ id: t.id, message: t.message, parts: getTurnResponseParts(t), state: t.state }));
 	if (snapshot.activeTurn) {
 		entries.push({ message: snapshot.activeTurn.message, parts: snapshot.activeTurn.responseParts, state: 'inProgress' });
 	}
@@ -2198,7 +2198,7 @@ export async function applyGetSessionContextTool(accessor: ISessionServerToolAcc
 		if (!turn) {
 			throw new Error(`The requested response turn is unavailable. Read the session context again for current responseTurnId values.`);
 		}
-		const assistant = assistantTextOf(turn.responseParts);
+		const assistant = assistantTextOf(getTurnResponseParts(turn));
 		if (responseOffset > assistant.length) {
 			throw new Error(`Invalid ${SessionServerToolName.GetSessionContext} input: responseOffset exceeds the response length.`);
 		}

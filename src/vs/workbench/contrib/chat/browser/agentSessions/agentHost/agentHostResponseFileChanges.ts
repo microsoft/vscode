@@ -33,7 +33,8 @@ import {
 	type ISessionFileDiff,
 	type SessionState,
 	type ToolCallState,
-	type Turn
+	type Turn,
+	getTurnResponseParts,
 } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { ILogService } from '../../../../../../platform/log/common/log.js';
 import { IEditSessionEntryDiff } from '../../../common/editing/chatEditingService.js';
@@ -482,7 +483,7 @@ export class AgentHostResponseFileChangesProvider extends Disposable implements 
 	}
 
 	private _createFileEditDiffsObservable(workspaceRoots: IObservable<readonly URI[]>, turn: IObservable<Turn | ActiveTurn | undefined>): IObservable<IResponseFileEdits> {
-		const responseParts = turn.map(turn => isHostNotice(turn) ? undefined : turn?.responseParts);
+		const responseParts = turn.map(turn => isHostNotice(turn) ? undefined : getTurnResponseParts(turn));
 		const fileEdits = derivedOpts<readonly ISessionFileDiff[]>({ equalsFn: arrayEquals }, reader => {
 			const edits: ISessionFileDiff[] = [];
 			for (const part of responseParts.read(reader) ?? []) {

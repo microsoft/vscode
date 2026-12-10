@@ -6,7 +6,7 @@
 import { renderResponseMarkdown, truncateMiddle } from '../../../common/agentHostConversationContext.js';
 import type { URI } from '../../../../../base/common/uri.js';
 import type { ISessionDataService } from '../../../common/sessionDataService.js';
-import { type ActiveTurn, type Turn } from '../../../common/state/protocol/state.js';
+import { type ActiveTurn, type MaterializedTurn } from '../../../common/state/protocol/state.js';
 import type { IAgentHostPeerChatPersistenceService } from '../../agentHostPeerChatStore.js';
 
 const SIDE_CHAT_CONTEXT_START = '<side-chat-context>';
@@ -41,7 +41,7 @@ interface ISideChatBoundaryDescriptor {
 	readonly inheritedTurnId?: string;
 }
 
-function buildSideChatSourceContext(turns: readonly Turn[], activeTurn?: ActiveTurn): string | undefined {
+function buildSideChatSourceContext(turns: readonly MaterializedTurn[], activeTurn?: ActiveTurn): string | undefined {
 	const blocks: string[] = [];
 	for (const turn of turns) {
 		const block = buildSideChatContextBlock(turn.message.text, renderResponseMarkdown(turn.responseParts));
@@ -70,7 +70,7 @@ export function getSideChatPartialResponse(activeTurn: ActiveTurn | undefined): 
 	return responseMarkdown ? truncateMiddle(responseMarkdown, MAX_SIDE_CHAT_CONTEXT_CHARS) : undefined;
 }
 
-export function buildBoundedSideChatSourceContext(turns: readonly Turn[], turnId: string, activeTurn?: ActiveTurn, forkAnchorTurnId?: string): string | undefined {
+export function buildBoundedSideChatSourceContext(turns: readonly MaterializedTurn[], turnId: string, activeTurn?: ActiveTurn, forkAnchorTurnId?: string): string | undefined {
 	if (activeTurn?.id === turnId) {
 		const anchorIndex = forkAnchorTurnId === undefined ? -1 : turns.findIndex(turn => turn.id === forkAnchorTurnId);
 		return buildSideChatSourceContext(anchorIndex === -1 ? turns : turns.slice(anchorIndex + 1), activeTurn);
@@ -143,7 +143,7 @@ function parseSideChatSeed(text: string): string | undefined {
 	return endIndex < 0 ? undefined : text.slice(endIndex + SIDE_CHAT_CONTEXT_END.length).trimStart();
 }
 
-function stripSideChatContext(turns: readonly Turn[]): readonly Turn[] {
+function stripSideChatContext(turns: readonly MaterializedTurn[]): readonly MaterializedTurn[] {
 	if (turns.length === 0) {
 		return turns;
 	}
@@ -156,7 +156,7 @@ function stripSideChatContext(turns: readonly Turn[]): readonly Turn[] {
 }
 
 /** Resolves the index of the first turn owned by a side chat. */
-export function resolveSideChatBoundary(turns: readonly Turn[], sideChat: ISideChatBoundaryDescriptor | undefined): number {
+export function resolveSideChatBoundary(turns: readonly MaterializedTurn[], sideChat: ISideChatBoundaryDescriptor | undefined): number {
 	if (!sideChat) {
 		return 0;
 	}
@@ -175,7 +175,7 @@ export function resolveSideChatBoundary(turns: readonly Turn[], sideChat: ISideC
 }
 
 /** Returns the turns owned by a side chat. */
-export function sliceSideChatTurns(turns: readonly Turn[], sideChat: ISideChatBoundaryDescriptor | undefined): readonly Turn[] {
+export function sliceSideChatTurns(turns: readonly MaterializedTurn[], sideChat: ISideChatBoundaryDescriptor | undefined): readonly MaterializedTurn[] {
 	if (!sideChat) {
 		return turns;
 	}

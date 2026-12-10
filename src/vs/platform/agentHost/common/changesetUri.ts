@@ -11,7 +11,7 @@ import { readAgentMergeFolderState } from './agentMerge.js';
 import { getWorkingDirectoryKey } from './agentHostWorkingDirectories.js';
 import { isAgentMergeMessage } from './meta/agentMergeMessageMeta.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from './meta/agentSystemNotificationMeta.js';
-import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, SessionLifecycle, type Changeset, type ISessionWithDefaultChat, type URI } from './state/sessionState.js';
+import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, SessionLifecycle, type Changeset, type ISessionWithDefaultChat, type URI, getTurnResponseParts } from './state/sessionState.js';
 
 /**
  * Helpers for building / parsing the URI clients subscribe to in order to
@@ -20,6 +20,8 @@ import { isAhpChatChannel, MessageKind, readSessionGitState, ResponsePartKind, S
  * Shapes recognised by this module:
  *
  *     <ownerUri>/changeset/uncommitted
+ *     <ownerUri>/changeset/branch/<repositoryId>
+ *     <ownerUri>/changeset/uncommitted/<repositoryId>
  *     <ownerUri>/changeset/session
  *     <ownerUri>/changeset/working-set
  *     <chatUri>/changeset/turn/<turnId>
@@ -67,6 +69,9 @@ const COMPARE_MODIFIED_TEMPLATE_VARIABLE = '{modifiedTurnId}';
 
 /** Localized human-readable label for the branch changeset entry. */
 export const branchChangesetLabel = (): string => localize('branchChangeset.label', "Branch");
+
+/** Localized description of the Branch Changes entry of every repository, which names no branch of its own. */
+export const repositoryBranchChangesetDescription = (): string => localize('repositoryBranchChangeset.description', "Show changes on the branch");
 
 /** Localized human-readable label for the session-wide changeset entry. */
 export const sessionChangesetLabel = (): string => localize('sessionChangeset.label', "Session");
@@ -393,6 +398,80 @@ export function changesetSession(parsed: { readonly ownerUri: URI; readonly sess
 	return parsed.sessionUri ?? getChatOwner(parsed.ownerUri);
 }
 
+/** Template variable that a repository-scoped Branch or Uncommitted changeset expands with a `Repository.id`. */
+const REPOSITORY_TEMPLATE_VARIABLE = '{repositoryId}';
+
+/** The change kinds whose changeset is about one repository, and whose template carries {@link REPOSITORY_TEMPLATE_VARIABLE}. */
+export type RepositoryChangesetKind = ChangesetKind.Branch | ChangesetKind.Uncommitted;
+
+/** Whether `uriTemplate` needs a `Repository.id` (`<owner>/changeset/{branch|uncommitted}/{repositoryId}`). */
+export function isRepositoryChangesetUriTemplate(uriTemplate: string): boolean {
+	return uriTemplate.endsWith(`/${REPOSITORY_TEMPLATE_VARIABLE}`);
+}
+
+/** The catalogue template of the Branch or Uncommitted changeset of each repository of `ownerUri`. */
+export function buildRepositoryChangesetUriTemplate(ownerUri: URI, kind: RepositoryChangesetKind): URI {
+	return `${ownerUri}${CHANGESET_PATH_SEGMENT}${kind === ChangesetKind.Branch ? BRANCH_CHANGESET_ID : UNCOMMITTED_CHANGESET_ID}/${REPOSITORY_TEMPLATE_VARIABLE}`;
+}
+
+/** Expands a repository changeset template with `repositoryId`, percent-encoded. */
+export function expandRepositoryChangesetUriTemplate(uriTemplate: string, repositoryId: string): URI {
+	return uriTemplate.replace(REPOSITORY_TEMPLATE_VARIABLE, encodeURIComponent(repositoryId));
+}
+
+/** Parses `<owner>/changeset/{branch|uncommitted}/<repositoryId>`; `undefined` for any other URI, including an unexpanded template. */
+export function parseRepositoryChangesetUri(uri: URI): { readonly ownerUri: URI; readonly kind: RepositoryChangesetKind; readonly repositoryId: string } | undefined {
+	const idx = uri.lastIndexOf(CHANGESET_PATH_SEGMENT);
+	if (idx < 0) {
+		return undefined;
+	}
+	const [changesetId, encodedId, ...extra] = uri.slice(idx + CHANGESET_PATH_SEGMENT.length).split('/');
+	const kind = changesetId === BRANCH_CHANGESET_ID ? ChangesetKind.Branch : changesetId === UNCOMMITTED_CHANGESET_ID ? ChangesetKind.Uncommitted : undefined;
+	if (!kind || !encodedId || extra.length > 0 || encodedId === REPOSITORY_TEMPLATE_VARIABLE) {
+		return undefined;
+	}
+	let repositoryId: string;
+	try {
+		repositoryId = decodeURIComponent(encodedId);
+	} catch {
+		return undefined;
+	}
+	return repositoryId && !repositoryId.includes('/') ? { ownerUri: uri.slice(0, idx), kind, repositoryId } : undefined;
+}
+
+/**
+ * The catalogue of a session or chat as a client that declares the `repositoryChangesets` capability sees it: its Branch
+ * and Uncommitted entries, each about one repository, are templates under the owner that the client expands with an id
+ * from the owner's `repositories`. A Branch entry describes no branch, as each repository has its own. A session, which
+ * lists every repository of its chats, offers both for each of them, as long as it has changes of its own.
+ */
+export function withRepositoryChangesetTemplates(ownerUri: URI, changesets: readonly Changeset[]): Changeset[] {
+	const templates = changesets.map(changeset => changeset.changeKind === ChangesetKind.Branch || changeset.changeKind === ChangesetKind.Uncommitted
+		? {
+			...changeset,
+			uriTemplate: buildRepositoryChangesetUriTemplate(ownerUri, changeset.changeKind),
+			...(changeset.changeKind === ChangesetKind.Branch ? { description: repositoryBranchChangesetDescription() } : {}),
+		}
+		: changeset);
+	if (isAhpChatChannel(ownerUri) || !changesets.some(changeset => changeset.changeKind === ChangesetKind.Session)) {
+		return templates;
+	}
+	return [
+		...templates,
+		...(templates.some(changeset => changeset.changeKind === ChangesetKind.Branch) ? [] : [{
+			label: branchChangesetLabel(),
+			description: repositoryBranchChangesetDescription(),
+			uriTemplate: buildRepositoryChangesetUriTemplate(ownerUri, ChangesetKind.Branch),
+			changeKind: ChangesetKind.Branch,
+			capabilities: { review: {} },
+		}]),
+		...(templates.some(changeset => changeset.changeKind === ChangesetKind.Uncommitted) ? [] : [{
+			...buildUncommittedChangeset(ownerUri),
+			uriTemplate: buildRepositoryChangesetUriTemplate(ownerUri, ChangesetKind.Uncommitted),
+		}]),
+	];
+}
+
 /** Returns `true` iff `uri` looks like a changeset URI we recognise. */
 export function isChangesetUri(uri: URI): boolean {
 	return parseChangesetUri(uri) !== undefined;
@@ -558,7 +637,7 @@ function shouldAdvertiseAgentMergeChangeset(ownerUri: URI, state: ISessionWithDe
 
 	return state.turns.some(turn =>
 		(turn.message.origin.kind === MessageKind.SystemNotification && isAgentMergeMessage(turn.message))
-		|| turn.responseParts.some(part =>
+		|| getTurnResponseParts(turn).some(part =>
 			part.kind === ResponsePartKind.SystemNotification
 			&& readAgentSystemNotificationMeta(part).kind === AgentSystemNotificationKind.AgentMergeEnabled));
 }

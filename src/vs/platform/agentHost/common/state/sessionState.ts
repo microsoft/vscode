@@ -11,6 +11,7 @@
 // helpers and re-exports.
 
 import { distinct } from '../../../../base/common/arrays.js';
+import { assert } from '../../../../base/common/assert.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../base/common/buffer.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { ExtUri, extUriBiasedIgnorePathCase, extUriIgnorePathCase, type IExtUri } from '../../../../base/common/resources.js';
@@ -49,7 +50,10 @@ import {
 	type CanvasState,
 	type ErrorInfo,
 	type ErrorResponsePart,
+	type ResponsePart,
 	type PendingMessage,
+	type DeferredTurn,
+	type MaterializedTurn,
 	type Turn,
 	type AnnotationsState,
 	type AutomationState,
@@ -90,6 +94,7 @@ export {
 	type CustomizationErrorState, type CustomizationLoadedState, type CustomizationLoadingState, type CustomizationLoadState, type DirectoryCustomization, type ErrorInfo, type HookCustomization, type FileEdit as ISessionFileDiff, type ToolResultEmbeddedResourceContent as IToolResultBinaryContent, type MarkdownResponsePart, type McpServerCustomization, type MessageAttachment,
 	type MessageResourceAttachment, type MessageEmbeddedResourceAttachment, type MessageAnnotationsAttachment, type MessageChatAttachment, type ModelSelection, type PendingMessage, type PluginCustomization, type ProjectInfo, type PromptCustomization, type ReasoningResponsePart,
 	type ErrorResponsePart, type ResponsePart,
+	type Repository,
 	type RootState, type RuleCustomization, type SessionActiveClient,
 	type AutomationState, type AutomationRunState,
 	type SessionConfigState,
@@ -117,12 +122,29 @@ export {
 	type ToolResultSubagentContent,
 	type ToolResultTerminalContent,
 	type ToolResultTextContent,
-	type Turn, type URI, type UsageInfo,
+	type DeferredTurn, type MaterializedTurn, type Turn, type URI, type UsageInfo,
 	type Message
 } from './protocol/state.js';
 
-export function getErrorResponsePart(turn: Turn | ActiveTurn | undefined): ErrorResponsePart | undefined {
+/** For operations on retained or explicitly fetched history that require the complete reply. */
+export function requireMaterializedTurn<T extends Turn | ActiveTurn | undefined>(turn: T): Exclude<T, DeferredTurn>;
+export function requireMaterializedTurn(turn: Turn | ActiveTurn | undefined): MaterializedTurn | ActiveTurn | undefined {
+	assert(!turn || hasKey(turn, { responseParts: true }), 'Expected a materialized chat turn');
+	return turn;
+}
+
+/** The reply of a turn; empty for a deferred turn, whose reply has not been loaded. */
+export function getTurnResponseParts(turn: Turn | ActiveTurn): readonly ResponsePart[];
+export function getTurnResponseParts(turn: Turn | ActiveTurn | undefined): readonly ResponsePart[] | undefined;
+export function getTurnResponseParts(turn: Turn | ActiveTurn | undefined): readonly ResponsePart[] | undefined {
 	if (!turn) {
+		return undefined;
+	}
+	return hasKey(turn, { responseParts: true }) ? turn.responseParts : [];
+}
+
+export function getErrorResponsePart(turn: Turn | ActiveTurn | undefined): ErrorResponsePart | undefined {
+	if (!turn || !hasKey(turn, { responseParts: true })) {
 		return undefined;
 	}
 	const part = turn.responseParts.at(-1);
@@ -859,8 +881,7 @@ export function getTurnError(turn: Turn | undefined): ErrorInfo | undefined {
 	if (turn?.state !== TurnState.Error) {
 		return undefined;
 	}
-	const part = turn.responseParts[turn.responseParts.length - 1];
-	return part?.kind === ResponsePartKind.Error ? part.error : readLegacyTurnError(turn);
+	return getErrorResponsePart(turn)?.error ?? readLegacyTurnError(turn);
 }
 
 export const enum StateComponents {

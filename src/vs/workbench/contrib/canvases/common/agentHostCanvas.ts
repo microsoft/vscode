@@ -16,7 +16,7 @@ import { readCanvasIcon } from '../../../../platform/agentHost/common/meta/agent
 import { IAgentSubscription, observableFromSubscription } from '../../../../platform/agentHost/common/state/agentSubscription.js';
 import { CanvasReference, CanvasState } from '../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { ActionType, type ActionEnvelope } from '../../../../platform/agentHost/common/state/sessionActions.js';
-import { ActiveTurn, ChatState, ResponsePartKind, StateComponents, ToolCallStatus, Turn } from '../../../../platform/agentHost/common/state/sessionState.js';
+import { ActiveTurn, ChatState, ResponsePartKind, StateComponents, ToolCallStatus, Turn, getTurnResponseParts } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { openCanvasWithExtensionConsent } from './agentHostCanvasConsent.js';
@@ -130,7 +130,7 @@ export function getAgentHostCanvasDefinitionsChangedEvent(subscription: IAgentSu
 const completedOpenRequests = new WeakMap<readonly Turn[], { readonly requests: Map<string, ICanvasOpenRequest>; nextTurnIndex: number }>();
 
 function collectOpenRequests(turn: Turn | ActiveTurn, requests: Map<string, ICanvasOpenRequest>, instances: ReadonlySet<string> | undefined): void {
-	const parts = turn.responseParts;
+	const parts = getTurnResponseParts(turn);
 	for (let partIndex = parts.length - 1; partIndex >= 0; partIndex--) {
 		const part = parts[partIndex];
 		if (part.kind !== ResponsePartKind.ToolCall || part.toolCall.toolName !== 'open_canvas') {

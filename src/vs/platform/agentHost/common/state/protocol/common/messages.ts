@@ -9,11 +9,11 @@
 import type { InitializeParams, InitializeResult, PingParams, ReconnectParams, ReconnectResult, SubscribeParams, SubscribeResult, ResourceReadParams, ResourceReadResult, ResourceWriteParams, ResourceWriteResult, ResourceListParams, ResourceListResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceMoveParams, ResourceMoveResult, ResourceResolveParams, ResourceResolveResult, ResourceMkdirParams, ResourceMkdirResult, ResourceRequestParams, ResourceRequestResult, UnsubscribeParams, DispatchActionParams, AuthenticateParams, AuthenticateResult } from './commands.js';
 import type { ListSessionsParams, ListSessionsResult, ResolveSessionConfigParams, ResolveSessionConfigResult, SessionConfigCompletionsParams, SessionConfigCompletionsResult } from '../channels-root/commands.js';
 import type { CreateSessionParams, DisposeSessionParams, FetchTurnsParams, FetchTurnsResult, CompletionsParams, CompletionsResult } from '../channels-session/commands.js';
-import type { CreateChatParams, MoveChatParams, MoveChatResult, DisposeChatParams } from '../channels-chat/commands.js';
+import type { CreateChatParams, MoveChatParams, MoveChatResult, DisposeChatParams, FetchDeferredTurnsParams, FetchDeferredTurnsResult } from '../channels-chat/commands.js';
 import type { CreateTerminalParams, DisposeTerminalParams } from '../channels-terminal/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult } from '../channels-resource-watch/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../channels-changeset/commands.js';
-import type { ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult, FetchAutomationRunsParams, FetchAutomationRunsResult } from '../channels-automation/commands.js';
+import type { ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult, FetchAutomationRunsParams, FetchAutomationRunsResult, ValidateAutomationParams, ValidateAutomationResult } from '../channels-automation/commands.js';
 
 import type { ActionEnvelope } from './actions.js';
 import type { SessionAddedParams, SessionRemovedParams, SessionSummaryChangedParams, ProgressParams } from '../channels-root/notifications.js';
@@ -22,6 +22,7 @@ import type { OtlpExportLogsParams, OtlpExportTracesParams, OtlpExportMetricsPar
 import type { AhpError } from './errors.js';
 import type { TcpDataParams, TcpEofParams, TcpResetParams } from '../channels-tcp/notifications.js';
 import type { CreateTcpConnectionParams, CreateTcpConnectionResult } from '../channels-tcp/commands.js';
+import type { CreateSearchParams, CreateSearchResult } from '../channels-search/commands.js';
 
 // ─── JSON-RPC Base Types ─────────────────────────────────────────────────────
 
@@ -94,9 +95,11 @@ export interface CommandMap {
 	'createTcpConnection': { params: CreateTcpConnectionParams; result: CreateTcpConnectionResult };
 	'moveChat': { params: MoveChatParams; result: MoveChatResult };
 	'disposeChat': { params: DisposeChatParams; result: null };
+	'fetchDeferredTurns': { params: FetchDeferredTurnsParams; result: FetchDeferredTurnsResult };
 	'createTerminal': { params: CreateTerminalParams; result: null };
 	'disposeTerminal': { params: DisposeTerminalParams; result: null };
 	'createResourceWatch': { params: CreateResourceWatchParams; result: CreateResourceWatchResult };
+	'createSearch': { params: CreateSearchParams; result: CreateSearchResult };
 	'listSessions': { params: ListSessionsParams; result: ListSessionsResult };
 	'resourceRead': { params: ResourceReadParams; result: ResourceReadResult };
 	'resourceWrite': { params: ResourceWriteParams; result: ResourceWriteResult };
@@ -116,6 +119,7 @@ export interface CommandMap {
 	'listAutomationTriggerDefinitions': { params: ListAutomationTriggerDefinitionsParams; result: ListAutomationTriggerDefinitionsResult };
 	'runAutomation': { params: RunAutomationParams; result: RunAutomationResult };
 	'fetchAutomationRuns': { params: FetchAutomationRunsParams; result: FetchAutomationRunsResult };
+	'validateAutomation': { params: ValidateAutomationParams; result: ValidateAutomationResult };
 }
 
 /**

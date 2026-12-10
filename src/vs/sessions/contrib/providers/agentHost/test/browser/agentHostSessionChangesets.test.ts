@@ -12,6 +12,7 @@ import { Emitter, Event } from '../../../../../../base/common/event.js';
 import { IReference, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, IObservable, observableValue } from '../../../../../../base/common/observable.js';
 import { isLinux } from '../../../../../../base/common/platform.js';
+import { extUriBiasedIgnorePathCase } from '../../../../../../base/common/resources.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
@@ -49,7 +50,7 @@ import { ITestSessionWithChat, testGridPanes } from '../../../../../../workbench
 import { ISessionsManagementService } from '../../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { SessionSyncChangesActionViewItem, SessionSyncChangesContribution } from '../../../../changes/browser/sessionSyncChanges.js';
 import { isSessionPullRequestOperation } from '../../../../../../workbench/contrib/sessions/common/pullRequestCreation.js';
-import { createChangesets, createChatChangesets, filterChangesToPrimaryWorkingDirectory, IAgentHostChangeset } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionChangesets.js';
+import { createChangesets, createChatChangesets, expandRepositoryChangeset, filterChangesToPrimaryWorkingDirectory, findHostRepository, IAgentHostChangeset } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostSessionChangesets.js';
 import { IAgentHostAdapterOptions } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/baseAgentHostSessionsProvider.js';
 import { changesetFileToChange } from '../../../../../../workbench/contrib/sessions/providers/agentHost/browser/agentHostDiffs.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
@@ -767,6 +768,77 @@ suite('AgentHostSessionChangesets', () => {
 			updatedResource: [`${chatUri}/changeset/branch`, 'file:///session/changeset/session'],
 			emptyCatalogue: ['session'],
 			emptyCatalogueResource: ['file:///session/changeset/session'],
+		});
+	});
+
+	test('expands a chat\'s repository templates with its first repository, from a host of other URIs and ids, and lists none until the chat lists repositories', () => {
+		const sessionUri = URI.parse('ahp-session:/session');
+		const chatUri = URI.parse(buildDefaultChatUri(sessionUri.toString()));
+		const chatState = (repositories: ChatState['repositories']): ChatState => ({
+			...createChatState({ resource: chatUri.toString(), title: 'Chat', status: SessionStatus.Idle, modifiedAt: new Date(0).toISOString() }),
+			repositories,
+			changesets: [
+				{ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'other-host:/changes/branch/{repositoryId}' },
+				{ label: 'Uncommitted', changeKind: ChangesetKind.Uncommitted, uriTemplate: 'other-host:/changes/uncommitted/{repositoryId}' },
+				{ label: 'Turn', changeKind: ChangesetKind.Turn, uriTemplate: 'other-host:/changes/turn/{turnId}' },
+			],
+		});
+		const chatSubscription = createMutableSubscription(chatState(undefined));
+		const sessionSubscription = createMutableSubscription({ defaultChat: chatUri.toString(), changesets: [] } as unknown as SessionState);
+		const connection = new class extends mock<IAgentConnection>() {
+			override getSubscription<T extends StateComponents>(component: T): IReference<IAgentSubscription<ComponentToState[T]>> {
+				const subscription = component === StateComponents.Chat ? chatSubscription : component === StateComponents.Session ? sessionSubscription : createMutableSubscription<ChangesetState>({ status: ChangesetStatus.Computing, files: [] });
+				return { object: subscription.object as IAgentSubscription<ComponentToState[T]>, dispose: () => { } };
+			}
+		}();
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IDialogService, { confirm: async () => ({ confirmed: true }) });
+		const projected = createChatChangesets(sessionUri, constObservable(chatUri), {
+			environment: 'local',
+			icon: Codicon.copilot,
+			loading: constObservable(false),
+			buildWorkspace: () => undefined,
+			instantiationService,
+			getConnection: () => connection,
+			agentCapabilities: constObservable(undefined),
+			mapBackendSessionResource: resource => resource,
+			getBackendDefaultChat: session => buildDefaultChatUri(session),
+		}, constObservable(true));
+		const resources = () => projected.get()?.map(changeset => `${changeset.id} ${(changeset as ISessionChangeset & { readonly resource?: URI }).resource?.toString() ?? ''}`);
+		disposables.add(autorun(reader => projected.read(reader)));
+
+		const withoutRepositories = resources();
+		chatSubscription.set(chatState([{ id: 'repo one', root: 'file:///work/api' }, { id: 'web', root: 'file:///work/web' }]));
+		const withRepositories = resources();
+
+		assert.deepStrictEqual({ withoutRepositories, withRepositories }, {
+			withoutRepositories: ['turn '],
+			withRepositories: ['branch other-host:/changes/branch/repo%20one', 'uncommitted other-host:/changes/uncommitted/repo%20one', 'turn '],
+		});
+	});
+
+	test('finds the host repository of a root through the URI mapper, else the deepest that contains it', () => {
+		const repositories = [{ id: 'mono', root: 'file:///work' }, { id: 'app', root: 'file:///work/app' }];
+		const toClient = (uri: URI) => toAgentHostUri(uri, 'remote-a');
+		const find = (path: string) => findHostRepository(repositories, toClient(URI.file(path)), toClient, extUriBiasedIgnorePathCase)?.id;
+		assert.deepStrictEqual({
+			exact: find('/work/app'),
+			below: find('/work/app/src'),
+			otherFolder: find('/work/docs'),
+			outside: find('/elsewhere'),
+			unmapped: findHostRepository(repositories, URI.file('/work/app'), toClient, extUriBiasedIgnorePathCase)?.id,
+			staticEntry: expandRepositoryChangeset({ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'changeset/branch' }, URI.parse('ahp-session:/s'), repositories[0]),
+			noRepository: expandRepositoryChangeset({ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'changeset/branch/{repositoryId}' }, URI.parse('ahp-session:/s'), undefined),
+			relative: expandRepositoryChangeset({ label: 'Branch', changeKind: ChangesetKind.Branch, uriTemplate: 'changeset/branch/{repositoryId}' }, URI.parse('ahp-session:/s'), repositories[1])?.uriTemplate,
+		}, {
+			exact: 'app',
+			below: 'app',
+			otherFolder: 'mono',
+			outside: undefined,
+			unmapped: undefined,
+			staticEntry: undefined,
+			noRepository: undefined,
+			relative: 'ahp-session:/s/changeset/branch/app',
 		});
 	});
 
