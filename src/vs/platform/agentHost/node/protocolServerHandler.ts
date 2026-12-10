@@ -3982,6 +3982,23 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 				return 'Automation working directory could not be authorized';
 			}
 		}
+		// Runs hand resource attachments to the agent and its sandbox, so they need the same read grant as a direct read.
+		for (const attachment of definition.message?.attachments ?? []) {
+			if (attachment.type === MessageAttachmentKind.Simple || attachment.type === MessageAttachmentKind.EmbeddedResource) {
+				continue;
+			}
+			if (attachment.type !== MessageAttachmentKind.Resource) {
+				return 'Automation attachment is unavailable to relay clients';
+			}
+			try {
+				if (URI.parse(attachment.uri, true).scheme !== Schemas.file || !await this._isGrantedRelayResource(attachment.uri, true)) {
+					return 'Automation attachment is outside the host workspace grants';
+				}
+			} catch (error) {
+				this._logService.warn('[ProtocolServer] Invalid relay Automation attachment resource', error);
+				return 'Automation attachment could not be authorized';
+			}
+		}
 		return undefined;
 	}
 

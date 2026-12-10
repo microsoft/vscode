@@ -78,7 +78,7 @@ import { PROTOCOL_VERSION } from '../../common/state/protocol/version/registry.j
 import { AuthenticateTargetKind, isJsonRpcNotification, isJsonRpcRequest, isJsonRpcResponse, JSON_RPC_INTERNAL_ERROR, JsonRpcErrorCodes, ProtocolError, AhpErrorCodes, AHP_UNSUPPORTED_PROTOCOL_VERSION, AHP_SESSION_NOT_FOUND, AHP_AUTH_REQUIRED, type AhpNotification, type InitializeResult, type ProtocolMessage, type JsonRpcResponse, type ReconnectResult, type ResourceListResult, type ResourceWriteParams, type ResourceWriteResult, type IStateSnapshot, type SubscribeResult } from '../../common/state/sessionProtocol.js';
 import { getModelSourceRegistrationDigest } from '../../common/agentHostCredentialSealing.js';
 import { supportsAgentHostManagedWorktrees, supportsForceWorktreeCleanup } from '../../common/meta/agentHostWorktreeCleanupMeta.js';
-import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
+import { ROOT_STATE_URI, AUTOMATION_CATALOG_URI, ChatInteractivity, ChatOriginKind, MessageAttachmentKind, MessageKind, PendingMessageKind, ResponsePartKind, SessionStatus, ChangesetStatus, ToolCallCancellationReason, ToolCallConfirmationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildDefaultChatUri, buildSubagentChatUri, readSessionExternal, readSessionWorkspaceless, withSessionExternal, withSessionWorkspaceless, type AgentInfo, type ChangesetState, type ChatState, type Message, type RootState, type SessionState, type SessionSummary, type Turn } from '../../common/state/sessionState.js';
 import { ChatInputResponseKind, ModelSourceStatus, SessionInputRequestKind, TerminalClaimKind, type AutomationEntry, type JsonPrimitive } from '../../common/state/protocol/state.js';
 import type { ChatInputRequestWithPlanReview } from '../../common/agentHostPlanReview.js';
 import type { SessionAddedParams, SessionSummaryChangedParams } from '../../common/state/protocol/notifications.js';
@@ -2629,6 +2629,17 @@ suite('ProtocolServerHandler', () => {
 		create(owner, 'ahp-automation:/chat', definition([inside], { target: { kind: AutomationTargetKind.Chat, session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } }));
 		create(owner, 'ahp-automation:/scheduled-chat', definition([inside], { _meta: { 'vscode.scheduledChat': { conversation: { session: 'ahp-session:/existing', chat: 'ahp-chat:/existing' } } } }));
 		create(anonymous, 'ahp-automation:/anonymous', definition([inside]));
+		const withAttachments = (attachments: Message['attachments']) => {
+			const value = definition([inside]);
+			return { ...value, message: { ...value.message, attachments } };
+		};
+		create(owner, 'ahp-automation:/granted-attachment', withAttachments([
+			{ type: MessageAttachmentKind.Resource, label: 'readme', uri: URI.file(join(inside, 'README.md')).toString() },
+			{ type: MessageAttachmentKind.EmbeddedResource, label: 'image', data: 'AA==', contentType: 'image/png' },
+		]));
+		create(owner, 'ahp-automation:/outside-attachment', withAttachments([{ type: MessageAttachmentKind.Resource, label: 'secret', uri: URI.file(join(process.cwd(), 'build', 'secret.txt')).toString() }]));
+		create(owner, 'ahp-automation:/chat-attachment', withAttachments([{ type: MessageAttachmentKind.Chat, label: 'chat', resource: 'ahp-chat:/existing' }]));
+		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { message: withAttachments([{ type: MessageAttachmentKind.Resource, label: 'secret', uri: URI.file(join(process.cwd(), 'build', 'secret.txt')).toString() }]).message } });
 		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/granted', changes: { title: 'Renamed' } });
 		dispatch(owner, { type: ActionType.AutomationUpdateRequested, resource: 'ahp-automation:/host-only', changes: { title: 'Renamed' } });
 		dispatch(owner, { type: ActionType.AutomationRemoved, resource: 'ahp-automation:/host-only' });
@@ -2653,7 +2664,7 @@ suite('ProtocolServerHandler', () => {
 			advertised: { create: {}, schedules: {}, runCancellation: {} },
 			autonomous: true,
 			// A workspace-less target is not silently saved as the host's default folder.
-			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
+			handled: [`${ActionType.AutomationCreateRequested} ahp-automation:/inside`, `${ActionType.AutomationCreateRequested} ahp-automation:/granted-attachment`, `${ActionType.AutomationUpdateRequested} ahp-automation:/granted`],
 			runs: ['ok', AhpErrorCodes.PermissionDenied, AHP_AUTH_REQUIRED],
 			deletions: ['ok', AhpErrorCodes.PermissionDenied],
 		});
