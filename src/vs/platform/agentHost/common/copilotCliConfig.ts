@@ -77,6 +77,8 @@ export const enum CopilotCliConfigKey {
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
 	SecurityReviewSecretDetection = 'securityReviewSecretDetection',
+	/** Hand `/review` off to the runtime's built-in Copilot code review agent. Off by default. */
+	CodeReviewAgent = 'codeReviewAgent',
 	/** Ask GPT and Auto sessions for brief user-visible progress updates before and between tool calls. Off by default. */
 	ProgressUpdatesPrompt = 'progressUpdatesPrompt',
 	/** Whether the workbench progress-update prompt value is controlled by its configuration default. */
@@ -178,6 +180,8 @@ export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptive
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
 export const CopilotSecurityReviewSecretDetectionEnabledSettingId = 'chat.copilot.securityReview.secretDetection.enabled';
+
+export const CopilotCodeReviewAgentEnabledSettingId = 'chat.copilot.codeReviewAgent.enabled';
 
 export const AgentHostCopilotProgressUpdatesPromptSettingId = 'chat.agentHost.copilot.progressUpdatesPrompt.enabled';
 
@@ -452,6 +456,12 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.securityReviewSecretDetection.title', "Security Review Secret Detection"),
 		description: localize('agentHost.config.securityReviewSecretDetection.description', "When enabled, /security-review in Copilot SDK sessions also runs a purpose-built secret detection model alongside the existing analysis to find unstructured credentials, such as passwords without a recognizable token format."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.CodeReviewAgent]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.codeReviewAgent.title', "Copilot Code Review Agent"),
+		description: localize('agentHost.config.codeReviewAgent.description', "When enabled, /review in Copilot SDK sessions hands off to the built-in Copilot code review agent, which reviews local changes with several independent reviewers, the way Copilot code review reviews pull requests."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgressUpdatesPrompt]: schemaProperty<boolean>({

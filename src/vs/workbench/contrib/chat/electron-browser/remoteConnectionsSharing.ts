@@ -17,7 +17,7 @@ import { ConfigurationTarget, IConfigurationService } from '../../../../platform
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
 import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
-import { CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
+import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 import { promptToRenameRemoteTunnel, validateRemoteTunnelName } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 
@@ -525,17 +525,21 @@ export class RemoteConnectionsSharing extends Disposable {
 				if (usesGitHubEnvironment) {
 					// Toggling a GitHub Environment off withdraws it.
 					this._selections.failedWithdrawal = stop.result === 'failed';
-					return stop;
+					return stop.result === 'failed' ? stop : await this._stopSecondaryTunnel() ?? stop;
 				}
 				if (stop.result === 'failed' || !withdraw) {
 					return stop;
 				}
 			} else if (!withdraw) {
-				return { result: 'unchanged' };
+				// A Dev Tunnel shared next to the GitHub environment can outlive it, e.g. when it was withdrawn for policy.
+				return await this._stopSecondaryTunnel() ?? { result: 'unchanged' };
 			}
-			return this._withdrawGitHubEnvironment();
+			const withdrawal = await this._withdrawGitHubEnvironment();
+			return withdrawal.result === 'failed' ? withdrawal : await this._stopSecondaryTunnel() ?? withdrawal;
 		}
 		const switching = this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method);
+		// A Dev Tunnel shared next to the GitHub environment keeps running and becomes the method, only the GitHub environment turns off.
+		const secondaryTunnel = switching && method === 'devTunnel' ? await this._getSecondaryTunnelMode() : undefined;
 		if (switching) {
 			try {
 				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
@@ -544,6 +548,15 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		} else if (enabled) {
 			return { result: 'unchanged' };
+		}
+		if (secondaryTunnel) {
+			try {
+				// Changes only a tunnel still shared next to the GitHub environment, so it can't undo a later Off.
+				await this._remoteTunnelService.promoteSecondaryTunnel();
+			} catch (error) {
+				return this._fail(error, 'devTunnel', 'devTunnel');
+			}
+			return { result: 'applied', backend: 'devTunnel' };
 		}
 		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
 		if (switching || isGitHubEnvironmentBackend(method)) {
@@ -581,6 +594,29 @@ export class RemoteConnectionsSharing extends Disposable {
 		}
 		this._selections.failedWithdrawal = false;
 		return { result: 'applied', backend: 'githubEnvironment' };
+	}
+
+	/** The mode of a Dev Tunnel shared next to this computer's GitHub environment, if there is one. */
+	private async _getSecondaryTunnelMode(): Promise<ActiveTunnelMode | undefined> {
+		try {
+			const mode = await this._remoteTunnelService.getMode();
+			return mode.active && mode.secondary ? mode : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Stops a Dev Tunnel shared next to this computer's GitHub environment, or resolves to `undefined` if there is none. */
+	private async _stopSecondaryTunnel(): Promise<IRemoteConnectionsSelectionOutcome | undefined> {
+		if (!await this._getSecondaryTunnelMode()) {
+			return undefined;
+		}
+		try {
+			await this._remoteTunnelService.stopTunnel();
+		} catch (error) {
+			return this._fail(error, 'stopDevTunnel', 'devTunnel');
+		}
+		return { result: 'applied', backend: 'devTunnel' };
 	}
 
 	private _fail(error: NotificationMessage, reason: RemoteConnectionsFailureReason, backend?: Exclude<RemoteConnectionsMethod, 'off'>): IRemoteConnectionsSelectionOutcome {

@@ -67,6 +67,7 @@ import { WorkbenchMode } from '../../../platform/workspace/common/workspace.js';
 import { SaveReason } from '../../common/editor.js';
 import { IRevealOptions, ITreeItem, IViewBadge } from '../../common/views.js';
 import { CallHierarchyItem } from '../../contrib/callHierarchy/common/callHierarchy.js';
+import { ICustomEditorOutlineSymbol } from '../../contrib/customEditor/common/customEditor.js';
 import { IChatAgentMetadata, IChatAgentRequest, IChatAgentResult, UserSelectedTools } from '../../contrib/chat/common/participants/chatAgents.js';
 import { ICodeMapperRequest, ICodeMapperResult } from '../../contrib/chat/common/editing/chatCodeMapperService.js';
 import { IChatContextItem } from '../../contrib/chat/common/contextContrib/chatContext.js';
@@ -1093,6 +1094,7 @@ export interface IWebviewPanelOptions {
 export interface CustomEditorProviderCapabilities {
 	readonly supportsMove?: boolean;
 	readonly supportsNavigation?: boolean;
+	readonly supportsOutline?: boolean;
 	readonly supportsInlineDiff?: boolean;
 	readonly supportsSideBySideDiff?: boolean;
 }
@@ -1180,6 +1182,7 @@ export interface MainThreadWebviewPanelsShape extends IDisposable {
 
 export interface MainThreadCustomEditorsShape extends IDisposable {
 	$onDidChangeCustomTextEditorSelection(handle: WebviewHandle, selection: ISelection | undefined): void;
+	$onDidChangeCustomEditorOutline(handle: WebviewHandle, version: number, symbols: ICustomEditorOutlineSymbol[] | undefined, activeSymbol: number): void;
 	$registerTextEditorProvider(extension: WebviewExtensionDescription, viewType: string, options: IWebviewPanelOptions, capabilities: CustomEditorProviderCapabilities, serializeBuffersForPostMessage: boolean): void;
 	$registerCustomEditorProvider(extension: WebviewExtensionDescription, viewType: string, options: IWebviewPanelOptions, capabilities: CustomEditorProviderCapabilities, supportsMultipleEditorsPerDocument: boolean, serializeBuffersForPostMessage: boolean): void;
 	$unregisterEditorProvider(viewType: string): void;
@@ -1236,6 +1239,8 @@ export interface ExtHostCustomEditorsShape {
 	$captureCustomTextEditorViewState(handle: WebviewHandle, stateId: number): Promise<void>;
 	$restoreCustomTextEditorViewState(handle: WebviewHandle, stateId: number, token: CancellationToken): Promise<void>;
 	$releaseCustomTextEditorViewState(handle: WebviewHandle, stateId: number): void;
+	$resolveCustomEditorOutline(handle: WebviewHandle, viewType: string, resource: UriComponents, token: CancellationToken): Promise<boolean>;
+	$revealCustomEditorOutlineSymbol(handle: WebviewHandle, version: number, symbol: number, preserveFocus: boolean): Promise<void>;
 	$resolveCustomEditor(
 		resource: UriComponents,
 		newWebviewHandle: WebviewHandle,

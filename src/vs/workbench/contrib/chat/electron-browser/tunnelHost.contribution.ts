@@ -14,7 +14,7 @@ import { ContextKeyExpr, IContextKey, IContextKeyService, RawContextKey } from '
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
-import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
@@ -25,6 +25,7 @@ import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase 
 import { ChatContextKeyExprs, ChatContextKeys } from '../common/actions/chatContextKeys.js';
 import { IRemoteTunnelStartOptions, RemoteTunnelCommandIds, RemoteTunnelStartResult } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { RemoteConnectionsActionViewItem } from './toggleRemoteConnectionsActionViewItem.js';
+import { GitHubEnvironmentDevTunnelContribution } from './gitHubEnvironmentDevTunnel.js';
 import { getRemoteConnectionsToggleFailure, getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsFailureReason, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsToggleResult } from './remoteConnectionsSharing.js';
 
 export const TUNNEL_HOST_SHARING_KEY = 'tunnelHostSharing';
@@ -99,11 +100,13 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		this._sharingContext = TUNNEL_HOST_SHARING_CONTEXT.bindTo(contextKeyService);
 		this._register(autorun(reader => {
 			this.missionControlSharingService.state.read(reader);
+			this.missionControlSharingService.enabled.read(reader);
+			void this._enforceSharingBackend();
 			this._updateSharingContext();
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
 			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)) {
-				this._stopDevTunnelSharing();
+				void this._applySharingBackend();
 				this._updateSharingContext();
 			}
 		}));
@@ -115,7 +118,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		this._register(this.remoteTunnelService.onDidChangeMode(mode => {
 			this._hasReceivedMode = true;
 			this._mode = mode;
-			this._enforceSharingBackend();
+			void this._enforceSharingBackend();
 			this._updateSharingContext();
 		}));
 
@@ -140,12 +143,59 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		if (!this._hasReceivedStatus) {
 			this._status = status;
 		}
-		this._enforceSharingBackend();
+		void this._enforceSharingBackend();
 		this._updateSharingContext();
 	}
 
-	private _enforceSharingBackend(): void {
-		if (this._mode.active && isGitHubEnvironmentBackend(this.configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId))) {
+	private _usesGitHubEnvironment(): boolean {
+		return isGitHubEnvironmentBackend(this.configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId));
+	}
+
+	/**
+	 * Only one method shares this computer, except for a Dev Tunnel shared next to its GitHub environment, which turns
+	 * off with it. Choosing Dev Tunnels changes the method before it withdraws the GitHub environment, which keeps the tunnel.
+	 */
+	private async _enforceSharingBackend(): Promise<void> {
+		if (!this._shouldStopDevTunnel()) {
+			return;
+		}
+		// Another window may have chosen Dev Tunnels, keeping the tunnel, before this window read the setting.
+		try {
+			await this.configurationService.reloadConfiguration(ConfigurationTarget.USER);
+		} catch (error) {
+			this.logService.warn('Failed to reload the sharing method before stopping the Dev Tunnel', error);
+		}
+		if (!this._store.isDisposed && this._shouldStopDevTunnel()) {
+			this._stopDevTunnelSharing();
+		}
+	}
+
+	private _shouldStopDevTunnel(): boolean {
+		return this._mode.active && this._usesGitHubEnvironment() && (!this._mode.secondary || !this.missionControlSharingService.enabled.get());
+	}
+
+	/**
+	 * Choosing the GitHub environment stops a Dev Tunnel shared on its own. Choosing Dev Tunnels makes one shared next to
+	 * the GitHub environment the method, and keeps one that already is, as each window applies the change.
+	 */
+	private async _applySharingBackend(): Promise<void> {
+		if (!this._usesGitHubEnvironment()) {
+			try {
+				// Changes only a tunnel still shared next to the GitHub environment, so it can't undo a later Off.
+				await this.remoteTunnelService.promoteSecondaryTunnel();
+			} catch (error) {
+				this.logService.error('Failed to keep the Dev Tunnel shared', error);
+			}
+			return;
+		}
+		let mode: TunnelMode;
+		try {
+			mode = await this.remoteTunnelService.getMode();
+		} catch (error) {
+			this.logService.error('Failed to read the Dev Tunnel sharing mode', error);
+			return;
+		}
+		if (!mode.active || !mode.secondary) {
 			this._stopDevTunnelSharing();
 		}
 	}
@@ -158,7 +208,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 	}
 
 	private _updateSharingContext(): void {
-		this._sharingContext.set(isGitHubEnvironmentBackend(this.configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId))
+		this._sharingContext.set(this._usesGitHubEnvironment()
 			? this.missionControlSharingService.state.get() === 'enabled'
 			: getRemoteTunnelAccessState(this._mode, this._status).isSharing);
 	}
@@ -193,6 +243,7 @@ registerAction2(class ToggleRemoteConnectionsAction extends Action2 {
 });
 
 registerWorkbenchContribution2(TunnelHostContribution.ID, TunnelHostContribution, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(GitHubEnvironmentDevTunnelContribution.ID, GitHubEnvironmentDevTunnelContribution, WorkbenchPhase.AfterRestored);
 
 Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
 	id: 'chatSidebar',
