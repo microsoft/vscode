@@ -116,7 +116,7 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 			}
 		};
 		let sessions: AuthenticationSession[] = [{ id: 'session', accessToken: 'token', account: { id: 'account', label: 'octocat' }, scopes: ['repo'] }];
-		const signIns: (AuthenticationSessionAccount | Error)[] = [{ id: 'other', label: 'hubot' }, { id: 'account', label: 'octocat' }, new CancellationError(), new Error('Network down')];
+		const signIns: (AuthenticationSessionAccount | Error)[] = [{ id: 'other', label: 'hubot' }, { id: 'account', label: 'octocat' }, new CancellationError(), new Error('Network down'), { id: 'other', label: 'hubot' }];
 		const handler = createHandler({}, {
 			getSessions: async () => sessions,
 			createSession: async (providerId, scopes, options) => {
@@ -136,8 +136,9 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 		await handler.requestSignIn('account');
 		// Requests while one is shown don't stack up.
 		await handler.requestSignIn('account');
-		// Signs in with another account first.
+		// Signs in with another account first, and is asked to sign in again: that request is still pending.
 		await choose(0);
+		await handler.requestSignIn('account');
 		await choose(1);
 		await handler.requestSignIn('account');
 		prompts[2].options?.onCancel?.();
@@ -148,13 +149,18 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 		await choose(4);
 		sessions = [];
 		await handler.requestSignIn('account');
+		// Closing the warning about another account ends the request.
+		await choose(5);
+		prompts[6].options?.onCancel?.();
+		await handler.requestSignIn('account');
 
 		const request = `Info (sticky): VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account 'octocat', which this computer is shared with? [Sign In]`;
+		const requestNoAccount = `Info (sticky): VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account that this computer is shared with? [Sign In]`;
 		const signIn = 'sign in to github as octocat for ["read:user"]';
 		assert.deepStrictEqual(shown, [
 			request,
 			signIn,
-			`Warning: You signed in to Dev Tunnels with the GitHub account 'hubot', but this computer is shared with the GitHub account 'octocat'. Sign in with 'octocat' instead. [Sign In Again]`,
+			`Warning (sticky): You signed in to Dev Tunnels with the GitHub account 'hubot', but this computer is shared with the GitHub account 'octocat'. Sign in with 'octocat' instead. [Sign In Again]`,
 			signIn,
 			`Info: VS Code on this computer is now signed in to Dev Tunnels with the GitHub account 'octocat'. You can try again on the other computer.`,
 			request,
@@ -163,7 +169,10 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 			request,
 			signIn,
 			`Error: Couldn't sign in to Dev Tunnels: Network down`,
-			`Info (sticky): VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account that this computer is shared with? [Sign In]`,
+			requestNoAccount,
+			'sign in to github as any account for ["read:user"]',
+			`Warning (sticky): You signed in to Dev Tunnels with the GitHub account 'hubot', but this computer is shared with a different GitHub account. Sign in with that account instead. [Sign In Again]`,
+			requestNoAccount,
 		]);
 	});
 });

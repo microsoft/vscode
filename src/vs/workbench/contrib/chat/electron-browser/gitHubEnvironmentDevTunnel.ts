@@ -16,7 +16,7 @@ import { INotificationService, Severity } from '../../../../platform/notificatio
 import { IProductService } from '../../../../platform/product/common/productService.js';
 import { ConnectionInfo, INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } from '../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IWorkbenchContribution } from '../../../common/contributions.js';
-import { AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
+import { AuthenticationSession, AuthenticationSessionAccount, IAuthenticationService } from '../../../services/authentication/common/authentication.js';
 
 /** Dev Tunnels use the GitHub account of the GitHub environment, which a client can't sign in to on this computer. */
 const GITHUB_PROVIDER_ID = 'github';
@@ -177,7 +177,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 				: localize('gitHubEnvironmentDevTunnel.signInRequestNoAccount', "VS Code on another computer asked to share this computer through a Dev Tunnel, so that its editor windows can open folders on this computer. Sign in to Dev Tunnels with the GitHub account that this computer is shared with?"),
 			[{
 				label: localize('gitHubEnvironmentDevTunnel.signIn', "Sign In"),
-				run: () => void this._signIn(accountId, account, scopes).finally(() => this._signInRequested = false),
+				run: () => void this._signIn(accountId, account, scopes),
 			}],
 			{ sticky: true, onCancel: () => this._signInRequested = false },
 		);
@@ -194,27 +194,32 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 		}
 	}
 
+	/** Ends the sign-in request, unless the user signed in with another account and is asked to sign in again. */
 	private async _signIn(accountId: string, account: AuthenticationSessionAccount | undefined, scopes: string[]): Promise<void> {
+		let session: AuthenticationSession;
 		try {
 			// A new sign-in replaces the one Dev Tunnels rejected, as it has the same account and scopes.
-			const session = await this._authenticationService.createSession(GITHUB_PROVIDER_ID, scopes, { activateImmediate: true, ...(account ? { account } : {}) });
-			if (session.account.id !== accountId) {
-				this._notificationService.prompt(Severity.Warning,
-					account
-						? localize('gitHubEnvironmentDevTunnel.signInAccountMismatch', "You signed in to Dev Tunnels with the GitHub account '{0}', but this computer is shared with the GitHub account '{1}'. Sign in with '{1}' instead.", session.account.label, account.label)
-						: localize('gitHubEnvironmentDevTunnel.signInAccountMismatchNoAccount', "You signed in to Dev Tunnels with the GitHub account '{0}', but this computer is shared with a different GitHub account. Sign in with that account instead.", session.account.label),
-					[{ label: localize('gitHubEnvironmentDevTunnel.signInAgain', "Sign In Again"), run: () => void this._signIn(accountId, account, scopes) }],
-				);
-				return;
-			}
-			this._notificationService.info(localize('gitHubEnvironmentDevTunnel.signedIn', "VS Code on this computer is now signed in to Dev Tunnels with the GitHub account '{0}'. You can try again on the other computer.", session.account.label));
+			session = await this._authenticationService.createSession(GITHUB_PROVIDER_ID, scopes, { activateImmediate: true, ...(account ? { account } : {}) });
 		} catch (error) {
-			if (isCancellationError(error) || error === 'Cancelled' || (error instanceof Error && error.message === 'Cancelled')) {
-				return;
+			this._signInRequested = false;
+			if (!(isCancellationError(error) || error === 'Cancelled' || (error instanceof Error && error.message === 'Cancelled'))) {
+				this._logService.error('Failed to sign in to Dev Tunnels', error);
+				this._notificationService.error(localize('gitHubEnvironmentDevTunnel.signInFailed', "Couldn't sign in to Dev Tunnels: {0}", toErrorMessage(error)));
 			}
-			this._logService.error('Failed to sign in to Dev Tunnels', error);
-			this._notificationService.error(localize('gitHubEnvironmentDevTunnel.signInFailed', "Couldn't sign in to Dev Tunnels: {0}", toErrorMessage(error)));
+			return;
 		}
+		if (session.account.id !== accountId) {
+			this._notificationService.prompt(Severity.Warning,
+				account
+					? localize('gitHubEnvironmentDevTunnel.signInAccountMismatch', "You signed in to Dev Tunnels with the GitHub account '{0}', but this computer is shared with the GitHub account '{1}'. Sign in with '{1}' instead.", session.account.label, account.label)
+					: localize('gitHubEnvironmentDevTunnel.signInAccountMismatchNoAccount', "You signed in to Dev Tunnels with the GitHub account '{0}', but this computer is shared with a different GitHub account. Sign in with that account instead.", session.account.label),
+				[{ label: localize('gitHubEnvironmentDevTunnel.signInAgain', "Sign In Again"), run: () => void this._signIn(accountId, account, scopes) }],
+				{ sticky: true, onCancel: () => this._signInRequested = false },
+			);
+			return;
+		}
+		this._signInRequested = false;
+		this._notificationService.info(localize('gitHubEnvironmentDevTunnel.signedIn', "VS Code on this computer is now signed in to Dev Tunnels with the GitHub account '{0}'. You can try again on the other computer.", session.account.label));
 	}
 
 	/** The tunnel of a final status, or why there is none; `undefined` when the tunnel didn't connect in time. */
