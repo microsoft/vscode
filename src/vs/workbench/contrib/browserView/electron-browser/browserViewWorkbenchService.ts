@@ -45,7 +45,7 @@ import { ICopilotHomeService } from '../../../services/environment/common/copilo
 import { localChatSessionType } from '../../chat/common/chatSessionsService.js';
 import { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-browser/environmentService.js';
 import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
-import { getAgentHostSessionResource, removeAgentHostChatSelector } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
+import { getAgentHostSessionResource, removeSubagentChatSelector } from '../../../../platform/agentHost/common/agentHostSessionIdentity.js';
 import { IAgentHostConnectionsService } from '../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { ChatOriginKind, StateComponents, getAgentHostChatId } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { AGENT_HOST_SCHEME } from '../../../../platform/agentHost/common/agentHostUri.js';
@@ -953,7 +953,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 			const chatResource = resource;
 			// A subagent editor selects its chat with a query parameter in addition to the chat's fragment.
 			const widget = this.chatWidgetService.getWidgetBySessionResource(chatResource)
-				?? this.chatWidgetService.getAllWidgets().find(widget => !!widget.viewModel && isEqual(removeAgentHostChatSelector(widget.viewModel.sessionResource), chatResource));
+				?? this.chatWidgetService.getAllWidgets().find(widget => !!widget.viewModel && isEqual(removeSubagentChatSelector(widget.viewModel.sessionResource), chatResource));
 			if (widget) {
 				return widget;
 			}
