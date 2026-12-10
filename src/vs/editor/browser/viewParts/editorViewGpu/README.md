@@ -228,6 +228,10 @@ document leaves the cursor at 1:1 and the focus unchanged. The one stacking
 difference from DOM mode is that DOM layers drawn below text there (rulers,
 fallback decorations) draw above the GPU text here.
 
+## Mouse cursor
+
+The DOM view lines hold no text in this mode, so over text the mouse is over the empty `.view-lines` element, whose `cursor: text` would show everywhere. Inline decorations that set another cursor, such as `pointer` on a link that the trigger modifier (Cmd or Ctrl) activates (`goto-definition-link`, `detected-link-active`) or on a clickable inlay hint part, show it on `.view-lines` while the mouse is over their text, as their DOM spans would. The adapter keeps these decorations from its decoration query, including ones without paint it can draw, reads each class combination's computed `cursor` with the inline decoration probe, and finds the character under the mouse with the renderer's hit testing. It does this as the mouse moves and after every frame, because such decorations usually appear under a still mouse once a definition or link provider answers. It records the mouse position relative to the editor as the mouse moves, when `MouseHandler` reads the editor's position too, so frames read no layout.
+
 ## Line-dependent state
 
 Some of a line's payload depends on more than its own content: gutter labels

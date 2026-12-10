@@ -159,6 +159,7 @@ export class EditorViewDecorationResolver {
 
 	private readonly _inlineCache = new Map<string, IInlineTextStyle | null>();
 	private readonly _inlineWidthCache = new Map<string, number | null>();
+	private readonly _mouseCursorCache = new Map<string, string | null>();
 	private readonly _inlineContainer: HTMLElement;
 	private readonly _inlineBaseline: HTMLElement;
 	private readonly _inlineProbe: HTMLElement;
@@ -241,6 +242,7 @@ export class EditorViewDecorationResolver {
 		this._nextStyleId = 1;
 		this._inlineCache.clear();
 		this._inlineWidthCache.clear();
+		this._mouseCursorCache.clear();
 		this._nextInlineStyleId = 1;
 		this._labelCache.clear();
 		this._labelGeneration++;
@@ -541,6 +543,39 @@ export class EditorViewDecorationResolver {
 				...(fontFamily !== undefined ? { fontFamily } : {}),
 				...(fontSize !== undefined ? { fontSize } : {}),
 			};
+		} finally {
+			this._inlineContainer.remove();
+		}
+	}
+
+	/**
+	 * The mouse cursor a token span carrying `className` (one or more inline
+	 * decoration classes) shows, such as `pointer` over a link the trigger
+	 * modifier activates (`goto-definition-link`, `detected-link-active`), or
+	 * `undefined` when it shows the view lines' own. The DOM view lines hold no
+	 * text in this mode, so no span under the mouse shows it.
+	 */
+	public resolveMouseCursor(className: string): string | undefined {
+		const cached = this._mouseCursorCache.get(className);
+		if (cached !== undefined) {
+			return cached ?? undefined;
+		}
+		const resolved = this._readMouseCursor(className);
+		this._mouseCursorCache.set(className, resolved ?? null);
+		return resolved;
+	}
+
+	private _readMouseCursor(className: string): string | undefined {
+		const window = this._editorRoot.ownerDocument.defaultView;
+		if (!window) {
+			return undefined;
+		}
+		this._inlineBaseline.className = 'mtk1';
+		this._inlineTokenProbe.className = `mtk1 ${className}`;
+		this._editorRoot.append(this._inlineContainer);
+		try {
+			const cursor = window.getComputedStyle(this._inlineTokenProbe).cursor;
+			return cursor !== window.getComputedStyle(this._inlineBaseline).cursor ? cursor : undefined;
 		} finally {
 			this._inlineContainer.remove();
 		}

@@ -31,12 +31,13 @@ import { Range } from '../../../common/core/range.js';
 import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
 import { EditorViewDecorationResolver, type IInlineTextStyle } from './editorViewDecorations.js';
 import { applyTextStyleRuns, type ITextStyleRun } from './editorViewTextStyles.js';
-import { LineDecoration, LineDecorationsNormalizer } from '../../../common/viewLayout/lineDecorations.js';
+import { LineDecoration, LineDecorationsNormalizer, type DecorationSegment } from '../../../common/viewLayout/lineDecorations.js';
 import { InlineDecoration, InlineDecorationType } from '../../../common/viewModel/inlineDecorations.js';
 import type { ViewLineData } from '../../../common/viewModel.js';
 import { EditorViewModelSync } from './editorViewModelSync.js';
 import type { IEditorViewLineWidthProvider } from '../viewLines/viewLines.js';
 import type { IViewLineHitTestProvider } from '../../controller/mouseHandler.js';
+import { EditorMouseEvent, type CoordinatesRelativeToEditor } from '../../editorDom.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { EditorViewBracketGuideColors, toEditorViewBracketGuide } from './editorViewGuides.js';
 import { EditorViewLineState } from './editorViewLineState.js';
@@ -323,6 +324,20 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	private _inlineDecorations = new Map<number, InlineDecoration[]>();
 	/** 1-based inclusive view lines the last decoration query covered. */
 	private _inlineDecorationLines = { start: 1, end: 0 };
+	/**
+	 * Inline decorations whose class sets the mouse cursor, such as a link the
+	 * trigger modifier activates, by 1-based view line, from the last
+	 * decoration query; see {@link _updateMouseCursor}.
+	 */
+	private _mouseCursorDecorations = new Map<number, InlineDecoration[]>();
+	/** Whether injected text in the last decoration query sets the mouse cursor (inlay hints). */
+	private _injectedTextSetsMouseCursor = false;
+	/** The mouse cursor segments of one view line, until the decorations are queried again. */
+	private _mouseCursorLine: { readonly lineNumber: number; readonly segments: readonly DecorationSegment[] } | undefined;
+	/** The mouse over the editor, relative to it, or `undefined` while it is outside. */
+	private _mousePosition: CoordinatesRelativeToEditor | undefined;
+	/** The cursor set on the view lines, or `undefined` while they show their own. */
+	private _mouseCursor: string | undefined;
 	/** Whether gutter labels or text styles of sent lines may have changed since they were checked. */
 	private _lineStateDirty = true;
 	/** 0-based `[start, end)` view lines checked since {@link _lineStateDirty} was last set. */
@@ -365,6 +380,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** Editor root class while the renderer paints folding controls; see folding.css. */
 	private static readonly FOLDING_CONTROLS_CLASS_NAME = 'editor-view-gpu-folding-controls';
 	private readonly _editorRoot: HTMLElement;
+	/** The DOM view lines, which hold no text in this mode: the mouse is over them where it is over text. */
+	private readonly _viewLinesDomNode: HTMLElement;
 	/** Whether the renderer has painted, so the canvas may show through the DOM backgrounds. */
 	private _ready = false;
 	/** Counts renderer losses, so only the latest recovery commits. */
@@ -381,10 +398,12 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	constructor(
 		context: ViewContext,
 		editorRoot: HTMLElement,
+		viewLinesDomNode: HTMLElement,
 		@IConfigurationService configurationService: IConfigurationService,
 	) {
 		super(context);
 		this._editorRoot = editorRoot;
+		this._viewLinesDomNode = viewLinesDomNode;
 		this._decorationResolver = new EditorViewDecorationResolver(editorRoot);
 		this._decorationResolver.setFontInfo(context.configuration.options.get(EditorOption.fontInfo));
 		const readGlyphCache = () => configurationService.getValue(EditorViewGpu.GLYPH_CACHE_SETTING) === 'runs' ? 'runs' : 'characters';
@@ -410,6 +429,16 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			if (this._isMarginTarget(e.target) && !this._isMarginTarget(e.relatedTarget)) {
 				this._setFoldingControlsHovered(false);
 			}
+		}));
+		// `MouseHandler` reads the editor's position on every move as well, so
+		// this forces no layout it doesn't, and frames need not read it.
+		this._register(addDisposableListener(editorRoot, EventType.MOUSE_MOVE, e => {
+			this._mousePosition = new EditorMouseEvent(e, false, editorRoot).relativePos;
+			this._updateMouseCursor();
+		}));
+		this._register(addDisposableListener(editorRoot, EventType.MOUSE_LEAVE, () => {
+			this._mousePosition = undefined;
+			this._updateMouseCursor();
 		}));
 
 		this.canvas = createFastDomNode(document.createElement('canvas'));
@@ -1646,6 +1675,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const foldingControls = new Map<number, FoldingControlInput>();
 		const gutterLines = new Set<number>();
 		const inlineDecorations = new Map<number, InlineDecoration[]>();
+		const mouseCursorDecorations = new Map<number, InlineDecoration[]>();
+		let injectedTextSetsMouseCursor = false;
 		if (start < end) {
 			const viewRange = narrow ? visible : new Range(start + 1, viewModel.getLineMinColumn(start + 1), end, viewModel.getLineMaxColumn(end));
 			for (const decoration of viewModel.getDecorationsInViewport(viewRange)) {
@@ -1663,7 +1694,11 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 						gutterLines.add(line);
 					}
 				}
-				this._collectInlineDecoration(decoration, start + 1, end, inlineDecorations);
+				this._collectInlineDecoration(decoration, start + 1, end, inlineDecorations, mouseCursorDecorations);
+				const { before, after } = decoration.options;
+				if (!injectedTextSetsMouseCursor && (this._setsMouseCursor(before?.inlineClassName) || this._setsMouseCursor(after?.inlineClassName))) {
+					injectedTextSetsMouseCursor = true;
+				}
 				const resolved = this._decorationResolver.resolve(decoration, decorations.length + 1, this._editorView?.decorationStrokeStyles);
 				if (resolved) {
 					decorations.push(...resolved);
@@ -1679,6 +1714,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._decoratedGutterLines = gutterLines;
 		this._inlineDecorations = inlineDecorations;
 		this._inlineDecorationLines = { start: start + 1, end };
+		this._mouseCursorDecorations = mouseCursorDecorations;
+		this._injectedTextSetsMouseCursor = injectedTextSetsMouseCursor;
+		this._mouseCursorLine = undefined;
 		this._decorationsDirty = false;
 		this._lineStateDirty = true;
 	}
@@ -1686,28 +1724,34 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/**
 	 * Add `decoration`'s inline paint to the 1-based view lines `[start, end]`
 	 * it covers, as VS Code's `InlineModelDecorationsComputer` does, if the
-	 * renderer can paint its class. Its before/after content goes on the line
-	 * it starts/ends on, if the renderer can draw it as a label.
+	 * renderer can paint its class, and to `mouseCursors` if its class sets the
+	 * mouse cursor. Its before/after content goes on the line it starts/ends
+	 * on, if the renderer can draw it as a label.
 	 */
-	private _collectInlineDecoration(decoration: ViewModelDecoration, start: number, end: number, result: Map<number, InlineDecoration[]>): void {
+	private _collectInlineDecoration(decoration: ViewModelDecoration, start: number, end: number, result: Map<number, InlineDecoration[]>, mouseCursors: Map<number, InlineDecoration[]>): void {
 		const options = decoration.options;
 		const range = decoration.range;
-		const add = (line: number, inline: InlineDecoration) => {
-			const list = result.get(line);
+		const add = (map: Map<number, InlineDecoration[]>, line: number, inline: InlineDecoration) => {
+			const list = map.get(line);
 			if (list) {
 				list.push(inline);
 			} else {
-				result.set(line, [inline]);
+				map.set(line, [inline]);
 			}
 		};
 		const content = (className: string | null | undefined, line: number, column: number, type: InlineDecorationType, pseudo: '::before' | '::after') => {
 			if (className && line >= start && line <= end && this._decorationResolver.resolveContentLabel(className, pseudo)) {
-				add(line, new InlineDecoration(new Range(line, column, line, column), className, type));
+				add(result, line, new InlineDecoration(new Range(line, column, line, column), className, type));
 			}
 		};
 		content(options.beforeContentClassName, range.startLineNumber, range.startColumn, InlineDecorationType.Before, '::before');
 		content(options.afterContentClassName, range.endLineNumber, range.endColumn, InlineDecorationType.After, '::after');
-		if (!options.inlineClassName || range.isEmpty() || this._decorationResolver.resolveInlineStyle(options.inlineClassName) === undefined) {
+		if (!options.inlineClassName || range.isEmpty()) {
+			return;
+		}
+		const paints = this._decorationResolver.resolveInlineStyle(options.inlineClassName) !== undefined;
+		const setsMouseCursor = this._setsMouseCursor(options.inlineClassName);
+		if (!paints && !setsMouseCursor) {
 			return;
 		}
 		const inline = new InlineDecoration(range, options.inlineClassName, options.inlineClassNameAffectsLetterSpacing
@@ -1715,8 +1759,92 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			: InlineDecorationType.Regular);
 		const last = Math.min(end, range.endLineNumber);
 		for (let line = Math.max(start, range.startLineNumber); line <= last; line++) {
-			add(line, inline);
+			if (paints) {
+				add(result, line, inline);
+			}
+			if (setsMouseCursor) {
+				add(mouseCursors, line, inline);
+			}
 		}
+	}
+
+	private _setsMouseCursor(className: string | null | undefined): boolean {
+		return !!className && this._decorationResolver.resolveMouseCursor(className) !== undefined;
+	}
+
+	/**
+	 * Show the mouse cursor that the inline decorations under the mouse set,
+	 * such as `pointer` over a link the trigger modifier activates, on the view
+	 * lines: the DOM view lines hold no text in this mode, so the mouse is over
+	 * them rather than over a span with those decorations' classes. Runs as the
+	 * mouse moves and after every frame, as decorations come and go under a
+	 * still mouse and scrolling moves text under it.
+	 */
+	private _updateMouseCursor(): void {
+		const cursor = this._mouseCursorAt();
+		if (cursor !== this._mouseCursor) {
+			this._mouseCursor = cursor;
+			this._viewLinesDomNode.style.cursor = cursor ?? '';
+		}
+	}
+
+	private _mouseCursorAt(): string | undefined {
+		const mouse = this._mousePosition;
+		if (!mouse || !this._ready || (this._mouseCursorDecorations.size === 0 && !this._injectedTextSetsMouseCursor)) {
+			return undefined;
+		}
+		const layoutInfo = this._context.configuration.options.get(EditorOption.layoutInfo);
+		if (mouse.x < layoutInfo.contentLeft || mouse.x >= layoutInfo.contentLeft + layoutInfo.contentWidth) {
+			return undefined;
+		}
+		const viewLayout = this._context.viewLayout;
+		const verticalOffset = viewLayout.getCurrentScrollTop() + mouse.y;
+		const lineNumber = viewLayout.getLineNumberAtVerticalOffset(verticalOffset);
+		const top = viewLayout.getVerticalOffsetForLineNumber(lineNumber);
+		// Above or below the line: padding, a view zone or past the last line.
+		if (verticalOffset < top || verticalOffset >= top + viewLayout.getLineHeightForLineNumber(lineNumber)) {
+			return undefined;
+		}
+		const segments = this._mouseCursorSegments(lineNumber);
+		if (segments.length === 0) {
+			return undefined;
+		}
+		const horizontalOffset = viewLayout.getCurrentScrollLeft() + mouse.x - layoutInfo.contentLeft;
+		const caret = this.getPositionAtCoordinate(lineNumber, horizontalOffset);
+		const caretOffset = caret && this.getColumnOffset(lineNumber, caret.column);
+		if (!caret || caretOffset === undefined) {
+			return undefined;
+		}
+		// The mouse is over the character before or after the nearest caret position.
+		const offset = horizontalOffset < caretOffset ? caret.column - 2 : caret.column - 1;
+		const segment = segments.find(s => s.startOffset <= offset && offset <= s.endOffset);
+		return segment && this._decorationResolver.resolveMouseCursor(segment.className);
+	}
+
+	/**
+	 * Spans of a 1-based view line whose inline decorations, including
+	 * injected text, set the mouse cursor, with the classes the DOM span
+	 * there would combine.
+	 */
+	private _mouseCursorSegments(lineNumber: number): readonly DecorationSegment[] {
+		if (this._mouseCursorLine?.lineNumber === lineNumber) {
+			return this._mouseCursorLine.segments;
+		}
+		let segments: DecorationSegment[] = [];
+		const regular = this._mouseCursorDecorations.get(lineNumber);
+		if (regular || this._injectedTextSetsMouseCursor) {
+			const lineData = this._context.viewModel.getViewLineData(lineNumber);
+			const injected = this._injectedTextSetsMouseCursor
+				? lineData.inlineDecorations?.filter(decoration => (decoration.type === InlineDecorationType.Regular || decoration.type === InlineDecorationType.RegularAffectingLetterSpacing)
+					&& this._setsMouseCursor(decoration.inlineClassName))
+				: undefined;
+			const decorations = injected?.length ? [...regular ?? [], ...injected] : regular ?? [];
+			const lineDecorations = LineDecoration.filter(decorations, lineNumber, lineData.minColumn, lineData.maxColumn);
+			lineDecorations.sort(LineDecoration.compare);
+			segments = LineDecorationsNormalizer.normalize(lineData.content, lineDecorations);
+		}
+		this._mouseCursorLine = { lineNumber, segments };
+		return segments;
 	}
 
 	private _setFoldingControls(start: number, controls: (FoldingControlInput | null)[]): void {
@@ -1941,6 +2069,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (!this._moveCanvas()) {
 			this._present();
 		}
+		this._updateMouseCursor();
 	}
 
 	// --- horizontal metrics (IEditorViewLineWidthProvider) -------------------
@@ -2165,6 +2294,10 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._editorView = undefined;
 		this._ready = false;
 		this.canvas.domNode.remove();
+		// The view lines stay, for the DOM renderer or the next one.
+		if (this._mouseCursor !== undefined) {
+			this._viewLinesDomNode.style.cursor = '';
+		}
 		super.dispose();
 	}
 }
