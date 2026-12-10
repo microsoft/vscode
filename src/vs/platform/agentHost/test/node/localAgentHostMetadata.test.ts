@@ -281,13 +281,14 @@ suite('Local Agent Host Endpoint Metadata', () => {
 			assert.ok(fs.existsSync(foreignPath), 'an entry owned by another machine must not be deleted');
 		});
 
-		linuxOnly('prunes an entry left by an earlier boot of this machine', async () => {
-			const staleIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId: 'previous-boot-instance' };
-			const stalePath = join(entriesDirectory, entryFileName(staleIdentity));
-			await fs.promises.writeFile(stalePath, JSON.stringify({ ...makeEntry(staleIdentity, 'stale-token'), bootId: 'an-earlier-boot-id', hostname: os.hostname() }), 'utf8');
+		linuxOnly('does not delete a different-boot entry even when its host name matches', async () => {
+			// Distinct machines can share a host name, so it cannot prove the entry is ours to delete.
+			const otherBootIdentity: IAgentHostEndpointIdentity = { type: 'standalone', pid: process.pid, instanceId: 'other-boot-instance' };
+			const otherBootPath = join(entriesDirectory, entryFileName(otherBootIdentity));
+			await fs.promises.writeFile(otherBootPath, JSON.stringify({ ...makeEntry(otherBootIdentity, 'other-boot-token'), bootId: 'an-earlier-boot-id', hostname: os.hostname() }), 'utf8');
 
 			assert.deepStrictEqual(await readLocalAgentHostEndpointRegistry(userDataPath), []);
-			assert.ok(!fs.existsSync(stalePath));
+			assert.ok(fs.existsSync(otherBootPath));
 		});
 
 		linuxOnly('publishes the boot id and host name of this machine', async () => {

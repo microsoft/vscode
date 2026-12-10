@@ -147,14 +147,8 @@ export async function readLocalAgentHostEndpointRegistry(userDataPath: string, l
 	const entryFiles = await readEntryFilesAsync(getEntriesDirectory(userDataPath), logService);
 	const legacy = await readLegacyRegistryAsync(getLegacyMetadataPath(userDataPath), logService);
 	const localBootId = await getLocalBootId();
-	const localHostname = os.hostname();
-	const isLive = (entry: IAgentHostEndpointMetadata): boolean | undefined => {
-		switch (classifyAgentHostEndpointOrigin(entry, localBootId, localHostname)) {
-			case 'foreign': return undefined;
-			case 'previous-boot': return false;
-			default: return isPidAlive(entry.pid);
-		}
-	};
+	const isLive = (entry: IAgentHostEndpointMetadata): boolean | undefined =>
+		classifyAgentHostEndpointOrigin(entry, localBootId) === 'foreign' ? undefined : isPidAlive(entry.pid);
 
 	const live: IAgentHostEndpointMetadata[] = [];
 	const publishTimes = new Map<IAgentHostEndpointMetadata, number>();

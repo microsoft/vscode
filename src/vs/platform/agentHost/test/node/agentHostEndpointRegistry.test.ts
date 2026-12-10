@@ -107,17 +107,14 @@ suite('Agent Host Endpoint Registry (schema v2)', () => {
 	});
 
 	test('classifies whose PID namespace an entry belongs to', () => {
-		const origin = (bootId: string | undefined, hostname: string | undefined, localBootId: string | undefined, localHostname: string | undefined) =>
-			classifyAgentHostEndpointOrigin({ bootId, hostname }, localBootId, localHostname);
+		const origin = (bootId: string | undefined, localBootId: string | undefined) =>
+			classifyAgentHostEndpointOrigin({ bootId }, localBootId);
 		assert.deepStrictEqual([
-			origin(undefined, 'a', 'b1', 'a'),
-			origin('b1', 'a', undefined, 'a'),
-			origin('b1', 'a', 'b1', 'z'),
-			origin('b1', 'Host-A', 'b2', 'host-a'),
-			origin('b1', 'a', 'b2', 'b'),
-			origin('b1', undefined, 'b2', 'b'),
-			origin('b1', 'a', 'b2', undefined),
-		], ['local', 'local', 'local', 'previous-boot', 'foreign', 'foreign', 'foreign']);
+			origin(undefined, 'b1'),
+			origin('b1', undefined),
+			origin('b1', 'b1'),
+			origin('b1', 'b2'),
+		], ['local', 'local', 'local', 'foreign']);
 	});
 
 	test('round-trips bootId and hostname through the entry parser', () => {

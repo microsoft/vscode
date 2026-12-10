@@ -65,7 +65,11 @@ export interface IAgentHostEndpointMetadata {
 	 * Absent on platforms without a boot id and in entries written by older builds.
 	 */
 	readonly bootId?: string;
-	/** Host name of the machine that owns {@link pid}. Not part of the entry identity. */
+	/**
+	 * Host name of the machine that owns {@link pid}. Informational only: it
+	 * shows which machine wrote an entry, and readers never use it to decide
+	 * ownership. Not part of the entry identity.
+	 */
 	readonly hostname?: string;
 }
 
@@ -142,21 +146,16 @@ export function parseAgentHostEndpointMetadataEntry(raw: unknown): IAgentHostEnd
  * Whose PID namespace an entry's `pid` belongs to, relative to the reading process:
  * - `local`: issued on this machine in this boot, or the entry carries no origin
  *   information (older builds / no boot id): a PID liveness check is valid.
- * - `previous-boot`: written by an earlier boot of this machine; the process cannot exist.
- * - `foreign`: written by another machine sharing the registry (e.g. an NFS
- *   `$HOME`). Its PID means nothing here, so the entry must be neither trusted
- *   nor deleted. Mirrors `classify_entry_origin` in the Rust CLI.
+ * - `foreign`: written under a different boot id: another machine sharing the
+ *   registry (e.g. an NFS `$HOME`) or an earlier boot of this one. Its PID means
+ *   nothing here, so the entry must be neither trusted nor deleted. Hostnames
+ *   are not consulted because distinct machines can share one. Mirrors
+ *   `classify_entry_origin` in the Rust CLI.
  */
-export type AgentHostEndpointOrigin = 'local' | 'previous-boot' | 'foreign';
+export type AgentHostEndpointOrigin = 'local' | 'foreign';
 
-export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'bootId' | 'hostname'>, localBootId: string | undefined, localHostname: string | undefined): AgentHostEndpointOrigin {
-	if (!entry.bootId || !localBootId || entry.bootId === localBootId) {
-		return 'local';
-	}
-	if (entry.hostname && localHostname && entry.hostname.toLowerCase() === localHostname.toLowerCase()) {
-		return 'previous-boot';
-	}
-	return 'foreign';
+export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'bootId'>, localBootId: string | undefined): AgentHostEndpointOrigin {
+	return entry.bootId && localBootId && entry.bootId !== localBootId ? 'foreign' : 'local';
 }
 
 /**

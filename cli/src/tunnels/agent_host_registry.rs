@@ -101,8 +101,9 @@ pub struct AgentHostEndpointMetadata {
 	/// tell whose PIDs they are looking at. See [`classify_entry_origin`].
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub boot_id: Option<String>,
-	/// Host name of the machine that owns `pid`. Distinguishes a previous
-	/// boot of this machine from another machine. Not part of entry identity.
+	/// Host name of the machine that owns `pid`. Informational only (it shows
+	/// which machine wrote an entry); readers never use it to decide ownership.
+	/// Not part of entry identity.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub hostname: Option<String>,
 }
@@ -298,31 +299,20 @@ enum EntryOrigin {
 	/// The PID was issued on this machine in this boot (or the entry carries no
 	/// origin information, as written by older builds): a PID check is valid.
 	Local,
-	/// Written by an earlier boot of this machine: its process cannot exist.
-	PreviousBoot,
-	/// Written by a different machine sharing this registry (e.g. `$HOME` on a
-	/// network file system). Its PID means nothing here, so the entry must be
-	/// neither trusted nor deleted.
+	/// Written under a different boot id: either another machine sharing this
+	/// registry (e.g. `$HOME` on a network file system) or an earlier boot of
+	/// this one. Its PID means nothing here, so the entry must be neither
+	/// trusted nor deleted. A hostname cannot tell those cases apart, since
+	/// distinct machines can share one, so only the boot id decides.
 	Foreign,
 }
 
 /// Decides whose PID namespace an entry belongs to. Without a boot id on
 /// either side this falls back to the pre-existing behaviour (treat as local).
-fn classify_entry_origin(
-	entry_boot_id: Option<&str>,
-	entry_hostname: Option<&str>,
-	local_boot_id: Option<&str>,
-	local_hostname: Option<&str>,
-) -> EntryOrigin {
-	let (Some(entry_boot), Some(local_boot)) = (entry_boot_id, local_boot_id) else {
-		return EntryOrigin::Local;
-	};
-	if entry_boot == local_boot {
-		return EntryOrigin::Local;
-	}
-	match (entry_hostname, local_hostname) {
-		(Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => EntryOrigin::PreviousBoot,
-		_ => EntryOrigin::Foreign,
+fn classify_entry_origin(entry_boot_id: Option<&str>, local_boot_id: Option<&str>) -> EntryOrigin {
+	match (entry_boot_id, local_boot_id) {
+		(Some(entry_boot), Some(local_boot)) if entry_boot != local_boot => EntryOrigin::Foreign,
+		_ => EntryOrigin::Local,
 	}
 }
 
@@ -337,24 +327,17 @@ enum EntryDisposition {
 fn entry_disposition(
 	entry: &AgentHostEndpointMetadata,
 	local_boot_id: Option<&str>,
-	local_hostname: Option<&str>,
 	pid_exists: impl FnOnce(u32) -> bool,
 ) -> EntryDisposition {
-	match classify_entry_origin(
-		entry.boot_id.as_deref(),
-		entry.hostname.as_deref(),
-		local_boot_id,
-		local_hostname,
-	) {
+	match classify_entry_origin(entry.boot_id.as_deref(), local_boot_id) {
 		EntryOrigin::Foreign => EntryDisposition::Foreign,
-		EntryOrigin::PreviousBoot => EntryDisposition::Dead,
 		EntryOrigin::Local if pid_exists(entry.pid) => EntryDisposition::Live,
 		EntryOrigin::Local => EntryDisposition::Dead,
 	}
 }
 
 fn local_entry_disposition(entry: &AgentHostEndpointMetadata) -> EntryDisposition {
-	entry_disposition(entry, local_boot_id(), local_hostname(), process_exists)
+	entry_disposition(entry, local_boot_id(), process_exists)
 }
 
 fn log_pruned_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
@@ -1213,35 +1196,24 @@ mod tests {
 		use EntryOrigin::*;
 		type Case = (
 			Option<&'static str>, // entry boot id
-			Option<&'static str>, // entry hostname
 			Option<&'static str>, // local boot id
-			Option<&'static str>, // local hostname
 			EntryOrigin,
 		);
-		let cases: [Case; 7] = [
+		let cases: [Case; 4] = [
 			// No boot id on either side: legacy PID rule.
-			(None, Some("a"), Some("b1"), Some("a"), Local),
-			(Some("b1"), Some("a"), None, Some("a"), Local),
+			(None, Some("b1"), Local),
+			(Some("b1"), None, Local),
 			// Same boot.
-			(Some("b1"), Some("a"), Some("b1"), Some("z"), Local),
-			// Different boot, same machine (case-insensitive): it rebooted.
-			(
-				Some("b1"),
-				Some("Host-A"),
-				Some("b2"),
-				Some("host-a"),
-				PreviousBoot,
-			),
-			// Different boot, different or unknown machine: not ours to judge.
-			(Some("b1"), Some("a"), Some("b2"), Some("b"), Foreign),
-			(Some("b1"), None, Some("b2"), Some("b"), Foreign),
-			(Some("b1"), Some("a"), Some("b2"), None, Foreign),
+			(Some("b1"), Some("b1"), Local),
+			// Different boot: another machine, or an earlier boot of this one.
+			// Equal hostnames cannot prove which, so the entry is never ours to delete.
+			(Some("b1"), Some("b2"), Foreign),
 		];
-		for (entry_boot, entry_host, local_boot, local_host, expected) in cases {
+		for (entry_boot, local_boot, expected) in cases {
 			assert_eq!(
-				classify_entry_origin(entry_boot, entry_host, local_boot, local_host),
+				classify_entry_origin(entry_boot, local_boot),
 				expected,
-				"{entry_boot:?} {entry_host:?} vs {local_boot:?} {local_host:?}"
+				"{entry_boot:?} vs {local_boot:?}"
 			);
 		}
 	}
@@ -1252,14 +1224,11 @@ mod tests {
 		entry.boot_id = Some("boot-a".to_string());
 		entry.hostname = Some("host-a".to_string());
 
-		let disp = |boot: &str, host: &str, alive: bool| {
-			entry_disposition(&entry, Some(boot), Some(host), |_| alive)
-		};
-		assert_eq!(disp("boot-a", "host-a", true), EntryDisposition::Live);
-		assert_eq!(disp("boot-a", "host-a", false), EntryDisposition::Dead);
-		assert_eq!(disp("boot-b", "host-a", true), EntryDisposition::Dead);
-		// Another machine: its PID must not even be consulted.
-		let foreign = entry_disposition(&entry, Some("boot-b"), Some("host-b"), |_| {
+		let disp = |boot: &str, alive: bool| entry_disposition(&entry, Some(boot), |_| alive);
+		assert_eq!(disp("boot-a", true), EntryDisposition::Live);
+		assert_eq!(disp("boot-a", false), EntryDisposition::Dead);
+		// Another boot id, even with the same hostname: its PID must not even be consulted.
+		let foreign = entry_disposition(&entry, Some("boot-b"), |_| {
 			panic!("PID of a foreign entry must not be checked")
 		});
 		assert_eq!(foreign, EntryDisposition::Foreign);
