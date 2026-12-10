@@ -47,7 +47,7 @@ import { AuthenticateTargetKind } from '../common/state/sessionProtocol.js';
 import { getMcpServerCustomizations } from './shared/mcpCustomizationController.js';
 import { McpServerStatus, type AutomationSessionOrigin, type McpAuthRequirement } from '../common/state/protocol/channels-session/state.js';
 import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExtensionProtocol.js';
-import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
+import { agentHostAutomationSessionOrigin, getAgentHostAutomationHistoryState, getAgentHostOneTimeRun, getAgentHostScheduledChat, usesAgentHostRelayWorkspaceGrants, withAgentHostAutomationHistoryState, withAgentHostOneTimeRun, withAgentHostRelayWorkspaceGrants, withAgentHostScheduledChat, type IAgentHostScheduledChat, type IAgentHostScheduledChatConversation } from '../common/meta/agentHostAutomationsMeta.js';
 import { readMcpServerConnectorName } from '../common/meta/mcpCustomizationMeta.js';
 
 const STORAGE_KEY = 'automations';
@@ -390,6 +390,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			],
 			createdAt: timestamp,
 			modifiedAt: timestamp,
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(undefined) } : {}),
 		}, new Date(timestamp)));
 		const next = automationReducer(catalog, { type: ActionType.AutomationSet, automation }, this._log);
 		await this._persist(next, this._runs, this._manualRunRequests);
@@ -424,6 +425,7 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 			...existing,
 			definition,
 			modifiedAt: new Date(Math.max(Date.now(), Date.parse(existing.modifiedAt) + 1)).toISOString(),
+			...(clientId !== undefined && this._clientConnections.usesRelayWorkspaceGrants(clientId) ? { _meta: withAgentHostRelayWorkspaceGrants(existing._meta) } : {}),
 		};
 		if (!equals(getAgentHostScheduledChat(existing.definition), getAgentHostScheduledChat(automation.definition))) {
 			throw new Error('An automation cannot change its scheduled-chat purpose or existing conversation target.');
@@ -1233,6 +1235,13 @@ export class AgentHostAutomationService extends Disposable implements IAgentHost
 				throw new Error(`Automation not found: ${initialRun.automation}`);
 			}
 			definition = entry.definition;
+			// A relay client's grants still bound its schedules; manual runs were checked when requested.
+			if (initialRun.origin.kind !== AutomationRunOriginKind.Manual && usesAgentHostRelayWorkspaceGrants(entry)) {
+				const rejection = await this._clientConnections.getRelayAutomationRejection(definition);
+				if (rejection) {
+					throw new Error(`Scheduled run was not started: ${rejection}`);
+				}
+			}
 			const conversation = getAgentHostScheduledChat(definition)?.conversation;
 			if (conversation) {
 				if (!this._execution.supportsExistingConversation || !this._execution.prepareConversation) {

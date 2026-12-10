@@ -2466,6 +2466,15 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 		return result.trusted === true;
 	}
 
+	usesRelayWorkspaceGrants(clientId: string): boolean {
+		return !!this._config.scopedRelayCredentials && this._getActiveClient(clientId)?.transport.relayClientId !== undefined;
+	}
+
+	/** Rechecked before each scheduled run of an Automation a relay client authored, so a revoked grant stops it. */
+	async getRelayAutomationRejection(definition: AutomationDefinition): Promise<string | undefined> {
+		return this._config.scopedRelayCredentials ? this._getRelayAutomationDefinitionRejection(definition) : undefined;
+	}
+
 	async listRecentFolders(clientId: string): Promise<readonly URI[]> {
 		const client = this._getActiveClient(clientId);
 		// A relay client's folders are of its own machine, and must not name folders on this host for it.
