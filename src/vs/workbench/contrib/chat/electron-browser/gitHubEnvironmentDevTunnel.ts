@@ -111,12 +111,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 				throw new AgentHostDevTunnelError('signInRequired', localize('gitHubEnvironmentDevTunnel.signInRequired', "VS Code on the shared computer has no Dev Tunnels sign-in for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access once with that account, then try again."));
 			}
 			// An active tunnel that disconnected, e.g. after its sign-in expired, starts again with a current sign-in.
-			const result = await this._remoteTunnelService.startTunnel({
-				active: true,
-				asService: mode.active && mode.asService,
-				secondary: !mode.active || !!mode.secondary,
-				session: { providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken },
-			});
+			const result = await this._remoteTunnelService.startSecondaryTunnel({ providerId: GITHUB_PROVIDER_ID, sessionId: session.id, accountLabel: session.account.label, token: session.accessToken });
 			const final = result.type === 'connected' || result.type === 'disconnected' ? result : await raceTimeout(started, START_TIMEOUT);
 			try {
 				return this._toDevTunnel(final);

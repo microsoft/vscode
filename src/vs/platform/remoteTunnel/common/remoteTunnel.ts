@@ -28,6 +28,12 @@ export interface IRemoteTunnelService {
 	initialize(mode: TunnelMode): Promise<TunnelStatus>;
 
 	startTunnel(mode: ActiveTunnelMode): Promise<TunnelStatus>;
+	/**
+	 * Shares the computer through a tunnel next to the GitHub environment ({@link ActiveTunnelMode.secondary}) with the
+	 * given session, deciding on the current mode: an active tunnel that isn't disconnected keeps running as it is, and
+	 * a disconnected one restarts with the session but stays the sharing method or a service if it is one.
+	 */
+	startSecondaryTunnel(session: IRemoteTunnelSession): Promise<TunnelStatus>;
 	stopTunnel(): Promise<void>;
 	/**
 	 * Makes a tunnel shared next to the GitHub environment ({@link ActiveTunnelMode.secondary}) the sharing method, if it

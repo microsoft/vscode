@@ -11,7 +11,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { AgentHostDevTunnelError, IAgentHostDevTunnelSharingHandler, IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IProductService } from '../../../../../platform/product/common/productService.js';
-import { INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
+import { INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { IAuthenticationService } from '../../../../services/authentication/common/authentication.js';
 import { GitHubEnvironmentDevTunnelContribution } from '../../electron-browser/gitHubEnvironmentDevTunnel.js';
 
@@ -20,21 +20,20 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	for (const [name, started, expected] of [
-		['shares the computer through the tunnel that connected', TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start', 'tunnel: laptop']],
+		['shares the computer through the tunnel that connected', TunnelStates.connected({ tunnelName: 'laptop', tunnelId: 'tunnel', isAttached: false }, false), ['start: octocat', 'tunnel: laptop']],
 		['stops a tunnel whose sign-in Dev Tunnels rejected', TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
-			'start',
+			'start: octocat',
 			'stop secondary',
 			'signInRejected: Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again.',
 		]],
 		['stops a tunnel that did not start', TunnelStates.disconnected(), [
-			'start',
+			'start: octocat',
 			'stop secondary',
 			`failed: The Dev Tunnel on the shared computer couldn't start. See the Remote Tunnel Service log on the shared computer for details.`,
 		]],
 	] as const) {
 		test(`shares the computer through a Dev Tunnel for a client of its GitHub environment: ${name}`, async () => {
 			const calls: string[] = [];
-			let mode: TunnelMode = INACTIVE_TUNNEL_MODE;
 			let handler: IAgentHostDevTunnelSharingHandler | undefined;
 			store.add(new GitHubEnvironmentDevTunnelContribution(
 				upcastPartial<IAgentHostService>({
@@ -47,11 +46,10 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 				upcastPartial<IRemoteTunnelService>({
 					onDidChangeMode: Event.None,
 					onDidChangeTunnelStatus: Event.None,
-					getMode: async () => mode,
+					getMode: async () => INACTIVE_TUNNEL_MODE,
 					getTunnelStatus: async (): Promise<TunnelStatus> => TunnelStates.uninitialized,
-					startTunnel: async newMode => {
-						calls.push('start');
-						mode = newMode;
+					startSecondaryTunnel: async session => {
+						calls.push(`start: ${session.accountLabel}`);
 						return started;
 					},
 					stopSecondaryTunnel: async () => {

@@ -16,7 +16,7 @@ import { IProductService } from '../../../product/common/productService.js';
 import { InMemoryStorageService } from '../../../storage/common/storage.js';
 import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
-import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, TunnelMode, TunnelStatus } from '../../common/remoteTunnel.js';
+import { ActiveTunnelMode, CONFIGURATION_KEY_HOST_NAME, TunnelMode, TunnelStates, TunnelStatus } from '../../common/remoteTunnel.js';
 import { TunnelMachineStatus } from '../../common/tunnelMachineStatus.js';
 import { ITunnelServiceCorrelation } from '../../common/tunnelServiceHeaders.js';
 import { RemoteTunnelService } from '../../node/remoteTunnelService.js';
@@ -359,6 +359,44 @@ suite('Remote tunnel', () => {
 			reloadedAfterStop: { active: false },
 			keptAfterPromotion: { active: true, asService: false, secondary: false, session: { ...session, token: 'token' } },
 			stoppedSecondary: { active: false },
+		});
+	});
+
+	test('starts the tunnel for a client of the GitHub environment as the computer is shared by then', async () => {
+		const loggerService = new NullLoggerService();
+		const storageService = new InMemoryStorageService();
+		const coordinator = new TestTunnelProcessCoordinator();
+		const service = new RemoteTunnelService(
+			NullTelemetryService,
+			{ tunnelApplicationName: 'code-tunnel' } as IProductService,
+			{ appRoot: 'installation', isBuilt: true, logsHome: URI.file('logs'), userDataPath: 'custom-user-data' } as INativeEnvironmentService,
+			loggerService,
+			{ _serviceBrand: undefined, onWillShutdown: Event.None } as ISharedProcessLifecycleService,
+			new TestConfigurationService(),
+			storageService,
+			coordinator,
+		);
+		store.add(toDisposable(() => {
+			service.dispose();
+			coordinator.dispose();
+			loggerService.dispose();
+			storageService.dispose();
+		}));
+		const session = (token: string) => ({ providerId: 'github', sessionId: 'session', accountLabel: 'Account', token });
+		await service.startSecondaryTunnel(session('first'));
+		const started = await service.getMode();
+		// The user promotes the disconnected tunnel while the client's sign-in is pending.
+		coordinator.setRemoteAccessStatus(TunnelStates.disconnected());
+		await service.promoteSecondaryTunnel();
+		await service.startSecondaryTunnel(session('second'));
+		const restartedAfterPromotion = await service.getMode();
+		coordinator.setRemoteAccessStatus(TunnelStates.connecting());
+		const keptRunning = { status: await service.startSecondaryTunnel(session('third')), mode: await service.getMode() };
+
+		assert.deepStrictEqual({ started, restartedAfterPromotion, keptRunning }, {
+			started: { active: true, asService: false, secondary: true, session: session('first') },
+			restartedAfterPromotion: { active: true, asService: false, secondary: false, session: session('second') },
+			keptRunning: { status: TunnelStates.connecting(), mode: { active: true, asService: false, secondary: false, session: session('second') } },
 		});
 	});
 });
