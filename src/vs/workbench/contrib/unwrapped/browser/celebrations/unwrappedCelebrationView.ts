@@ -209,6 +209,10 @@ export class UnwrappedCelebrationView extends AbstractCustomView implements IUnw
 		if (this.pendingMoment) {
 			experience.showMoment(this.pendingMoment);
 		}
+		// Focus asked for while the year was loading lands on the celebration once it is here.
+		if (DOM.getActiveElement() === root) {
+			experience.focus();
+		}
 	}
 
 	/** Whether the recap is ready and its celebration is showing. Used by fixtures and stills. */
