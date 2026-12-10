@@ -93,7 +93,7 @@ import { summarizeAgentSessionActivity } from './agentSessionActivity.js';
 import { AgentSessionRegistry, IRegisteredSession, IStoredRegisteredSession } from './agentSessionRegistry.js';
 import { IAgentHostSessionStateStore, type ISessionStateChatMove, type ISessionStateWorktreeListChanges, readSessionBaseBranch, SessionStateDeletedError, SessionStateMirrorFlush, sessionStatePatch, type SessionStateValuesPrefetch } from '../common/agentHostSessionStateStore.js';
 import { getSessionStateValueKey } from './agentHostSessionStateMirror.js';
-import { IAgentHostGitService, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef, tryResolvePrimaryWorktreeRoot } from '../common/agentHostGitService.js';
+import { IAgentHostGitService, MAX_ADDITIONAL_FOLDER_GIT_READS, META_DIFF_BASE_BRANCH, resolveDefaultBaseBranchRef, tryResolvePrimaryWorktreeRoot } from '../common/agentHostGitService.js';
 import { getChatsInUse } from './agentHostChatsInUse.js';
 import { getFolderOnlyAgentMergeRoots, resolveAgentMergeOwningChat, resolveBranchChangesetScopeForOwner, resolveBranchChangesetScopeForSource, resolveChangesetOwnerScope, resolveGitHubStateFolder } from './agentHostBranchChangesetScope.js';
 import { IAgentHostSubscriptionService, resolveAgentHostSession } from '../common/agentHostSubscriptionService.js';
@@ -2063,15 +2063,54 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 
 		const config = this._configurationService.getSessionConfigValues(params.session);
-		if (config?.[SessionConfigKey.Isolation] !== 'worktree' || config[SessionConfigKey.WorktreeFolders] !== 'all') {
+		if (config?.[SessionConfigKey.Isolation] !== 'worktree') {
 			const resolved = await this._resolveWorktreeBeforeSend({ ...params, sessionId, pickedFolderUri });
 			return resolved && [resolved, ...tail];
 		}
-		// Published before the session's own worktree clears its pending state, so that no send can start in the other folders meanwhile
+		const sessionUri = URI.parse(params.session);
+		const isolateAll = config[SessionConfigKey.WorktreeFolders] === 'all';
+		// Published synchronously before any await (and before the session's own worktree clears its pending state),
+		// so that no second send can start in the other folders or begin a duplicate isolation pass meanwhile.
 		return this._trackSessionFolderIsolation(params.session, (async () => {
+			const otherNested = await this._findAdditionalNestedRepositoriesForLaunch(sessionUri, pickedFolderUri, tail);
 			const resolved = await this._resolveWorktreeBeforeSend({ ...params, sessionId, pickedFolderUri });
-			return resolved && [resolved, ...await this._isolateSessionFolders(URI.parse(params.session), params.chat, params.credentials, params.prompt)];
+			if (!resolved) {
+				return undefined;
+			}
+			if (!isolateAll) {
+				// New Worktree on a container folder with several nested repositories: the first nested repository gets
+				// the session's worktree; the remaining nested repositories are attached as unisolated folders (without
+				// keeping the parent container folder, which would expose the first repository's unisolated checkout).
+				if (otherNested.length > 0) {
+					await this._runSessionFolderChange(sessionUri, () => this._addLaunchFolders(sessionUri, params.chat, otherNested));
+				}
+				return [resolved, ...otherNested, ...tail];
+			}
+			return [resolved, ...await this._isolateSessionFolders(sessionUri, params.chat, params.credentials, params.prompt, otherNested)];
 		})());
+	}
+
+	/**
+	 * For a non-Git container folder at index 0, returns its depth-1 nested repositories after the first (which receives
+	 * the session's primary worktree), excluding any already listed in `tail`, when the provider supports multiple working
+	 * directories. Returns `[]` when `pickedFolderUri` is itself a Git repository or has at most one nested repository.
+	 */
+	private async _findAdditionalNestedRepositoriesForLaunch(session: URI, pickedFolderUri: URI | undefined, tail: readonly URI[]): Promise<readonly URI[]> {
+		if (!pickedFolderUri || pickedFolderUri.scheme !== Schemas.file || this._stateManager.isScratchFolder(pickedFolderUri.toString())) {
+			return [];
+		}
+		if (!this._providerService.getProviderForSession(session)?.getDescriptor().capabilities?.multipleWorkingDirectories) {
+			return [];
+		}
+		const ownRoot = await this._gitService.getRepositoryRoot(pickedFolderUri, { refreshIfNone: true }).catch(() => undefined);
+		if (ownRoot) {
+			return [];
+		}
+		const nested = await this._gitService.findRepositories?.(pickedFolderUri, MAX_ADDITIONAL_FOLDER_GIT_READS).catch(() => []) ?? [];
+		if (nested.length <= 1) {
+			return [];
+		}
+		return nested.slice(1).filter(repo => !tail.some(existing => extUriBiasedIgnorePathCase.isEqual(existing, repo)));
 	}
 
 	/** Lets later sends of `session` wait for `isolation` ({@link _sessionFolderIsolations}) until it settles. */
@@ -2091,15 +2130,18 @@ export class AgentService extends Disposable implements IAgentService {
 	 * first send creates the session's worktree for its first folder (New Worktree for All Folders), and replaces it in
 	 * the session folders. Folders in the same checkout share one worktree. A folder that is not in a Git repository, or
 	 * whose worktree could not be created, stays in place: the working directories then list the latter as a shared
-	 * checkout, which the agent asks about before changing. Isolates the folders after the
-	 * first that `chat`, which shows the progress, works in once the change holds the folder locks, and returns them, with
-	 * each isolated one replaced, for the turn to launch in.
+	 * checkout, which the agent asks about before changing. `additionalNested` carries any depth-1 nested repositories
+	 * after the first from a container folder at index 0; each is isolated in the same pass and added to the session's
+	 * folders. Isolates the folders after the first that `chat`, which shows the progress, works in once the change holds
+	 * the folder locks, and returns them, with each isolated one replaced, for the turn to launch in.
 	 */
-	private async _isolateSessionFolders(session: URI, chat: string, credentials: IAgentHostCredentialSource | undefined, prompt: string): Promise<readonly URI[]> {
+	private async _isolateSessionFolders(session: URI, chat: string, credentials: IAgentHostCredentialSource | undefined, prompt: string, additionalNested: readonly URI[] = []): Promise<readonly URI[]> {
 		const isCurrentChat = this._stateManager.captureChatValidity(chat);
 		return this._runSessionFolderChange(session, async () => {
 			// Read now: the chat's folders may have changed while the session's own worktree was created.
-			const folders = (this._configurationService.getEffectiveWorkingDirectories(chat) ?? []).slice(1).map(folder => URI.parse(folder));
+			const existingTail = (this._configurationService.getEffectiveWorkingDirectories(chat) ?? []).slice(1).map(folder => URI.parse(folder));
+			const extraNested = additionalNested.filter(repo => !existingTail.some(folder => extUriBiasedIgnorePathCase.isEqual(folder, repo)));
+			const folders = [...extraNested, ...existingTail];
 			if (!folders.length) {
 				return folders;
 			}
@@ -2177,9 +2219,60 @@ export class AgentService extends Disposable implements IAgentService {
 				const worktreeRoot = checkoutRoot && created.get(extUriBiasedIgnorePathCase.getComparisonKey(checkoutRoot));
 				return checkoutRoot && worktreeRoot ? this._toIsolatedFolder(worktreeRoot, checkoutRoot, folder) : folder;
 			});
-			await this._replaceLaunchFolders(session, chat, folders, result, isCurrentChat);
+			const nestedResult = result.slice(0, extraNested.length);
+			const tailResult = result.slice(extraNested.length);
+			await this._addLaunchFolders(session, chat, nestedResult, isCurrentChat);
+			await this._replaceLaunchFolders(session, chat, existingTail, tailResult, isCurrentChat);
 			return result;
 		});
+	}
+
+	/**
+	 * Adds `folders` (e.g. additional nested repositories or their worktrees expanded from a container folder at launch)
+	 * to `session`'s working directories, and to `chat`'s own working directories when `chat` has its own list.
+	 */
+	private async _addLaunchFolders(session: URI, chat: string, folders: readonly URI[], isCurrentChat?: () => boolean): Promise<void> {
+		if (!folders.length) {
+			return;
+		}
+		const sessionKey = session.toString();
+		const state = this._stateManager.getSessionState(sessionKey);
+		const summary = state?.chats.find(candidate => candidate.resource === chat);
+		if (!state || !summary) {
+			return;
+		}
+		const declared = this._providerService.getProviderForSession(session)?.getDescriptor().capabilities?.multipleWorkingDirectories;
+		const capability = { immutablePrimary: declared?.immutablePrimary === true, primaryReplacement: declared?.primaryReplacement === true };
+		let changed = false;
+		for (const folder of folders) {
+			const latest = this._stateManager.getSessionSummary(sessionKey)?.workingDirectories ?? [];
+			if (latest.some(candidate => isEqual(URI.parse(candidate), folder))) {
+				continue;
+			}
+			changed = true;
+			this._stateManager.dispatchServerAction(sessionKey, resolveSessionWorkingDirectoryAction(
+				{ type: ActionType.SessionWorkingDirectorySet, directory: folder.toString() },
+				latest, capability,
+			));
+		}
+		if (summary.workingDirectories !== undefined) {
+			const current = summary.workingDirectories;
+			const additions = folders.filter(folder => !current.some(candidate => isEqual(URI.parse(candidate), folder))).map(folder => folder.toString());
+			if (additions.length) {
+				const next = [...current, ...additions];
+				await this._persistChatWorkingDirectories(session, URI.parse(chat), next, current, () => {
+					if ((isCurrentChat && !isCurrentChat()) || this._chatOwnership.getChatOwner(chat) !== sessionKey) {
+						throw new Error(`Chat ${chat} was removed while adding its folders.`);
+					}
+				});
+				this._applyChatWorkingDirectories(session, URI.parse(chat), next, current);
+			}
+		}
+		if (changed) {
+			this._publishWorkingDirectoryIdentities(sessionKey);
+			await this._persistSessionWorkingDirectories(session);
+			void this._gitStateService.refreshSessionGitState(sessionKey, undefined, { force: true });
+		}
 	}
 
 	/**

@@ -10,7 +10,7 @@ import * as sinon from 'sinon';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
 import { join } from '../../../../../base/common/path.js';
-import { basename, getComparisonKey } from '../../../../../base/common/resources.js';
+import { basename, getComparisonKey, isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../../log/common/log.js';
@@ -20,7 +20,7 @@ import { AH_META_IS_ARCHIVED_DB_KEY, AH_META_IS_DONE_DB_KEY, MessageKind, Respon
 import { AgentBranchNameGenerator, IAgentBranchNameGenerator } from '../../../node/shared/agentBranchNameGenerator.js';
 import { ICopilotUtilityModelService } from '../../../node/shared/copilotUtilityModelService.js';
 import type { IAgentHostPullRequestResolver, IResolvedPullRequest } from '../../../node/shared/pullRequestResolver.js';
-import { buildWorktreeFailureNotification, detachedWorktreeRecordUri, normalizeWorktreeFailureDiagnostic, NullAgentHostWorktreeIsolation, SessionWorkingDirectoryMissingError, WorktreeIsolation, getWorktreeName, getWorktreesRoot, type IPullRequestClone } from '../../../node/shared/worktreeIsolation.js';
+import { buildWorktreeFailureNotification, detachedWorktreeRecordUri, normalizeWorktreeFailureDiagnostic, NullAgentHostWorktreeIsolation, SessionWorkingDirectoryMissingError, WorktreeIsolation, getWorktreeName, getWorktreesRoot, type IIsolationConfigContribution, type IPullRequestClone } from '../../../node/shared/worktreeIsolation.js';
 import { ADDITIONAL_WORKTREES_METADATA_KEY } from '../../../node/shared/sessionAdditionalWorktrees.js';
 import { TestSessionDatabase, createNoopGitService, createSessionDataService } from '../../common/sessionTestHelpers.js';
 import type { Database } from '@vscode/sqlite3';
@@ -2108,6 +2108,96 @@ suite('WorktreeIsolation', () => {
 			{ repositoryRoot: checkoutRoot.toString(), worktree: worktree.toString(), patterns: symlinkPatterns, sessionId },
 			{ repositoryRoot: checkoutRoot.toString(), worktree: worktree.toString(), patterns: symlinkPatterns, sessionId },
 		]);
+	});
+
+	test('resolveIsolationConfig discovers depth-1 nested repositories in a non-Git container folder', async () => {
+		const containerDir = URI.joinPath(repoRoot, '..', 'container');
+		const repoA = URI.joinPath(containerDir, 'repoA');
+		const repoB = URI.joinPath(containerDir, 'repoB');
+		let nestedRepos: readonly URI[] = [];
+		const gitService = createGitService();
+		gitService.getRepositoryRoot = async dir => isEqual(dir, repoA) ? repoA : isEqual(dir, repoB) ? repoB : undefined;
+		gitService.findRepositories = async (folder, limit) => isEqual(folder, containerDir) ? nestedRepos.slice(0, limit) : [];
+		gitService.getHEAD = async root => isEqual(root, repoA) ? localBranch('develop') : localBranch('main');
+		gitService.getDefaultBranch2 = async root => isEqual(root, repoA) ? { ref: 'refs/heads/main', name: 'main', kind: GitRefType.Head, upstream: { ref: 'refs/remotes/origin/main', name: 'origin/main', remote: 'origin', kind: GitRefType.RemoteHead } } : undefined;
+		const isolation = createIsolation(disposables, { gitService });
+
+		const snapshot = (result: IIsolationConfigContribution) => ({
+			isolation: result.isolationValue,
+			isolationValues: result.isolationProperty.protocol.enum,
+			isolationReadOnly: result.isolationProperty.protocol.readOnly,
+			branch: result.branchValue,
+			branchDefault: result.branchDefault,
+			worktreeFoldersOffered: result.worktreeFoldersProperty !== undefined,
+			worktreeFolderBranchesOffered: result.worktreeFolderBranchesProperty !== undefined,
+		});
+
+		nestedRepos = [];
+		const zero = await isolation.resolveIsolationConfig({ workingDirectory: containerDir, config: undefined, folderCount: 1 });
+
+		nestedRepos = [repoA];
+		const oneWorktree = await isolation.resolveIsolationConfig({ workingDirectory: containerDir, config: undefined, folderCount: 1 });
+		const oneFolder = await isolation.resolveIsolationConfig({ workingDirectory: containerDir, config: { [SessionConfigKey.Isolation]: 'folder' }, folderCount: 1 });
+
+		nestedRepos = [repoA, repoB];
+		const twoWorktree = await isolation.resolveIsolationConfig({ workingDirectory: containerDir, config: undefined, folderCount: 1 });
+		const twoFolder = await isolation.resolveIsolationConfig({ workingDirectory: containerDir, config: { [SessionConfigKey.Isolation]: 'folder' }, folderCount: 1 });
+
+		// A folder that is already a Git repository must not scan for nested repositories.
+		let scannedInsideRepo = false;
+		gitService.findRepositories = async () => { scannedInsideRepo = true; return []; };
+		await isolation.resolveIsolationConfig({ workingDirectory: repoA, config: undefined, folderCount: 1 });
+
+		assert.deepStrictEqual({ zero: snapshot(zero), oneWorktree: snapshot(oneWorktree), oneFolder: snapshot(oneFolder), twoWorktree: snapshot(twoWorktree), twoFolder: snapshot(twoFolder), scannedInsideRepo }, {
+			zero: { isolation: 'folder', isolationValues: ['folder'], isolationReadOnly: true, branch: undefined, branchDefault: undefined, worktreeFoldersOffered: false, worktreeFolderBranchesOffered: false },
+			oneWorktree: { isolation: 'worktree', isolationValues: ['folder', 'worktree'], isolationReadOnly: false, branch: 'origin/main', branchDefault: 'origin/main', worktreeFoldersOffered: false, worktreeFolderBranchesOffered: false },
+			oneFolder: { isolation: 'folder', isolationValues: ['folder', 'worktree'], isolationReadOnly: false, branch: 'develop', branchDefault: 'develop', worktreeFoldersOffered: false, worktreeFolderBranchesOffered: false },
+			twoWorktree: { isolation: 'worktree', isolationValues: ['folder', 'worktree'], isolationReadOnly: false, branch: 'origin/main', branchDefault: 'origin/main', worktreeFoldersOffered: true, worktreeFolderBranchesOffered: true },
+			twoFolder: { isolation: 'folder', isolationValues: ['folder', 'worktree'], isolationReadOnly: false, branch: 'develop', branchDefault: 'develop', worktreeFoldersOffered: true, worktreeFolderBranchesOffered: true },
+			scannedInsideRepo: false,
+		});
+	});
+
+	test('branchCompletions and resolveWorkingDirectory resolve the first nested repository of a container folder', async () => {
+		const containerDir = URI.joinPath(repoRoot, '..', 'container');
+		const repoA = URI.joinPath(containerDir, 'repoA');
+		const repoB = URI.joinPath(containerDir, 'repoB');
+		const branchQueries: string[] = [];
+		const gitService = createGitService();
+		gitService.getRepositoryRoot = async dir => isEqual(dir, repoA) ? repoA : isEqual(dir, repoB) ? repoB : undefined;
+		gitService.findRepositories = async (folder, limit) => isEqual(folder, containerDir) ? [repoA, repoB].slice(0, limit) : [];
+		gitService.getBranches = async dir => {
+			branchQueries.push(dir.toString());
+			return isEqual(dir, repoA) ? [localBranch('main'), localBranch('feature')] : [];
+		};
+		gitService.getCurrentBranch = async dir => isEqual(dir, repoA) ? 'feature' : undefined;
+		gitService.getDefaultBranch = async dir => isEqual(dir, repoA) ? { name: 'main', startPoint: 'origin/main' } : undefined;
+		gitService.getWorktreeRoots = async () => [repoA];
+		const isolation = createIsolation(disposables, { gitService });
+
+		const completions = await isolation.branchCompletions(containerDir);
+		const resolved = await isolation.resolveWorkingDirectory({
+			sessionUri,
+			sessionId,
+			workingDirectory: containerDir,
+			config: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'main' },
+			prompt: 'work on container',
+		});
+		const meta = await isolation.readWorktreeMetadata(sessionUri);
+
+		assert.deepStrictEqual({
+			branchQueries,
+			completions: completions.items.map(item => item.value),
+			worktree: resolved?.toString(),
+			repositoryRoot: meta?.repositoryRoot?.toString(),
+			projectUri: isolation.sessionWorktreeInfo(sessionId)?.project.uri.toString(),
+		}, {
+			branchQueries: [repoA.toString()],
+			completions: ['feature', 'main'],
+			worktree: URI.joinPath(getWorktreesRoot(repoA), getWorktreeName(branchName)).toString(),
+			repositoryRoot: repoA.toString(),
+			projectUri: repoA.toString(),
+		});
 	});
 
 	test('resolveWorkingDirectory falls back to the selected checkout when primary worktree resolution fails', async () => {

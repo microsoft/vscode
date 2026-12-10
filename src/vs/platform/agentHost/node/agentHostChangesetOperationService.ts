@@ -367,7 +367,10 @@ export class AgentHostChangesetOperationService extends Disposable implements IA
 			return;
 		}
 
-		if (!gitState) {
+		const ownerScope = resolveChangesetOwnerScope(this._stateManager, ownerKey);
+		if (isFolderOnlyScope(this._stateManager, ownerScope)) {
+			gitState = readSessionFolderScopeGitState(this._stateManager, ownerScope);
+		} else if (!gitState) {
 			const sourceKey = resolveBranchChangesetScopeForOwner(this._stateManager, ownerKey)?.sourceUri ?? ownerKey;
 			gitState = this._gitStateService.getSessionGitState?.(sourceKey)
 				?? (!isAhpChatChannel(sourceKey) || this._chatOwnership.isRegisteredDefaultChat(sourceKey)

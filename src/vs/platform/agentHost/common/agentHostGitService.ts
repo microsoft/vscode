@@ -25,6 +25,9 @@ import { ISessionFileDiff, ISessionGitState } from './state/sessionState.js';
  */
 export const META_DIFF_BASE_BRANCH = 'agentHost.diffBaseBranch';
 
+/** Maximum number of additional folder / depth-1 nested repository Git reads per session. */
+export const MAX_ADDITIONAL_FOLDER_GIT_READS = 16;
+
 /** A session's base branch, parsed from the ref recorded for it. */
 export type BaseBranch =
 	| { readonly kind: 'local'; readonly ref: string; readonly branch: string }

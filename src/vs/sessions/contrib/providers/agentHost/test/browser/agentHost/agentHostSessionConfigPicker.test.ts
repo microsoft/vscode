@@ -995,6 +995,208 @@ suite('Agent Host Session Config Picker', () => {
 		});
 	}
 
+	test('container folder with one nested repository shows isolation and single-stage branch picker using its repository changeset for checkout', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const container = URI.file('/project');
+		const repoA = URI.file('/project/repoA');
+		services.workspaceObs.set({
+			uri: container,
+			label: 'project',
+			icon: Codicon.folder,
+			folders: [{
+				root: container,
+				workingDirectory: container,
+				name: 'project',
+				description: undefined,
+				gitRepository: { uri: container, workTreeUri: undefined, baseBranchName: undefined, isRepository: constObservable(false), gitHubInfo: constObservable(undefined) },
+			}],
+			repositories: [{
+				root: repoA,
+				folder: container,
+				kind: SessionRepositoryKind.Nested,
+				gitRepository: { uri: repoA, workTreeUri: undefined, baseBranchName: 'main', branchName: 'main', defaultBranchName: 'main', defaultRemoteBranchName: 'origin/main', uncommittedChanges: 2, isRepository: constObservable(true), gitHubInfo: constObservable(undefined) },
+			}],
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+		}, undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder');
+		services.provider.completions = [{ value: 'main', label: 'main' }, { value: 'dev', label: 'dev' }];
+		// The chat's own changeset is for `/project` (no checkout); checkout lives on repoA's repository changeset.
+		services.changesetsObs.set([], undefined);
+		const checkouts: { root: string; operationId: string; meta: Record<string, unknown> | undefined }[] = [];
+		const repoAUncommitted = new class extends mock<ISessionChangeset>() {
+			override readonly id = UNCOMMITTED_CHANGES_CHANGESET_ID;
+			override readonly operations = constObservable([{ id: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, label: 'Checkout', scopes: [SessionChangesetOperationScope.Changeset], status: SessionChangesetOperationStatus.Idle }]);
+			override async invokeOperation(operationId: string, _target?: ISessionChangesetOperationTarget, meta?: Record<string, unknown>): Promise<void> {
+				checkouts.push({ root: repoA.path, operationId, meta });
+			}
+		}();
+		Object.assign(services.activeSession, { getRepositoryChangeset: (root: URI, changesetId: string) => root.path === repoA.path && changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID ? repoAUncommitted : undefined });
+
+		const { container: domContainer } = renderPicker(store, services);
+		isolationSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const isolationValues = services.actionWidget.items.map(item => item.item?.value);
+
+		const branchTrigger = branchSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!;
+		const hasDirtyIcon = !!branchTrigger.querySelector('.codicon-git-branch-changes');
+		const repositoryBadge = branchTrigger.querySelector('.sessions-chat-repository-name')?.textContent;
+		branchTrigger.click();
+		await timeout(0);
+		const branchItems = services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => item.label);
+		const devItem = services.actionWidget.items.find(item => item.label === 'dev')!;
+		await services.actionWidget.delegate!.onSelect(devItem.item!);
+		await timeout(0);
+
+		assert.deepStrictEqual({ isolationValues, hasDirtyIcon, repositoryBadge, branchItems, checkouts, writes: services.provider.setSessionConfigValueArguments }, {
+			isolationValues: ['folder', 'worktree'],
+			hasDirtyIcon: true,
+			repositoryBadge: undefined,
+			branchItems: ['main', 'dev'],
+			checkouts: [{ root: '/project/repoA', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('dev') }],
+			writes: [{ sessionId: 'local-agent-host:s1', property: SessionConfigKey.Branch, value: 'dev' }],
+		});
+	});
+
+	test('container folder with several nested repositories offers New Worktree for All Folders, two-stage branch picker, checkout for both repos, and per-repo worktree base branch', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);
+		const container = URI.file('/project');
+		const repoA = URI.file('/project/repoA');
+		const repoB = URI.file('/project/repoB');
+		services.workspaceObs.set({
+			uri: container,
+			label: 'project',
+			icon: Codicon.folder,
+			folders: [{
+				root: container,
+				workingDirectory: container,
+				name: 'project',
+				description: undefined,
+				gitRepository: { uri: container, workTreeUri: undefined, baseBranchName: undefined, isRepository: constObservable(false), gitHubInfo: constObservable(undefined) },
+			}],
+			repositories: [
+				{
+					root: repoA,
+					folder: container,
+					kind: SessionRepositoryKind.Nested,
+					gitRepository: { uri: repoA, workTreeUri: undefined, baseBranchName: 'main', branchName: 'main', defaultBranchName: 'main', defaultRemoteBranchName: 'origin/main', isRepository: constObservable(true), gitHubInfo: constObservable(undefined) },
+				},
+				{
+					root: repoB,
+					folder: container,
+					kind: SessionRepositoryKind.Nested,
+					gitRepository: { uri: repoB, workTreeUri: undefined, baseBranchName: 'main', branchName: 'dev', defaultBranchName: 'main', defaultRemoteBranchName: 'origin/main', uncommittedChanges: 3, isRepository: constObservable(true), gitHubInfo: constObservable(undefined) },
+				},
+			],
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+		}, undefined);
+		services.provider.config = makeWorktreeFoldersConfig('folder', 'primary', true);
+		services.provider.completions = [{ value: 'dev', label: 'dev' }, { value: 'feature', label: 'feature' }];
+		services.changesetsObs.set([], undefined);
+		const checkouts: { root: string; operationId: string; meta: Record<string, unknown> | undefined }[] = [];
+		const makeRepoChangeset = (rootPath: string) => new class extends mock<ISessionChangeset>() {
+			override readonly id = UNCOMMITTED_CHANGES_CHANGESET_ID;
+			override readonly operations = constObservable([{ id: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, label: 'Checkout', scopes: [SessionChangesetOperationScope.Changeset], status: SessionChangesetOperationStatus.Idle }]);
+			override async invokeOperation(operationId: string, _target?: ISessionChangesetOperationTarget, meta?: Record<string, unknown>): Promise<void> {
+				checkouts.push({ root: rootPath, operationId, meta });
+			}
+		}();
+		const repoAChangeset = makeRepoChangeset(repoA.path);
+		const repoBChangeset = makeRepoChangeset(repoB.path);
+		Object.assign(services.activeSession, {
+			getRepositoryChangeset: (root: URI, changesetId: string) => changesetId === UNCOMMITTED_CHANGES_CHANGESET_ID
+				? (root.path === repoA.path ? repoAChangeset : root.path === repoB.path ? repoBChangeset : undefined)
+				: undefined,
+		});
+
+		const { container: domContainer } = renderPicker(store, services);
+		isolationSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const isolationValues = services.actionWidget.items.map(item => item.item?.value);
+
+		const rows = () => services.actionWidget.items.filter(item => item.kind !== ActionListItemKind.Separator).map(item => `${item.label}${item.description ? ` (${typeof item.description === 'string' ? item.description : item.description.value})` : ''}`);
+		const select = async (label: string) => {
+			const item = services.actionWidget.items.find(candidate => candidate.label === label);
+			assert.ok(item, `No row ${label}: ${rows().join(', ')}`);
+			await services.actionWidget.delegate!.onSelect(item.item!);
+			await timeout(10);
+		};
+
+		// Branch mode: check out repoA and repoB
+		branchSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const branchModeRepos = rows();
+		await select('repoA');
+		await select('dev');
+		branchSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		await select('repoB');
+		await select('feature');
+
+		// Switch to New Worktree for All Folders via the isolation picker, then pick base branch for repoB
+		isolationSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		await select('New Worktree for All Folders');
+		branchSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		const worktreeAllRepos = rows();
+		await select('repoB');
+		await select('feature');
+
+		assert.deepStrictEqual({
+			isolationValues,
+			branchModeRepos,
+			worktreeAllRepos,
+			completionFolders: services.provider.completionFolders,
+			checkouts,
+			worktreeFolderBranches: services.provider.config.values[SessionConfigKey.WorktreeFolderBranches],
+		}, {
+			isolationValues: ['folder', 'worktree', 'worktree:allFolders'],
+			branchModeRepos: ['repoA ($(git-branch) main $(chevron-right))', 'repoB ($(git-branch-changes) dev $(chevron-right))'],
+			worktreeAllRepos: ['repoA ($(git-branch) dev $(chevron-right))', 'repoB ($(git-branch) origin/main $(chevron-right))'],
+			completionFolders: ['/project/repoB', '/project/repoB'],
+			checkouts: [
+				{ root: '/project/repoA', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('dev') },
+				{ root: '/project/repoB', operationId: AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, meta: checkoutOperationMeta('feature') },
+			],
+			worktreeFolderBranches: { 'file:///project/repoB': 'feature' },
+		});
+	});
+
+	test('container folder with several nested repositories respects sessions.workspaces.enabled for New Worktree for All Folders', async () => {
+		const services = setupServices(store);
+		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, false);
+		const container = URI.file('/project');
+		const repoA = URI.file('/project/repoA');
+		const repoB = URI.file('/project/repoB');
+		services.workspaceObs.set({
+			uri: container,
+			label: 'project',
+			icon: Codicon.folder,
+			folders: [{
+				root: container,
+				workingDirectory: container,
+				name: 'project',
+				description: undefined,
+				gitRepository: { uri: container, workTreeUri: undefined, baseBranchName: undefined, isRepository: constObservable(false), gitHubInfo: constObservable(undefined) },
+			}],
+			repositories: [
+				{ root: repoA, folder: container, kind: SessionRepositoryKind.Nested, gitRepository: { uri: repoA, workTreeUri: undefined, baseBranchName: 'main', branchName: 'main', isRepository: constObservable(true), gitHubInfo: constObservable(undefined) } },
+				{ root: repoB, folder: container, kind: SessionRepositoryKind.Nested, gitRepository: { uri: repoB, workTreeUri: undefined, baseBranchName: 'main', branchName: 'dev', isRepository: constObservable(true), gitHubInfo: constObservable(undefined) } },
+			],
+			requiresWorkspaceTrust: false,
+			isVirtualWorkspace: false,
+		}, undefined);
+		services.provider.config = makeWorktreeFoldersConfig('worktree');
+		const { container: domContainer } = renderPicker(store, services);
+		isolationSlot(domContainer)!.querySelector<HTMLElement>('.action-label')!.click();
+		await timeout(0);
+		assert.deepStrictEqual(services.actionWidget.items.map(item => item.item?.value), ['folder', 'worktree']);
+	});
+
 	test('the base branch picker of a session of one repository opens its branches', async () => {
 		const services = setupServices(store);
 		await services.configurationService.setUserConfiguration(SESSIONS_WORKSPACES_ENABLED_SETTING, true);

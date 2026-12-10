@@ -558,6 +558,8 @@ export interface IResolveIsolationConfigRequest {
 interface IIsolationGitInfo {
 	readonly headName: string;
 	readonly defaultBranch: Branch | undefined;
+	/** Number of depth-1 nested Git repositories discovered when the folder itself is not a repository (`0` for a direct Git repo). */
+	readonly nestedRepositoryCount: number;
 }
 
 /**
@@ -1208,7 +1210,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 			});
 		}
 
-		if (gitInfo && (request.folderCount === undefined || request.folderCount > 1)) {
+		if (gitInfo && (request.folderCount === undefined || request.folderCount > 1 || gitInfo.nestedRepositoryCount > 1)) {
 			worktreeFoldersProperty = schemaProperty<'primary' | 'all'>({
 				type: 'string',
 				title: localize('agentHost.sessionConfig.worktreeFolders', "Worktree Folders"),
@@ -1248,10 +1250,11 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		if (!workingDirectory) {
 			return { items: [] };
 		}
+		const target = await this._resolvePrimaryRepositoryDirectory(workingDirectory) ?? workingDirectory;
 		const [branches, currentBranch, defaultBranch] = await Promise.all([
-			this._gitService.getBranches(workingDirectory, { pattern: ['refs/heads'], sort: 'committerdate' }),
-			this._gitService.getCurrentBranch(workingDirectory),
-			this._gitService.getDefaultBranch(workingDirectory),
+			this._gitService.getBranches(target, { pattern: ['refs/heads'], sort: 'committerdate' }),
+			this._gitService.getCurrentBranch(target),
+			this._gitService.getDefaultBranch(target),
 		]);
 		const branchCompletions = getBranchCompletions(branches.map(branch => branch.name), {
 			currentBranch,
@@ -1303,7 +1306,7 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 
 		onProgress?.(buildWorktreeProgressText(WorktreeCreationPhase.Starting));
 
-		const checkoutRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+		const checkoutRoot = await this._resolvePrimaryRepositoryDirectory(workingDirectory);
 		if (!checkoutRoot) {
 			return workingDirectory;
 		}
@@ -2379,10 +2382,31 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		return request;
 	}
 
+	/**
+	 * Resolves the Git repository root of `workingDirectory`, or — when `workingDirectory` is a non-Git container
+	 * folder — its first depth-1 nested repository (in deterministic alphabetical order).
+	 */
+	private async _resolvePrimaryRepositoryDirectory(workingDirectory: URI): Promise<URI | undefined> {
+		const ownRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+		if (ownRoot) {
+			return ownRoot;
+		}
+		const nested = await this._gitService.findRepositories?.(workingDirectory, 1).catch(() => []) ?? [];
+		return nested[0];
+	}
+
 	private async _readGitInfo(workingDirectory: URI, resolveDefaultBranch: boolean): Promise<IIsolationGitInfo | undefined> {
-		const repositoryRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+		let repositoryRoot = await this._gitService.getRepositoryRoot(workingDirectory, { refreshIfNone: true });
+		let nestedRepositoryCount = 0;
 		if (!repositoryRoot) {
-			return undefined;
+			// Probe up to 2 immediate child repositories: enough to identify the first repository and
+			// whether multiple repositories exist (to offer worktreeFolders / worktreeFolderBranches).
+			const nested = await this._gitService.findRepositories?.(workingDirectory, 2).catch(() => []) ?? [];
+			if (nested.length === 0) {
+				return undefined;
+			}
+			repositoryRoot = nested[0];
+			nestedRepositoryCount = nested.length;
 		}
 
 		const [headRef, defaultBranch] = await Promise.all([
@@ -2393,10 +2417,10 @@ export class WorktreeIsolation extends Disposable implements IAgentHostWorktreeI
 		if (!headRef) {
 			// Unborn branches use a working-tree snapshot when creating the isolated worktree.
 			const headName = await this._gitService.getCurrentBranch(repositoryRoot);
-			return headName ? { headName, defaultBranch: undefined } : undefined;
+			return headName ? { headName, defaultBranch: undefined, nestedRepositoryCount } : undefined;
 		}
 
-		return { headName: headRef.name, defaultBranch };
+		return { headName: headRef.name, defaultBranch, nestedRepositoryCount };
 	}
 
 	/**

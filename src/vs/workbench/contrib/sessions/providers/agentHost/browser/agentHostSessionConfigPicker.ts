@@ -20,7 +20,7 @@ import { Codicon } from '../../../../../../base/common/codicons.js';
 import { isCancellationError, onUnexpectedError } from '../../../../../../base/common/errors.js';
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceSet } from '../../../../../../base/common/map.js';
-import { autorun, derived, IObservable, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
+import { autorun, derived, derivedOpts, IObservable, IReader, observableValue, waitForState } from '../../../../../../base/common/observable.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { localize, localize2 } from '../../../../../../nls.js';
@@ -88,7 +88,7 @@ import { getOrganizationDefaultApprovalLevel, isAutoApproveValuePolicyRestricted
 import { getPermissionLevelBadge } from '../../../../chat/browser/agentSessions/agentHost/agentHostModePickerPresentation.js';
 import { ensureSelectedBranchPickerItem, filterBranchPickerItems, getBranchPickerListOptions, IPinnedBranchGroup, takePinnedBranchItems } from '../../../../chat/browser/agentSessions/agentHost/agentHostBranchPicker.js';
 import { CodexSessionConfigKey } from '../../../../../../platform/agentHost/common/codexSessionConfigKeys.js';
-import { type IChat, type ISessionChangeset, type ISessionChangesetOperation, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
+import { type IChat, type ISessionChangeset, type ISessionChangesetOperation, type ISessionGitRepository, type ISessionRepository, type ISessionWorkspace, UNCOMMITTED_CHANGES_CHANGESET_ID, ISession, SessionRepositoryKind } from '../../../../../services/sessions/common/session.js';
 import { getSessionRepositoryName } from '../../../common/changesRepositories.js';
 import { MarkdownString } from '../../../../../../base/common/htmlContent.js';
 import { IChatViewFactory } from '../../../browser/chatViewFactory.js';
@@ -568,6 +568,8 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	private readonly _defaultRepositoryName: IObservable<string | undefined>;
 	/** The session's Git repositories, in folder order, when its folders are in several; empty otherwise. */
 	private readonly _repositoryBranches: IObservable<readonly IRepositoryBranch[]>;
+	/** The root of the first depth-1 nested repository of the default folder, when that folder is a non-Git container. */
+	private readonly _defaultNestedRepositoryRoot: IObservable<URI | undefined>;
 
 	constructor(
 		source: ISessionChatSource,
@@ -598,13 +600,12 @@ export class AgentHostSessionConfigPicker extends Disposable {
 		this._isolationPresentation = options?.isolationPresentation;
 		this._workspacesEnabled = observableSessionWorkspacesEnabled(this._configurationService, productService);
 		this._hasSeveralGitRepositories = derived(this, reader => {
-			// The roots of the folders' own repositories, once the host has found them: folders in one repository share its
-			// root. Until then, which folders share a repository is not known.
+			// The roots of the session's Git repositories, once the host has found them (both folders' own repositories
+			// and depth-1 nested repositories in non-Git container folders): folders in one repository share its root.
+			// Until then, which folders share a repository is not known.
 			const roots = new ResourceSet(uri => this._uriIdentityService.extUri.getComparisonKey(uri));
 			for (const repository of this._session.read(reader)?.workspace.read(reader)?.repositories ?? []) {
-				if (repository.kind === SessionRepositoryKind.Folder) {
-					roots.add(repository.root);
-				}
+				roots.add(repository.root);
 			}
 			return roots.size > 1;
 		});
@@ -621,32 +622,44 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			const repositories: IRepositoryBranch[] = [];
 			for (const folder of workspace.folders) {
 				for (const repository of workspace.repositories ?? []) {
-					if (repository.kind !== SessionRepositoryKind.Folder || !extUri.isEqual(repository.folder, folder.workingDirectory) || repositories.some(listed => extUri.isEqual(listed.root, repository.root))) {
+					if (!extUri.isEqual(repository.folder, folder.workingDirectory) || repositories.some(listed => extUri.isEqual(listed.root, repository.root))) {
 						continue;
 					}
+					const isNested = repository.kind === SessionRepositoryKind.Nested;
+					const gitRepository = isNested ? repository.gitRepository : (repository.gitRepository ?? folder.gitRepository);
 					repositories.push({
 						root: repository.root,
-						folder: folder.workingDirectory,
+						// A nested repository uses its own checkout root for branch completions and worktreeFolderBranches;
+						// a folder's own repository uses the folder's working directory (which may be a subfolder of the repo).
+						folder: isNested ? repository.root : folder.workingDirectory,
 						name: getSessionRepositoryName(repository, folder, extUri),
-						branchName: repository.gitRepository?.branchName ?? folder.gitRepository?.branchName,
-						defaultBranchName: repository.gitRepository?.defaultBranchName ?? folder.gitRepository?.defaultBranchName,
-						defaultRemoteBranchName: repository.gitRepository?.defaultRemoteBranchName ?? folder.gitRepository?.defaultRemoteBranchName,
-						uncommittedChanges: repository.gitRepository?.uncommittedChanges ?? folder.gitRepository?.uncommittedChanges,
-						isDefault: folder === defaultFolder,
+						branchName: gitRepository?.branchName,
+						defaultBranchName: gitRepository?.defaultBranchName,
+						defaultRemoteBranchName: gitRepository?.defaultRemoteBranchName,
+						uncommittedChanges: gitRepository?.uncommittedChanges,
+						isDefault: repositories.length === 0 && folder === defaultFolder,
 					});
 				}
 			}
 			return repositories;
 		});
 		this._defaultRepositoryName = derived(this, reader => this._repositoryBranches.read(reader).find(repository => repository.isDefault)?.name);
+		this._defaultNestedRepositoryRoot = derivedOpts({
+			owner: this,
+			equalsFn: (a, b) => this._uriIdentityService.extUri.isEqual(a, b),
+		}, reader => this._getDefaultNestedRepository(this._session.read(reader)?.workspace.read(reader))?.root);
 
 		this._register(autorun(reader => {
-			this._session.read(reader);
+			const session = this._session.read(reader);
 			this._workspacesEnabled.read(reader);
 			this._hasSeveralGitRepositories.read(reader);
 			this._defaultRepositoryName.read(reader);
 			for (const changeset of this._chat.read(reader)?.changesets.read(reader) ?? []) {
 				changeset.operations?.read(reader);
+			}
+			const defaultNestedRoot = this._defaultNestedRepositoryRoot.read(reader);
+			if (defaultNestedRoot) {
+				session?.getRepositoryChangeset?.(defaultNestedRoot, UNCOMMITTED_CHANGES_CHANGESET_ID)?.operations.read(reader);
 			}
 			this._renderConfigPickers();
 		}));
@@ -1043,10 +1056,35 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			|| (this._requiresBranchCheckout(provider, sessionId, property) && !this._getCheckoutChangeset(sessionId));
 	}
 
+	/** The first depth-1 nested repository of the session's default folder, when that folder is a non-Git container. */
+	private _getDefaultNestedRepository(workspace: ISessionWorkspace | undefined): ISessionRepository | undefined {
+		const defaultFolder = workspace?.folders[0];
+		if (!defaultFolder) {
+			return undefined;
+		}
+		return workspace.repositories?.find(repository =>
+			repository.kind === SessionRepositoryKind.Nested
+			&& this._uriIdentityService.extUri.isEqual(repository.folder, defaultFolder.workingDirectory)
+		);
+	}
+
+	/** The primary Git repository of `workspace`: the default folder's first nested repository, else the default folder's own. */
+	private _getDefaultGitRepository(workspace: ISessionWorkspace | undefined): ISessionGitRepository | undefined {
+		return this._getDefaultNestedRepository(workspace)?.gitRepository ?? workspace?.folders[0]?.gitRepository;
+	}
+
 	protected _getCheckoutChangeset(sessionId: string): ISessionChangeset | undefined {
 		const session = this._session.get();
 		if (session?.sessionId !== sessionId) {
 			return undefined;
+		}
+
+		const nested = this._getDefaultNestedRepository(session.workspace.get());
+		if (nested) {
+			const changeset = session.getRepositoryChangeset?.(nested.root, UNCOMMITTED_CHANGES_CHANGESET_ID);
+			return changeset?.operations.get().some(operation => operation.id === AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID)
+				? changeset
+				: undefined;
 		}
 
 		return this._chat.get()?.changesets.get()?.find(changeset =>
@@ -1131,7 +1169,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			// still resolving its directory — and an unknown state must never
 			// render as if the repository were dirty.
 			const session = this._session.read(reader);
-			const repository = session?.workspace.read(reader)?.folders[0]?.gitRepository;
+			const repository = this._getDefaultGitRepository(session?.workspace.read(reader));
 			const uncommittedChanges = typeof value === 'string'
 				? getBranchUncommittedChanges(value, repository?.branchName, repository?.uncommittedChanges)
 				: undefined;
@@ -1640,7 +1678,7 @@ export class AgentHostSessionConfigPicker extends Disposable {
 	protected _getRepositoryBranchState(sessionId: string): { branchName: string | undefined; upstreamBranchName: string | undefined; defaultBranchName: string | undefined; defaultRemoteBranchName: string | undefined; uncommittedChanges: number | undefined } {
 		const session = this._session.get();
 		const repository = session?.sessionId === sessionId
-			? session.workspace.get()?.folders[0]?.gitRepository
+			? this._getDefaultGitRepository(session.workspace.get())
 			: undefined;
 
 		return {
