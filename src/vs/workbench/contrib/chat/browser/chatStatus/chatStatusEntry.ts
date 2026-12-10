@@ -37,6 +37,7 @@ import { onUnexpectedError } from '../../../../../base/common/errors.js';
 import { CommandsRegistry, ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { IActivityService, NumberBadge } from '../../../../services/activity/common/activity.js';
 import { CopilotEntryPointTrigger, logCopilotEntryPointOpened } from './copilotEntryPointTelemetry.js';
 
@@ -204,6 +205,10 @@ export class ChatStatusBarEntry extends Disposable implements IWorkbenchContribu
 
 	private update(): void {
 		const sentiment = this.chatEntitlementService.sentiment;
+		if (!sentiment.hidden) {
+			// Every arm of the entry point experiment shows Copilot's entry point from here on, in the status bar or elsewhere
+			logUnconfiguredSettingExperimentTrigger(this.telemetryService, this.configurationService, ChatConfiguration.CopilotEntryPoint);
+		}
 		// While the entry point setting moves Copilot's plan and usage away from the status bar, the entry is not there
 		if (!sentiment.hidden && !isCopilotStatusBarItemReplaced(this.configurationService)) {
 			const props = this.getEntryProps();

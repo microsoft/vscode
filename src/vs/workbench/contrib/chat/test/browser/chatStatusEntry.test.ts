@@ -521,6 +521,22 @@ suite('ChatStatusBarEntry', () => {
 		});
 	});
 
+	test('logs the trigger of the entry point experiment once Copilot shows, unless the setting is set by hand', () => {
+		const triggers = (opts: Parameters<typeof createEntry>[0]) => createEntry(opts).telemetry
+			.filter(event => event.eventName === 'experimentTrigger')
+			.map(event => (event.data as { treatmentName: string }).treatmentName);
+
+		assert.deepStrictEqual({
+			shown: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available } }),
+			aiFeaturesOff: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available }, sentiment: { completed: true, hidden: true } }),
+			setByHand: triggers({ entitlement: ChatEntitlement.Pro, quotas: { premiumChat: available }, entryPoint: 'accountsPanel' }),
+		}, {
+			shown: [`config.${ChatConfiguration.CopilotEntryPoint}`],
+			aiFeaturesOff: [],
+			setByHand: [],
+		});
+	});
+
 	test('forgets that Copilot resumed while its plan and usage live in the Accounts panel', async () => {
 		const { statusbar, storageService } = createEntry({ entitlement: ChatEntitlement.Free, quotas: { premiumChat: available }, persisted: 'blocked', entryPoint: 'accountsPanel' });
 
