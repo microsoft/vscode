@@ -1339,6 +1339,8 @@ export class ProtocolServerHandler extends Disposable implements IAgentHostClien
 								[AgentHostAutomationHistoryDeletionStateCapabilityMetaKey]: true,
 							} : {}),
 						} : {}),
+						// Clients of a GitHub environment reach its host through a relay with root metadata.
+						...this._getDevTunnelMeta(transport),
 						...transport.relayHandshakeMeta,
 					} : {
 						...getAgentHostExtensionInitializeResultMeta(
