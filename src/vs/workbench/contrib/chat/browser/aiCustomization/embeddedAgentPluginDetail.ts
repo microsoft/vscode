@@ -43,11 +43,11 @@ import { OrganizationManagedTag } from './customizationOrganizationPolicy.js';
 import { autorun, derived, IObservable } from '../../../../../base/common/observable.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginRecommendation } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ICustomizationHarnessService, ICustomizationItemAction } from '../../common/customizationHarnessService.js';
 import { getHarnessPluginDisplayName } from './aiCustomizationItemsModel.js';
-import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getPluginInstallBlockedByOrganizationMessage, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
+import { getHarnessPluginContentGroups, getHarnessPluginEnablementActions, getHarnessPluginOrganizationControl, getMarketplacePluginOrganizationControl, getMarketplacePluginRecommendationTooltip, getPluginInstallBlockedByOrganizationMessage, IHarnessMarketplacePluginItem, IHarnessPluginDetailInput, installHarnessMarketplacePlugin, isHarnessMarketplacePluginItem, isHarnessPluginDetailInput, isInstalledFromMarketplacePlugin, PluginDetailInput, waitForInstalledPlugin } from './customizationHarnessPlugins.js';
 
 const $ = DOM.$;
 const INSTALL_REGISTRATION_TIMEOUT = 10_000;
@@ -186,6 +186,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private readonly nameRowEl: HTMLElement;
 	private readonly nameEl: HTMLElement;
 	private readonly statusBadgeEl: HTMLElement;
+	private readonly recommendedBadgeEl: HTMLElement;
 	private readonly managedTag: OrganizationManagedTag;
 	private readonly teamTag: TeamProvidedTag;
 	private readonly titleActionsEl: HTMLElement;
@@ -273,6 +274,9 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		this.nameEl = DOM.append(this.nameRowEl, $('h2.embedded-detail-name'));
 		this.nameEl.setAttribute('role', 'heading');
 		this.statusBadgeEl = DOM.append(this.nameRowEl, $('.inline-badge.embedded-detail-status-badge'));
+		this.recommendedBadgeEl = DOM.append(this.nameRowEl, $('.inline-badge.plugin-recommended-badge'));
+		this.recommendedBadgeEl.textContent = localize('pluginDetailRecommendedBadge', "Recommended");
+		this.recommendedBadgeEl.style.display = 'none';
 		this.managedTag = this._register(new OrganizationManagedTag(this.nameRowEl, this.hoverService));
 		this.teamTag = this._register(new TeamProvidedTag(this.nameRowEl, this.hoverService));
 		this.titleActionsEl = DOM.append(this.headerEl, $('.embedded-detail-title-actions'));
@@ -427,6 +431,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		if (!item) {
 			this.nameEl.textContent = '';
 			this.updateStatusBadge(undefined);
+			this.updateRecommendedBadge(undefined);
 			this.managedTag.update(undefined);
 			this.teamTag.update(undefined);
 			this.descriptionEl.textContent = '';
@@ -451,7 +456,8 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 		} else {
 			this.nameEl.textContent = item.entry.displayName;
 			this.updateStatusBadge(undefined);
-			this.managedTag.update(undefined);
+			this.updateRecommendedBadge(item.entry.recommendation);
+			this.managedTag.update(getMarketplacePluginOrganizationControl(item.entry));
 			this.teamTag.update(undefined);
 			this.renderMarketplaceInstallAction(item);
 			this.renderMarketplaceFacts(item);
@@ -477,6 +483,7 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private renderInstalledPluginHeader(input: IHarnessPluginDetailInput, plugin: ICustomizationPlugin): void {
 		this.nameEl.textContent = getHarnessPluginDisplayName(plugin);
 		this.updateStatusBadge(getInstalledPluginStatusLabel(plugin));
+		this.updateRecommendedBadge(undefined);
 		const organizationControl = getHarnessPluginOrganizationControl(plugin);
 		this.managedTag.update(organizationControl);
 		this.teamTag.update(isTeamProvidedVisible(plugin.teamProvided, organizationControl !== undefined) ? getTeamProvidedPluginTooltip() : undefined);
@@ -489,6 +496,18 @@ export class EmbeddedAgentPluginDetail extends Disposable {
 	private updateStatusBadge(label: string | undefined): void {
 		this.statusBadgeEl.textContent = label ?? '';
 		this.statusBadgeEl.style.display = label ? '' : 'none';
+	}
+
+	/** Shows who recommends a marketplace plugin. The hover lives until the next render. */
+	private updateRecommendedBadge(recommendation: ICustomizationMarketplacePluginRecommendation | undefined): void {
+		this.recommendedBadgeEl.style.display = recommendation ? '' : 'none';
+		if (!recommendation) {
+			this.recommendedBadgeEl.removeAttribute('aria-label');
+			return;
+		}
+		const tooltip = getMarketplacePluginRecommendationTooltip(recommendation);
+		this.recommendedBadgeEl.setAttribute('aria-label', tooltip);
+		this.renderDisposables.add(this.hoverService.setupDelayedHover(this.recommendedBadgeEl, { content: tooltip, style: HoverStyle.Pointer }));
 	}
 
 	private renderMarketplaceInstallAction(item: IHarnessMarketplacePluginItem): void {

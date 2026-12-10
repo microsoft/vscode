@@ -40,7 +40,7 @@ import { IAgentPluginRepositoryService } from '../../common/plugins/agentPluginR
 import { IMarketplaceReference, deduplicateMarketplaceReferences, parseMarketplaceReference, parseMarketplaceReferences, readConfiguredMarketplaces } from '../../common/plugins/marketplaceReference.js';
 import { readPluginContents } from '../../common/plugins/pluginContentsReader.js';
 import { IPluginInstallService } from '../../common/plugins/pluginInstallService.js';
-import { getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, IMarketplacePlugin, IPluginMarketplaceService } from '../../common/plugins/pluginMarketplaceService.js';
+import { getGitHubRepositoryUri, getMarketplacePluginRepositoryUri, IMarketplacePlugin, IPluginMarketplaceService, isMarketplacePluginRecommended } from '../../common/plugins/pluginMarketplaceService.js';
 import { ICustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../common/customizationMarketplaceInstallService.js';
 import { removePluginWithMarketplaceOwnership } from '../agentPluginActions.js';
 import { PluginCustomizationMarketplaceProvider } from './pluginCustomizationMarketplaceProvider.js';
@@ -188,11 +188,15 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		if (!recommended.size) {
 			return page;
 		}
-		// Recommendations name a plugin by its name and the label its marketplace was fetched with, which is the
-		// alias when the workspace's `extraKnownMarketplaces` also lists the marketplace.
+		// The query result carries the label the plugin's marketplace was fetched with, which is the alias when the
+		// workspace's `extraKnownMarketplaces` also lists the marketplace, and the name its manifest declares.
 		return {
 			...page,
-			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommendation: { source: 'workspace' } } : item),
+			items: page.items.map(item => isMarketplacePluginRecommended(recommended, {
+				name: getMarketplacePluginName(item),
+				marketplace: item.originLabel ?? entry.marketplace.label,
+				marketplaceName: item.installation?.kind === 'configuredPlugin' ? item.installation.marketplace : undefined,
+			}) ? { ...item, recommendation: { source: 'workspace' } } : item),
 		};
 	}
 

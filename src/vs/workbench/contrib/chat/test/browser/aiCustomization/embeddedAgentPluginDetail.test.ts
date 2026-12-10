@@ -247,7 +247,7 @@ suite('embeddedAgentPluginDetail', () => {
 		assert.deepStrictEqual(snapshot().contains, []);
 	});
 
-	test('doesn\'t offer installing a marketplace plugin the organization doesn\'t allow', async () => {
+	test('shows who recommends a marketplace plugin and the organization\'s control, and doesn\'t offer installing a plugin the organization doesn\'t allow', async () => {
 		const calls: string[] = [];
 		const pluginOperations = new class extends mock<ICustomizationPluginOperations>() {
 			override readonly plugins = constObservable({ resolved: true, items: [] });
@@ -257,16 +257,29 @@ suite('embeddedAgentPluginDetail', () => {
 			}
 		}();
 		const harnessOperations = toHarnessOperations({ plugins: constObservable(pluginOperations) });
-		const { detail, button } = createDetail(constObservable(harnessOperations));
+		const { container, detail, button } = createDetail(constObservable(harnessOperations));
 		const item = createMarketplaceItem(undefined, harnessOperations);
+		const header = () => {
+			const recommended = container.querySelector<HTMLElement>('.plugin-recommended-badge')!;
+			return {
+				recommended: recommended.style.display !== 'none' ? recommended.getAttribute('aria-label') : undefined,
+				managed: container.querySelector<HTMLElement>('.organization-managed-tag')!.style.display !== 'none',
+			};
+		};
 
+		detail.setInput({ ...item, entry: { ...item.entry, recommendation: { source: 'organization', reason: 'Used by the team' }, organizationRequiredEnabled: true } });
+		await timeout(0);
+		const recommended = header();
 		detail.setInput({ ...item, entry: { ...item.entry, organizationRequiredEnabled: false } });
 		await timeout(0);
+		const blocked = header();
 		const install = button('Install');
 		install.click();
 		await timeout(0);
 
-		assert.deepStrictEqual({ disabled: install.getAttribute('aria-disabled'), ariaLabel: install.getAttribute('aria-label'), calls }, {
+		assert.deepStrictEqual({ recommended, blocked, disabled: install.getAttribute('aria-disabled'), ariaLabel: install.getAttribute('aria-label'), calls }, {
+			recommended: { recommended: 'Recommended by your organization: Used by the team', managed: true },
+			blocked: { recommended: undefined, managed: true },
 			disabled: 'true',
 			ariaLabel: 'Install example. Your organization doesn\'t allow installing this plugin.',
 			calls: [],
