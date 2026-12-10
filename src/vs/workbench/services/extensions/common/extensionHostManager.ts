@@ -172,14 +172,18 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 	}
 
 	public async drainExtensionLocks(): Promise<void> {
-		const drained = Promise.resolve(this._proxy)
-			.then(proxy => proxy?.drainExtensionLocks())
-			.catch(err => this._logService.error(err));
-		if (this._hasStarted) {
-			await drained;
+		if (!this._hasStarted) {
+			return; // an extension host that is still starting holds no lock
 		}
-		// An extension host that is still starting holds no lock and is not waited for. It is
-		// granted none either: its locks are drained as soon as it has started.
+		const proxy = await this._proxy;
+		if (!proxy) {
+			return;
+		}
+		try {
+			await proxy.drainExtensionLocks();
+		} catch (err) {
+			this._logService.error(err);
+		}
 	}
 
 	public override dispose(): void {

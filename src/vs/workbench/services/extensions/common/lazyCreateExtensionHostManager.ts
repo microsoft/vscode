@@ -32,7 +32,6 @@ export class LazyCreateExtensionHostManager extends Disposable implements IExten
 	private readonly _extensionHost: IExtensionHost;
 	private _startCalled: Barrier;
 	private _actual: ExtensionHostManager | null;
-	private _isDrainingExtensionLocks = false;
 
 	public get pid(): number | null {
 		if (this._actual) {
@@ -78,10 +77,6 @@ export class LazyCreateExtensionHostManager extends Disposable implements IExten
 		this._logService.info(`Creating lazy extension host (${this.friendyName}). Reason: ${reason}`);
 		this._actual = this._register(this._instantiationService.createInstance(ExtensionHostManager, this._extensionHost, this._initialActivationEvents, this._internalExtensionService));
 		this._register(this._actual.onDidChangeResponsiveState((e) => this._onDidChangeResponsiveState.fire(e)));
-		if (this._isDrainingExtensionLocks) {
-			// Created while the extension hosts are being stopped: it must not be granted a lock
-			void this._actual.drainExtensionLocks();
-		}
 		return this._actual;
 	}
 
@@ -107,7 +102,6 @@ export class LazyCreateExtensionHostManager extends Disposable implements IExten
 	}
 
 	public async drainExtensionLocks(): Promise<void> {
-		this._isDrainingExtensionLocks = true;
 		await this._actual?.drainExtensionLocks();
 	}
 
