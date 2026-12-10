@@ -379,6 +379,34 @@
 		],
 		"$generated": true
 	},
+	"markdown.editor.toggleBold.title": {
+		"message": "Toggle Bold",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleItalic.title": {
+		"message": "Toggle Italic",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleInlineCode.title": {
+		"message": "Toggle Inline Code",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
+	"markdown.editor.toggleLink.title": {
+		"message": "Toggle Link",
+		"comment": [
+			"Generated from @vscode/markdown-editor/commands. Do not edit manually."
+		],
+		"$generated": true
+	},
 	"markdown.editor.toggleLocked.title": {
 		"message": "Toggle Markdown Read-only",
 		"comment": [
