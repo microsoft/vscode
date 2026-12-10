@@ -116,7 +116,7 @@ export function getChatStatusCategory(chat: IChat, reader: IReader | undefined, 
 
 export function getSessionOwnStatusCategory(session: ISession, reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined): NestedStatusCategory {
 	const category = getChatStatusCategory(session.mainChat.read(reader), reader);
-	return category !== NestedStatusCategory.NeedsInput && category !== NestedStatusCategory.Failed && category !== NestedStatusCategory.Working && failingCI?.has(session.sessionId)
+	return category > NestedStatusCategory.PullRequestAttention && failingCI?.has(session.sessionId)
 		? NestedStatusCategory.PullRequestAttention
 		: category;
 }
@@ -151,9 +151,9 @@ export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader 
 
 export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} input needed", count);
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} inputs needed", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
-		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PR needs attention", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
 		case NestedStatusCategory.Working: return localize('nestedStatusWorking', "{0} working", count);
 		case NestedStatusCategory.Idle: return localize('nestedStatusIdle', "{0} idle", count);

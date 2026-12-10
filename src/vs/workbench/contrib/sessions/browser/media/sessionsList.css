@@ -607,7 +607,7 @@
 }
 
 .sessions-list-control.inbox-layout {
-	&:not(.compact) .session-item:not(.quick-chat, .session-comparison-attempt) {
+	&:not(.compact) .session-item:not(.quick-chat, .session-comparison-attempt.title-only) {
 		padding-top: var(--vscode-spacing-size40);
 		padding-bottom: var(--vscode-spacing-size40);
 
@@ -818,7 +818,7 @@
 		}
 	}
 
-	&.session-comparison-attempt {
+	&.session-comparison-attempt.title-only {
 		padding-top: var(--vscode-spacing-size60);
 		padding-bottom: var(--vscode-spacing-size60);
 
@@ -1124,14 +1124,14 @@
 	padding-left: 0;
 }
 
+/* Connected leaf rows already have an inset for the comparison branch. */
 .monaco-list-row[aria-expanded] .session-item.nested-status-inline .session-main,
-.sessions-list-control.indent-items .session-item.nested-status-inline .session-main,
-.session-chat-item.nested-status-inline :is(.session-chat-title-row, .session-chat-folder-row) {
+.sessions-list-control.indent-items .session-item.nested-status-inline:not([data-session-group-connector]) .session-main {
 	margin-inline-start: calc(var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
 }
 
-.session-chat-item.nested-status-inline::after {
-	width: calc(var(--vscode-spacing-size120) + var(--vscode-spacing-size160) + var(--vscode-spacing-size60));
+.session-chat-item.nested-status-inline .session-chat-folder-row {
+	margin-inline-start: 0;
 }
 
 .sessions-list-control.compact.nested-status-enabled .monaco-list-row :is(.session-section, .session-item, .session-chat-item) {
@@ -1196,8 +1196,8 @@
 }
 
 /*
- * With nested status, a details row is a sequence of metadata units ordered by urgency: status, nested summary, and
- * time lead; the workspace and remaining details follow. Each unit keeps its 12px glyph beside its own label, and a
+ * With nested status, a details row leads with one ranked status and time; the workspace and remaining details
+ * follow. Each unit keeps its 12px glyph beside its own label, and a
  * dot separates units. Proximity sets the spacing: size40 binds a glyph to its label, size60 separates units.
  */
 .sessions-list-control .session-item.nested-status-inline .session-details-row,
