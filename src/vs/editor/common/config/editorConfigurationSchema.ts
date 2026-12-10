@@ -64,6 +64,17 @@ const editorConfiguration: IConfigurationNode = {
 			default: EDITOR_MODEL_DEFAULTS.largeFileOptimizations,
 			description: nls.localize('largeFileOptimizations', "Special handling for large files to disable certain memory intensive features.")
 		},
+		'editor.experimentalEditorCore': {
+			type: 'string',
+			enum: ['typescript', 'rust'],
+			default: 'typescript',
+			enumDescriptions: [
+				nls.localize('experimentalEditorCore.typescript', "Use VS Code's own implementation."),
+				nls.localize('experimentalEditorCore.rust', "Use the Rust/WASM implementation of the optional `@vscode/editor-view` package, falling back to VS Code's own when it is unavailable."),
+			],
+			tags: ['experimental'],
+			description: nls.localize('experimentalEditorCore', "Controls which implementation holds the text, decorations and tokens of documents and soft wraps editors. Changing it moves open documents without a reload.")
+		},
 		'editor.wordBasedSuggestions': {
 			enum: ['off', 'offWithInlineSuggestions', 'currentDocument', 'matchingDocuments', 'allDocuments'],
 			default: 'offWithInlineSuggestions',

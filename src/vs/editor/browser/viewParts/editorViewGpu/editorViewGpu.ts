@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import './editorViewGpu.css';
-import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStyle, DecorationInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput } from './editorViewTypes.js';
+import type { EditorView, EditorViewConfig, EditorViewFontSmoothing, EditorViewGroup, EditorViewModule, CursorInput, CursorStateInput, CursorStyle, DecorationInput, DecorationPaintInput, DecorationRangeInput, FoldingControlInput, InlineBoxInput, ITextStyleRunInput, LineInput, LineLabelInput, ModelDeltaInput, SelectionInput, TokenInput, ViewLineInput } from './editorViewTypes.js';
 import { addDisposableListener, EventType, getComputedStyle, getWindow, onDidUnregisterWindow, WindowIntervalTimer } from '../../../../base/browser/dom.js';
 import { createFastDomNode, type FastDomNode } from '../../../../base/browser/fastDomNode.js';
 import { Color } from '../../../../base/common/color.js';
@@ -28,7 +28,9 @@ import { HorizontalPosition, HorizontalRange, LineVisibleRanges, type ILinesVisi
 import { ViewPart } from '../../view/viewPart.js';
 import { observeDevicePixelDimensions } from '../../gpu/gpuUtils.js';
 import { Range } from '../../../common/core/range.js';
-import type { ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
+import { isModelDecorationVisible, ViewModelDecoration } from '../../../common/viewModel/viewModelDecoration.js';
+import { IModelDecoration, PositionAffinity } from '../../../common/model.js';
+import { decorationOptionsKeys } from '../../../common/model/rustEditorCore/rustDecorationKeys.js';
 import { EditorViewDecorationResolver, type IInlineTextStyle } from './editorViewDecorations.js';
 import { applyTextStyleRuns, type ITextStyleRun } from './editorViewTextStyles.js';
 import { LineDecoration, LineDecorationsNormalizer } from '../../../common/viewLayout/lineDecorations.js';
@@ -134,6 +136,12 @@ interface ILineTextStyle {
 	readonly key: string;
 }
 
+/**
+ * What resolving a view line's paint reads of it. Its `content` serves only to
+ * keep decoration edges off surrogate pairs.
+ */
+type ILineSpan = Pick<ViewLineData, 'content' | 'minColumn' | 'maxColumn' | 'inlineDecorations'>;
+
 export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 	text: true,
 	selection: true,
@@ -151,6 +159,16 @@ export const EDITOR_VIEW_GPU_CAPABILITIES: EditorViewGpuCapabilities = {
 	scrollDecoration: false,
 	blockDecorations: false,
 };
+
+function cursorStatesEqual(a: CursorStateInput, b: CursorStateInput): boolean {
+	const selectionsEqual = (x: SelectionInput, y: SelectionInput) => x.startLine === y.startLine && x.startColumn === y.startColumn && x.endLine === y.endLine && x.endColumn === y.endColumn;
+	const cursorsEqual = (x: CursorInput, y: CursorInput) => x.line === y.line && x.column === y.column && x.color === y.color && x.background === y.background;
+	return a.activeLine === b.activeLine
+		&& a.highlightContent === b.highlightContent
+		&& equals(a.highlightLines, b.highlightLines)
+		&& equals(a.selections, b.selections, selectionsEqual)
+		&& equals(a.cursors ?? [], b.cursors ?? [], cursorsEqual);
+}
 
 /**
  * Replace `deleteCount` entries of `array` at `start` with `insertCount`
@@ -175,6 +193,12 @@ function spliceUnsent<T>(array: (T | undefined)[], start: number, deleteCount: n
  */
 const editorViewGroups = new Map<Window, EditorViewGroup | null>();
 let editorViewGroupsListener: IDisposable | undefined;
+
+/**
+ * Bytes the renderer's lines may hold before it releases those farthest from the screen (see
+ * `EditorViewGpu._trimLines`): some 13,000 lines of code, far more than an editor shows.
+ */
+const EDITOR_VIEW_LINE_BUDGET_BYTES = 4 * 1024 * 1024;
 
 function editorViewGroup(mod: EditorViewModule, targetWindow: Window, fontSmoothing: EditorViewFontSmoothing): EditorViewGroup | undefined {
 	if (!mod.EditorViewGroup) {
@@ -314,7 +338,15 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	/** The folding controls and indentation guides the renderer has, so frames send only changes. */
 	private readonly _lineState = new EditorViewLineState();
 	/** Text-style key of lines built by `_buildLine`, recorded when they are sent. */
-	private readonly _builtTextStyle = new WeakMap<LineInput, string>();
+	private readonly _builtTextStyle = new WeakMap<ViewLineInput, string>();
+	/** Whether the renderer reads the Rust editor core's view lines, when they back the view model (see `_sendLinesFromViewLines`). */
+	private _readsViewLines = true;
+	/** Whether the renderer reads decorations from the Rust editor core's trees, when they hold them (see `_syncDecorationsInPlace`). */
+	private _paintsDecorationsInPlace = true;
+	/** The cursor state last sent on its own, and to which renderer (see `_applyConfig`). */
+	private _sentCursorState: { view: EditorView; state: CursorStateInput } | undefined;
+	/** Whether lines were sent since the renderer last released lines (see `_trimLines`). */
+	private _linesSentSinceTrim = false;
 	/**
 	 * Inline decorations (`inlineClassName`) with paint the renderer can apply,
 	 * by 1-based view line, from the last decoration query. Lines in
@@ -613,13 +645,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return;
 		}
 		try {
-			this._editorView.setConfig(this._buildConfig());
+			this._applyConfig(this._editorView);
 		} catch (err) {
 			onUnexpectedError(err);
 		}
 	}
 
-	private _buildConfig(): EditorViewConfig {
+	private _buildConfig(withCursorState = true): EditorViewConfig {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
 		const layoutInfo = options.get(EditorOption.layoutInfo);
@@ -699,17 +731,48 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			foreground: this._packColor(this._context.theme.getColor(editorForeground), 0xd4d4d4ff),
 			lineNumberForeground: this._packColor(this._context.theme.getColor(editorLineNumbers), 0x858585ff),
 			lineNumberActiveForeground: this._packColor(this._context.theme.getColor(editorActiveLineNumber), 0xc6c6c6ff),
+			// `roundedSelection` mirrors the DOM `SelectionsOverlay`; the CSS
+			// forces the radius off in high-contrast themes, so we do the same.
+			roundedSelection: options.get(EditorOption.roundedSelection) && !isHighContrast(this._context.theme.type),
+			...this._highlightColors(),
+			...this._caretConfig(),
+			...(withCursorState ? this._cursorState() : {}),
+		};
+	}
+
+	/**
+	 * The part of the config that follows the cursors, which the renderer takes on its own
+	 * (`setCursorState`) so that a cursor move sends nothing else.
+	 */
+	private _cursorState(): CursorStateInput {
+		return {
 			// 0-based view line whose label is drawn with the active color: the first
 			// row of the primary cursor's model line, as `LineNumbersOverlay` does
 			// (wrap continuation rows have no label).
 			activeLine: this._activeGutterLine(),
 			selections: this._selections,
-			// `roundedSelection` mirrors the DOM `SelectionsOverlay`; the CSS
-			// forces the radius off in high-contrast themes, so we do the same.
-			roundedSelection: options.get(EditorOption.roundedSelection) && !isHighContrast(this._context.theme.type),
-			...this._highlightColors(),
-			...this._cursorConfig(),
+			highlightLines: this._cursorLines,
+			highlightContent: this._highlightContent(),
+			cursors: this._cursors(),
 		};
+	}
+
+	/**
+	 * Send the configuration, and the cursor state on its own when the renderer takes it, each only
+	 * when it changed.
+	 */
+	private _applyConfig(editorView: EditorView): void {
+		if (!editorView.setCursorState) {
+			editorView.setConfig(this._buildConfig(true));
+			return;
+		}
+		editorView.setConfig(this._buildConfig(false));
+		const state = this._cursorState();
+		const sent = this._sentCursorState;
+		if (sent?.view !== editorView || !cursorStatesEqual(sent.state, state)) {
+			editorView.setCursorState(state);
+			this._sentCursorState = { view: editorView, state };
+		}
 	}
 
 	private _whitespaceConfig(): Pick<EditorViewConfig, 'renderWhitespace' | 'whitespaceColor' | 'spaceMarker' | 'tabMarker' | 'stopRenderingLineAfter' | 'renderControlCharacters'> {
@@ -729,28 +792,32 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		};
 	}
 
-	/**
-	 * Resolve the caret list, style and geometry, mirroring VS Code's
-	 * `ViewCursor`. Unless the DOM draws the caret
-	 * ({@link EDITOR_VIEW_GPU_CAPABILITIES}`.cursor`), it is painted when the
-	 * editor is focused and the blink phase is "on" (both host-owned — see
-	 * {@link _updateBlinking}); on those frames every cursor position gets a
-	 * caret, coloured with `editorCursor.foreground` (single) or the
-	 * `editorMultiCursor.*` palette (which itself defaults to
-	 * `editorCursor.foreground`).
-	 */
-	private _cursorConfig(): Pick<EditorViewConfig, 'cursors' | 'cursorStyle' | 'cursorWidth' | 'cursorHeight'> {
+	/** How carets are drawn, mirroring VS Code's `ViewCursor`. */
+	private _caretConfig(): Pick<EditorViewConfig, 'cursorStyle' | 'cursorWidth' | 'cursorHeight'> {
 		const options = this._context.configuration.options;
 		const fontInfo = options.get(EditorOption.fontInfo);
-		const style = this._cursorStyle(options.get(EditorOption.effectiveCursorStyle));
-		// Match `ViewCursor`: cap the line-caret width at a typical character and
-		// let the renderer fall back to 2px when the option is 0 (the default).
-		const cursorWidth = Math.min(options.get(EditorOption.cursorWidth), fontInfo.typicalHalfwidthCharacterWidth);
-		const cursorHeight = options.get(EditorOption.cursorHeight);
+		return {
+			cursorStyle: this._cursorStyle(options.get(EditorOption.effectiveCursorStyle)),
+			// Match `ViewCursor`: cap the line-caret width at a typical character and
+			// let the renderer fall back to 2px when the option is 0 (the default).
+			cursorWidth: Math.min(options.get(EditorOption.cursorWidth), fontInfo.typicalHalfwidthCharacterWidth),
+			cursorHeight: options.get(EditorOption.cursorHeight),
+		};
+	}
 
+	/**
+	 * Resolve the caret list, mirroring VS Code's `ViewCursor`. Unless the DOM
+	 * draws the caret ({@link EDITOR_VIEW_GPU_CAPABILITIES}`.cursor`), it is
+	 * painted when the editor is focused and the blink phase is "on" (both
+	 * host-owned — see {@link _updateBlinking}); on those frames every cursor
+	 * position gets a caret, coloured with `editorCursor.foreground` (single)
+	 * or the `editorMultiCursor.*` palette (which itself defaults to
+	 * `editorCursor.foreground`).
+	 */
+	private _cursors(): CursorInput[] {
 		const shouldShow = EDITOR_VIEW_GPU_CAPABILITIES.cursor && this._focused && this._caretOn && this._cursorPositions.length > 0;
 		if (!shouldShow) {
-			return { cursors: [], cursorStyle: style, cursorWidth, cursorHeight };
+			return [];
 		}
 
 		const theme = this._context.theme;
@@ -780,7 +847,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			color: i === 0 ? primary : secondary,
 			background: i === 0 ? primaryBg : secondaryBg,
 		}));
-		return { cursors, cursorStyle: style, cursorWidth, cursorHeight };
+		return cursors;
 	}
 
 	private _cursorStyle(style: TextEditorCursorStyle): CursorStyle {
@@ -836,7 +903,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 *   the theme explicitly defines a border. `renderLineHighlightOnlyWhenFocus`
 	 *   suppresses both when unfocused.
 	 */
-	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightLines' | 'highlightWrappedLines' | 'highlightContent' | 'highlightMargin'> {
+	private _highlightColors(): Pick<EditorViewConfig, 'selectionBackground' | 'lineHighlightBackground' | 'lineHighlightBorder' | 'lineHighlightWidth' | 'highlightWrappedLines' | 'highlightMargin'> {
 		const theme = this._context.theme;
 		const options = this._context.configuration.options;
 		const selection = this._focused
@@ -845,7 +912,6 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 
 		const mode = options.get(EditorOption.renderLineHighlight);
 		const focusOk = !options.get(EditorOption.renderLineHighlightOnlyWhenFocus) || this._focused;
-		const highlightContent = (mode === 'line' || mode === 'all') && this._selectionIsEmpty && focusOk;
 		const highlightMargin = (mode === 'gutter' || mode === 'all') && focusOk;
 
 		const lineHighlight = theme.getColor(editorLineHighlight);
@@ -869,13 +935,19 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				this._context.viewModel.viewLayout.getScrollWidth(),
 				options.get(EditorOption.layoutInfo).contentWidth,
 			),
-			highlightLines: this._cursorLines,
 			// `currentLineHighlight.ts` fills a wrapped line's other rows only
 			// when the editor wraps at the viewport.
 			highlightWrappedLines: options.get(EditorOption.layoutInfo).isViewportWrapping,
-			highlightContent,
 			highlightMargin,
 		};
+	}
+
+	/** Whether the current-line highlight fills the content: see {@link _highlightColors}. */
+	private _highlightContent(): boolean {
+		const options = this._context.configuration.options;
+		const mode = options.get(EditorOption.renderLineHighlight);
+		const focusOk = !options.get(EditorOption.renderLineHighlightOnlyWhenFocus) || this._focused;
+		return (mode === 'line' || mode === 'all') && this._selectionIsEmpty && focusOk;
 	}
 
 	private _packColor(color: Color | undefined, fallback: number): number {
@@ -943,7 +1015,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * space collapses as in the view line, whose own spaces are `&nbsp;`.
 	 * Content before the end would push the text after it, so it isn't drawn.
 	 */
-	private _endLabels(viewLineNumber: number, lineData: ViewLineData): LineLabelInput[] | undefined {
+	private _endLabels(viewLineNumber: number, lineData: ILineSpan): LineLabelInput[] | undefined {
 		const decorations = this._inlineDecorations.get(viewLineNumber);
 		if (!decorations) {
 			return undefined;
@@ -954,7 +1026,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			.sort(LineDecoration.compare);
 		const labels: LineLabelInput[] = [];
 		// Collapsible space is removed at the start of the line and after another.
-		let afterSpace = lineData.content.length === 0;
+		let afterSpace = lineData.maxColumn === 1;
 		let lastCollapsible = -1;
 		for (const decoration of atEnd) {
 			const label = this._decorationResolver.resolveContentLabel(decoration.className, decoration.type === InlineDecorationType.Before ? '::before' : '::after');
@@ -1017,7 +1089,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * without reading them; the runs are resolved only with `lineData`, for a
 	 * line being built.
 	 */
-	private _lineTextStyle(viewLineNumber: number, lineData?: ViewLineData): ILineTextStyle {
+	private _lineTextStyle(viewLineNumber: number, lineData?: ILineSpan): ILineTextStyle {
 		const selected = this._selectedTextRanges(viewLineNumber);
 		const decorationKey = this._inlineDecorationKey(viewLineNumber);
 		const { runs, gaps } = lineData ? this._inlineStyleRuns(viewLineNumber, lineData) : { runs: [], gaps: [] };
@@ -1066,7 +1138,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 	 * decoration query did not cover get only their injected text's paint;
 	 * they are off screen.
 	 */
-	private _inlineStyleRuns(viewLineNumber: number, lineData: ViewLineData): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
+	private _inlineStyleRuns(viewLineNumber: number, lineData: ILineSpan): Pick<ILineTextStyle, 'gaps'> & { runs: IInlineStyleRun[] } {
 		const regular = this._inlineDecorations.get(viewLineNumber);
 		const injected = lineData.inlineDecorations;
 		if (!regular && !injected?.length) {
@@ -1342,16 +1414,22 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		try {
 			this._editorView!.applyDelta(delta);
 			if (delta.type === 'replaceLines') {
-				this._sentGutterLabels.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabel));
-				this._sentGutterLabelForegrounds.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelForeground));
-				this._sentGutterLabelAligns.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => line.gutterLabelAlign));
-				this._sentTextStyle.splice(delta.start, delta.deleteCount, ...delta.insert.map(line => this._builtTextStyle.get(line) ?? ''));
-				this._lineState.replaceLines(delta.start, delta.deleteCount, delta.insert);
+				this._recordSentLines(delta.start, delta.deleteCount, delta.insert);
 			}
 		} catch (err) {
 			onUnexpectedError(err);
 			this._sync.scheduleFullReload();
 		}
+	}
+
+	/** Record what the renderer holds of the lines that replaced `deleteCount` from 0-based `start`. */
+	private _recordSentLines(start: number, deleteCount: number, lines: readonly ViewLineInput[]): void {
+		this._linesSentSinceTrim = true;
+		this._sentGutterLabels.splice(start, deleteCount, ...lines.map(line => line.gutterLabel));
+		this._sentGutterLabelForegrounds.splice(start, deleteCount, ...lines.map(line => line.gutterLabelForeground));
+		this._sentGutterLabelAligns.splice(start, deleteCount, ...lines.map(line => line.gutterLabelAlign));
+		this._sentTextStyle.splice(start, deleteCount, ...lines.map(line => this._builtTextStyle.get(line) ?? ''));
+		this._lineState.replaceLines(start, deleteCount, lines);
 	}
 
 	/**
@@ -1420,11 +1498,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 				return;
 			}
 			ctx ??= this._tokenColorContext();
-			const insert: LineInput[] = [];
-			for (let line = runStart; line < runEnd; line++) {
-				insert.push(this._buildLine(line + 1, ctx.colorMap, ctx.defaultForeground));
+			if (!this._sendLinesFromViewLines(runStart, runEnd, ctx)) {
+				this._buildAndSendLines(runStart, runEnd, ctx);
 			}
-			this._applyDelta({ type: 'replaceLines', start: runStart, deleteCount: insert.length, insert });
 			runStart = -1;
 		};
 		for (let line = start; line < end; line++) {
@@ -1437,6 +1513,90 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		}
 		flush(end);
+	}
+
+	/** Send the lines in 0-based `[start, end)` as built from their view line data. */
+	private _buildAndSendLines(start: number, end: number, ctx: { colorMap: number[]; defaultForeground: number }): void {
+		const insert: LineInput[] = [];
+		for (let line = start; line < end; line++) {
+			insert.push(this._buildLine(line + 1, ctx.colorMap, ctx.defaultForeground));
+		}
+		this._applyDelta({ type: 'replaceLines', start, deleteCount: insert.length, insert });
+	}
+
+	/**
+	 * With the Rust editor core's view lines behind the view model and a renderer of the same
+	 * module, send the lines in 0-based `[start, end)` without their text and tokens crossing to
+	 * JS: the renderer reads them from the view lines and paints the runs of inline decorations and
+	 * selected text resolved here over them. Lines with injected text are built here as before.
+	 * Returns `false` to build them all.
+	 */
+	private _sendLinesFromViewLines(start: number, end: number, ctx: { colorMap: number[]; defaultForeground: number }): boolean {
+		const editorView = this._editorView!;
+		const source = this._readsViewLines && editorView.replaceLinesFromViewLines ? this._context.viewModel.getRustViewLines() : undefined;
+		if (!source) {
+			return false;
+		}
+		const lines: ViewLineInput[] = [];
+		for (let line = start; line < end; line++) {
+			lines.push(this._viewLineInput(line + 1));
+		}
+		let injected: number[];
+		try {
+			injected = editorView.replaceLinesFromViewLines!(start, lines, source.lines, source.tokens, Uint32Array.from(ctx.colorMap), ctx.defaultForeground);
+		} catch (err) {
+			// Build lines from now on, and all of them again.
+			onUnexpectedError(err);
+			this._readsViewLines = false;
+			this._sync.scheduleFullReload();
+			return true;
+		}
+		this._recordSentLines(start, lines.length, lines);
+		for (const index of injected) {
+			this._buildAndSendLines(index, index + 1, ctx);
+		}
+		return true;
+	}
+
+	/** What the renderer takes of a 1-based view line besides what it reads from the view lines. */
+	private _viewLineInput(viewLineNumber: number): ViewLineInput {
+		const input: ViewLineInput = {
+			gutterLabel: this._getGutterLabel(viewLineNumber),
+			gutterLabelForeground: this._getGutterLabelForeground(viewLineNumber),
+			gutterLabelAlign: this._getGutterLabelAlign(viewLineNumber),
+			foldingControl: this._foldingControls.get(viewLineNumber - 1),
+		};
+		if (this._lineTextStyle(viewLineNumber).key === '') {
+			return input;
+		}
+		const viewModel = this._context.viewModel;
+		const span: ILineSpan = {
+			// Without characters outside basic ASCII there are no surrogate pairs to keep whole.
+			content: viewModel.model.mightContainNonBasicASCII() ? viewModel.getLineContent(viewLineNumber) : '',
+			minColumn: viewModel.getLineMinColumn(viewLineNumber),
+			maxColumn: viewModel.getLineMaxColumn(viewLineNumber),
+			// The renderer reports lines with injected text, which are built here.
+			inlineDecorations: null,
+		};
+		const textStyle = this._lineTextStyle(viewLineNumber, span);
+		const textStyles: ITextStyleRunInput[][] = [];
+		if (textStyle.inline.length) {
+			textStyles.push(textStyle.inline.slice());
+		}
+		const selectionForeground = this._selectionForeground;
+		if (textStyle.selected.length && selectionForeground !== undefined) {
+			// Applied last: `inline-selected-text` is the DOM's last decoration class.
+			const runs: ITextStyleRunInput[] = [];
+			for (let i = 0; i < textStyle.selected.length; i += 2) {
+				runs.push({ start: textStyle.selected[i], end: textStyle.selected[i + 1], style: { foreground: selectionForeground } });
+			}
+			textStyles.push(runs);
+		}
+		input.textStyles = textStyles;
+		input.endLabels = this._endLabels(viewLineNumber, span);
+		input.inlineBoxes = textStyle.gaps.map(gap => ({ startColumn: gap.column, endColumn: gap.column, width: gap.width }));
+		this._builtTextStyle.set(input, textStyle.key);
+		return input;
 	}
 
 	/**
@@ -1578,7 +1738,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			return requests.map(() => null);
 		}
 		const { width, height, dpr } = this._measure();
-		this._editorView.setConfig(this._buildConfig());
+		this._applyConfig(this._editorView);
 		this._syncModel();
 		const scrollTop = this._context.viewLayout.getCurrentScrollTop();
 		// The renderer measures only the lines it can paint.
@@ -1646,9 +1806,13 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		const foldingControls = new Map<number, FoldingControlInput>();
 		const gutterLines = new Set<number>();
 		const inlineDecorations = new Map<number, InlineDecoration[]>();
+		let paintedInPlace = false;
 		if (start < end) {
 			const viewRange = narrow ? visible : new Range(start + 1, viewModel.getLineMinColumn(start + 1), end, viewModel.getLineMaxColumn(end));
-			for (const decoration of viewModel.getDecorationsInViewport(viewRange)) {
+			// With the Rust editor core, the renderer paints the decorations' content from the trees itself.
+			const inPlace = this._syncDecorationsInPlace(viewRange, narrow);
+			paintedInPlace = inPlace !== undefined;
+			for (const decoration of inPlace ?? viewModel.getDecorationsInViewport(viewRange)) {
 				const foldingControl = this._foldingControlForDecoration(decoration);
 				const foldingLine = decoration.range.startLineNumber - 1;
 				if (foldingControl && foldingLine >= start && foldingLine < end) {
@@ -1664,6 +1828,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 					}
 				}
 				this._collectInlineDecoration(decoration, start + 1, end, inlineDecorations);
+				if (paintedInPlace) {
+					continue;
+				}
 				const resolved = this._decorationResolver.resolve(decoration, decorations.length + 1, this._editorView?.decorationStrokeStyles);
 				if (resolved) {
 					decorations.push(...resolved);
@@ -1671,7 +1838,9 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 			}
 		}
 		this._setFoldingControls(start, controls);
-		this._applyDelta({ type: 'setDecorations', decorations });
+		if (!paintedInPlace) {
+			this._applyDelta({ type: 'setDecorations', decorations });
+		}
 		// A narrow query covers the renderer's range until it moves.
 		this._decorationWindow = narrow ? { start: range.start, end: range.end } : { start, end };
 		this._decorationMarginsStale = narrow && (this._canvasPlacement?.margin ?? 0) > 0;
@@ -1681,6 +1850,110 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._inlineDecorationLines = { start: start + 1, end };
 		this._decorationsDirty = false;
 		this._lineStateDirty = true;
+	}
+
+	/**
+	 * With the Rust editor core's view lines and decorations behind the view model and a renderer of the
+	 * same module, have the renderer read the decorations of `viewRange` from the trees and paint their
+	 * content itself, each options key resolved once. Returns, as `getDecorationsInViewport` would, the
+	 * decorations painted here: those with folding controls, line-number classes or inline paint, and
+	 * those of the model's decoration providers. `undefined` without in-place decorations.
+	 *
+	 * When `viewRange` is the visible range, the DOM view parts (glyph margin, line numbers, overlays) query
+	 * the view model for its decorations anyway, which caches them by range: those are returned instead of
+	 * building them again from the renderer's records.
+	 */
+	private _syncDecorationsInPlace(viewRange: Range, isVisibleRange: boolean): ViewModelDecoration[] | undefined {
+		const editorView = this._editorView;
+		const viewModel = this._context.viewModel;
+		const source = this._paintsDecorationsInPlace && this._readsViewLines && editorView?.syncDecorations ? viewModel.getRustViewLines() : undefined;
+		if (!source?.decorations) {
+			return undefined;
+		}
+		const model = viewModel.model;
+		const filters = viewModel.getDecorationsFilters();
+		let synced: ReturnType<NonNullable<EditorView['syncDecorations']>>;
+		try {
+			synced = editorView!.syncDecorations!(source.decorations, source.lines, { viewRange, versionId: model.getVersionId(), ...filters },
+				key => this._decorationPaint(key),
+				(range, hideIn) => isModelDecorationVisible(model, {
+					id: '', ownerId: 0, range: Range.lift(range),
+					options: { description: '', hideInCommentTokens: hideIn.comments, hideInStringTokens: hideIn.strings },
+				}));
+		} catch (err) {
+			// Query the view model from now on.
+			onUnexpectedError(err);
+			this._paintsDecorationsInPlace = false;
+			return undefined;
+		}
+		if (isVisibleRange) {
+			return viewModel.getDecorationsInViewport(viewRange);
+		}
+		const result: ViewModelDecoration[] = [];
+		for (const record of synced.records) {
+			const options = decorationOptionsKeys.optionsOf(record.key);
+			if (options) {
+				result.push(new ViewModelDecoration(Range.lift(record.range), options));
+			}
+		}
+		// Bracket pair colorization and font tokens: inline paint only.
+		let provided: IModelDecoration[] = [];
+		for (const modelRange of synced.modelRanges) {
+			provided = provided.concat(model.getProvidedDecorationsInRange?.(modelRange, filters.ownerId, filters.filterOutValidation, filters.filterFontDecorations) ?? []);
+		}
+		if (synced.modelRanges.length > 1) {
+			// As `getDecorationsInRange` of several stretches: without those found in more than one.
+			const seen = new Set<string>();
+			provided = provided.filter(decoration => !seen.has(decoration.id) && !!seen.add(decoration.id));
+		}
+		const converter = viewModel.coordinatesConverter;
+		const viewRanges = provided.length > 1 && converter.convertModelDecorationRangesToViewRanges?.(
+			Float64Array.from(provided.flatMap(d => [d.range.startLineNumber, d.range.startColumn, d.range.endLineNumber, d.range.endColumn])),
+			Uint8Array.from(provided, d => d.options.isWholeLine ? 1 : 0),
+		);
+		for (let i = 0; i < provided.length; i++) {
+			const decoration = provided[i];
+			const range = viewRanges
+				? new Range(viewRanges[4 * i], viewRanges[4 * i + 1], viewRanges[4 * i + 2], viewRanges[4 * i + 3])
+				: converter.convertModelRangeToViewRange(Range.lift(decoration.range), PositionAffinity.Right);
+			result.push(new ViewModelDecoration(range, decoration.options));
+		}
+		return result;
+	}
+
+	/**
+	 * How the decorations of an options key paint (see `decorationOptionsKeys`): their content as the
+	 * resolver resolves their class, and whether this view paints part of them itself.
+	 */
+	private _decorationPaint(key: number): DecorationPaintInput | null {
+		const options = decorationOptionsKeys.optionsOf(key);
+		if (!options) {
+			return null;
+		}
+		const resolved = this._decorationResolver.resolve(new ViewModelDecoration(new Range(1, 1, 1, 1), options), 1, this._editorView?.decorationStrokeStyles);
+		const hostRecord = !!(options.firstLineDecorationClassName || options.lineNumberClassName || options.inlineClassName
+			|| options.beforeContentClassName || options.afterContentClassName);
+		if (!resolved && !hostRecord) {
+			return null;
+		}
+		return {
+			kinds: resolved?.map(decoration => decoration.kind) ?? [],
+			styleId: resolved?.[0].styleId,
+			zIndex: options.zIndex,
+			wholeLine: options.isWholeLine,
+			fillLineBreak: options.shouldFillLineOnLineBreak ?? false,
+			includeNewLines: resolved?.[0].includeNewLines,
+			showIfCollapsed: options.showIfCollapsed,
+			hostRecord,
+			hideInComments: !!options.hideInCommentTokens,
+			hideInStrings: !!options.hideInStringTokens,
+		};
+	}
+
+	/** Have the renderer resolve the paint of decoration options keys again, after the resolver forgot its own. */
+	private _clearDecorationPaints(): void {
+		this._editorView?.clearDecorationPaints?.();
+		this._decorationsDirty = true;
 	}
 
 	/**
@@ -1815,7 +2088,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		}
 		this._offsetCanvas(canvas.top, scrollTop, dpr);
 
-		this._editorView.setConfig(this._buildConfig());
+		this._applyConfig(this._editorView);
 		const styleLines = this._rendererLineRange(canvas.top, canvas.height);
 		this._syncModel();
 		// Before re-sending lines, which carry their folding control and label.
@@ -1840,6 +2113,34 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._presentedSize = { width, height, dpr };
 		// Until a frame shows, scrolling draws, so the next frame shows.
 		this._changedBesidesScrollTop = !shown;
+		this._trimLines(styleLines);
+	}
+
+	/**
+	 * Once lines were sent, let the renderer release those farthest from the 0-based lines `onScreen`
+	 * (never the minimap's), and forget it had them: they are sent again before they are read, as
+	 * lines are sent the first time. This bounds the renderer's lines however far one scrolls.
+	 */
+	private _trimLines(onScreen: { start: number; end: number }): void {
+		const editorView = this._editorView;
+		if (!this._linesSentSinceTrim || !editorView?.trimLines) {
+			return;
+		}
+		this._linesSentSinceTrim = false;
+		let released: Uint32Array;
+		try {
+			released = editorView.trimLines(EDITOR_VIEW_LINE_BUDGET_BYTES, [onScreen, ...this._minimapPainter.paintedLines]);
+		} catch (err) {
+			onUnexpectedError(err);
+			return;
+		}
+		for (let i = 0; i < released.length; i += 2) {
+			const [start, end] = [released[i], Math.min(released[i + 1], this._sentTextStyle.length)];
+			for (const sent of [this._sentGutterLabels, this._sentGutterLabelForegrounds, this._sentGutterLabelAligns, this._sentTextStyle]) {
+				sent.fill(undefined, start, end);
+			}
+			this._lineState.forgetLines(start, end);
+		}
 	}
 
 	/**
@@ -2042,7 +2343,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		if (e.hasChanged(EditorOption.editorClassName)) {
 			this._sync.scheduleFullReload();
 			this._decorationResolver.clear();
-			this._decorationsDirty = true;
+			this._clearDecorationPaints();
 		}
 		if (e.hasChanged(EditorOption.fontInfo)) {
 			// Before/after content labels and inline styles resolve in the
@@ -2092,7 +2393,7 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		this._focused = e.isFocused;
 		// Decoration rules can depend on it, such as `.focused .selectionHighlight`.
 		this._decorationResolver.setFocused(e.isFocused);
-		this._decorationsDirty = true;
+		this._clearDecorationPaints();
 		this._updateBlinking();
 		return true;
 	}
@@ -2138,8 +2439,8 @@ export class EditorViewGpu extends ViewPart implements IEditorViewLineWidthProvi
 		// colors are baked into per-line tokens, so rebuild them all.
 		this._sync.scheduleFullReload();
 		this._decorationResolver.clear();
+		this._clearDecorationPaints();
 		this._bracketGuideColors = undefined;
-		this._decorationsDirty = true;
 		this._lineStateDirty = true;
 		return true;
 	}

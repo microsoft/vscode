@@ -1742,6 +1742,17 @@ suite('random is unsupervised', () => {
 suite('buffer api', () => {
 	const ds = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('keeps a held-back \\r or high surrogate that is a whole chunk', () => {
+		const valueOf = (chunks: string[]) => {
+			const buffer = ds.add(createTextBuffer(chunks, false));
+			return buffer.getLinesContent().join('|') + `|${buffer.getLength()}`;
+		};
+		assert.strictEqual(valueOf(['a\r', '\r', 'b']), 'a||b|4');
+		assert.strictEqual(valueOf(['\r']), '||1');
+		assert.strictEqual(valueOf(['a\uD83D', '\uD83D', 'b']), 'a\uD83D\uD83Db|4');
+		assert.strictEqual(valueOf(['\uD83D']), '\uD83D|1');
+	});
+
 	test('equal', () => {
 		const a = createTextBuffer(['abc']);
 		const b = createTextBuffer(['ab', 'c']);

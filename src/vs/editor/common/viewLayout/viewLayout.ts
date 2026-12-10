@@ -4,12 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Event, Emitter } from '../../../base/common/event.js';
-import { Disposable, IDisposable } from '../../../base/common/lifecycle.js';
+import { Disposable, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { IScrollPosition, ScrollEvent, Scrollable, ScrollbarVisibility, INewScrollPosition } from '../../../base/common/scrollable.js';
 import { ConfigurationChangedEvent, EditorOption } from '../config/editorOptions.js';
 import { ScrollType } from '../editorCommon.js';
 import { IEditorConfiguration } from '../config/editorConfiguration.js';
-import { LinesLayout } from './linesLayout.js';
+import { createLinesLayout } from '../model/editorCore.js';
+import { ILinesLayout } from './linesLayout.js';
 import { IEditorWhitespace, IPartialViewLinesViewportData, ILineHeightChangeAccessor, IViewLayout, IViewWhitespaceViewportData, IWhitespaceChangeAccessor, Viewport } from '../viewModel.js';
 import { ContentSizeChangedEvent } from '../viewModelEventDispatcher.js';
 import { CustomLineHeightData, ICustomLineHeight } from './lineHeights.js';
@@ -156,7 +157,7 @@ class EditorScrollable extends Disposable {
 export class ViewLayout extends Disposable implements IViewLayout {
 
 	private readonly _configuration: IEditorConfiguration;
-	private readonly _linesLayout: LinesLayout;
+	private readonly _linesLayout: ILinesLayout;
 	private _maxLineWidth: number;
 	private _overlayWidgetsMinWidth: number;
 
@@ -172,7 +173,8 @@ export class ViewLayout extends Disposable implements IViewLayout {
 		const layoutInfo = options.get(EditorOption.layoutInfo);
 		const padding = options.get(EditorOption.padding);
 
-		this._linesLayout = new LinesLayout(lineCount, options.get(EditorOption.lineHeight), padding.top, padding.bottom, customLineHeightData);
+		this._linesLayout = createLinesLayout(lineCount, options.get(EditorOption.lineHeight), padding.top, padding.bottom, customLineHeightData);
+		this._register(toDisposable(() => this._linesLayout.dispose?.()));
 		this._maxLineWidth = 0;
 		this._overlayWidgetsMinWidth = 0;
 

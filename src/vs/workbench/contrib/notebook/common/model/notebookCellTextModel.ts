@@ -5,11 +5,12 @@
 
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { hash, StringSHA1 } from '../../../../../base/common/hash.js';
-import { Disposable, DisposableStore, dispose } from '../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, dispose, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { URI } from '../../../../../base/common/uri.js';
 import * as UUID from '../../../../../base/common/uuid.js';
 import { Range } from '../../../../../editor/common/core/range.js';
 import * as model from '../../../../../editor/common/model.js';
+import { convertTextBuffer, IEditorCore, registerEditorCoreUser } from '../../../../../editor/common/model/editorCore.js';
 import { PieceTreeTextBuffer } from '../../../../../editor/common/model/pieceTreeTextBuffer/pieceTreeTextBuffer.js';
 import { createTextBuffer, TextModel } from '../../../../../editor/common/model/textModel.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../../../../../editor/common/languages/modesRegistry.js';
@@ -111,23 +112,41 @@ export class NotebookCellTextModel extends Disposable implements ICell {
 	}
 
 	private _textBuffer!: model.ITextBuffer;
+	private readonly _textBufferDisposables = this._register(new DisposableStore());
 
 	get textBuffer() {
+		// An attached model may have moved the shared buffer to another editor core's.
+		if (this._textModel && !this._textModel.isDisposed()) {
+			return this._textModel.getTextBuffer();
+		}
 		if (this._textBuffer) {
 			return this._textBuffer;
 		}
 
-		this._textBuffer = this._register(createTextBuffer(this._source, this._defaultEOL).textBuffer);
+		const { textBuffer, disposable } = createTextBuffer(this._source, this._defaultEOL);
+		this._setTextBuffer(textBuffer, disposable);
+		return this._textBuffer;
+	}
 
-		this._register(this._textBuffer.onDidChangeContent(() => {
+	private _setTextBuffer(textBuffer: model.ITextBuffer, disposable: IDisposable): void {
+		this._textBufferDisposables.clear();
+		this._textBuffer = textBuffer;
+		this._textBufferDisposables.add(disposable);
+		this._textBufferDisposables.add(textBuffer.onDidChangeContent(() => {
 			this._hash = null;
 			if (!this._textModel) {
 				this._onDidChangeContent.fire('content');
 			}
 			this.autoDetectLanguage();
 		}));
+	}
 
-		return this._textBuffer;
+	/** Move the buffer of a cell without a model to `core`'s; an attached model moves it. */
+	switchEditorCore(core: IEditorCore): void {
+		if (this._textBuffer && !this._textModel && !core.isOwnTextBuffer(this._textBuffer)) {
+			const { textBuffer, disposable } = convertTextBuffer(this._textBuffer, core, this._defaultEOL);
+			this._setTextBuffer(textBuffer, disposable);
+		}
 	}
 
 	private _textBufferHash: string | null = null;
@@ -157,7 +176,14 @@ export class NotebookCellTextModel extends Disposable implements ICell {
 
 			// Listen to language changes on the model
 			this._textModelDisposables.add(this._textModel.onDidChangeLanguage((e) => this.setRegisteredLanguage(this._languageService, e.newLanguage, this.language)));
-			this._textModelDisposables.add(this._textModel.onWillDispose(() => this.textModel = undefined));
+			this._textModelDisposables.add(this._textModel.onWillDispose(() => {
+				// Keep the model's current buffer, which it may have created when moving to another editor core.
+				const textBuffer = m!.getTextBuffer();
+				this.textModel = undefined;
+				if (textBuffer !== this._textBuffer) {
+					this._setTextBuffer(textBuffer, Disposable.None);
+				}
+			}));
 			this._textModelDisposables.add(this._textModel.onDidChangeContent((e) => {
 				if (this._textModel) {
 					this._versionId = this._textModel.getVersionId();
@@ -219,6 +245,7 @@ export class NotebookCellTextModel extends Disposable implements ICell {
 		this._outputs = cell.outputs.map(op => new NotebookCellOutputTextModel(op));
 		this._metadata = cell.metadata ?? {};
 		this._internalMetadata = cell.internalMetadata ?? {};
+		this._register(registerEditorCoreUser(this));
 	}
 
 	enableAutoLanguageDetection() {

@@ -35,12 +35,12 @@ suite('EditorViewLineState', () => {
 		state.foldingControlsToSend(0, ['expanded', 'expanded', null]);
 		state.indentGuidesToSend(0, [1, 1, 1], [1, 1, 1]);
 
-		state.replaceLines(1, 1, [{ text: 'x', foldingControl: 'collapsed' }]);
+		state.replaceLines(1, 1, [{ foldingControl: 'collapsed' }]);
 		assert.deepStrictEqual(state.foldingControlsToSend(0, ['expanded', 'collapsed', null]), []);
 		assert.deepStrictEqual(state.foldingControlsToSend(0, ['expanded', 'expanded', null]), [{ start: 1, controls: ['expanded'] }]);
 		assert.deepStrictEqual(state.indentGuidesToSend(0, [1, 1, 1], [1, 1, 1]), [{ start: 1, counts: [1], activeLevels: [1] }]);
 		// A line sent again without a control has none.
-		state.replaceLines(0, 1, [{ text: 'y' }]);
+		state.replaceLines(0, 1, [{}]);
 		assert.deepStrictEqual(state.foldingControlsToSend(0, [null, 'expanded', null]), []);
 	});
 
@@ -59,5 +59,16 @@ suite('EditorViewLineState', () => {
 		state.reset();
 		state.spliceLines(0, 0, 4);
 		assert.deepStrictEqual(state.foldingControlsToSend(0, [null, null, null, 'expanded']), [{ start: 0, controls: [null, null, null, 'expanded'] }]);
+	});
+
+	test('lines the renderer released have nothing known until sent again', () => {
+		const state = new EditorViewLineState();
+		state.spliceLines(0, 0, 4);
+		state.foldingControlsToSend(0, ['expanded', 'expanded', 'collapsed', null]);
+		state.indentGuidesToSend(0, [1, 1, 2, 0], [0, 0, 0, 0]);
+
+		state.forgetLines(1, 3);
+		assert.deepStrictEqual(state.foldingControlsToSend(0, ['expanded', 'expanded', 'collapsed', null]), [{ start: 1, controls: ['expanded', 'collapsed'] }]);
+		assert.deepStrictEqual(state.indentGuidesToSend(0, [1, 1, 2, 0], [0, 0, 0, 0]), [{ start: 1, counts: [1, 2], activeLevels: [0, 0] }]);
 	});
 });

@@ -8,18 +8,21 @@ import { Emitter } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { IPosition, Position } from '../../core/position.js';
 import { Range } from '../../core/range.js';
+import { ILanguageIdCodec } from '../../languages.js';
 import { ILanguageConfigurationService, LanguageConfigurationServiceChangeEvent } from '../../languages/languageConfigurationRegistry.js';
 import { ignoreBracketsInToken } from '../../languages/supports.js';
 import { LanguageBracketsConfiguration } from '../../languages/supports/languageBracketsConfiguration.js';
 import { BracketsUtils, RichEditBracket, RichEditBrackets } from '../../languages/supports/richEditBrackets.js';
-import { BracketPairsTree } from './bracketPairsTree/bracketPairsTree.js';
+import { BracketPairsTree, IBracketPairsTree } from './bracketPairsTree/bracketPairsTree.js';
+import { getEditorCore, IEditorCore } from '../editorCore.js';
 import { TextModel } from '../textModel.js';
 import { BracketInfo, BracketPairInfo, BracketPairWithMinIndentationInfo, IBracketPairsTextModelPart, IFoundBracket } from '../../textModelBracketPairs.js';
+import { BracketGuideOptions, IndentGuide } from '../../textModelGuides.js';
 import { IModelContentChangedEvent, IModelLanguageChangedEvent, IModelOptionsChangedEvent, IModelTokensChangedEvent } from '../../textModelEvents.js';
 import { LineTokens } from '../../tokens/lineTokens.js';
 
 export class BracketPairsTextModelPart extends Disposable implements IBracketPairsTextModelPart {
-	private readonly bracketPairsTree = this._register(new MutableDisposable<IReference<BracketPairsTree>>());
+	private readonly bracketPairsTree = this._register(new MutableDisposable<IReference<IBracketPairsTree>>());
 
 	private readonly onDidChangeEmitter = this._register(new Emitter<void>());
 	public readonly onDidChange = this.onDidChangeEmitter.event;
@@ -31,9 +34,13 @@ export class BracketPairsTextModelPart extends Disposable implements IBracketPai
 
 	private bracketsRequested = false;
 
+	/** The core whose data structures hold the model's text buffer and tokens. */
+	private editorCore: IEditorCore = getEditorCore();
+
 	public constructor(
 		private readonly textModel: TextModel,
-		private readonly languageConfigurationService: ILanguageConfigurationService
+		private readonly languageConfigurationService: ILanguageConfigurationService,
+		private readonly languageIdCodec: ILanguageIdCodec,
 	) {
 		super();
 	}
@@ -69,21 +76,26 @@ export class BracketPairsTextModelPart extends Disposable implements IBracketPai
 		this.bracketPairsTree.value?.object.handleDidChangeTokens(e);
 	}
 
+	/**
+	 * The model's text buffer and tokens moved to `core`'s data structures: rebuild the tree with them.
+	 */
+	public handleDidChangeEditorCore(core: IEditorCore): void {
+		this.editorCore = core;
+		this.bracketPairsTree.clear();
+		this.updateBracketPairsTree();
+	}
+
 	//#endregion
 
 	private updateBracketPairsTree() {
 		if (this.bracketsRequested && this.canBuildAST) {
 			if (!this.bracketPairsTree.value) {
 				const store = new DisposableStore();
+				const getLanguageConfiguration = (languageId: string) => this.languageConfigurationService.getLanguageConfiguration(languageId);
+				const tree = this.editorCore.createBracketPairsTree?.(this.textModel, this.languageIdCodec, getLanguageConfiguration)
+					?? new BracketPairsTree(this.textModel, getLanguageConfiguration);
 
-				this.bracketPairsTree.value = createDisposableRef(
-					store.add(
-						new BracketPairsTree(this.textModel, (languageId) => {
-							return this.languageConfigurationService.getLanguageConfiguration(languageId);
-						})
-					),
-					store
-				);
+				this.bracketPairsTree.value = createDisposableRef(store.add(tree), store);
 				store.add(this.bracketPairsTree.value.object.onDidChange(e => this.onDidChangeEmitter.fire(e)));
 				this.onDidChangeEmitter.fire();
 			}
@@ -116,6 +128,16 @@ export class BracketPairsTextModelPart extends Disposable implements IBracketPai
 		this.bracketsRequested = true;
 		this.updateBracketPairsTree();
 		return this.bracketPairsTree.value?.object.getBracketsInRange(range, onlyColorizedBrackets) || CallbackIterable.empty;
+	}
+
+	/**
+	 * The bracket guides of the lines, if the tree computes them itself; otherwise the guides part computes them
+	 * from `getBracketPairsInRangeWithMinIndentation`.
+	 */
+	public getLinesBracketGuides(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][] | undefined {
+		this.bracketsRequested = true;
+		this.updateBracketPairsTree();
+		return this.bracketPairsTree.value?.object.getLinesBracketGuides?.(startLineNumber, endLineNumber, activePosition, options);
 	}
 
 	public hasUnmatchedClosingBracketAfter(_position: IPosition, openingBracket: string): boolean {

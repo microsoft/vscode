@@ -22,7 +22,7 @@ export class WordCharacterClassifier extends CharacterClassifier<WordCharacterCl
 	private _cachedLine: string | null = null;
 	private _cachedSegments: IntlWordSegmentData[] = [];
 
-	constructor(wordSeparators: string, intlSegmenterLocales: Intl.UnicodeBCP47LocaleIdentifier[]) {
+	constructor(public readonly wordSeparators: string, intlSegmenterLocales: Intl.UnicodeBCP47LocaleIdentifier[]) {
 		super(WordCharacterClass.Regular);
 		this.intlSegmenterLocales = intlSegmenterLocales;
 		if (this.intlSegmenterLocales.length > 0) {

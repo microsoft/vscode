@@ -55,6 +55,11 @@ export class SparseMultilineTokens {
 		return this._tokens.isEmpty();
 	}
 
+	/** The live `[deltaLine, startCharacter, endCharacter, metadata]` quads, which `create` accepts back. */
+	public getRawTokens(): Uint32Array {
+		return this._tokens.getRawTokens();
+	}
+
 	public getLineTokens(lineNumber: number): SparseLineTokens | null {
 		if (this._startLineNumber <= lineNumber && lineNumber <= this._endLineNumber) {
 			return this._tokens.getLineTokens(lineNumber - this._startLineNumber);
@@ -231,6 +236,10 @@ class SparseMultilineTokensStorage {
 
 	public isEmpty(): boolean {
 		return (this._getTokenCount() === 0);
+	}
+
+	public getRawTokens(): Uint32Array {
+		return this._tokens.subarray(0, 4 * this._tokenCount);
 	}
 
 	public getLineTokens(deltaLine: number): SparseLineTokens | null {

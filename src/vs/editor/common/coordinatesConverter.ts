@@ -27,6 +27,13 @@ export interface ICoordinatesConverter {
 	modelPositionIsVisible(modelPosition: Position): boolean;
 	getModelLineViewLineCount(modelLineNumber: number): number;
 	getViewLineNumberOfModelPosition(modelLineNumber: number, modelColumn: number): number;
+	/**
+	 * The view ranges of decorations' model ranges, four numbers each in both, as the view model's decorations
+	 * compute them: where `wholeLine[i]`, from the start of the range's first line to the end of its last,
+	 * otherwise `convertModelRangeToViewRange(range, PositionAffinity.Right)`. Only when this converter computes
+	 * them in one call; `undefined` otherwise.
+	 */
+	convertModelDecorationRangesToViewRanges?(ranges: Float64Array, wholeLine: Uint8Array): Float64Array | undefined;
 }
 
 export class IdentityCoordinatesConverter implements ICoordinatesConverter {

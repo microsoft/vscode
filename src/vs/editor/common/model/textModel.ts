@@ -46,9 +46,12 @@ import { ColorizedBracketPairsDecorationProvider } from './bracketPairsTextModel
 import { EditStack } from './editStack.js';
 import { GuidesTextModelPart } from './guidesTextModelPart.js';
 import { guessIndentation } from './indentationGuesser.js';
-import { IntervalNode, IntervalTree, recomputeMaxEnd } from './intervalTree.js';
+import { IDecorationsTrees, IDecorationsTreesHost, isNodeInjectedText, isOptionsInjectedText } from './decorationsTrees.js';
+import { IntervalNode } from './intervalTree.js';
 import { PieceTreeTextBuffer } from './pieceTreeTextBuffer/pieceTreeTextBuffer.js';
-import { PieceTreeTextBufferBuilder } from './pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
+import { convertTextBuffer, createTextBufferBuilder, getEditorCore, IEditorCore, registerEditorCoreUser, typeScriptEditorCore } from './editorCore.js';
+import type { RustDecorationsTrees } from './rustEditorCore/rustEditorCoreTypes.js';
+import type { ITextCursorOperations } from '../cursor/cursorCoreOperations.js';
 import { SearchParams, TextModelSearch } from './textModelSearch.js';
 import { AttachedViews } from './tokens/abstractSyntaxTokenBackend.js';
 import { TokenizationFontDecorationProvider } from './tokens/tokenizationFontDecorationsProvider.js';
@@ -57,7 +60,7 @@ import { TokenizationTextModelPart } from './tokens/tokenizationTextModelPart.js
 import { IViewModel } from '../viewModel.js';
 
 export function createTextBufferFactory(text: string): model.ITextBufferFactory {
-	const builder = new PieceTreeTextBufferBuilder();
+	const builder = createTextBufferBuilder();
 	builder.acceptChunk(text);
 	return builder.finish();
 }
@@ -73,7 +76,7 @@ export function createTextBufferFactoryFromStream(stream: ITextStream): Promise<
 export function createTextBufferFactoryFromStream(stream: VSBufferReadableStream): Promise<model.ITextBufferFactory>;
 export function createTextBufferFactoryFromStream(stream: ITextStream | VSBufferReadableStream): Promise<model.ITextBufferFactory> {
 	return new Promise<model.ITextBufferFactory>((resolve, reject) => {
-		const builder = new PieceTreeTextBufferBuilder();
+		const builder = createTextBufferBuilder();
 
 		let done = false;
 
@@ -98,7 +101,7 @@ export function createTextBufferFactoryFromStream(stream: ITextStream | VSBuffer
 }
 
 export function createTextBufferFactoryFromSnapshot(snapshot: model.ITextSnapshot): model.ITextBufferFactory {
-	const builder = new PieceTreeTextBufferBuilder();
+	const builder = createTextBufferBuilder();
 
 	let chunk: string | null;
 	while (typeof (chunk = snapshot.read()) === 'string') {
@@ -118,6 +121,21 @@ export function createTextBuffer(value: string | model.ITextBufferFactory | mode
 		factory = value;
 	}
 	return factory.create(defaultEOL);
+}
+
+/**
+ * `created`, or a buffer of the active editor core holding its text. A model's decorations, tokens and view
+ * lines come from the active core, while a buffer factory builds buffers of the core that was active when it
+ * was made: a file read while the Rust core loaded would otherwise give a model of mixed cores.
+ */
+function inActiveEditorCore(created: { textBuffer: model.ITextBuffer; disposable: IDisposable }, defaultEOL: model.DefaultEndOfLine): { textBuffer: model.ITextBuffer; disposable: IDisposable } {
+	const core = getEditorCore();
+	if (core.isOwnTextBuffer(created.textBuffer)) {
+		return created;
+	}
+	const converted = convertTextBuffer(created.textBuffer, core, defaultEOL);
+	created.disposable.dispose();
+	return converted;
 }
 
 let MODEL_ID = 0;
@@ -285,7 +303,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	private _deltaDecorationCallCnt: number = 0;
 	private _lastDecorationId: number;
 	private _decorations: { [decorationId: string]: IntervalNode };
-	private _decorationsTree: DecorationsTrees;
+	private _decorationsTree: IDecorationsTrees;
 	private readonly _decorationProvider: ColorizedBracketPairsDecorationProvider;
 	private readonly _fontTokenDecorationsProvider: TokenizationFontDecorationProvider;
 	//#endregion
@@ -325,7 +343,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		}
 		this._attachedEditorCount = 0;
 
-		const { textBuffer, disposable } = createTextBuffer(source, creationOptions.defaultEOL);
+		const { textBuffer, disposable } = inActiveEditorCore(createTextBuffer(source, creationOptions.defaultEOL), creationOptions.defaultEOL);
 		this._buffer = textBuffer;
 		this._bufferDisposable = disposable;
 
@@ -354,8 +372,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			this._languageSelectionListener.value = languageIdOrSelection.onDidChange(() => this._setLanguage(languageIdOrSelection.languageId));
 		}
 
-		this._bracketPairs = this._register(new BracketPairsTextModelPart(this, this._languageConfigurationService));
-		this._guidesTextModelPart = this._register(new GuidesTextModelPart(this, this._languageConfigurationService));
+		this._bracketPairs = this._register(new BracketPairsTextModelPart(this, this._languageConfigurationService, this._languageService.languageIdCodec));
+		this._guidesTextModelPart = this._register(new GuidesTextModelPart(this, this._languageConfigurationService, this._bracketPairs));
 		this._decorationProvider = this._register(new ColorizedBracketPairsDecorationProvider(this));
 		this._tokenizationTextModelPart = this.instantiationService.createInstance(TokenizationTextModelPart,
 			this,
@@ -377,7 +395,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		this._instanceId = strings.singleLetterHash(MODEL_ID);
 		this._lastDecorationId = 0;
 		this._decorations = Object.create(null);
-		this._decorationsTree = new DecorationsTrees();
+		this._decorationsTree = getEditorCore().createDecorationsTrees();
 
 		this._commandManager = new EditStack(this, this._undoRedoService);
 		this._isUndoing = false;
@@ -409,6 +427,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 			this._bracketPairs.handleLanguageConfigurationServiceChange(e);
 			this._tokenizationTextModelPart.handleLanguageConfigurationServiceChange(e);
 		}));
+
+		this._register(registerEditorCoreUser(this));
 	}
 
 	public override dispose(): void {
@@ -418,6 +438,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		this._isDisposed = true;
 		super.dispose();
 		this._bufferDisposable.dispose();
+		this._decorationsTree.dispose();
 		this.__isDisposing = false;
 		// Manually release reference to previous text buffer to avoid large leaks
 		// in case someone leaks a TextModel reference
@@ -425,6 +446,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		emptyDisposedTextBuffer.dispose();
 		this._buffer = emptyDisposedTextBuffer;
 		this._bufferDisposable = Disposable.None;
+		this._decorationsTree = typeScriptEditorCore.createDecorationsTrees();
 	}
 
 	_hasListeners(): boolean {
@@ -462,6 +484,37 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 	public getTextBuffer(): model.ITextBuffer {
 		this._assertNotDisposed();
 		return this._buffer;
+	}
+
+	/**
+	 * Move the buffer, decorations, tokens and view models to `core`'s data structures, keeping their content.
+	 */
+	public switchEditorCore(core: IEditorCore): void {
+		if (this._isDisposed) {
+			return;
+		}
+		if (!core.isOwnTextBuffer(this._buffer)) {
+			const { textBuffer, disposable } = convertTextBuffer(this._buffer, core, this._options.defaultEOL);
+			this._bufferDisposable.dispose();
+			this._buffer = textBuffer;
+			this._bufferDisposable = disposable;
+		}
+
+		this._decorationsTree.ensureAllNodesHaveRanges(this);
+		const versionId = this.getVersionId();
+		const oldDecorationsTree = this._decorationsTree;
+		this._decorationsTree = core.createDecorationsTrees();
+		for (const node of oldDecorationsTree.collectNodesPostOrder()) {
+			node.reset(versionId, node.cachedAbsoluteStart, node.cachedAbsoluteEnd, node.range!);
+			this._decorationsTree.insert(node);
+		}
+		oldDecorationsTree.dispose();
+
+		this._tokenizationTextModelPart.switchEditorCore(core);
+		this._bracketPairs.handleDidChangeEditorCore(core);
+		for (const viewModel of this._viewModels) {
+			viewModel.switchEditorCore?.(core);
+		}
 	}
 
 	private _emitContentChangedEvent(rawChange: ModelRawContentChangedEvent, change: IModelContentChangedEvent, resultingSelection: Selection[] | null = null): void {
@@ -525,7 +578,8 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 		// Destroy all my decorations
 		this._decorations = Object.create(null);
-		this._decorationsTree = new DecorationsTrees();
+		this._decorationsTree.dispose();
+		this._decorationsTree = getEditorCore().createDecorationsTrees();
 
 		// Destroy my edit history and settings
 		this._commandManager.clear();
@@ -582,26 +636,7 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 	private _onAfterEOLChange(): void {
 		// Transform back `range` to offsets
-		const versionId = this.getVersionId();
-		const allDecorations = this._decorationsTree.collectNodesPostOrder();
-		for (let i = 0, len = allDecorations.length; i < len; i++) {
-			const node = allDecorations[i];
-			const range = node.range!; // the range is defined due to `_onBeforeEOLChange`
-
-			const delta = node.cachedAbsoluteStart - node.start;
-
-			const startOffset = this._buffer.getOffsetAt(range.startLineNumber, range.startColumn);
-			const endOffset = this._buffer.getOffsetAt(range.endLineNumber, range.endColumn);
-
-			node.cachedAbsoluteStart = startOffset;
-			node.cachedAbsoluteEnd = endOffset;
-			node.cachedVersionId = versionId;
-
-			node.start = startOffset - delta;
-			node.end = endOffset - delta;
-
-			recomputeMaxEnd(node);
-		}
+		this._decorationsTree.acceptEOLChange(this.getVersionId(), (lineNumber, column) => this._buffer.getOffsetAt(lineNumber, column));
 	}
 
 	public onBeforeAttached(): model.IAttachedView {
@@ -1832,6 +1867,18 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		return decorations;
 	}
 
+	public getProvidedDecorationsInRange(range: IRange, ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {
+		const validatedRange = this.validateRange(range);
+
+		const decorations = this._decorationProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations);
+		pushMany(decorations, this._fontTokenDecorationsProvider.getDecorationsInRange(validatedRange, ownerId, filterOutValidation, filterFontDecorations));
+		return decorations;
+	}
+
+	public getRustDecorationsTrees(): RustDecorationsTrees | undefined {
+		return this._decorationsTree.getRustSource?.();
+	}
+
 	public getOverviewRulerDecorations(ownerId: number = 0, filterOutValidation: boolean = false, filterFontDecorations: boolean = false): model.IModelDecoration[] {
 		return this._decorationsTree.getAll(this, ownerId, filterOutValidation, filterFontDecorations, true, false);
 	}
@@ -1885,6 +1932,10 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 
 	public getRangeAt(start: number, end: number): Range {
 		return this._buffer.getRangeAt(start, end - start);
+	}
+
+	public getRangesAt(offsets: Float64Array): Float64Array | undefined {
+		return this._buffer.getRangesAt?.(offsets);
 	}
 
 	private _changeDecorationImpl(ownerId: number, decorationId: string, _range: IRange): void {
@@ -1965,11 +2016,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		const movedInOverviewRuler = nodeWasInOverviewRuler !== nodeIsInOverviewRuler;
 		const changedWhetherInjectedText = isOptionsInjectedText(options) !== isNodeInjectedText(node);
 		if (movedInOverviewRuler || changedWhetherInjectedText) {
+			// A deleted node keeps offsets relative to its old ancestors, so place it by its resolved range.
+			const range = this._decorationsTree.getNodeRange(this, node);
 			this._decorationsTree.delete(node);
+			node.reset(this.getVersionId(), node.cachedAbsoluteStart, node.cachedAbsoluteEnd, range);
 			node.setOptions(options);
 			this._decorationsTree.insert(node);
 		} else {
-			node.setOptions(options);
+			this._decorationsTree.setNodeOptions(node, options);
 		}
 	}
 
@@ -2127,6 +2181,14 @@ export class TextModel extends Disposable implements model.ITextModel, IDecorati
 		return indentOfLine(this.getLineContent(lineNumber)) + 1;
 	}
 
+	/**
+	 * The editor core's cursor operations over this model's text, when the core keeps it.
+	 * @internal
+	 */
+	public getTextCursorOperations(): ITextCursorOperations | undefined {
+		return this._buffer.getCursorOperations?.();
+	}
+
 	public override toString(): string {
 		return `TextModel(${this.uri.toString()})`;
 	}
@@ -2177,181 +2239,6 @@ export function indentOfLine(line: string): number {
 
 //#region Decorations
 
-function isNodeInOverviewRuler(node: IntervalNode): boolean {
-	return (node.options.overviewRuler && node.options.overviewRuler.color ? true : false);
-}
-
-function isOptionsInjectedText(options: ModelDecorationOptions): boolean {
-	return !!options.after || !!options.before;
-}
-
-function isNodeInjectedText(node: IntervalNode): boolean {
-	return !!node.options.after || !!node.options.before;
-}
-
-export interface IDecorationsTreesHost {
-	getVersionId(): number;
-	getRangeAt(start: number, end: number): Range;
-}
-
-class DecorationsTrees {
-
-	/**
-	 * This tree holds decorations that do not show up in the overview ruler.
-	 */
-	private readonly _decorationsTree0: IntervalTree;
-
-	/**
-	 * This tree holds decorations that show up in the overview ruler.
-	 */
-	private readonly _decorationsTree1: IntervalTree;
-
-	/**
-	 * This tree holds decorations that contain injected text.
-	 */
-	private readonly _injectedTextDecorationsTree: IntervalTree;
-
-	constructor() {
-		this._decorationsTree0 = new IntervalTree();
-		this._decorationsTree1 = new IntervalTree();
-		this._injectedTextDecorationsTree = new IntervalTree();
-	}
-
-	public ensureAllNodesHaveRanges(host: IDecorationsTreesHost): void {
-		this.getAll(host, 0, false, false, false, false);
-	}
-
-	private _ensureNodesHaveRanges(host: IDecorationsTreesHost, nodes: IntervalNode[]): model.IModelDecoration[] {
-		for (const node of nodes) {
-			if (node.range === null) {
-				node.range = host.getRangeAt(node.cachedAbsoluteStart, node.cachedAbsoluteEnd);
-			}
-		}
-		return <model.IModelDecoration[]>nodes;
-	}
-
-	public getAllInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMarginDecorations: boolean): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._intervalSearch(start, end, filterOwnerId, filterOutValidation, filterFontDecorations, versionId, onlyMarginDecorations);
-		return this._ensureNodesHaveRanges(host, result);
-	}
-
-	private _intervalSearch(start: number, end: number, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, cachedVersionId: number, onlyMarginDecorations: boolean): IntervalNode[] {
-		const r0 = this._decorationsTree0.intervalSearch(start, end, filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-		const r1 = this._decorationsTree1.intervalSearch(start, end, filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-		const r2 = this._injectedTextDecorationsTree.intervalSearch(start, end, filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-		return r0.concat(r1).concat(r2);
-	}
-
-	public getInjectedTextInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._injectedTextDecorationsTree.intervalSearch(start, end, filterOwnerId, false, false, versionId, false);
-		return this._ensureNodesHaveRanges(host, result).filter((i) => i.options.showIfCollapsed || !i.range.isEmpty());
-	}
-
-	public getFontDecorationsInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const decorations = this._decorationsTree0.intervalSearch(start, end, filterOwnerId, false, false, versionId, false);
-		return this._ensureNodesHaveRanges(host, decorations).filter((i) => i.options.affectsFont);
-	}
-
-	public getAllInjectedText(host: IDecorationsTreesHost, filterOwnerId: number): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._injectedTextDecorationsTree.search(filterOwnerId, false, false, versionId, false);
-		return this._ensureNodesHaveRanges(host, result).filter((i) => i.options.showIfCollapsed || !i.range.isEmpty());
-	}
-
-	public getAllCustomLineHeights(host: IDecorationsTreesHost, filterOwnerId: number): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._search(filterOwnerId, false, false, false, versionId, false);
-		return this._ensureNodesHaveRanges(host, result).filter((i) => typeof i.options.lineHeight === 'number');
-	}
-
-	public getCustomLineHeightsInInterval(host: IDecorationsTreesHost, start: number, end: number, filterOwnerId: number): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._intervalSearch(start, end, filterOwnerId, false, false, versionId, false);
-		return this._ensureNodesHaveRanges(host, result).filter((i) => typeof i.options.lineHeight === 'number');
-	}
-
-	public getAll(host: IDecorationsTreesHost, filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean, onlyMarginDecorations: boolean): model.IModelDecoration[] {
-		const versionId = host.getVersionId();
-		const result = this._search(filterOwnerId, filterOutValidation, filterFontDecorations, overviewRulerOnly, versionId, onlyMarginDecorations);
-		return this._ensureNodesHaveRanges(host, result);
-	}
-
-	private _search(filterOwnerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, overviewRulerOnly: boolean, cachedVersionId: number, onlyMarginDecorations: boolean): IntervalNode[] {
-		if (overviewRulerOnly) {
-			return this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-		} else {
-			const r0 = this._decorationsTree0.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-			const r1 = this._decorationsTree1.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-			const r2 = this._injectedTextDecorationsTree.search(filterOwnerId, filterOutValidation, filterFontDecorations, cachedVersionId, onlyMarginDecorations);
-			return r0.concat(r1).concat(r2);
-		}
-	}
-
-	public collectNodesFromOwner(ownerId: number): IntervalNode[] {
-		const r0 = this._decorationsTree0.collectNodesFromOwner(ownerId);
-		const r1 = this._decorationsTree1.collectNodesFromOwner(ownerId);
-		const r2 = this._injectedTextDecorationsTree.collectNodesFromOwner(ownerId);
-		return r0.concat(r1).concat(r2);
-	}
-
-	public collectNodesPostOrder(): IntervalNode[] {
-		const r0 = this._decorationsTree0.collectNodesPostOrder();
-		const r1 = this._decorationsTree1.collectNodesPostOrder();
-		const r2 = this._injectedTextDecorationsTree.collectNodesPostOrder();
-		return r0.concat(r1).concat(r2);
-	}
-
-	public insert(node: IntervalNode): void {
-		if (isNodeInjectedText(node)) {
-			this._injectedTextDecorationsTree.insert(node);
-		} else if (isNodeInOverviewRuler(node)) {
-			this._decorationsTree1.insert(node);
-		} else {
-			this._decorationsTree0.insert(node);
-		}
-	}
-
-	public delete(node: IntervalNode): void {
-		if (isNodeInjectedText(node)) {
-			this._injectedTextDecorationsTree.delete(node);
-		} else if (isNodeInOverviewRuler(node)) {
-			this._decorationsTree1.delete(node);
-		} else {
-			this._decorationsTree0.delete(node);
-		}
-	}
-
-	public getNodeRange(host: IDecorationsTreesHost, node: IntervalNode): Range {
-		const versionId = host.getVersionId();
-		if (node.cachedVersionId !== versionId) {
-			this._resolveNode(node, versionId);
-		}
-		if (node.range === null) {
-			node.range = host.getRangeAt(node.cachedAbsoluteStart, node.cachedAbsoluteEnd);
-		}
-		return node.range;
-	}
-
-	private _resolveNode(node: IntervalNode, cachedVersionId: number): void {
-		if (isNodeInjectedText(node)) {
-			this._injectedTextDecorationsTree.resolveNode(node, cachedVersionId);
-		} else if (isNodeInOverviewRuler(node)) {
-			this._decorationsTree1.resolveNode(node, cachedVersionId);
-		} else {
-			this._decorationsTree0.resolveNode(node, cachedVersionId);
-		}
-	}
-
-	public acceptReplace(offset: number, length: number, textLength: number, forceMoveMarkers: boolean): void {
-		this._decorationsTree0.acceptReplace(offset, length, textLength, forceMoveMarkers);
-		this._decorationsTree1.acceptReplace(offset, length, textLength, forceMoveMarkers);
-		this._injectedTextDecorationsTree.acceptReplace(offset, length, textLength, forceMoveMarkers);
-	}
-}
-
 function cleanClassName(className: string): string {
 	return className.replace(/[^a-z0-9\-_]/gi, ' ');
 }
@@ -2379,13 +2266,17 @@ export class ModelDecorationOverviewRulerOptions extends DecorationOptions {
 
 	public getColor(theme: IColorTheme): string {
 		if (!this._resolvedColor) {
-			if (isDark(theme.type) && this.darkColor) {
-				this._resolvedColor = this._resolveColor(this.darkColor, theme);
-			} else {
-				this._resolvedColor = this._resolveColor(this.color, theme);
-			}
+			this._resolvedColor = this.resolveColor(theme);
 		}
 		return this._resolvedColor;
+	}
+
+	/** The color in `theme`, without caching it as {@link getColor} does. */
+	public resolveColor(theme: IColorTheme): string {
+		if (isDark(theme.type) && this.darkColor) {
+			return this._resolveColor(this.darkColor, theme);
+		}
+		return this._resolveColor(this.color, theme);
 	}
 
 	public invalidateCachedColor(): void {

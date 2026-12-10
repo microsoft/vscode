@@ -5,11 +5,11 @@
 
 import * as dom from '../../../../base/browser/dom.js';
 import { FastDomNode, createFastDomNode } from '../../../../base/browser/fastDomNode.js';
-import * as strings from '../../../../base/common/strings.js';
 import { applyFontInfo } from '../../config/domFontInfo.js';
 import { TextEditorCursorStyle, EditorOption } from '../../../common/config/editorOptions.js';
 import { Position } from '../../../common/core/position.js';
 import { Range } from '../../../common/core/range.js';
+import { TokenMetadata } from '../../../common/encodedTokenAttributes.js';
 import { RenderingContext, RestrictedRenderingContext } from '../../view/renderingContext.js';
 import { ViewContext } from '../../../common/viewModel/viewContext.js';
 import * as viewEvents from '../../../common/viewEvents.js';
@@ -155,9 +155,8 @@ export class ViewCursor {
 	 */
 	private _getGraphemeAwarePosition(): [Position, string] {
 		const { lineNumber, column } = this._position;
-		const lineContent = this._context.viewModel.getLineContent(lineNumber);
-		const [startOffset, endOffset] = strings.getCharContainingOffset(lineContent, column - 1);
-		return [new Position(lineNumber, startOffset + 1), lineContent.substring(startOffset, endOffset)];
+		const [startColumn, grapheme] = this._context.viewModel.getLineCharContainingColumn(lineNumber, column);
+		return [new Position(lineNumber, startColumn), grapheme];
 	}
 
 	private _prepareRender(ctx: RenderingContext): ViewCursorRenderData | null {
@@ -242,9 +241,7 @@ export class ViewCursor {
 	}
 
 	private _getTokenClassName(position: Position): string {
-		const lineData = this._context.viewModel.getViewLineData(position.lineNumber);
-		const tokenIndex = lineData.tokens.findTokenIndexAtOffset(position.column - 1);
-		return lineData.tokens.getClassName(tokenIndex);
+		return TokenMetadata.getClassNameFromMetadata(this._context.viewModel.getLineTokenMetadataAt(position.lineNumber, position.column));
 	}
 
 	public prepareRender(ctx: RenderingContext): void {

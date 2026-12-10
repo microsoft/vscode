@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { Range } from '../../../../common/core/range.js';
 import { DefaultEndOfLine } from '../../../../common/model.js';
 import { IValidatedEditOperation, PieceTreeTextBuffer } from '../../../../common/model/pieceTreeTextBuffer/pieceTreeTextBuffer.js';
-import { createTextBufferFactory } from '../../../../common/model/textModel.js';
+import { PieceTreeTextBufferBuilder } from '../../../../common/model/pieceTreeTextBuffer/pieceTreeTextBufferBuilder.js';
 
 suite('PieceTreeTextBuffer._getInverseEdits', () => {
 
@@ -287,7 +287,10 @@ suite('PieceTreeTextBuffer._toSingleEditOperation', () => {
 	}
 
 	function testToSingleEditOperation(original: string[], edits: IValidatedEditOperation[], expected: IValidatedEditOperation): void {
-		const { disposable, textBuffer } = createTextBufferFactory(original.join('\n')).create(DefaultEndOfLine.LF);
+		// These are internals of VS Code's own buffer, whatever editor core is active.
+		const builder = new PieceTreeTextBufferBuilder();
+		builder.acceptChunk(original.join('\n'));
+		const { disposable, textBuffer } = builder.finish().create(DefaultEndOfLine.LF);
 
 		const actual = (<PieceTreeTextBuffer>textBuffer)._toSingleEditOperation(edits);
 		assert.deepStrictEqual(actual, expected);

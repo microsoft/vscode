@@ -80,7 +80,35 @@ export class EditorWhitespace implements IEditorWhitespace {
  * These objects are basically either text (lines) or spaces between those lines (whitespaces).
  * This provides commodity operations for working with lines that contain whitespace that pushes lines lower (vertically).
  */
-export class LinesLayout {
+export interface ILinesLayout {
+	setDefaultLineHeight(lineHeight: number): void;
+	setPadding(paddingTop: number, paddingBottom: number): void;
+	onFlushed(lineCount: number, customLineHeightData: CustomLineHeightData[]): void;
+	changeLineHeights(callback: (accessor: ILineHeightChangeAccessor) => void): boolean;
+	changeWhitespace(callback: (accessor: IWhitespaceChangeAccessor) => void): boolean;
+	onLinesDeleted(fromLineNumber: number, toLineNumber: number): void;
+	onLinesInserted(fromLineNumber: number, toLineNumber: number): void;
+	getLinesTotalHeight(): number;
+	getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber: number): number;
+	getVerticalOffsetForLineNumber(lineNumber: number, includeViewZones?: boolean): number;
+	getVerticalOffsetAfterLineNumber(lineNumber: number, includeViewZones?: boolean): number;
+	getLineHeightForLineNumber(lineNumber: number): number;
+	/** The lines with a custom height, in order. The same array is returned until the heights change. */
+	getCustomLineHeights(): readonly ICustomLineHeight[];
+	getWhitespaceMinWidth(): number;
+	isAfterLines(verticalOffset: number): boolean;
+	isInTopPadding(verticalOffset: number): boolean;
+	isInBottomPadding(verticalOffset: number): boolean;
+	getLineNumberAtOrAfterVerticalOffset(verticalOffset: number): number;
+	getLinesViewportData(verticalOffset1: number, verticalOffset2: number): IPartialViewLinesViewportData;
+	getWhitespaceAtVerticalOffset(verticalOffset: number): IViewWhitespaceViewportData | null;
+	getWhitespaceViewportData(verticalOffset1: number, verticalOffset2: number): IViewWhitespaceViewportData[];
+	getWhitespaces(): IEditorWhitespace[];
+	/** Frees what the layout holds outside the JS heap. */
+	dispose?(): void;
+}
+
+export class LinesLayout implements ILinesLayout {
 
 	private static INSTANCE_COUNT = 0;
 

@@ -11,7 +11,8 @@ import { LanguageId } from '../../../encodedTokenAttributes.js';
 import { ILanguageIdCodec, QueryCapture } from '../../../languages.js';
 import { IModelContentChangedEvent, IModelTokensChangedEvent } from '../../../textModelEvents.js';
 import { findLikelyRelevantLines } from '../../textModelTokens.js';
-import { TokenStore, TokenUpdate, TokenQuality } from './tokenStore.js';
+import { ITokenStore, TokenUpdate, TokenQuality } from './tokenStore.js';
+import { createTreeSitterTokenStore } from '../../editorCore.js';
 import { TreeSitterTree, RangeChange, RangeWithOffsets } from './treeSitterTree.js';
 import type * as TreeSitter from '@vscode/tree-sitter-wasm';
 import { autorun, autorunHandleChanges, IObservable, recordChanges, runOnChange } from '../../../../../base/common/observable.js';
@@ -24,7 +25,7 @@ import { ITreeSitterThemeService } from '../../../services/treeSitter/treeSitter
 import { BugIndicatingError } from '../../../../../base/common/errors.js';
 
 export class TreeSitterTokenizationImpl extends Disposable {
-	private readonly _tokenStore: TokenStore;
+	private readonly _tokenStore: ITokenStore;
 	private _accurateVersion: number;
 	private _guessVersion: number;
 
@@ -55,7 +56,7 @@ export class TreeSitterTokenizationImpl extends Disposable {
 			this._updateTheme();
 		}));
 
-		this._tokenStore = this._register(new TokenStore(this._textModel));
+		this._tokenStore = this._register(createTreeSitterTokenStore(this._textModel));
 		this._accurateVersion = this._textModel.getVersionId();
 		this._guessVersion = this._textModel.getVersionId();
 		this._tokenStore.buildStore(this._createEmptyTokens(), TokenQuality.None);
@@ -177,6 +178,9 @@ export class TreeSitterTokenizationImpl extends Disposable {
 	public getTokens(line: number): Uint32Array {
 		const lineStartOffset = this._textModel.getOffsetAt({ lineNumber: line, column: 1 });
 		const lineEndOffset = this._textModel.getOffsetAt({ lineNumber: line, column: this._textModel.getLineLength(line) + 1 });
+		if (this._tokenStore.getLineTokens) {
+			return this._tokenStore.getLineTokens(lineStartOffset, lineEndOffset);
+		}
 		const lineTokens = this._tokenStore.getTokensInRange(lineStartOffset, lineEndOffset);
 		const result = new Uint32Array(lineTokens.length * 2);
 		for (let i = 0; i < lineTokens.length; i++) {

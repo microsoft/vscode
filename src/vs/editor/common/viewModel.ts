@@ -16,6 +16,8 @@ import { INewScrollPosition, ScrollType } from './editorCommon.js';
 import { EditorTheme } from './editorTheme.js';
 import { EndOfLinePreference, IGlyphMarginLanesModel, IModelDecorationOptions, ITextModel, TextDirection } from './model.js';
 import { ILineBreaksComputer, ILineBreaksComputerContext, InjectedText } from './modelLineProjectionData.js';
+import { IEditorCore } from './model/editorCore.js';
+import { RustViewLinesSource } from './model/rustEditorCore/rustEditorCoreTypes.js';
 import { InternalModelContentChangeEvent, ModelInjectedTextChangedEvent } from './textModelEvents.js';
 import { BracketGuideOptions, IActiveIndentGuideInfo, IndentGuide } from './textModelGuides.js';
 import { IViewLineTokens } from './tokens/lineTokens.js';
@@ -54,11 +56,18 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getFontSizeAtPosition(position: IPosition): string | null;
 	getMinimapDecorationsInRange(range: Range): ViewModelDecoration[];
 	getDecorationsInViewport(visibleRange: Range): ViewModelDecoration[];
+	/** The filters {@link getDecorationsInViewport} reads the model's decorations with. */
+	getDecorationsFilters(): { readonly ownerId: number; readonly filterOutValidation: boolean; readonly filterFontDecorations: boolean };
 	getTextDirection(lineNumber: number): TextDirection;
 	getViewportViewLineRenderingData(visibleRange: Range, lineNumber: number): ViewLineRenderingData;
 	getViewLineRenderingData(lineNumber: number): ViewLineRenderingData;
 	getViewLineContinuesWithWrappedLine(lineNumber: number): boolean;
 	getViewLineData(lineNumber: number): ViewLineData;
+	/**
+	 * The Rust editor core's view lines behind this view model, when it has them, for a renderer of the same
+	 * `@vscode/editor-view` module to read in place of {@link getViewLineData}.
+	 */
+	getRustViewLines(): RustViewLinesSource | undefined;
 	getMinimapLinesRenderingData(startLineNumber: number, endLineNumber: number, needed: boolean[]): MinimapLinesRenderingData;
 	getCompletelyVisibleViewRange(): Range;
 	getCompletelyVisibleViewRangeAtScrollTop(scrollTop: number): Range;
@@ -69,6 +78,13 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 	getLineCount(): number;
 	getLineContent(lineNumber: number): string;
 	getLineLength(lineNumber: number): number;
+	/**
+	 * The character (grapheme cluster) of a line that contains `column`, as `strings.getCharContainingOffset`
+	 * finds it: its start column and its text, empty at the end of the line.
+	 */
+	getLineCharContainingColumn(lineNumber: number, column: number): [startColumn: number, text: string];
+	/** The metadata of the token at `column` of a line, as `getViewLineData(lineNumber).tokens` finds it. */
+	getLineTokenMetadataAt(lineNumber: number, column: number): number;
 	getActiveIndentGuide(lineNumber: number, minLineNumber: number, maxLineNumber: number): IActiveIndentGuideInfo;
 	getLinesIndentGuides(startLineNumber: number, endLineNumber: number): number[];
 	getBracketGuidesInRangeByLine(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][];
@@ -89,6 +105,8 @@ export interface IViewModel extends ICursorSimpleModel, ISimpleModel {
 
 	onDidChangeContentOrInjectedText(e: InternalModelContentChangeEvent | ModelInjectedTextChangedEvent): void;
 	emitContentChangeEvent(e: InternalModelContentChangeEvent | ModelInjectedTextChangedEvent): void;
+	/** The model moved to `core`'s data structures; move the view model's too. */
+	switchEditorCore?(core: IEditorCore): void;
 
 	createLineBreaksComputer(context?: ILineBreaksComputerContext): ILineBreaksComputer;
 

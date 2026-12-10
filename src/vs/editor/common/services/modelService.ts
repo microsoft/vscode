@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { Emitter, Event } from '../../../base/common/event.js';
+import { onUnexpectedError } from '../../../base/common/errors.js';
 import { StringSHA1 } from '../../../base/common/hash.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../base/common/lifecycle.js';
 import { Schemas } from '../../../base/common/network.js';
@@ -21,6 +22,8 @@ import { ILanguageSelection } from '../languages/language.js';
 import { PLAINTEXT_LANGUAGE_ID } from '../languages/modesRegistry.js';
 import { DefaultEndOfLine, EndOfLinePreference, EndOfLineSequence, ITextBuffer, ITextBufferFactory, ITextModel, ITextModelCreationOptions } from '../model.js';
 import { isEditStackElement } from '../model/editStack.js';
+import { setEditorCore, typeScriptEditorCore } from '../model/editorCore.js';
+import { loadRustEditorCore } from '../model/rustEditorCore/rustEditorCore.js';
 import { TextModel, createTextBuffer } from '../model/textModel.js';
 import { EditSources, TextModelEditSource } from '../textModelEditSource.js';
 import { IModelLanguageChangedEvent } from '../textModelEvents.js';
@@ -67,6 +70,8 @@ interface IRawConfig {
 }
 
 const DEFAULT_EOL = (platform.isLinux || platform.isMacintosh) ? DefaultEndOfLine.LF : DefaultEndOfLine.CRLF;
+
+const EDITOR_CORE_SETTING = 'editor.experimentalEditorCore';
 
 class DisposedModelInfo {
 	constructor(
@@ -119,6 +124,37 @@ export class ModelService extends Disposable implements IModelService {
 
 		this._register(this._configurationService.onDidChangeConfiguration(e => this._updateModelOptions(e)));
 		this._updateModelOptions(undefined);
+
+		this._register(this._configurationService.onDidChangeConfiguration(e => {
+			if (e.affectsConfiguration(EDITOR_CORE_SETTING)) {
+				this._updateEditorCore();
+			}
+		}));
+		this._updateEditorCore();
+	}
+
+	private _editorCoreRequest = 0;
+	private _switchedToRustEditorCore = false;
+
+	/** Move all text models to the editor core the setting asks for, once it has loaded. */
+	private async _updateEditorCore(): Promise<void> {
+		const request = ++this._editorCoreRequest;
+		if (this._configurationService.getValue<string>(EDITOR_CORE_SETTING) !== 'rust') {
+			if (this._switchedToRustEditorCore) {
+				this._switchedToRustEditorCore = false;
+				setEditorCore(typeScriptEditorCore);
+			}
+			return;
+		}
+		try {
+			const core = await loadRustEditorCore();
+			if (request === this._editorCoreRequest && !this._store.isDisposed) {
+				this._switchedToRustEditorCore = true;
+				setEditorCore(core);
+			}
+		} catch (err) {
+			onUnexpectedError(err);
+		}
 	}
 
 	private static _readModelOptions(config: IRawConfig, isForSimpleWidget: boolean): ITextModelCreationOptions {

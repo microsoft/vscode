@@ -3,8 +3,8 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { Emitter } from '../../../../../base/common/event.js';
-import { Disposable } from '../../../../../base/common/lifecycle.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { Range } from '../../../core/range.js';
 import { ITextModel } from '../../../model.js';
 import { BracketInfo, BracketPairWithMinIndentationInfo, IFoundBracket } from '../../../textModelBracketPairs.js';
@@ -19,12 +19,36 @@ import { parseDocument } from './parser.js';
 import { DenseKeyProvider } from './smallImmutableSet.js';
 import { FastTokenizer, TextBufferTokenizer, Token, TokenKind } from './tokenizer.js';
 import { BackgroundTokenizationState } from '../../../tokenizationTextModelPart.js';
-import { Position } from '../../../core/position.js';
+import { IPosition, Position } from '../../../core/position.js';
+import { BracketGuideOptions, IndentGuide } from '../../../textModelGuides.js';
 import { CallbackIterable } from '../../../../../base/common/arrays.js';
 import { combineTextEditInfos } from './combineTextEditInfos.js';
 import { ClosingBracketKind, OpeningBracketKind } from '../../../languages/supports/languageBracketsConfiguration.js';
 
-export class BracketPairsTree extends Disposable {
+/**
+ * The bracket pairs of a text model, updated incrementally from its content and token changes. The model's
+ * bracket pairs part creates a new tree when its language, options or language configuration change.
+ */
+export interface IBracketPairsTree extends IDisposable {
+	readonly onDidChange: Event<void>;
+	/** Whether the tree uses the brackets of `languageId`, so that a change of its configuration must rebuild it. */
+	didLanguageChange(languageId: string): boolean;
+	handleDidChangeBackgroundTokenizationState(): void;
+	handleDidChangeTokens(e: IModelTokensChangedEvent): void;
+	handleContentChanged(change: IModelContentChangedEvent): void;
+	getBracketsInRange(range: Range, onlyColorizedBrackets: boolean): CallbackIterable<BracketInfo>;
+	getBracketPairsInRange(range: Range, includeMinIndentation: boolean): CallbackIterable<BracketPairWithMinIndentationInfo>;
+	hasUnmatchedClosingBracketAfter(position: Position, openingBracket: OpeningBracketKind): boolean;
+	getFirstBracketAfter(position: Position): IFoundBracket | null;
+	getFirstBracketBefore(position: Position): IFoundBracket | null;
+	/**
+	 * `IGuidesTextModelPart.getLinesBracketGuides`, computed by the tree in one go, or `undefined` if the tree does
+	 * not compute them: the guides part then computes them from `getBracketPairsInRange`.
+	 */
+	getLinesBracketGuides?(startLineNumber: number, endLineNumber: number, activePosition: IPosition | null, options: BracketGuideOptions): IndentGuide[][] | undefined;
+}
+
+export class BracketPairsTree extends Disposable implements IBracketPairsTree {
 	private readonly didChangeEmitter;
 
 	/*

@@ -109,6 +109,73 @@ export function createFindMatch(range: Range, rawMatches: RegExpExecArray, captu
 	return new FindMatch(range, matches);
 }
 
+/**
+ * Matches of a search that cannot span lines, searching each line of the range on its own.
+ */
+export function findMatchesLineByLine(getLineContent: (lineNumber: number) => string, searchRange: Range, searchData: SearchData, captureMatches: boolean, limitResultCount: number): FindMatch[] {
+	const result: FindMatch[] = [];
+	let resultLen = 0;
+
+	// Early case for a search range that starts & stops on the same line number
+	if (searchRange.startLineNumber === searchRange.endLineNumber) {
+		const text = getLineContent(searchRange.startLineNumber).substring(searchRange.startColumn - 1, searchRange.endColumn - 1);
+		resultLen = findMatchesInLine(searchData, text, searchRange.startLineNumber, searchRange.startColumn - 1, resultLen, result, captureMatches, limitResultCount);
+		return result;
+	}
+
+	// Collect results from first line
+	const text = getLineContent(searchRange.startLineNumber).substring(searchRange.startColumn - 1);
+	resultLen = findMatchesInLine(searchData, text, searchRange.startLineNumber, searchRange.startColumn - 1, resultLen, result, captureMatches, limitResultCount);
+
+	// Collect results from middle lines
+	for (let lineNumber = searchRange.startLineNumber + 1; lineNumber < searchRange.endLineNumber && resultLen < limitResultCount; lineNumber++) {
+		resultLen = findMatchesInLine(searchData, getLineContent(lineNumber), lineNumber, 0, resultLen, result, captureMatches, limitResultCount);
+	}
+
+	// Collect results from last line
+	if (resultLen < limitResultCount) {
+		const text = getLineContent(searchRange.endLineNumber).substring(0, searchRange.endColumn - 1);
+		resultLen = findMatchesInLine(searchData, text, searchRange.endLineNumber, 0, resultLen, result, captureMatches, limitResultCount);
+	}
+
+	return result;
+}
+
+function findMatchesInLine(searchData: SearchData, text: string, lineNumber: number, deltaOffset: number, resultLen: number, result: FindMatch[], captureMatches: boolean, limitResultCount: number): number {
+	const wordSeparators = searchData.wordSeparators;
+	if (!captureMatches && searchData.simpleSearch) {
+		const searchString = searchData.simpleSearch;
+		const searchStringLen = searchString.length;
+		const textLength = text.length;
+
+		let lastMatchIndex = -searchStringLen;
+		while ((lastMatchIndex = text.indexOf(searchString, lastMatchIndex + searchStringLen)) !== -1) {
+			if (!wordSeparators || isValidMatch(wordSeparators, text, textLength, lastMatchIndex, searchStringLen)) {
+				result[resultLen++] = new FindMatch(new Range(lineNumber, lastMatchIndex + 1 + deltaOffset, lineNumber, lastMatchIndex + 1 + searchStringLen + deltaOffset), null);
+				if (resultLen >= limitResultCount) {
+					return resultLen;
+				}
+			}
+		}
+		return resultLen;
+	}
+
+	const searcher = new Searcher(searchData.wordSeparators, searchData.regex);
+	let m: RegExpExecArray | null;
+	// Reset regex to search from the beginning
+	searcher.reset(0);
+	do {
+		m = searcher.next(text);
+		if (m) {
+			result[resultLen++] = createFindMatch(new Range(lineNumber, m.index + 1 + deltaOffset, lineNumber, m.index + 1 + m[0].length + deltaOffset), m, captureMatches);
+			if (resultLen >= limitResultCount) {
+				return resultLen;
+			}
+		}
+	} while (m);
+	return resultLen;
+}
+
 class LineFeedCounter {
 
 	private readonly _lineFeedsOffsets: number[];
@@ -224,67 +291,7 @@ export class TextModelSearch {
 	}
 
 	private static _doFindMatchesLineByLine(model: TextModel, searchRange: Range, searchData: SearchData, captureMatches: boolean, limitResultCount: number): FindMatch[] {
-		const result: FindMatch[] = [];
-		let resultLen = 0;
-
-		// Early case for a search range that starts & stops on the same line number
-		if (searchRange.startLineNumber === searchRange.endLineNumber) {
-			const text = model.getLineContent(searchRange.startLineNumber).substring(searchRange.startColumn - 1, searchRange.endColumn - 1);
-			resultLen = this._findMatchesInLine(searchData, text, searchRange.startLineNumber, searchRange.startColumn - 1, resultLen, result, captureMatches, limitResultCount);
-			return result;
-		}
-
-		// Collect results from first line
-		const text = model.getLineContent(searchRange.startLineNumber).substring(searchRange.startColumn - 1);
-		resultLen = this._findMatchesInLine(searchData, text, searchRange.startLineNumber, searchRange.startColumn - 1, resultLen, result, captureMatches, limitResultCount);
-
-		// Collect results from middle lines
-		for (let lineNumber = searchRange.startLineNumber + 1; lineNumber < searchRange.endLineNumber && resultLen < limitResultCount; lineNumber++) {
-			resultLen = this._findMatchesInLine(searchData, model.getLineContent(lineNumber), lineNumber, 0, resultLen, result, captureMatches, limitResultCount);
-		}
-
-		// Collect results from last line
-		if (resultLen < limitResultCount) {
-			const text = model.getLineContent(searchRange.endLineNumber).substring(0, searchRange.endColumn - 1);
-			resultLen = this._findMatchesInLine(searchData, text, searchRange.endLineNumber, 0, resultLen, result, captureMatches, limitResultCount);
-		}
-
-		return result;
-	}
-
-	private static _findMatchesInLine(searchData: SearchData, text: string, lineNumber: number, deltaOffset: number, resultLen: number, result: FindMatch[], captureMatches: boolean, limitResultCount: number): number {
-		const wordSeparators = searchData.wordSeparators;
-		if (!captureMatches && searchData.simpleSearch) {
-			const searchString = searchData.simpleSearch;
-			const searchStringLen = searchString.length;
-			const textLength = text.length;
-
-			let lastMatchIndex = -searchStringLen;
-			while ((lastMatchIndex = text.indexOf(searchString, lastMatchIndex + searchStringLen)) !== -1) {
-				if (!wordSeparators || isValidMatch(wordSeparators, text, textLength, lastMatchIndex, searchStringLen)) {
-					result[resultLen++] = new FindMatch(new Range(lineNumber, lastMatchIndex + 1 + deltaOffset, lineNumber, lastMatchIndex + 1 + searchStringLen + deltaOffset), null);
-					if (resultLen >= limitResultCount) {
-						return resultLen;
-					}
-				}
-			}
-			return resultLen;
-		}
-
-		const searcher = new Searcher(searchData.wordSeparators, searchData.regex);
-		let m: RegExpExecArray | null;
-		// Reset regex to search from the beginning
-		searcher.reset(0);
-		do {
-			m = searcher.next(text);
-			if (m) {
-				result[resultLen++] = createFindMatch(new Range(lineNumber, m.index + 1 + deltaOffset, lineNumber, m.index + 1 + m[0].length + deltaOffset), m, captureMatches);
-				if (resultLen >= limitResultCount) {
-					return resultLen;
-				}
-			}
-		} while (m);
-		return resultLen;
+		return findMatchesLineByLine(lineNumber => model.getLineContent(lineNumber), searchRange, searchData, captureMatches, limitResultCount);
 	}
 
 	public static findNextMatch(model: TextModel, searchParams: SearchParams, searchStart: Position, captureMatches: boolean): FindMatch | null {

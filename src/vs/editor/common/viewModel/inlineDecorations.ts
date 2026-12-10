@@ -103,6 +103,7 @@ export class InlineModelDecorationsComputer implements IInlineDecorationsCompute
 			hasVariableFonts[j - startLineNumber] = false;
 		}
 
+		this._convertUncachedDecorations(modelDecorations);
 		for (let i = 0, len = modelDecorations.length; i < len; i++) {
 			const modelDecoration = modelDecorations[i];
 			const decorationOptions = modelDecoration.options;
@@ -172,6 +173,39 @@ export class InlineModelDecorationsComputer implements IInlineDecorationsCompute
 
 	public onLineMappingChanged(): void {
 		this.reset();
+	}
+
+	/**
+	 * Cache the view decorations of the `modelDecorations` not cached yet, converting their ranges in one call when
+	 * the coordinates converter can: after an edit, every decoration a frame shows is converted again.
+	 */
+	private _convertUncachedDecorations(modelDecorations: IModelDecoration[]): void {
+		const convert = this.coordinatesConverter.convertModelDecorationRangesToViewRanges;
+		if (!convert) {
+			return;
+		}
+		const uncached = modelDecorations.filter(decoration => !this._decorationsCache[decoration.id]);
+		if (uncached.length < 2) {
+			return;
+		}
+		const ranges = new Float64Array(4 * uncached.length);
+		const wholeLine = new Uint8Array(uncached.length);
+		for (let i = 0; i < uncached.length; i++) {
+			const range = uncached[i].range;
+			ranges[4 * i] = range.startLineNumber;
+			ranges[4 * i + 1] = range.startColumn;
+			ranges[4 * i + 2] = range.endLineNumber;
+			ranges[4 * i + 3] = range.endColumn;
+			wholeLine[i] = uncached[i].options.isWholeLine ? 1 : 0;
+		}
+		const viewRanges = convert.call(this.coordinatesConverter, ranges, wholeLine);
+		if (!viewRanges) {
+			return;
+		}
+		for (let i = 0; i < uncached.length; i++) {
+			const viewRange = new Range(viewRanges[4 * i], viewRanges[4 * i + 1], viewRanges[4 * i + 2], viewRanges[4 * i + 3]);
+			this._decorationsCache[uncached[i].id] = new ViewModelDecoration(viewRange, uncached[i].options);
+		}
 	}
 
 	private _getOrCreateViewModelDecoration(modelDecoration: IModelDecoration): ViewModelDecoration {

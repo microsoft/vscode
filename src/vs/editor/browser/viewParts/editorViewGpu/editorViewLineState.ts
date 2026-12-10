@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { FoldingControlInput, LineInput } from './editorViewTypes.js';
+import { FoldingControlInput, ViewLineInput } from './editorViewTypes.js';
 
 /** Folding controls to send for the lines from `start`. */
 export interface IFoldingControlsRun {
@@ -45,10 +45,17 @@ export class EditorViewLineState {
 	}
 
 	/** The renderer replaced `deleteCount` lines at 0-based `start` with `lines`. */
-	public replaceLines(start: number, deleteCount: number, lines: readonly LineInput[]): void {
+	public replaceLines(start: number, deleteCount: number, lines: readonly ViewLineInput[]): void {
 		this._foldingControls.splice(start, deleteCount, ...lines.map(line => line.foldingControl ?? null));
 		this._guideCounts.splice(start, deleteCount, ...lines.map(() => 0));
 		this._activeGuides.splice(start, deleteCount, ...lines.map(() => 0));
+	}
+
+	/** The renderer released lines `[start, end)`: what it has of them is unknown until they are sent again. */
+	public forgetLines(start: number, end: number): void {
+		for (const values of [this._foldingControls, this._guideCounts, this._activeGuides]) {
+			values.fill(undefined, start, Math.min(end, values.length));
+		}
 	}
 
 	/**

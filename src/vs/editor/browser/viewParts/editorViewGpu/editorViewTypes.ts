@@ -8,6 +8,10 @@
  * Keep this subset independent of npm so OSS and Monaco compile without it.
  * Positions are zero-based UTF-16; colors are packed 0xRRGGBBAA.
  */
+
+import type { RustDecorationsTrees, RustInjectedText, RustViewLinesTokens, RustViewModelLines } from '../../../common/model/rustEditorCore/rustEditorCoreTypes.js';
+import type { IRange } from '../../../common/core/range.js';
+
 export interface EditorViewConfig {
 	fontFamily: string;
 	fontSize: number;
@@ -68,6 +72,9 @@ export interface EditorViewConfig {
 	cursorWidth?: number;
 	cursorHeight?: number;
 }
+
+/** The part of the config that follows the cursors (see {@link EditorView.setCursorState}). */
+export type CursorStateInput = Pick<EditorViewConfig, 'activeLine' | 'cursors'> & Required<Pick<EditorViewConfig, 'selections' | 'highlightLines' | 'highlightContent'>>;
 
 export type CursorStyle = 'line' | 'line-thin' | 'block' | 'block-outline' | 'underline' | 'underline-thin';
 export type FoldingControlInput = 'expanded' | 'expanded-auto-hide' | 'collapsed';
@@ -134,6 +141,29 @@ export interface LineInput {
 	inlineBoxes?: InlineBoxInput[];
 }
 
+/** A line whose text, soft wrapping and syntax tokens come from view model lines (see {@link EditorView.replaceLinesFromViewLines}). */
+export interface ViewLineInput extends Omit<LineInput, 'text' | 'tokens' | 'continuesWithWrappedLine' | 'fauxIndentLength'> {
+	/** Layers of sorted, non-overlapping runs painted over the line's tokens in order, as `applyTextStyleRuns` paints them. */
+	textStyles?: (readonly ITextStyleRunInput[])[];
+}
+
+/** Paint over 0-based columns `[start, end)`, as `ITextStyleRun`; a `box` adds an inline box per token piece it covers. */
+export interface ITextStyleRunInput {
+	readonly start: number;
+	readonly end: number;
+	readonly style: {
+		readonly foreground?: number;
+		readonly opacity?: number;
+		readonly bold?: boolean;
+		readonly italic?: boolean;
+		readonly lines?: { readonly underline: boolean; readonly strikethrough: boolean; readonly color?: number; readonly style?: 'dotted' };
+		readonly fontFamily?: string;
+		readonly fontSize?: number;
+		readonly collapsed?: boolean;
+		readonly box?: Omit<InlineBoxInput, 'startColumn' | 'endColumn' | 'width'>;
+	};
+}
+
 /**
  * Space and a background around columns `[startColumn, endColumn)`, like a
  * padded CSS inline element; with equal columns, only space (`width`).
@@ -185,6 +215,29 @@ export interface DecorationInput extends SelectionInput {
 
 export interface DecorationRangeInput extends SelectionInput {
 	includeNewLines?: boolean;
+}
+
+/** How the decorations of one options key paint (see {@link EditorView.syncDecorations}). */
+export interface DecorationPaintInput {
+	kinds: DecorationKindInput[];
+	styleId?: number;
+	zIndex?: number;
+	wholeLine?: boolean;
+	fillLineBreak?: boolean;
+	includeNewLines?: boolean;
+	showIfCollapsed?: boolean;
+	/** Return a record of each decoration, for paint the host draws itself. */
+	hostRecord?: boolean;
+	hideInComments?: boolean;
+	hideInStrings?: boolean;
+}
+
+export interface DecorationsQuery {
+	viewRange: IRange;
+	ownerId: number;
+	filterOutValidation: boolean;
+	filterFontDecorations: boolean;
+	versionId: number;
 }
 
 export type ModelDeltaInput =
@@ -275,13 +328,49 @@ export interface EditorView {
 	 * whose content hosts send before the renderer reads them. Absent in npm 0.0.1.
 	 */
 	spliceLines?(start: number, deleteCount: number, insertCount: number): void;
+	/**
+	 * Replace `lines.length` lines from `start` with view lines `start + 1` onwards of `source`, view
+	 * model lines of the Rust editor core in this module, reading their text, soft wrapping and syntax
+	 * tokens in WASM. Token colors index `colorMap`, `defaultForeground` past its end. Returns the
+	 * indices of the lines with injected text, whose paint the host applies by replacing them. Absent
+	 * in npm releases.
+	 */
+	replaceLinesFromViewLines?<T extends RustInjectedText>(start: number, lines: readonly ViewLineInput[], source: RustViewModelLines<T>, tokens: RustViewLinesTokens<T>, colorMap: Uint32Array, defaultForeground: number): number[];
+	/**
+	 * Release lines to keep what they hold within `maxBytes`: farthest first from `keep[0]` (the lines
+	 * on screen), never those in `keep`. Returns the released 0-based `[start, end)` pairs, which read
+	 * as empty until sent again. Absent in npm releases.
+	 */
+	trimLines?(maxBytes: number, keep: readonly { start: number; end: number }[]): Uint32Array;
 	/** Absent in npm 0.0.1; hosts must check before enabling bracket guide paint. */
 	setBracketGuides?(start: number, guides: BracketGuideInput[][]): void;
 	/** Folding controls for consecutive view lines from `start`; other lines keep theirs. Absent in npm 0.0.1. */
 	setFoldingControls?(start: number, controls: (FoldingControlInput | null)[]): void;
 	/** Absent in npm 0.0.1; hosts must check before rendering padding or view zones. */
 	setVerticalLayout?(layout: VerticalLayoutInput): void;
+	/**
+	 * Paint the decorations of a 1-based view range of `source`, read in place from `trees`, the
+	 * Rust editor core's decorations of its model, as `getDecorationsInViewport` gives them with
+	 * `query`'s filters: their content paint replaces this view's decorations. The view asks
+	 * `resolvePaint` once per options key it doesn't know, until {@link clearDecorationPaints}.
+	 * Returns the view range and key of each decoration whose paint has `hostRecord`, and the model
+	 * ranges read. Absent in npm releases.
+	 */
+	syncDecorations?<T extends RustInjectedText>(
+		trees: RustDecorationsTrees,
+		source: RustViewModelLines<T>,
+		query: DecorationsQuery,
+		resolvePaint: (key: number) => DecorationPaintInput | null,
+		isVisible: (range: IRange, hideIn: { comments: boolean; strings: boolean }) => boolean,
+	): { records: { range: IRange; key: number }[]; modelRanges: IRange[] };
+	/** Forget every resolved options key paint (see {@link syncDecorations}). */
+	clearDecorationPaints?(): void;
 	setConfig(config: EditorViewConfig): void;
+	/**
+	 * Set the cursor state on its own, without the rest of the config crossing again; it holds over
+	 * {@link setConfig}'s from then on. Absent in npm releases.
+	 */
+	setCursorState?(state: CursorStateInput): void;
 	setViewport(viewport: { width: number; height: number; scrollTop?: number; scrollLeft?: number; devicePixelRatio?: number }): void;
 	decorationRanges(ranges: DecorationRangeInput[]): { line: number; left: number; width: number; continuesOnNextLine: boolean }[][];
 	maxLineWidth(startLine: number, endLine: number): number;

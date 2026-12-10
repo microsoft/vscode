@@ -21,7 +21,7 @@ import { ILanguageSelection } from './languages/language.js';
 import { IBracketPairsTextModelPart } from './textModelBracketPairs.js';
 import { IModelContentChangedEvent, IModelDecorationsChangedEvent, IModelLanguageChangedEvent, IModelLanguageConfigurationChangedEvent, IModelOptionsChangedEvent, IModelTokensChangedEvent, LineInjectedText, ModelFontChangedEvent, ModelLineHeightChangedEvent } from './textModelEvents.js';
 import { IModelContentChange } from './model/mirrorTextModel.js';
-import { IGuidesTextModelPart } from './textModelGuides.js';
+import { IActiveIndentGuideInfo, IGuidesTextModelPart } from './textModelGuides.js';
 import { ITokenizationTextModelPart } from './tokenizationTextModelPart.js';
 import { UndoRedoGroup } from '../../platform/undoRedo/common/undoRedo.js';
 import { TokenArray } from './tokens/lineTokens.js';
@@ -29,6 +29,8 @@ import { IEditorModel } from './editorCommon.js';
 import { TextModelEditSource } from './textModelEditSource.js';
 import { TextEdit } from './core/edits/textEdit.js';
 import { IViewModel } from './viewModel.js';
+import type { ITextCursorOperations } from './cursor/cursorCoreOperations.js';
+import type { RustDecorationsTrees } from './model/rustEditorCore/rustEditorCoreTypes.js';
 
 /**
  * Vertical Lane in the overview ruler of the editor.
@@ -1166,6 +1168,20 @@ export interface ITextModel {
 	getDecorationsInRange(range: IRange, ownerId?: number, filterOutValidation?: boolean, filterFontDecorations?: boolean, onlyMinimapDecorations?: boolean, onlyMarginDecorations?: boolean): IModelDecoration[];
 
 	/**
+	 * The part of {@link getDecorationsInRange} that the model's decoration providers give (bracket pair
+	 * colorization, font tokens), without its own decorations.
+	 * @internal
+	 */
+	getProvidedDecorationsInRange?(range: IRange, ownerId?: number, filterOutValidation?: boolean, filterFontDecorations?: boolean): IModelDecoration[];
+
+	/**
+	 * The Rust editor core's decorations trees of this model, when they keep its decorations, for a renderer of
+	 * the same `@vscode/editor-view` module to read in place.
+	 * @internal
+	 */
+	getRustDecorationsTrees?(): RustDecorationsTrees | undefined;
+
+	/**
 	 * Gets all the decorations as an array.
 	 * @param ownerId If set, it will ignore decorations belonging to other owners.
 	 * @param filterOutValidation If set, it will ignore decorations specific to validation (i.e. warnings, errors).
@@ -1427,6 +1443,12 @@ export interface ITextModel {
 	getLineIndentColumn(lineNumber: number): number;
 
 	/**
+	 * The editor core's cursor operations over this model's text, when the core keeps it.
+	 * @internal
+	 */
+	getTextCursorOperations?(): ITextCursorOperations | undefined;
+
+	/**
 	 * Returns an object that can be used to query brackets.
 	 * @internal
 	*/
@@ -1545,6 +1567,12 @@ export interface IReadonlyTextBuffer {
 	getOffsetAt(lineNumber: number, column: number): number;
 	getPositionAt(offset: number): Position;
 	getRangeAt(offset: number, length: number): Range;
+	/**
+	 * `getRangeAt(start, end - start)` of each `[start, end]` pair of `offsets`, as
+	 * `[startLineNumber, startColumn, endLineNumber, endColumn]` per pair, when the buffer computes them in one
+	 * call. `undefined` otherwise.
+	 */
+	getRangesAt?(offsets: Float64Array): Float64Array | undefined;
 
 	getValueInRange(range: Range, eol: EndOfLinePreference): string;
 	createSnapshot(preserveBOM: boolean): ITextSnapshot;
@@ -1600,6 +1628,31 @@ export class SearchData {
 export interface ITextBuffer extends IReadonlyTextBuffer, IDisposable {
 	setEOL(newEOL: '\r\n' | '\n'): void;
 	applyEdits(rawOperations: ValidAnnotatedEditOperation[], recordTrimAutoWhitespace: boolean, computeUndoEdits: boolean): ApplyEditsResult;
+	/**
+	 * What `guessIndentation` guesses for this buffer, from a buffer that reads its own lines faster than
+	 * its line getters can; `undefined` to read them through those.
+	 */
+	guessIndentation?(defaultTabSize: number, defaultInsertSpaces: boolean): { tabSize: number; insertSpaces: boolean } | undefined;
+	/**
+	 * `IGuidesTextModelPart.getLinesIndentGuides` of a model of this buffer, computed by a buffer that reads
+	 * its own lines faster than its line getters can; `undefined` to read them through those.
+	 */
+	getLinesIndentGuides?(startLineNumber: number, endLineNumber: number, options: IIndentGuidesOptions): number[] | undefined;
+	/** `IGuidesTextModelPart.getActiveIndentGuide`, like {@link getLinesIndentGuides}. */
+	getActiveIndentGuide?(lineNumber: number, minLineNumber: number, maxLineNumber: number, options: IIndentGuidesOptions): IActiveIndentGuideInfo | undefined;
+	/** Cursor operations over this buffer's text, computed by a buffer that reads its own lines faster than its line getters can. */
+	getCursorOperations?(): ITextCursorOperations | undefined;
+}
+
+/**
+ * What indent guides read of a model besides its text: its options' tab and indent sizes, and whether its
+ * language's folding rules are `offSide`.
+ * @internal
+ */
+export interface IIndentGuidesOptions {
+	readonly tabSize: number;
+	readonly indentSize: number;
+	readonly offSide: boolean;
 }
 
 /**

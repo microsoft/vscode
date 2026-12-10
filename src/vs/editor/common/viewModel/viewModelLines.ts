@@ -15,9 +15,12 @@ import * as viewEvents from '../viewEvents.js';
 import { createModelLineProjection, IModelLineProjection } from './modelLineProjection.js';
 import { ILineBreaksComputer, ModelLineProjectionData, InjectedText, ILineBreaksComputerFactory, ILineBreaksComputerContext } from '../modelLineProjectionData.js';
 import { ConstantTimePrefixSumComputer } from '../model/prefixSumComputer.js';
-import { ViewLineData } from '../viewModel.js';
+import { OverviewRulerDecorationsGroup, ViewLineData } from '../viewModel.js';
+import type { IColorTheme } from '../../../platform/theme/common/themeService.js';
 import { ICoordinatesConverter, IdentityCoordinatesConverter } from '../coordinatesConverter.js';
 import { LineInjectedText } from '../textModelEvents.js';
+import { RustViewLinesSource } from '../model/rustEditorCore/rustEditorCoreTypes.js';
+import type { IViewCursorHost, IViewCursorOperations } from '../cursor/cursorCoreOperations.js';
 
 export interface IViewModelLines extends IDisposable {
 	createCoordinatesConverter(): ICoordinatesConverter;
@@ -45,6 +48,34 @@ export interface IViewModelLines extends IDisposable {
 	getViewLineContinuesWithWrappedLine(viewLineNumber: number): boolean;
 	getViewLineData(viewLineNumber: number): ViewLineData;
 	getViewLinesData(viewStartLineNumber: number, viewEndLineNumber: number, needed: boolean[]): Array<ViewLineData | null>;
+	/**
+	 * `strings.getCharContainingOffset` on a view line at `column`: the start column and text of the character
+	 * (grapheme cluster) there, empty at the end of the line, when these lines find it without handing out the
+	 * whole line. `undefined` otherwise.
+	 */
+	getViewLineCharContainingColumn?(viewLineNumber: number, column: number): [startColumn: number, text: string] | undefined;
+	/**
+	 * The metadata of the token at `column` of a view line, as `getViewLineData(viewLineNumber).tokens` finds it,
+	 * when these lines find it without building the line's data. `undefined` otherwise.
+	 */
+	getViewLineTokenMetadataAt?(viewLineNumber: number, column: number): number | undefined;
+	/**
+	 * The view line numbers of model positions, as the coordinates converter's `getViewLineNumberOfModelPosition`
+	 * gives them, when these lines convert them in one call. `undefined` otherwise.
+	 */
+	getViewLineNumbersOfModelPositions?(modelLineNumbers: readonly number[], modelColumns: readonly number[]): ArrayLike<number> | undefined;
+	/**
+	 * `ViewModel.getAllOverviewRulerDecorations` for the decorations of `ownerId` (or none), with the view
+	 * model's filters, colored in `theme`, when these lines compute it from their model's decorations
+	 * themselves. `undefined` otherwise.
+	 */
+	getOverviewRulerDecorations?(ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, theme: IColorTheme): OverviewRulerDecorationsGroup[] | undefined;
+	/** Forget the overview ruler colors resolved for the theme: it changed. */
+	invalidateOverviewRulerColors?(): void;
+	/** The Rust editor core's lines, when these are they (see `IViewModel.getRustViewLines`). */
+	getRustSource?(): RustViewLinesSource;
+	/** The editor core's cursor operations over these lines, for the view model `host`, when the core keeps them. */
+	createCursorOperations?(host: IViewCursorHost): IViewCursorOperations | undefined;
 
 	getDecorationsInRange(range: Range, ownerId: number, filterOutValidation: boolean, filterFontDecorations: boolean, onlyMinimapDecorations: boolean, onlyMarginDecorations: boolean): IModelDecoration[];
 	/**
@@ -328,7 +359,8 @@ export class ViewModelLinesFromProjectedModel implements IViewModelLines {
 			},
 			getLineInjectedText: (lineNumber: number): LineInjectedText[] => {
 				return this.model.getLineInjectedText(lineNumber, this._editorId);
-			}
+			},
+			getTextBuffer: () => this.model.getTextBuffer(),
 		};
 		return lineBreaksComputerFactory.createLineBreaksComputer(context, this.fontInfo, this.tabSize, this.wrappingColumn, this.wrappingIndent, this.wordBreak, this.wrapOnEscapedLineFeeds, this.useTwoCellFullwidthCharacters);
 	}
