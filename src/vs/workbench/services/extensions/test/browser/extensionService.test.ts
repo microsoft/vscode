@@ -43,7 +43,7 @@ import { ExtensionRunningLocation } from '../../common/extensionRunningLocation.
 import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLocationTracker.js';
 import { ActivationKind, IExtensionHost, IExtensionService, IWillActivateEvent } from '../../common/extensions.js';
 import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
-import { ILifecycleService, ShutdownReason } from '../../../lifecycle/common/lifecycle.js';
+import { ILifecycleService, IWillShutdownEventJoiner, ShutdownReason } from '../../../lifecycle/common/lifecycle.js';
 import { IRemoteAgentConnection, IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
 import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
 import { WorkspaceTrustEnablementService } from '../../../workspaces/common/workspaceTrust.js';
@@ -349,6 +349,22 @@ suite('ExtensionService', () => {
 			stopStepsBeforeLastJoiners: ['drain locks 1', 'drain locks 2', 'drain locks 3'],
 			disconnected: ['disconnect 3', 'disconnect 2', 'disconnect 1'],
 		});
+	});
+
+	test('A window that is closing waits for the extension locks under a label of its own', () => {
+		const joinerIds: string[] = [];
+
+		(<TestLifecycleService>instantiationService.get(ILifecycleService)).fireWillShutdown({
+			reason: ShutdownReason.CLOSE,
+			token: CancellationToken.None,
+			joiners: () => [],
+			force: () => { },
+			join(_promiseOrPromiseFn: Promise<void> | (() => Promise<void>), joiner: IWillShutdownEventJoiner) {
+				joinerIds.push(joiner.id);
+			},
+		});
+
+		assert.deepStrictEqual(joinerIds, ['join.drainExtensionLocks', 'join.stopExtensionHosts']);
 	});
 
 	test('Extension host disposed when awaited', async () => {

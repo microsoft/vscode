@@ -209,13 +209,14 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
 		}));
 
 		this._register(this._lifecycleService.onWillShutdown(event => {
+			// Tasks that hold an extension lock store state, so they finish before the window can no
+			// longer store it. This is a joiner of its own so that a window that takes long to
+			// close says what it is waiting for.
+			event.join(this._extensionHostManagers.drainExtensionLocks(), {
+				id: 'join.drainExtensionLocks',
+				label: nls.localize('drainExtensionLocks', "Waiting for extensions to finish their work"),
+			});
 			if (this._remoteAgentService.getConnection()) {
-				// The extension hosts are stopped last, when the window may no longer be able to
-				// store state. Tasks that hold an extension lock store state, so they finish now.
-				event.join(this._extensionHostManagers.drainExtensionLocks(), {
-					id: 'join.drainExtensionLocks',
-					label: nls.localize('drainExtensionLocks', "Waiting for Extensions to Finish"),
-				});
 				event.join(async () => {
 					// We need to disconnect the management connection before killing the local extension host.
 					// Otherwise, the local extension host might terminate the underlying tunnel before the
