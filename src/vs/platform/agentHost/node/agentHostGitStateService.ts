@@ -9,7 +9,7 @@ import { isDefined } from '../../../base/common/types.js';
 import { URI } from '../../../base/common/uri.js';
 import { Emitter } from '../../../base/common/event.js';
 import { ILogService } from '../../log/common/log.js';
-import { IAgentHostGitStateService, IPullRequestLookupFailure, IRefreshSessionGitStateOptions, IRecordedPullRequestAssociationResult, META_GIT_DATA_STATE, META_GIT_STATE, META_GITHUB_DATA_STATE, META_PENDING_RECORDED_PULL_REQUESTS, META_SOURCE_CONTROL_STATE } from '../common/agentHostGitStateService.js';
+import { IAgentHostGitStateService, IDraftPullRequestCheckout, IPullRequestLookupFailure, IRefreshSessionGitStateOptions, IRecordedPullRequestAssociationResult, META_GIT_DATA_STATE, META_GIT_STATE, META_GITHUB_DATA_STATE, META_PENDING_RECORDED_PULL_REQUESTS, META_SOURCE_CONTROL_STATE } from '../common/agentHostGitStateService.js';
 import { AgentHostAutoAttachPullRequestsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { AgentHostAutoAttachPullRequestsSettingId } from '../common/agentService.js';
 import { CopilotCliVSCodeAssignmentContextKey } from '../common/copilotCliConfig.js';
@@ -113,6 +113,8 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	private readonly _gitHubStateSaves = new SequencerByKey<string>();
 	private readonly _pendingPullRequestWrites = new SequencerByKey<string>();
 	private readonly _pendingPullRequests = new Map<string, Promise<readonly IPendingRecordedPullRequest[]>>();
+	/** The pull requests whose head branch the Checkout operation of a draft checked out in its folder, by session. */
+	private readonly _draftPullRequestCheckouts = new Map<string, IDraftPullRequestCheckout>();
 	private readonly _unavailableCredentialSessions = new Map<string, string>();
 	private readonly _pullRequestAssociationResolver: AgentHostPullRequestAssociationResolver;
 	/** Set while a lookup reached the auto-attach experiment's divergence before the assignment context arrived. */
@@ -156,6 +158,7 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 			this._recordedAdditionalFolders.delete(sessionKey);
 			this._repositoryGenerations.delete(sessionKey);
 			this._pendingPullRequests.delete(sessionKey);
+			this._draftPullRequestCheckouts.delete(sessionKey);
 			for (const [key, session] of this._announcedGitStateRefreshes) {
 				if (key === sessionKey || session === sessionKey) {
 					this._announcedGitStateRefreshes.delete(key);
@@ -1233,6 +1236,20 @@ export class AgentHostGitStateService extends Disposable implements IAgentHostGi
 	getGitHubState(key: string): ISessionGitHubState | undefined {
 		const folder = resolveGitHubStateFolder(this._stateManager, key);
 		return readFolderGitHubState(this._stateManager.getSessionState(folder.sessionUri)?._meta, folder.folderKey);
+	}
+
+	setDraftPullRequestCheckout(sessionKey: string, checkout: IDraftPullRequestCheckout | undefined): void {
+		if (checkout) {
+			this._draftPullRequestCheckouts.set(sessionKey, checkout);
+		} else {
+			this._draftPullRequestCheckouts.delete(sessionKey);
+		}
+	}
+
+	takeDraftPullRequestCheckout(sessionKey: string): IDraftPullRequestCheckout | undefined {
+		const checkout = this._draftPullRequestCheckouts.get(sessionKey);
+		this._draftPullRequestCheckouts.delete(sessionKey);
+		return checkout;
 	}
 
 	async associateRecordedPullRequest(chat: string, pullRequestUrl: string, source?: IAgentHostCredentialSource): Promise<boolean> {

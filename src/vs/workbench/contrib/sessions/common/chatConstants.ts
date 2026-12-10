@@ -30,3 +30,4 @@ export const NEW_SESSION_WELCOME_GRAPHIC_SETTING = 'sessions.chat.welcomeGraphic
 export const NEW_SESSION_WELCOME_GRAPHICS = ['none', 'windowOverview', 'windowOverviewStatic', 'workingCopies', 'workingCopiesStatic', 'windowComparison'] as const;
 export type NewSessionWelcomeGraphicKind = typeof NEW_SESSION_WELCOME_GRAPHICS[number];
 export const NEW_SESSION_CONNECTOR_RECOMMENDATIONS_SETTING = 'sessions.chat.experimental.connectorRecommendations';
+export const BRANCH_PICKER_PULL_REQUESTS_SETTING = 'sessions.chat.branchPicker.pullRequests.enabled';

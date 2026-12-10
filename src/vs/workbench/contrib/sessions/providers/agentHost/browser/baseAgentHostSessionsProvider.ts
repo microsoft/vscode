@@ -53,7 +53,7 @@ import { branchChangesetLabel, buildBranchChangesetUri, buildFolderChangesetOwne
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { parseGitHubIssueUrl, parseGitHubPullRequestUrl } from '../../../../../../platform/github/common/githubUrls.js';
 import { getEffectiveAgents } from '../../../../../../platform/agentHost/common/customAgents.js';
-import { KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { getSessionPullRequestUrl, KNOWN_MODE_VALUES, omitAutomationSessionTemplateConfigValues, SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
 import { filterSessionConfigValues, getChatConfigChain, getChatConfigWriteTarget, getEffectiveSessionApprovalValue, hasChatConfigProperties, isChatConfigProperty, mergeChatConfigChain, getSessionApprovalProperty, getSessionWorkspaceProperties, isSessionConfigWritable, readSessionIsolation, validateChatConfigWrite, validateSessionConfigWrite, writeSessionIsolation } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { ChatAgentFilesLocationsSettingId, ChatHookFilesLocationsSettingId, getChatSensitiveEditLocations, mergeChatSensitiveEditLocations, readChatSensitiveEditLocations, type IChatSensitiveEditLocation } from '../../../../../../platform/chat/common/chatSettings.js';
 import { applyLegacyAutomationSessionConfig } from '../../../../../../platform/agentHost/common/automationConfig.js';
@@ -546,6 +546,7 @@ function isSessionIsolation(value: unknown): value is SessionIsolation {
 function isGloballyRememberedSessionConfigKey(property: string): boolean {
 	return property !== SessionConfigKey.Branch
 		&& property !== SessionConfigKey.Isolation
+		&& property !== SessionConfigKey.PullRequestUrl
 		&& property !== 'target'
 		&& property !== 'baseBranch'
 		&& property !== 'effectiveApprovalMode'
@@ -4178,9 +4179,17 @@ class NewSession extends Disposable {
 	 * first send and discards the folder warm-up. The worktree base branch is
 	 * dropped with the isolation, so the folder draft uses its checked-out
 	 * branch until Send.
+	 *
+	 * A pull request the draft picked after it was created is only sent with
+	 * the first request too: the host merges that request's config into this
+	 * one, so it could not drop the pull request once another branch replaced it.
 	 */
 	private _getEagerCreateConfigValues(): Record<string, unknown> | undefined {
-		const values = this.getConfigValues();
+		let values = this.getConfigValues();
+		if (values && getSessionPullRequestUrl(values) !== undefined && values[SessionConfigKey.PullRequestUrl] !== this._initialPullRequestUrl) {
+			values = { ...values };
+			delete values[SessionConfigKey.PullRequestUrl];
+		}
 		const config = this._config;
 		if (!values || !config || !this._createsInPickedFolder()) {
 			return values;
@@ -7401,6 +7410,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 			validateSessionConfigWrite(config.schema, config.values, property, normalizedValue, true);
 			const workspace = getSessionWorkspaceProperties(config.schema);
 			newSession.beginResolveConfigSync();
+			this._unsetReplacedPullRequest(newSession, config, [property]);
 			if (property === workspace.isolation?.key) {
 				// Mirror the host default so the chip does not flash while the config resolves.
 				const repository = newSession.session.workspace.get()?.folders[0]?.gitRepository;
@@ -7956,6 +7966,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 
 		newSession.beginResolveConfigSync();
+		this._unsetReplacedPullRequest(newSession, config, Object.keys(values));
 		for (const property of unsetProperties ?? []) {
 			newSession.setConfigValue(property, undefined);
 		}
@@ -7964,6 +7975,17 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		this._onDidChangeSessionConfig.fire(sessionId);
 		await newSession.trackConfigResolution(this._refreshNewSessionConfig(newSession, { expected: values }));
+	}
+
+	/**
+	 * Unsets the pull request the draft starts from when `properties` choose its isolation or base branch instead: the
+	 * host checks a pull request out into a worktree of its own, whatever isolation and base branch are chosen with it.
+	 */
+	private _unsetReplacedPullRequest(newSession: NewSession, config: ResolveSessionConfigResult, properties: readonly string[]): void {
+		const workspace = getSessionWorkspaceProperties(config.schema);
+		if (getSessionPullRequestUrl(config.values) !== undefined && properties.some(property => property === workspace.isolation?.key || property === workspace.baseBranch?.key)) {
+			newSession.setConfigValue(SessionConfigKey.PullRequestUrl, undefined);
+		}
 	}
 
 	clearSessionConfig(sessionId: string): void {

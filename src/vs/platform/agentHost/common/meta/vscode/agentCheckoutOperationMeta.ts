@@ -11,6 +11,7 @@ interface IHasCheckoutOperationMeta {
 
 const TREEISH_META_KEY = 'treeish';
 const PRE_CHECKOUT_ACTION_META_KEY = 'preCheckoutAction';
+const PULL_REQUEST_URL_META_KEY = 'pullRequestUrl';
 const DIRTY_WORKING_TREE_ERROR_REASON = 'dirtyWorkingTree';
 const ERROR_REASON_KEY = 'reason';
 
@@ -19,12 +20,19 @@ export const enum CheckoutOperationPreAction {
 	Commit = 'commit',
 }
 
-/** Creates request metadata for a Checkout changeset operation. */
-export function checkoutOperationMeta(treeish: string, preCheckoutAction?: CheckoutOperationPreAction): Record<string, unknown> {
+/**
+ * Creates request metadata for a Checkout changeset operation. With `pullRequestUrl`, `treeish` is the head branch of
+ * that pull request: the host fetches it from the remote of the pull request's repository and, when no local branch of
+ * that name exists, creates one tracking it before checking it out.
+ */
+export function checkoutOperationMeta(treeish: string, preCheckoutAction?: CheckoutOperationPreAction, pullRequestUrl?: string): Record<string, unknown> {
 	return {
 		[TREEISH_META_KEY]: treeish,
 		...(preCheckoutAction
 			? { [PRE_CHECKOUT_ACTION_META_KEY]: preCheckoutAction }
+			: {}),
+		...(pullRequestUrl
+			? { [PULL_REQUEST_URL_META_KEY]: pullRequestUrl }
 			: {}),
 	};
 }
@@ -49,6 +57,12 @@ export function readCheckoutOperationPreAction(source: IHasCheckoutOperationMeta
 	return preCheckoutAction === CheckoutOperationPreAction.Stash || preCheckoutAction === CheckoutOperationPreAction.Commit
 		? preCheckoutAction
 		: undefined;
+}
+
+/** Reads the pull request whose head branch a Checkout changeset operation checks out, if any. */
+export function readCheckoutOperationPullRequestUrl(source: IHasCheckoutOperationMeta): string | undefined {
+	const pullRequestUrl = source._meta?.[PULL_REQUEST_URL_META_KEY];
+	return typeof pullRequestUrl === 'string' && pullRequestUrl.length > 0 ? pullRequestUrl : undefined;
 }
 
 /** Creates structured error data for a Checkout operation blocked by a dirty working tree. */

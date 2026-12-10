@@ -6,16 +6,19 @@
 import { CancellationToken } from '../../../base/common/cancellation.js';
 import { URI } from '../../../base/common/uri.js';
 import { localize } from '../../../nls.js';
+import { parsePullRequestUrl } from '../../github/common/githubUrls.js';
 import { ILogService } from '../../log/common/log.js';
 import { AGENT_HOST_CHECKOUT_CHANGESET_OPERATION_ID, type IChangesetOperationHandler } from '../common/agentHostChangesetOperationService.js';
 import { CheckoutBlockedByLocalChangesError, IAgentHostGitService } from '../common/agentHostGitService.js';
+import { IAgentHostGitStateService } from '../common/agentHostGitStateService.js';
 import { ChangesetKind, parseChangesetUri } from '../common/changesetUri.js';
-import { CheckoutOperationPreAction, checkoutOperationDirtyWorkingTreeErrorData, readCheckoutOperationPreAction, readCheckoutOperationTreeish } from '../common/meta/agentCheckoutOperationMeta.js';
+import { CheckoutOperationPreAction, checkoutOperationDirtyWorkingTreeErrorData, readCheckoutOperationPreAction, readCheckoutOperationPullRequestUrl, readCheckoutOperationTreeish } from '../common/meta/agentCheckoutOperationMeta.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from '../common/state/protocol/channels-changeset/commands.js';
 import { AHP_SESSION_NOT_FOUND, JsonRpcErrorCodes, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { SessionState } from '../common/state/sessionState.js';
 import { resolveChangesetOwnerScope } from './agentHostBranchChangesetScope.js';
 import { AgentHostStateManager, IAgentHostStateManager } from './agentHostStateManager.js';
+import { findRemoteForRepository, toRemoteBranch } from './shared/worktreeIsolation.js';
 
 export class AgentHostCheckoutOperationHandler implements IChangesetOperationHandler {
 
@@ -28,6 +31,7 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 		@IAgentHostGitService private readonly _gitService: IAgentHostGitService,
 		@ILogService private readonly _logService: ILogService,
 		@IAgentHostStateManager private readonly _stateManager: AgentHostStateManager,
+		@IAgentHostGitStateService private readonly _gitStateService: IAgentHostGitStateService,
 	) { }
 
 	async invoke(params: InvokeChangesetOperationParams, token: CancellationToken): Promise<InvokeChangesetOperationResult> {
@@ -54,9 +58,11 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 		}
 
 		const workingDirectory = URI.parse(workingDirectoryValue);
-		if (treeish.startsWith('-') || !await this._gitService.branchExists(workingDirectory, treeish)) {
+		const pullRequestUrl = readCheckoutOperationPullRequestUrl(params);
+		if (treeish.startsWith('-') || (!pullRequestUrl && !await this._gitService.branchExists(workingDirectory, treeish))) {
 			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.checkout.branchInvalid', "Branch '{0}' is not an existing local branch.", treeish));
 		}
+		const createdBranch = pullRequestUrl ? await this._preparePullRequestBranch(workingDirectory, treeish, pullRequestUrl, token) : false;
 		this._throwIfCancelled(token);
 		const preCheckoutAction = readCheckoutOperationPreAction(params);
 		if (preCheckoutAction) {
@@ -68,6 +74,10 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 		try {
 			await this._gitService.checkout(workingDirectory, treeish);
 		} catch (error) {
+			// Git refuses to overwrite local changes before it switches branches, so the branch created for the checkout can go
+			if (createdBranch && error instanceof CheckoutBlockedByLocalChangesError) {
+				await this._gitService.deleteRefs(workingDirectory, [`refs/heads/${treeish}`]).catch(deleteError => this._logService.warn(`[AgentHostCheckoutOperationHandler] Could not delete ${treeish} after local changes blocked its checkout`, deleteError));
+			}
 			this._throwIfCancelled(token);
 
 			if (!preCheckoutAction && error instanceof CheckoutBlockedByLocalChangesError) {
@@ -80,8 +90,43 @@ export class AgentHostCheckoutOperationHandler implements IChangesetOperationHan
 
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.checkout.failed', "Failed to check out '{0}': {1}", treeish, error instanceof Error ? error.message : String(error)));
 		}
+		this._gitStateService.setDraftPullRequestCheckout?.(scope.sessionUri, pullRequestUrl ? { pullRequestUrl, branchName: treeish } : undefined);
 
 		return { message: { markdown: localize('agentHost.changeset.checkout.checkedOut', "Checked out branch `{0}`.", treeish) } };
+	}
+
+	/**
+	 * Fetches `headRef`, the head branch of the pull request at `pullRequestUrl`, from the remote of the pull request's
+	 * repository, and creates a local branch of that name tracking it unless one exists, which is checked out as it is.
+	 * @returns Whether it created the branch.
+	 */
+	private async _preparePullRequestBranch(workingDirectory: URI, headRef: string, pullRequestUrl: string, token: CancellationToken): Promise<boolean> {
+		const pullRequest = parsePullRequestUrl(pullRequestUrl);
+		if (!pullRequest) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.checkout.pullRequestInvalid', "'{0}' is not a valid pull request URL.", pullRequestUrl));
+		}
+		const host = new URL(pullRequestUrl).hostname.toLowerCase();
+		const remote = findRemoteForRepository(await this._gitService.getFetchRemotes(workingDirectory) ?? [], host === 'www.github.com' ? 'github.com' : host, pullRequest.owner, pullRequest.repo);
+		if (!remote) {
+			throw new ProtocolError(JsonRpcErrorCodes.InvalidParams, localize('agentHost.changeset.checkout.pullRequestNoRemote', "Pull request #{0} belongs to {1}/{2}, but the repository has no remote for it.", pullRequest.number, pullRequest.owner, pullRequest.repo));
+		}
+		const headBranch = toRemoteBranch(remote.name, headRef);
+		try {
+			await this._gitService.fetch(workingDirectory, headBranch, { timeout: 60_000 });
+		} catch (error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.checkout.pullRequestFetchFailed', "Couldn't fetch branch '{0}' of pull request #{1} from remote '{2}': {3}", headRef, pullRequest.number, remote.name, error instanceof Error ? error.message : String(error)));
+		}
+		this._throwIfCancelled(token);
+		if (await this._gitService.branchExists(workingDirectory, headRef)) {
+			return false;
+		}
+		this._logService.info(`[AgentHostCheckoutOperationHandler] Creating ${headRef} tracking ${headBranch.name} for pull request #${pullRequest.number}`);
+		try {
+			await this._gitService.createBranch(workingDirectory, headRef, { startPoint: headBranch.ref, track: true });
+		} catch (error) {
+			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.checkout.failed', "Failed to check out '{0}': {1}", headRef, error instanceof Error ? error.message : String(error)));
+		}
+		return true;
 	}
 
 	private async _runPreCheckoutAction(workingDirectory: URI, treeish: string, preCheckoutAction: CheckoutOperationPreAction): Promise<void> {

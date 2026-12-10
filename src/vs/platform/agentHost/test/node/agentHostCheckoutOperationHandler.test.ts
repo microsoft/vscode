@@ -6,10 +6,11 @@
 import assert from 'assert';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
-import { mock } from '../../../../base/test/common/mock.js';
+import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { CheckoutBlockedByLocalChangesError, IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { CheckoutBlockedByLocalChangesError, IAgentHostGitService, IGitRemote, IRemoteBranch } from '../../common/agentHostGitService.js';
+import { IAgentHostGitStateService, IDraftPullRequestCheckout } from '../../common/agentHostGitStateService.js';
 import { buildUncommittedChangesetUri } from '../../common/changesetUri.js';
 import { CheckoutOperationPreAction, checkoutOperationMeta } from '../../common/meta/agentCheckoutOperationMeta.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
@@ -60,6 +61,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			gitService,
 			new NullLogService(),
 			stateManager,
+			upcastPartial<IAgentHostGitStateService>({}),
 		);
 
 		const result = await handler.invoke({
@@ -151,6 +153,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			gitService,
 			new NullLogService(),
 			stateManager,
+			upcastPartial<IAgentHostGitStateService>({}),
 		);
 		const invoke = (preCheckoutAction?: CheckoutOperationPreAction) => handler.invoke({
 			channel: buildUncommittedChangesetUri(session.toString()),
@@ -197,6 +200,117 @@ suite('AgentHostCheckoutOperationHandler', () => {
 		});
 	});
 
+	test('checks out the head branch of a pull request, fetched from the remote of its repository, and remembers it for the draft', async () => {
+		const session = URI.parse('agent:/session');
+		const workingDirectory = URI.file('/repo');
+		const stateManager = disposables.add(new AgentHostStateManager(new NullLogService()));
+		stateManager.createSession({
+			resource: session.toString(),
+			provider: 'copilot',
+			title: 'Session',
+			status: SessionStatus.Idle,
+			createdAt: new Date(1).toISOString(),
+			modifiedAt: new Date(1).toISOString(),
+			workingDirectories: [workingDirectory.toString()],
+			defaultChat: buildDefaultChatUri(session.toString()),
+		});
+		const gitCalls: string[] = [];
+		const localBranches = new Set(['main', 'mine/existing', 'mine/dirty']);
+		const gitService = new class extends mock<IAgentHostGitService>() {
+			declare readonly _serviceBrand: undefined;
+
+			override async getFetchRemotes(): Promise<readonly IGitRemote[]> {
+				return [{ name: 'upstream', url: 'https://github.com/other/vscode.git' }, { name: 'origin', url: 'git@github.com:microsoft/vscode.git' }];
+			}
+
+			override async fetch(_resource: URI, branch: IRemoteBranch): Promise<void> {
+				gitCalls.push(`fetch:${branch.ref}`);
+			}
+
+			override async branchExists(_resource: URI, branchName: string): Promise<boolean> {
+				return localBranches.has(branchName);
+			}
+
+			override async createBranch(_resource: URI, branchName: string, options?: { readonly checkout?: boolean; readonly startPoint?: string; readonly track?: boolean }): Promise<void> {
+				gitCalls.push(`createBranch:${branchName}:${options?.startPoint}:${options?.track}:${options?.checkout}`);
+				localBranches.add(branchName);
+			}
+
+			override async deleteRefs(_resource: URI, refs: readonly string[]): Promise<void> {
+				gitCalls.push(`deleteRefs:${refs.join(',')}`);
+			}
+
+			override async checkout(_resource: URI, treeish: string): Promise<void> {
+				gitCalls.push(`checkout:${treeish}`);
+				if (treeish.endsWith('/dirty')) {
+					throw new CheckoutBlockedByLocalChangesError('Local changes would be overwritten by checkout.');
+				}
+			}
+		}();
+		const draftCheckouts: (IDraftPullRequestCheckout | undefined)[] = [];
+		const handler = new AgentHostCheckoutOperationHandler(
+			sessionKey => stateManager.getSessionState(sessionKey),
+			gitService,
+			new NullLogService(),
+			stateManager,
+			upcastPartial<IAgentHostGitStateService>({ setDraftPullRequestCheckout: (sessionKey, checkout) => draftCheckouts.push(sessionKey === session.toString() ? checkout : undefined) }),
+		);
+		const invoke = (treeish: string, pullRequestUrl?: string) => handler.invoke({
+			channel: buildUncommittedChangesetUri(session.toString()),
+			operationId: AgentHostCheckoutOperationHandler.OPERATION_CHECKOUT,
+			_meta: checkoutOperationMeta(treeish, undefined, pullRequestUrl),
+		}, CancellationToken.None);
+		const invokeFailing = async (treeish: string, pullRequestUrl: string) => {
+			try {
+				await invoke(treeish, pullRequestUrl);
+				return undefined;
+			} catch (error) {
+				return { code: (error as ProtocolError).code, message: (error as ProtocolError).message };
+			}
+		};
+
+		const created = await invoke('feature/pr', 'https://github.com/microsoft/vscode/pull/42');
+		await invoke('mine/existing', 'https://github.com/microsoft/vscode/pull/43');
+		const dirtyErrors = [
+			(await invokeFailing('feature/dirty', 'https://github.com/microsoft/vscode/pull/45'))?.code,
+			(await invokeFailing('mine/dirty', 'https://github.com/microsoft/vscode/pull/46'))?.code,
+		];
+		const noRemoteError = await invokeFailing('feature/fork', 'https://github.com/someone/else/pull/44');
+		await invoke('main');
+
+		assert.deepStrictEqual({
+			gitCalls,
+			message: created.message,
+			dirtyErrors,
+			noRemoteError,
+			draftCheckouts,
+		}, {
+			gitCalls: [
+				'fetch:refs/remotes/origin/feature/pr',
+				'createBranch:feature/pr:refs/remotes/origin/feature/pr:true:undefined',
+				'checkout:feature/pr',
+				'fetch:refs/remotes/origin/mine/existing',
+				'checkout:mine/existing',
+				// Local changes blocked the checkout before it switched branches: the branch created for it goes, an existing one stays
+				'fetch:refs/remotes/origin/feature/dirty',
+				'createBranch:feature/dirty:refs/remotes/origin/feature/dirty:true:undefined',
+				'checkout:feature/dirty',
+				'deleteRefs:refs/heads/feature/dirty',
+				'fetch:refs/remotes/origin/mine/dirty',
+				'checkout:mine/dirty',
+				'checkout:main',
+			],
+			message: { markdown: 'Checked out branch `feature/pr`.' },
+			dirtyErrors: [JsonRpcErrorCodes.InvalidParams, JsonRpcErrorCodes.InvalidParams],
+			noRemoteError: { code: JsonRpcErrorCodes.InvalidParams, message: 'Pull request #44 belongs to someone/else, but the repository has no remote for it.' },
+			draftCheckouts: [
+				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/42', branchName: 'feature/pr' },
+				{ pullRequestUrl: 'https://github.com/microsoft/vscode/pull/43', branchName: 'mine/existing' },
+				undefined,
+			],
+		});
+	});
+
 	test('does not classify unrelated checkout failures as dirty working tree conflicts', async () => {
 		const session = URI.parse('agent:/session');
 		const workingDirectory = URI.file('/repo');
@@ -227,6 +341,7 @@ suite('AgentHostCheckoutOperationHandler', () => {
 			gitService,
 			new NullLogService(),
 			stateManager,
+			upcastPartial<IAgentHostGitStateService>({}),
 		);
 
 		let checkoutError: ProtocolError | undefined;

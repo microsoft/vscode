@@ -91,6 +91,8 @@ export interface PullRequestListItem extends NodeIdentity {
 	readonly isCrossRepository: boolean;
 	/** Whether the pull request is a draft. */
 	readonly isDraft: boolean;
+	/** Creation time in RFC 3339 format. */
+	readonly createdAt: string;
 	/** Most recent update time in RFC 3339 format. */
 	readonly updatedAt: string;
 	/** Added line count. */

@@ -10240,6 +10240,47 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	test('a draft picks a pull request without remembering it, and picking an isolation or base branch replaces it', async () => {
+		const pullRequestUrl = 'https://github.com/microsoft/vscode/pull/42';
+		const schema = createVSCodeSessionConfigSchema({ pullRequestUrl: { type: 'string', title: 'Pull request', sessionMutable: false } });
+		agentHost.resolveSessionConfigHandler = request => {
+			// As the host does, a pull request is always checked out into a worktree
+			const pickedPullRequest = request.config?.[SessionConfigKey.PullRequestUrl];
+			return {
+				schema,
+				values: {
+					[SessionConfigKey.Isolation]: pickedPullRequest ? 'worktree' : request.config?.[SessionConfigKey.Isolation] ?? 'worktree',
+					[SessionConfigKey.Branch]: request.config?.[SessionConfigKey.Branch] ?? 'main',
+					...(pickedPullRequest ? { [SessionConfigKey.PullRequestUrl]: pickedPullRequest } : {}),
+				},
+			};
+		};
+		const storageService = disposables.add(new InMemoryStorageService());
+		const provider = createProvider(disposables, agentHost, undefined, { storageService });
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, config => config?.values[SessionConfigKey.Branch] === 'main');
+		const chat = session.mainChat.get().resource;
+
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
+		const picked = provider.getCreateSessionConfig(session.sessionId)?.[SessionConfigKey.PullRequestUrl];
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.Branch, 'dev');
+		const afterBranch = provider.getCreateSessionConfig(session.sessionId);
+		await provider.setSessionConfigValue(session.sessionId, chat, SessionConfigKey.PullRequestUrl, pullRequestUrl);
+		await provider.setIsolationMode(session.sessionId, 'workspace');
+
+		assert.deepStrictEqual({
+			picked,
+			afterBranch,
+			afterIsolation: provider.getCreateSessionConfig(session.sessionId),
+			remembered: storageService.getObject(STORAGE_KEY_REMEMBERED_SESSION_CONFIG_VALUES, StorageScope.PROFILE, {}),
+		}, {
+			picked: pullRequestUrl,
+			afterBranch: { [SessionConfigKey.Isolation]: 'worktree', [SessionConfigKey.Branch]: 'dev' },
+			afterIsolation: { [SessionConfigKey.Isolation]: 'folder', [SessionConfigKey.Branch]: 'main' },
+			remembered: {},
+		});
+	});
+
 	test('rejects a pull request before backend creation when the agent host does not support pull request sessions', async () => {
 		const schema = createVSCodeSessionConfigSchema();
 		delete schema.properties[SessionConfigKey.PullRequestUrl];

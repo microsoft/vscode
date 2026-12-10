@@ -815,7 +815,7 @@ Recording, promoting and removing artifacts and references is reported without l
 
 Every report names the session that owns the entry's chat once the change is done: a change queued while its chat moved applies to the session the chat moved to (`getArtifactChangeOwner`).
 
-Sessions started from a pull request record that pull request when the session is created, which is not reported as a recording.
+Sessions started from a pull request record that pull request when the session is created, or on its first send when its draft picked the pull request after the session was created; neither is reported as a recording.
 
 #### Session pre-warming
 
