@@ -26,7 +26,7 @@ import { ChatContextKeyExprs, ChatContextKeys } from '../common/actions/chatCont
 import { IRemoteTunnelStartOptions, RemoteTunnelCommandIds, RemoteTunnelStartResult } from '../../remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { RemoteConnectionsActionViewItem } from './toggleRemoteConnectionsActionViewItem.js';
 import { GitHubEnvironmentDevTunnelContribution } from './gitHubEnvironmentDevTunnel.js';
-import { getRemoteConnectionsToggleFailure, getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsFailureReason, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsToggleResult } from './remoteConnectionsSharing.js';
+import { getRemoteConnectionsToggleFailure, getRemoteTunnelAccessState, RemoteConnectionsCompactMenuSettingId, RemoteConnectionsFailureReason, RemoteConnectionsOfferDevTunnelSettingId, RemoteConnectionsShowConnectedDevicesSettingId, RemoteConnectionsToggleResult } from './remoteConnectionsSharing.js';
 
 export const TUNNEL_HOST_SHARING_KEY = 'tunnelHostSharing';
 export const TUNNEL_HOST_SHARING_CONTEXT = new RawContextKey<boolean>(TUNNEL_HOST_SHARING_KEY, false);
@@ -266,6 +266,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
 			description: localize('chat.remoteConnections.showConnectedDevices', "Controls whether the Remote Connections button shows how many other devices are connected while this computer is shared."),
+		},
+		[RemoteConnectionsOfferDevTunnelSettingId]: {
+			type: 'boolean',
+			default: true,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental'],
+			experiment: { mode: 'auto' },
+			description: localize('chat.remoteConnections.offerDevTunnel', "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. Dev Tunnel is still offered while it shares this computer."),
 		},
 	},
 });

@@ -86,7 +86,7 @@ const disabledWorkflowTools = ['builtin:run_dynamic_workflow', 'builtin:dynamic_
 const alwaysDisabledTools = [...disabledWorkflowTools, 'builtin:semantic_code_search'];
 const defaultDisabledTools = [...alwaysDisabledTools, 'builtin:search_code_subagent'];
 const catalogInstallationFeatureFlags = { CATALOG_SEARCH: true, AGENT_FINDER_PLUGIN_INSTALL: true, AGENT_FINDER_SKILL_INSTALL: true };
-const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true };
+const hydraFusionFeatureFlags = { HYDRAFUSION: true, HYDRAFUSION_ROLLOUT: true, HYDRAFUSION_INTERRUPTED_COMMIT: true, HYDRAFUSION_STAGED_STREAMING: true, HYDRAFUSION_PLAN_V2: true, HYDRAFUSION_STICKY_ROOT: true, HYDRAFUSION_HISTORY_SCORING: false };
 const emptyAgentCatalog: Pick<CopilotSession['rpc']['agent'], 'list'> = { list: async () => ({ agents: [] }) };
 function reportManagedSettings(config: ResumeSessionOptions | undefined): void {
 	config?.events?.onEvent?.({
@@ -4967,6 +4967,20 @@ suite('CopilotSessionLauncher resume config', () => {
 		});
 	});
 
+	test('sends the HydraFusion history scoring flag explicitly, on only when opted in', async () => {
+		const store = disposables.add(new DisposableStore());
+		const flag = async (values: Record<string, unknown>) =>
+			(await buildResumeConfig(createLauncher(store, values), { id: 'hydrafusion' })).experiments?.flags?.HYDRAFUSION_HISTORY_SCORING;
+
+		assert.deepStrictEqual({
+			notOptedIn: await flag({}),
+			optedIn: await flag({ [CopilotCliConfigKey.HydraFusionHistoryScoring]: true }),
+		}, {
+			notOptedIn: false,
+			optedIn: true,
+		});
+	});
+
 	test('sends the code review agent flag explicitly, on only when opted in', async () => {
 		const store = disposables.add(new DisposableStore());
 		const flag = async (values: Record<string, unknown>) =>
@@ -5544,11 +5558,9 @@ suite('CopilotSessionLauncher working directory trust', () => {
 	const trusted = (...uris: URI[]): IAgentHostWorkspaceTrust => ({ enabled: true, trustedUris: uris.map(uri => uri.toString()) });
 
 	/**
-	 * Launches a session and returns, per SDK call, the `trustWorkingDirectory`
-	 * it was opened with (`'absent'` when the field is left out), plus the
-	 * grant the session wrapper recorded.
+	 * Records open-time options, any post-resume folder grant, and the grant the wrapper recorded.
 	 */
-	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean): Promise<{ calls: string[]; recorded: string | undefined }> {
+	async function trustFor(kind: 'create' | 'resume' | 'fallback', trust: IAgentHostWorkspaceTrust | undefined, plan?: Partial<Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository' | 'workspace'>>, capture: 'trust' | 'repositoryHooks' | 'hostHooks' = 'trust', hooksEnabled?: boolean, grantAccepted = true): Promise<{ calls: string[]; recorded: string | undefined }> {
 		const calls: string[] = [];
 		const record = (config: CreateSessionOptions | undefined) => calls.push({
 			hostHooks: () => String(config?.hooks?.enableHostHooks),
@@ -5562,6 +5574,16 @@ suite('CopilotSessionLauncher working directory trust', () => {
 			rpc: {
 				agent: emptyAgentCatalog,
 				options: { update: async () => ({ success: true }) },
+				permissions: {
+					folderTrust: {
+						addSessionTrusted: async ({ path }: { path: string }) => {
+							if (capture === 'trust') {
+								calls.push(`grant ${path}`);
+							}
+							return { success: grantAccepted };
+						},
+					},
+				},
 			},
 		} as unknown as CopilotSession;
 		const client: CopilotSessionLaunchPlan['client'] = {
@@ -5624,12 +5646,18 @@ suite('CopilotSessionLauncher working directory trust', () => {
 		});
 	});
 
-	test('never grants trust on resume, but grants it when an empty session falls back to create', async () => {
+	test('grants only session trust after resuming a trusted folder, without blocking untrusted or refused resumes', async () => {
 		assert.deepStrictEqual({
-			resume: await trustFor('resume', trusted(folder)),
+			resumeTrusted: await trustFor('resume', trusted(folder)),
+			resumeUntrusted: await trustFor('resume', trusted(URI.file('/repos/other'))),
+			resumeScratch: await trustFor('resume', trusted(folder), { workspaceless: true }),
+			resumeRefused: await trustFor('resume', trusted(folder), undefined, 'trust', undefined, false),
 			fallback: await trustFor('fallback', trusted(folder)),
 		}, {
-			resume: { calls: ['absent'], recorded: undefined },
+			resumeTrusted: { calls: ['absent', `grant ${folder.fsPath}`], recorded: 'session' },
+			resumeUntrusted: { calls: ['absent'], recorded: undefined },
+			resumeScratch: { calls: ['absent'], recorded: undefined },
+			resumeRefused: { calls: ['absent', `grant ${folder.fsPath}`], recorded: undefined },
 			fallback: { calls: ['absent', 'session'], recorded: 'session' },
 		});
 	});

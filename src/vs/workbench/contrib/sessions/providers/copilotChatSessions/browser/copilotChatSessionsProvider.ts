@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { distinct } from '../../../../../../base/common/arrays.js';
 import { Emitter, Event, Relay } from '../../../../../../base/common/event.js';
 import { raceCancellationError, raceTimeout } from '../../../../../../base/common/async.js';
 import { Codicon } from '../../../../../../base/common/codicons.js';
@@ -2668,11 +2669,13 @@ export class CopilotChatSessionsProvider extends Disposable implements ISessions
 					return undefined;
 				}
 				checkHost();
-				const recentRepositories = options?.recentFolders.map(githubRemoteRepoLabel).filter(id => id !== undefined);
 				const getRepositories = async (query: string, requestToken: CancellationToken) => {
 					checkHost();
-					if (!query.trim() && recentRepositories?.length) {
-						return recentRepositories;
+					if (!query.trim() && options) {
+						const recentRepositories = options.getRecentFolders().map(githubRemoteRepoLabel).filter(id => id !== undefined);
+						if (recentRepositories.length) {
+							return distinct(recentRepositories, id => id.toLowerCase());
+						}
 					}
 					const repositories = await this.gitHubService.getRepositories(getGitHubRepositoryId(query.trim()) ?? query, requestToken);
 					checkHost();

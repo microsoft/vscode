@@ -13,7 +13,7 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { localize } from '../../../../../nls.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { ICustomizationMarketplaceSourcePage, ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
+import { ICustomizationMarketplaceSourceQuery } from '../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
 import { ILogService } from '../../../../../platform/log/common/log.js';
@@ -31,7 +31,7 @@ import { ChatConfiguration } from '../../common/constants.js';
 import { ICustomizationHarnessOperations } from '../../common/customizationHarness/customizationHarness.js';
 import { CustomizationHarnessBase } from '../../common/customizationHarness/customizationHarnessBase.js';
 import { CustomizationEnablementScope, ICustomizationEnablement, ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
-import { ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
+import { getMarketplacePluginName, ICustomizationMarketplace, ICustomizationMarketplaceOperations, ICustomizationMarketplacePluginPage, ICustomizationMarketplaceRefreshResult, ICustomizationMarketplaceRemoveResult } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { CustomizationMcpServerState, ICustomizationMcpServer, ICustomizationMcpServerInstallTarget, ICustomizationMcpServerOperations } from '../../common/customizationHarness/customizationMcpServerOperations.js';
 import { CustomizationPluginInstallSource, ICustomizationPlugin, ICustomizationPluginContents, ICustomizationPluginOperations, toCustomizationPluginContent } from '../../common/customizationHarness/customizationPluginOperations.js';
 import { ContributionEnablementState, IEnablementModel, isContributionEnabled } from '../../common/enablement.js';
@@ -121,6 +121,8 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		));
 		this.marketplaces = derived(this, reader => {
 			changed.read(reader);
+			// Query results say which plugins the workspace recommends.
+			_marketplaceService.recommendedPlugins.read(reader);
 			return { resolved: true, items: this.readMarketplaces().map(entry => entry.marketplace) };
 		});
 	}
@@ -176,12 +178,22 @@ class LocalMarketplaceOperations extends Disposable implements ICustomizationMar
 		});
 	}
 
-	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplaceSourcePage> {
+	async query(marketplaceId: string, query: ICustomizationMarketplaceSourceQuery, token: CancellationToken): Promise<ICustomizationMarketplacePluginPage> {
 		const entry = this.findMarketplace(marketplaceId);
 		if (!entry) {
 			throw new Error(localize('localHarness.marketplace.unknown', "The marketplace '{0}' is not configured.", marketplaceId));
 		}
-		return this._instantiationService.createInstance(PluginCustomizationMarketplaceProvider, entry.reference).query(query, token);
+		const recommended = this._marketplaceService.recommendedPlugins.get();
+		const page = await this._instantiationService.createInstance(PluginCustomizationMarketplaceProvider, entry.reference).query(query, token);
+		if (!recommended.size) {
+			return page;
+		}
+		// Recommendations name a plugin by its name and the label its marketplace was fetched with, which is the
+		// alias when the workspace's `extraKnownMarketplaces` also lists the marketplace.
+		return {
+			...page,
+			items: page.items.map(item => recommended.has(`${getMarketplacePluginName(item)}@${item.originLabel ?? entry.marketplace.label}`) ? { ...item, recommendation: { source: 'workspace' } } : item),
+		};
 	}
 
 	async resolvePluginContents(marketplaceId: string, plugin: string, token: CancellationToken): Promise<ICustomizationPluginContents | undefined> {

@@ -7,7 +7,7 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
-import type { ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
@@ -70,17 +70,34 @@ export interface IModelRouterPick {
 	readonly call?: IModelRouterPickCall;
 }
 
+/** A question of a call to the decision model, as it was sent. */
+export interface IModelRouterPickCallQuestion {
+	readonly name: string;
+	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
+	readonly kind: 'choice' | 'score';
+	/** The instructions in the pieces they were put together from: text, and the router's guidance or its routes where they are in them. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
+	/** The answers offered, in the order they were sent. Those of the question that picks a route are the call's routes. */
+	readonly options: readonly { readonly value: string; readonly description: string }[];
+	readonly routesAreOptions?: boolean;
+}
+
 /** A call to the decision model: what was sent, which can be cut to fit, and how long the answer took. */
 export interface IModelRouterPickCall {
 	readonly decisionModel: string;
 	readonly durationMs: number;
+	/** The user's message, as much of it as was sent. */
 	readonly text: string;
-	readonly facts: readonly string[];
-	readonly recentTurns: IModelRouterFollowUp['recentTurns'];
+	/** What the decision model reads beside the questions, as it was sent: text, or JSON written out. */
+	readonly input: string;
+	readonly inputKind: 'text' | 'json';
 	/** The routes offered, in the order and the words they were sent. */
 	readonly routes: readonly { readonly id: string; readonly description: string }[];
 	/** The questions asked, in order. */
-	readonly questions: readonly { readonly name: string; readonly instructions: string }[];
+	readonly questions: readonly IModelRouterPickCallQuestion[];
+	/** The router's guidance and its routes as the instructions of the questions have them, word for word, when any has them. */
+	readonly guidance?: string;
+	readonly routesText?: string;
 }
 
 export const enum ModelRouterPickerFailure {
@@ -210,6 +227,8 @@ interface IRouteContext {
 	readonly situation: readonly string[] | undefined;
 	/** The chat already runs on a long context window, which a later turn must not take away. */
 	readonly keepLongContext: boolean;
+	/** The model the chat's last turn ran on, which a route the chat stays on can have left since. */
+	readonly lastModel: string | undefined;
 }
 
 /**
@@ -253,6 +272,7 @@ export class CopilotModelRouter {
 			}),
 			situation: situation.length ? situation : undefined,
 			keepLongContext: isOnLongContext(request.previousTurns),
+			lastModel: last?.model,
 		};
 		// Only this router's own pick is a model to keep: picking a router, or another one, asks for a fresh route.
 		const current = last?.router === routerKey ? currentRouteOf(routes, last) : undefined;
@@ -391,12 +411,14 @@ interface IAskedDecision {
 }
 
 /** The asked decision for the chat to show, when the picker reported the call it made. */
-function decisionsOf({ router, routerKey, request }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
+function decisionsOf({ router, routerKey, request, routes, lastModel }: IRouteContext, route: IResolvedModelRoute, routed: IModelRoutedInfo | undefined, asked: IAskedDecision): Pick<IAgentTurnModelResolution, 'decisions'> {
 	const call = asked.pick?.call ?? (asked.error instanceof ModelRouterPickerError ? asked.error.call : undefined);
 	if (!call || !routed) {
 		return {};
 	}
-	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), routed, routeEffort: route.effort, reason: asked.reason })] };
+	const carriesOn = asked.pick?.carriesOn;
+	const continuesEarlierWork = !!carriesOn?.route && carriesOn.probability >= modelRouterSwitchPolicy.minCarriesOn;
+	return { decisions: [describeModelRouterDecision({ router: routerKey, routerModelId: request.modelId, routerLabel: modelRouterLabel(router), request: asked.request, call, pick: asked.pick, route: routeKey(route), model: route.model.name, lastModel, when: route.route.when, routeModels: new Map(routes.map(offered => [routeKey(offered), offered.model.name])), routed, continuesEarlierWork, reason: asked.reason })] };
 }
 
 function decision(context: IRouteContext, route: IResolvedModelRoute, routed: Partial<IModelRoutedInfo>, notices: readonly string[], effort?: string, asked?: IAskedDecision): IAgentTurnModelResolution {

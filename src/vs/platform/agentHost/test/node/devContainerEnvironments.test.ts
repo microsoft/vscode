@@ -87,6 +87,20 @@ suite('Dev Container environments', () => {
 		});
 	});
 
+	test('leaves out the shared server cache volume for an engine whose volumes only one running container can mount', async () => {
+		const upArgs: string[][] = [];
+		await prepareDevContainerEnvironment({ environmentId, image: devContainerEnvironmentImage }, cacheDirectory, {
+			onContainerStarted: () => { },
+			docker: async args => ({ stdout: args[1] === 'inspect' ? JSON.stringify({ [devContainerEnvironmentLabel]: environmentId }) : args[1] === 'ls' && args.includes('--filter') ? volumeName : '', stderr: '', code: 0 }),
+			devcontainer: async args => {
+				upArgs.push([...args]);
+				return { stdout: JSON.stringify({ outcome: 'success', containerId: 'container', remoteUser: 'vscode', remoteWorkspaceFolder: `/workspaces/${volumeName}` }), stderr: '', code: 0 };
+			},
+			shareServerCache: false,
+		});
+		assert.deepStrictEqual(upArgs.map(args => args.filter(arg => arg.includes('target=/vscode'))), [[]]);
+	});
+
 	test('names a new volume after the volumes that other owners and environments created at the same time took', async () => {
 		const created: string[] = [];
 		const prepared = await prepareDevContainerEnvironment({ environmentId, image: devContainerEnvironmentImage }, cacheDirectory, {

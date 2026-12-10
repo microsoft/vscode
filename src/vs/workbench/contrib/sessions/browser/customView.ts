@@ -96,6 +96,9 @@ export interface ICustomViewService {
 	/** The current opening, including repeated explicit opens of the same view. */
 	readonly activeCustomViewOpen: IObservable<ICustomViewOpenRequest | undefined>;
 
+	/** The view to show: the one showing, or the one the window showed when it last closed, until that one registers again. */
+	readonly desiredCustomViewId: string | undefined;
+
 	registerCustomView(descriptor: ICustomViewDescriptor, options?: { readonly restore?: boolean }): IDisposable;
 
 	/**

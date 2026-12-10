@@ -10,7 +10,8 @@ import { equals } from '../../../base/common/objects.js';
 import { hasKey } from '../../../base/common/types.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import type { AgentHostDevTunnelResponse, IAgentHostDevTunnelRequest } from '../common/agentService.js';
-import type { IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
+import { isAgentHostDevTunnelErrorReason, type AgentHostDevTunnelErrorReason, type IAgentHostDevTunnel, type IAgentHostDevTunnelErrorData, type IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
+import { JSON_RPC_INTERNAL_ERROR, ProtocolError } from '../common/state/sessionProtocol.js';
 import type { IProtocolServerDevTunnel } from './protocolServerHandler.js';
 
 /** How long a window has to claim a request before the host reports that no window can handle it. */
@@ -21,6 +22,20 @@ const COMPLETION_TIMEOUT = 2 * 60 * 1000;
 interface IPendingRequest {
 	claimed: boolean;
 	readonly response: DeferredPromise<AgentHostDevTunnelResponse>;
+}
+
+/**
+ * Clients receive the message of a {@link ProtocolError} as is, and explain its reason in their own words, naming the
+ * computer as they list it. The messages of other errors include their stacks.
+ */
+function devTunnelError(reason: AgentHostDevTunnelErrorReason, message: string): ProtocolError {
+	// Without a usable sign-in, the client can ask this computer's user to sign in.
+	const canRequestSignIn = reason === 'signInRequired' || reason === 'signInRejected';
+	return new ProtocolError(JSON_RPC_INTERNAL_ERROR, message, { reason, ...(canRequestSignIn ? { canRequestSignIn } : {}) } satisfies IAgentHostDevTunnelErrorData);
+}
+
+function responseError(response: { readonly error: string; readonly reason?: AgentHostDevTunnelErrorReason }): ProtocolError {
+	return isAgentHostDevTunnelErrorReason(response.reason) ? devTunnelError(response.reason, response.error) : new ProtocolError(JSON_RPC_INTERNAL_ERROR, response.error);
 }
 
 /**
@@ -69,15 +84,15 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 			}
 			const accountId = this._getAccountId();
 			if (!accountId) {
-				throw new Error('This computer is not shared as a GitHub environment.');
+				throw devTunnelError('notShared', 'The computer running this agent host is no longer shared as a GitHub environment.');
 			}
 			const response = await this._request('share', accountId);
 			checkAuthorization();
 			if (hasKey(response, { error: true })) {
-				throw new Error(response.error);
+				throw responseError(response);
 			}
 			if (!response.tunnel) {
-				throw new Error('The Dev Tunnel did not start.');
+				throw devTunnelError('failed', 'The Dev Tunnel on the shared computer did not start.');
 			}
 			return response.tunnel;
 		});
@@ -92,9 +107,23 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 			const response = await this._request('stop', undefined);
 			checkAuthorization();
 			if (hasKey(response, { error: true })) {
-				throw new Error(response.error);
+				throw responseError(response);
 			}
 		});
+	}
+
+	/** Not queued behind sharing: it doesn't change the tunnel, and the window resolves it once it shows the request. */
+	async requestSignIn(checkAuthorization: () => void): Promise<void> {
+		checkAuthorization();
+		const accountId = this._getAccountId();
+		if (!accountId) {
+			throw devTunnelError('notShared', 'The computer running this agent host is no longer shared as a GitHub environment.');
+		}
+		const response = await this._request('signIn', accountId);
+		checkAuthorization();
+		if (hasKey(response, { error: true })) {
+			throw responseError(response);
+		}
 	}
 
 	claim(id: string): boolean {
@@ -120,10 +149,10 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 		const timers = new DisposableStore();
 		timers.add(disposableTimeout(() => {
 			if (!pending.claimed) {
-				pending.response.complete({ error: 'Open VS Code on this computer to share it through a Dev Tunnel.' });
+				pending.response.complete({ error: 'No VS Code window is open on the shared computer.', reason: 'noWindow' });
 			}
 		}, this._timeouts.claim));
-		timers.add(disposableTimeout(() => pending.response.complete({ error: 'Sharing through a Dev Tunnel timed out.' }), this._timeouts.completion));
+		timers.add(disposableTimeout(() => pending.response.complete({ error: 'The Dev Tunnel on the shared computer did not connect in time.', reason: 'timedOut' }), this._timeouts.completion));
 		try {
 			this._onDidRequest.fire({ id, action, ...(accountId !== undefined ? { accountId } : {}) });
 			return await pending.response.p;
@@ -135,7 +164,7 @@ export class AgentHostDevTunnelSharing extends Disposable implements IProtocolSe
 
 	override dispose(): void {
 		for (const pending of this._pending.values()) {
-			pending.response.complete({ error: 'The agent host is shutting down.' });
+			pending.response.complete({ error: 'The agent host on the shared computer is shutting down.', reason: 'shuttingDown' });
 		}
 		super.dispose();
 	}

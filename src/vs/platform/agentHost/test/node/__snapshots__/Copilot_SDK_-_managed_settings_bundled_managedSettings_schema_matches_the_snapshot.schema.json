@@ -5,6 +5,26 @@
 	"description": "Schema for managed settings delivered via MDM (plist/registry), file-based (managed-settings.json), or server-managed (/copilot_internal/managed_settings). All keys are optional — an empty document or a document with only a subset of keys is valid.",
 	"type": "object",
 	"additionalProperties": false,
+	"allOf": [
+		{
+			"if": {
+				"required": [
+					"copilotInferenceAuthProvider"
+				]
+			},
+			"then": {
+				"required": [
+					"copilotInferenceUrl"
+				],
+				"properties": {
+					"copilotInferenceUrl": {
+						"type": "string",
+						"pattern": "\\S"
+					}
+				}
+			}
+		}
+	],
 	"properties": {
 		"allowedMcpServers": {
 			"description": "Managed allowlist of MCP servers users may load, aligned with Claude Code semantics. Each entry identifies servers by exactly one of serverUrl (URL with '*' wildcards), serverCommand (exact command+args), or serverName (literal label). Governs only non-default servers: trusted first-party servers (e.g. the built-in GitHub MCP server) are always exempt. Unset means all (non-default) servers are allowed; an empty array admits none of them; a populated list admits only matching ones. For remote (HTTP/SSE) servers the match must be a serverUrl entry (serverName counts only when no serverUrl entries exist); for stdio servers the match must be a serverCommand entry (serverName counts only when no serverCommand entries exist). Denied entries always win over allowed entries.",
@@ -158,6 +178,35 @@
 			"type": "string",
 			"x-composition": {
 				"strategy": "highest-layer-wins"
+			}
+		},
+		"copilotInferenceAuthProvider": {
+			"description": "An executable that prints a raw bearer token to stdout, used for authenticating requests to copilotInferenceUrl. Requires a non-blank copilotInferenceUrl in the same managed layer. Note that GitHub OAuth sign-in is still required for fetching model metadata and other non-inference requests.",
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"path"
+			],
+			"properties": {
+				"path": {
+					"$ref": "#/$defs/helperExecutablePath"
+				},
+				"args": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"default": []
+				},
+				"refreshIntervalMs": {
+					"type": "integer",
+					"minimum": 1,
+					"default": 300000
+				}
+			},
+			"x-composition": {
+				"strategy": "highest-layer-wins",
+				"description": "Coupled to copilotInferenceUrl so overriding the URL never inherits an auth provider from a weaker layer; policy helpers cannot set this property."
 			}
 		},
 		"effortLevel": {
@@ -909,34 +958,7 @@
 							],
 							"properties": {
 								"path": {
-									"type": "string",
-									"minLength": 1,
-									"allOf": [
-										{
-											"not": {
-												"pattern": "^\\s|\\s$|[/\\\\]$|^\\.{1,2}$"
-											}
-										},
-										{
-											"anyOf": [
-												{
-													"pattern": "^/.+"
-												},
-												{
-													"pattern": "^[A-Za-z]:[/\\\\].+"
-												},
-												{
-													"pattern": "^\\\\\\\\[^/\\\\]+[/\\\\].+"
-												},
-												{
-													"pattern": "^~[/\\\\].+"
-												},
-												{
-													"pattern": "^[^~/\\\\][^/\\\\]*$"
-												}
-											]
-										}
-									]
+									"$ref": "#/$defs/helperExecutablePath"
 								},
 								"args": {
 									"type": "array",
@@ -1193,6 +1215,155 @@
 									"x-composition": {
 										"strategy": "denylist-union"
 									}
+								},
+								"platforms": {
+									"description": "Optional per-execution-OS filesystem path branches (`windows`, `linux`, `macos`). Each source resolves its own common lists followed by the matching execution-OS branch before managed floor composition.",
+									"type": "object",
+									"x-mdm-delivery": false,
+									"additionalProperties": false,
+									"properties": {
+										"windows": {
+											"description": "Filesystem path lists appended on Windows execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Windows. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Windows. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"linux": {
+											"description": "Filesystem path lists appended on Linux execution hosts (including native WSL runtimes).",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on Linux. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on Linux (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on Linux. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										},
+										"macos": {
+											"description": "Filesystem path lists appended on macOS execution hosts.",
+											"type": "object",
+											"additionalProperties": false,
+											"properties": {
+												"readwritePaths": {
+													"description": "Paths granted read-write access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"readonlyPaths": {
+													"description": "Paths granted read-only access on macOS. Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"enumeratePaths": {
+													"description": "Paths granted enumerate-only access on macOS (ignored on non-Windows hosts). Managed policy can only shrink the effective grant (intersection).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "allowlist-intersection"
+													}
+												},
+												"deniedPaths": {
+													"description": "Paths explicitly denied on macOS. Managed policy can only add denials (union).",
+													"type": "array",
+													"items": {
+														"type": "string"
+													},
+													"x-composition": {
+														"strategy": "denylist-union"
+													}
+												}
+											}
+										}
+									}
 								}
 							}
 						},
@@ -1321,6 +1492,37 @@
 		}
 	},
 	"$defs": {
+		"helperExecutablePath": {
+			"description": "Absolute path, home-relative path (`~/...` or `~\\...`), or bare program name resolved from PATH.",
+			"type": "string",
+			"minLength": 1,
+			"allOf": [
+				{
+					"not": {
+						"pattern": "^\\s|\\s$|[/\\\\]$|^\\.{1,2}$"
+					}
+				},
+				{
+					"anyOf": [
+						{
+							"pattern": "^/.+"
+						},
+						{
+							"pattern": "^[A-Za-z]:[/\\\\].+"
+						},
+						{
+							"pattern": "^\\\\\\\\[^/\\\\]+[/\\\\].+"
+						},
+						{
+							"pattern": "^~[/\\\\].+"
+						},
+						{
+							"pattern": "^[^~/\\\\][^/\\\\]*$"
+						}
+					]
+				}
+			]
+		},
 		"hostPattern": {
 			"description": "A network rule: an ASCII DNS name, IPv4 or IPv6 address, or IPv4 or IPv6 CIDR block. Domains may have a leading *. wildcard; * matches every host. CIDR prefixes range from 0 to 32 for IPv4 and 0 to 128 for IPv6. The runtime additionally requires CIDR host bits to be zero and suggests the network address otherwise. No URL, port, userinfo, path, or IPv6 zone identifier is permitted.",
 			"type": "string",

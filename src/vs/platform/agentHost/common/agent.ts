@@ -816,6 +816,18 @@ export interface IAgentPluginUpdateResult {
 export interface IAgentPluginMarketplaceItem {
 	readonly name: string;
 	readonly description?: string;
+	/** The enabled state the organization's managed settings require for this plugin. `false` means it can't be installed or enabled. */
+	readonly managedDesiredEnabled?: boolean;
+	/** A soft assignment from the organization's managed settings, such as `defaultEnabled`. */
+	readonly assignment?: IAgentPluginAssignment;
+}
+
+/** A soft assignment of a plugin by the organization's managed settings. */
+export interface IAgentPluginAssignment {
+	/** The assignment, such as `defaultEnabled`. Other values may be added. */
+	readonly state: string;
+	/** The administrator's explanation. */
+	readonly reason?: string;
 }
 
 export interface IAgentPluginMarketplaceRemoveResult {
@@ -2666,8 +2678,8 @@ export interface IAgent {
 	/** Capture bounded provider interaction and steering lineage from cached state. */
 	getTurnInteraction?(chat: URI, turnId: string): IAgentTurnInteraction | undefined;
 
-	/** Record the host-remapped turn for a completed provider model call. */
-	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string): void;
+	/** Record the host-remapped turn and executing chat for a completed provider model call. */
+	recordModelCallTurnCorrelation?(chat: URI, modelCallId: string, turnId: string, executingChat?: URI): void;
 
 	// ---- Active clients and interaction ------------------------------------
 

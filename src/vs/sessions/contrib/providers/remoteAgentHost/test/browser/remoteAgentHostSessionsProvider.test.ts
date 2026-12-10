@@ -595,6 +595,96 @@ suite('RemoteAgentHostSessionsProvider', () => {
 		});
 	});
 
+	for (const enabled of [undefined, false, true]) {
+		test(`GitHub environment Automation opt-in ${enabled} preserves negotiated host support`, () => {
+			const setting = 'chat.automations.githubEnvironments.enabled';
+			const configurationService = new TestConfigurationService({
+				'chat.automations.enabled': true,
+				[setting]: enabled,
+			});
+			connection.handshakeState.set({
+				...connection.handshakeState.get(),
+				_meta: getAgentHostExtensionInitializeResultMeta(),
+			}, undefined);
+			const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+			const provider = createProvider(disposables, connection, { configurationService }, config);
+			const optIn = {
+				state: provider.automations?.catalogueState.get(),
+				create: provider.automations?.canCreateAutomation.get(),
+			};
+			connection.handshakeState.set({ ...connection.handshakeState.get(), automations: undefined }, undefined);
+			assert.deepStrictEqual({
+				optIn,
+				withoutHostSupport: provider.automations?.canCreateAutomation.get(),
+			}, {
+				optIn: { state: enabled === true ? 'ready' : 'unavailable', create: enabled === true },
+				withoutHostSupport: false,
+			});
+		});
+	}
+
+	test('GitHub environment Automation opt-in changes revoke access without disabling direct hosts', async () => {
+		const setting = 'chat.automations.githubEnvironments.enabled';
+		const parent = 'chat.automations.enabled';
+		const configurationService = new TestConfigurationService({ [parent]: true, [setting]: true });
+		connection.handshakeState.set({ ...connection.handshakeState.get(), _meta: getAgentHostExtensionInitializeResultMeta() }, undefined);
+		const config = { name: 'GitHub environment', automationEnablementSetting: setting };
+		const environment = createProvider(disposables, connection, { configurationService }, config);
+		const direct = createProvider(disposables, connection, { configurationService });
+		const states: { environment: boolean | undefined; environmentEnabled: boolean | undefined; direct: boolean | undefined; directEnabled: boolean | undefined }[] = [];
+		const snapshot = () => states.push({
+			environment: environment.automations?.canCreateAutomation.get(),
+			environmentEnabled: environment.automations?.enabled?.get(),
+			direct: direct.automations?.canCreateAutomation.get(),
+			directEnabled: direct.automations?.enabled?.get(),
+		});
+		snapshot();
+		for (const [key, value] of [[setting, false], [setting, true], [parent, false]] as const) {
+			await configurationService.setUserConfiguration(key, value);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([key]),
+				change: { keys: [key], overrides: [] },
+				affectsConfiguration: section => section === key,
+			});
+			snapshot();
+		}
+		// An opted-out GitHub environment is left out of aggregates; direct hosts keep their unavailable state.
+		assert.deepStrictEqual(states, [
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: true, directEnabled: true },
+			{ environment: true, environmentEnabled: true, direct: true, directEnabled: true },
+			{ environment: false, environmentEnabled: false, direct: false, directEnabled: true },
+		]);
+	});
+
+	test('only GitHub environment Automation drafts convert Copilot-vocabulary config to native keys', async () => {
+		connection.resolveSessionConfigResult = {
+			schema: {
+				type: 'object', properties: {
+					approvalMode: { type: 'string', title: 'Approvals', enum: ['manual', 'assisted', 'allow-all'], default: 'manual', sessionMutable: true },
+					target: { type: 'string', title: 'Target', enum: ['workspace', 'worktree'], default: 'workspace', sessionMutable: false },
+					baseBranch: { type: 'string', title: 'Base branch', enumDynamic: true, sessionMutable: false },
+				}
+			},
+			values: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' },
+		};
+		const capture = async (config?: Partial<IRemoteAgentHostSessionsProviderConfig>) => {
+			const provider = createProvider(disposables, connection, undefined, config);
+			const session = provider.createNewSession(URI.parse('vscode-agent-host://localhost__4321/home/user/project'), provider.sessionTypes[0].id);
+			await waitForSessionConfig(provider, session, value => value?.values.approvalMode === 'allow-all');
+			const draft = provider.getDraftSessionConfiguration(session.sessionId);
+			return { config: draft?.sessionTemplate?.config, permissionLevel: draft?.permissionLevel };
+		};
+		assert.deepStrictEqual({
+			direct: await capture(),
+			environment: await capture({ name: 'GitHub environment', automationEnablementSetting: 'chat.automations.githubEnvironments.enabled' }),
+		}, {
+			direct: { config: { approvalMode: 'allow-all', target: 'worktree', baseBranch: 'main' }, permissionLevel: undefined },
+			environment: { config: { autoApprove: 'autoApprove' }, permissionLevel: 'autoApprove' },
+		});
+	});
+
 	/** The sessions management service over `provider` alone, as a window registers it. */
 	function createManagementService(provider: ISessionsProvider): ISessionsManagementService {
 		const instantiationService = disposables.add(new TestInstantiationService());
@@ -933,6 +1023,22 @@ suite('RemoteAgentHostSessionsProvider', () => {
 			discovered: [[false, false], [true, true], [false, false]],
 			restored: [[false, false], [true, true], [false, false]],
 			subscriptions: [],
+		});
+	});
+
+	test('suggests repository targets from cached Cloud tasks in activity order without discovery', () => {
+		const { catalog } = createTaskCatalog([], async () => assert.fail('Must not discover tasks to suggest a repository'));
+		catalog.setTasks([
+			{ taskId: 'older', name: 'Older', repoName: 'owner/older', updatedAt: '2026-01-01T00:00:00Z' },
+			{ taskId: 'archived', name: 'Archived', repoName: 'owner/archived', isArchived: true },
+			{ taskId: 'no-repo', name: 'No repository' },
+			{ taskId: 'latest', name: 'Latest', repoName: 'owner/latest', updatedAt: '2026-02-01T00:00:00Z' },
+			{ taskId: 'another-session', name: 'Another session', repoName: 'Owner/Latest', updatedAt: '2026-01-15T00:00:00Z' },
+		]);
+		const beforeAccountChange = catalog.getRecentSessionTargets().map(target => target.folderUri.path);
+		catalog.clear();
+		assert.deepStrictEqual({ beforeAccountChange, afterAccountChange: catalog.getRecentSessionTargets() }, {
+			beforeAccountChange: ['/owner/latest/HEAD', '/owner/older/HEAD'], afterAccountChange: [],
 		});
 	});
 

@@ -53,6 +53,7 @@ import { AgentHostAuthenticationScope } from '../../node/agentHostAuthentication
 import { captureCredentialSource } from '../../common/agentHostCredentials.js';
 import { AgentHostCompletions, CompletionTriggerCharacter, IAgentHostCompletions } from '../../node/agentHostCompletions.js';
 import { CompletionItemKind } from '../../common/state/protocol/commands.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
 suite('Mission Control host integration', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
@@ -141,7 +142,7 @@ suite('Mission Control host integration', () => {
 		instantiation.stub(IAgentService, agentService ?? new class extends mock<IAgentService>() { }());
 		instantiation.stub(IAgentHostStateManager, stateManager ?? new class extends mock<AgentHostStateManager>() { }());
 		instantiation.stub(IAgentHostChatOwnershipService, stateManager ? createTestChatOwnershipService(stateManager) : new class extends mock<IAgentHostChatOwnershipService>() { }());
-		instantiation.stub(IAgentHostGitService, new class extends mock<IAgentHostGitService>() { }());
+		instantiation.stub(IAgentHostGitService, new TestAgentHostGitService());
 		instantiation.stub(ISessionDataService, sessionDataService ?? new class extends mock<ISessionDataService>() { }());
 		instantiation.stub(IAgentHostProviderService, providers ?? new class extends mock<IAgentHostProviderService>() { }());
 		instantiation.stubInstance(MissionControlProjects, new class extends mock<MissionControlProjects>() {
@@ -466,7 +467,7 @@ suite('Mission Control host integration', () => {
 
 	test('publishes canonical repository metadata on the first host frame without changing the local project', async () => {
 		const folder = URI.file('/checkout');
-		const git = new class extends mock<IAgentHostGitService>() {
+		const git = new class extends TestAgentHostGitService {
 			override async getRepositoryRoot() { return folder; }
 			override async getFetchRemotes() { return [{ name: 'origin', url: 'git@github.com:microsoft/vscode.git' }]; }
 		}();
@@ -707,6 +708,7 @@ suite('Mission Control host integration', () => {
 			assert.deepStrictEqual({
 				scoped: config.scopedRelayCredentials,
 				delegated: !!config.resolveRelayCredentials,
+				automationsUseHostCredentials: config.relayAutomationsUseHostCredentials,
 				copilot: captured.getCredential({ resource })?.token,
 				repository: scope.getCredential({ resource: repository })?.token,
 				repositoryWithoutClientAuthentication,
@@ -716,6 +718,7 @@ suite('Mission Control host integration', () => {
 			}, {
 				scoped: true,
 				delegated: useLocalCredentials,
+				automationsUseHostCredentials: useLocalCredentials,
 				copilot: useLocalCredentials ? 'desktop-token' : 'ios-token',
 				repository: useLocalCredentials ? 'desktop-repository-token' : 'ios-repository-token',
 				repositoryWithoutClientAuthentication: useLocalCredentials ? 'desktop-repository-token' : undefined,
