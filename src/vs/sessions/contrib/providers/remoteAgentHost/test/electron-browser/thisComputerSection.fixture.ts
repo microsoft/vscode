@@ -20,6 +20,7 @@ import { INACTIVE_TUNNEL_MODE, IRemoteTunnelService, TunnelMode, TunnelStatus } 
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices, waitForFixtureCondition } from '../../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { ThisComputerSection } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/thisComputerSection.js';
 import { SegmentedThisComputerSection } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/segmentedThisComputerSection.js';
+import { RemoteConnectionsOfferDevTunnelSettingId } from '../../../../../../workbench/contrib/chat/electron-browser/remoteConnectionsSharing.js';
 import '../../../../../../workbench/browser/media/style.css';
 import '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/media/remotesWidget.css';
 
@@ -31,6 +32,8 @@ interface IThisComputerFixtureState {
 	readonly width?: number;
 	readonly policyDisabled?: boolean;
 	readonly failSharing?: boolean;
+	/** Whether Dev Tunnel is offered next to GitHub Environment. */
+	readonly offerDevTunnel?: boolean;
 }
 
 async function render({ container, disposableStore, theme }: ComponentFixtureContext, state: IThisComputerFixtureState): Promise<void> {
@@ -76,19 +79,24 @@ async function render({ container, disposableStore, theme }: ComponentFixtureCon
 	const configuration = instantiationService.get(IConfigurationService) as TestConfigurationService;
 	await configuration.setUserConfiguration(GitHubEnvironmentsEnabledSettingId, !state.policyDisabled);
 	await configuration.setUserConfiguration(AgentHostRemoteConnectionsSettingId, github ? 'githubEnvironment' : 'devTunnel');
+	if (state.offerDevTunnel === false) {
+		await configuration.setUserConfiguration(RemoteConnectionsOfferDevTunnelSettingId, false);
+	}
 	if (state.policyDisabled) {
 		const inspect = configuration.inspect.bind(configuration);
 		configuration.inspect = <T>(key: string) => key === GitHubEnvironmentsEnabledSettingId
 			? { ...inspect<T>(key), policyValue: false as T }
 			: inspect<T>(key);
 	}
+	// Dev Tunnel is offered until its sharing state loads.
+	const devTunnelSettled = () => state.offerDevTunnel !== false || state.method === 'devTunnel' || !container.querySelector('[data-sharing-method="devTunnel"]') && ![...container.querySelectorAll('.monaco-custom-radio > .monaco-button')].some(button => button.textContent === 'Dev Tunnels');
 	if (!state.describeMethods) {
 		disposableStore.add(instantiationService.createInstance(SegmentedThisComputerSection, container));
-		await waitForFixtureCondition(() => !!container.querySelector('.remotes-segmented-this-computer-name')?.textContent, 'This computer should show its sharing name before capture');
+		await waitForFixtureCondition(() => !!container.querySelector('.remotes-segmented-this-computer-name')?.textContent && devTunnelSettled(), 'This computer should show its sharing name and connection methods before capture');
 		return;
 	}
 	disposableStore.add(instantiationService.createInstance(ThisComputerSection, container));
-	await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-name')?.textContent, 'This computer should show its sharing name before capture');
+	await waitForFixtureCondition(() => !!container.querySelector('.remotes-this-computer-name')?.textContent && devTunnelSettled(), 'This computer should show its sharing name and connection methods before capture');
 	if (state.failSharing) {
 		container.querySelector<HTMLElement>('[data-sharing-method="devTunnel"]')!.click();
 		await waitForFixtureCondition(() => !container.querySelector<HTMLElement>('.remotes-this-computer-failure')!.hidden, 'Unsuccessful sharing should show recovery guidance');
@@ -121,4 +129,13 @@ export default defineThemedFixtureGroup({ path: 'sessions/remotes/' }, {
 		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
 		render: context => render(context, { describeMethods: true, method: 'off', failSharing: true }),
 	}),
+	WithoutDevTunnelOff: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'off', offerDevTunnel: false }) }),
+	WithoutDevTunnelGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { method: 'githubEnvironment', offerDevTunnel: false }) }),
+	DescribedWithoutDevTunnelOff: defineComponentFixture({
+		labels: { kind: 'screenshot' }, additionalThemes: ['darkHighContrast', 'lightHighContrast'],
+		render: context => render(context, { describeMethods: true, method: 'off', offerDevTunnel: false }),
+	}),
+	DescribedWithoutDevTunnelGitHubEnvironment: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', offerDevTunnel: false }) }),
+	DescribedWithoutDevTunnelNarrow: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'githubEnvironment', offerDevTunnel: false, width: 360 }) }),
+	DescribedWithoutDevTunnelSharingDevTunnel: defineComponentFixture({ labels: { kind: 'screenshot' }, render: context => render(context, { describeMethods: true, method: 'devTunnel', offerDevTunnel: false }) }),
 });

@@ -437,7 +437,7 @@ suite('VS Code Actions', () => {
 		['explains how to sign in on a computer whose agent host cannot be asked to', 'available', undefined, [true], new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'No sign-in', { reason: 'signInRequired' }), undefined, [
 			askedToShare,
 			'share',
-			`error: Couldn't share 'Laptop' through a Dev Tunnel: VS Code on 'Laptop' has no Dev Tunnels sign-in for the GitHub account that 'Laptop' is shared with. On 'Laptop', turn on Remote Tunnel Access once with that account, then try again.`,
+			`error: Couldn't share 'Laptop' through a Dev Tunnel: VS Code on 'Laptop' has no Dev Tunnels sign-in for the GitHub account that 'Laptop' is shared with. On 'Laptop', run 'Remote Tunnels: Turn on Remote Tunnel Access...' from the Command Palette and sign in with that account, then try again.`,
 		]],
 		['explains that its agent host does not support it', 'unsupported', undefined, [true], undefined, undefined, [
 			`error: Can't open folders on 'Laptop' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on 'Laptop' doesn't support sharing 'Laptop' through a Dev Tunnel.`,

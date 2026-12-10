@@ -54,6 +54,7 @@ import { CUSTOMIZATION_ITEMS, readCustomizationCount } from '../../../../../work
 import { VIEWLET_ID as EXTENSIONS_VIEWLET_ID } from '../../../../../workbench/contrib/extensions/common/extensions.js';
 import { CustomizationsNavigationState } from '../../../../../workbench/contrib/sessions/browser/customizationsNavigationState.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
+import { IAgentHostCustomizationService, NullAgentHostCustomizationService } from '../../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { focusedSessionHostServiceOf, ITestSessionWithChat } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { IFocusedSessionHostService } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
@@ -75,6 +76,10 @@ import { IActiveChatSessionService } from '../../../../../workbench/contrib/chat
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 	const copilotCliToolCount = [...getCopilotCliBuiltinToolSet().getTools()].length;
+	const countHarness = new class extends mock<ICustomizationHarnessService>() {
+		override readonly activeHarness = constObservable('test');
+		override readonly activeSessionResource = constObservable(URI.parse('test:/session'));
+	};
 
 	function telemetryInstantiationService(onActivation: () => void = () => { }) {
 		const instantiationService = workbenchInstantiationService({}, disposables);
@@ -591,6 +596,8 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
 			NullHoverService,
 			telemetryInstantiationService(() => activationCount++),
+			countHarness,
+			new NullAgentHostCustomizationService(),
 		));
 		const container = mainWindow.document.createElement('div');
 		item.render(container);
@@ -653,6 +660,8 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
 			hoverService,
 			instantiationService,
+			countHarness,
+			new NullAgentHostCustomizationService(),
 		));
 		const container = mainWindow.document.createElement('div');
 		item.render(container);
@@ -759,6 +768,7 @@ suite('Customizations toolbar', () => {
 		const instantiationService = telemetryInstantiationService();
 		instantiationService.stub(ICustomizationHarnessService, new class extends mock<ICustomizationHarnessService>() {
 			override readonly activeHarness = constObservable('test');
+			override readonly activeSessionResource = constObservable(URI.parse('test:/session'));
 			override readonly availableHarnesses = constObservable([upcastPartial<IHarnessDescriptor>({ id: 'test', hiddenSections: [] })]);
 			override findHarnessById(id: string) {
 				return this.availableHarnesses.get().find(harness => harness.id === id);
@@ -771,8 +781,10 @@ suite('Customizations toolbar', () => {
 			override getCount(section: ItemsModelSection) {
 				return constObservable(section === AICustomizationManagementSection.Agents ? 2 : section === AICustomizationManagementSection.Hooks ? 3 : 30);
 			}
+			override async whenSectionLoaded(): Promise<void> { }
 		});
 		instantiationService.stub(IAICustomizationMcpServerCountService, new class extends mock<IAICustomizationMcpServerCountService>() { });
+		instantiationService.stub(IAgentHostCustomizationService, new NullAgentHostCustomizationService());
 		instantiationService.stub(ILanguageModelToolsService, new class extends mock<ILanguageModelToolsService>() { });
 		instantiationService.stub(IAgentHostToolSetEnablementService, new class extends mock<IAgentHostToolSetEnablementService>() { });
 		instantiationService.stub(IHoverService, NullHoverService);
@@ -789,7 +801,7 @@ suite('Customizations toolbar', () => {
 		const more = render(false);
 		const less = render(true);
 		const readState = () => [more, less].map(button => ({
-			count: button?.querySelector('.customization-link-counts')?.textContent,
+			count: button?.querySelector('.customization-count-display')?.textContent,
 			badge: button?.querySelector('.ai-customization-suggestion-badge:not(.hidden)')?.getAttribute('aria-label'),
 			expanded: button?.getAttribute('aria-expanded'),
 		}));
@@ -825,6 +837,8 @@ suite('Customizations toolbar', () => {
 			new class extends mock<IAgentHostToolSetEnablementService>() { },
 			NullHoverService,
 			telemetryInstantiationService(),
+			countHarness,
+			new NullAgentHostCustomizationService(),
 		);
 		const actionBar = disposables.add(new ActionBar(container, {
 			actionViewItemProvider: action => createViewItem(action),

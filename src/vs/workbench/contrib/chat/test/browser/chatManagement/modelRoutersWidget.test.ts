@@ -23,13 +23,13 @@ import { FileSystemProviderCapabilities, IFileDeleteOptions } from '../../../../
 import { FileService } from '../../../../../../platform/files/common/fileService.js';
 import { InMemoryFileSystemProvider } from '../../../../../../platform/files/common/inMemoryFilesystemProvider.js';
 import { NullLogService } from '../../../../../../platform/log/common/log.js';
-import { parseModelRouter } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { INotificationService } from '../../../../../../platform/notification/common/notification.js';
 import { ITextFileService } from '../../../../../services/textfile/common/textfiles.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { ModelRouterFormChangedContext } from '../../../browser/chatManagement/modelRouterForm.js';
-import { modelRouteExampleOf } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
-import { isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
+import { describeDecisionForTuning, quoteDecisionMessage } from '../../../browser/chatManagement/modelRouterDecisionActions.js';
+import type { IModelRouterDecisionTarget } from '../../../browser/chatManagement/modelRoutersEditorInput.js';
+import { getModelRouterTuningModel, isModelRouterListed } from '../../../browser/chatManagement/modelRoutersViewModel.js';
 import { ModelRoutersWidget } from '../../../browser/chatManagement/modelRoutersWidget.js';
 import { ILanguageModelChatMetadata, ILanguageModelsService } from '../../../common/languageModels.js';
 
@@ -439,14 +439,30 @@ suite('ModelRoutersWidget', () => {
 		});
 	});
 
-	test('a message added to a route is one short line, cut between characters', () => {
+	test('a request to tune a router says what the decision did with the message and how the routes matched it, on one short line cut between characters', () => {
+		const tune = (reason: IModelRouterDecisionTarget['reason'], action: IModelRouterDecisionTarget['action'], matches?: IModelRouterDecisionTarget['matches'], text = 'fix the\n\tflaky test') => describeDecisionForTuning({ model: 'model-router:daily', action, reason, route: 'quick', ...(matches ? { matches } : {}), text }, 'daily.model-router.yaml');
 		assert.deepStrictEqual({
-			lines: modelRouteExampleOf('  fix the\n\tflaky test  '),
-			long: modelRouteExampleOf(`${'a '.repeat(149)}bc and more`),
+			matched: tune('freshPick', 'picked', [{ route: 'quick', percent: 80 }, { route: 'bug-fix', percent: 12 }]),
+			matchedAlone: tune('newWork', 'moved'),
+			usedFirst: tune('noClearFit', 'usedFirst', [{ route: 'bug-fix', percent: 35 }, { route: 'quick', percent: 30 }]),
+			stayedUnclear: tune('noRouteWon', 'stayed'),
+			// The route the chat stayed on can be the one the message matches best on its own, and the request says which it was.
+			continues: tune('carriedOn', 'stayed', [{ route: 'quick', percent: 90 }, { route: 'write', percent: 10 }]),
+			wentBack: tune('wentBack', 'moved'),
+			cannotUse: tune('routeUnavailable', 'stayed'),
+			noText: tune('freshPick', 'picked', undefined, ' '),
+			long: quoteDecisionMessage(`${'a '.repeat(149)}bc and more`),
 			// An emoji takes two code units, and the cut would fall between them.
-			emoji: modelRouteExampleOf(`${'a'.repeat(299)}\u{1F600} and more`),
+			emoji: quoteDecisionMessage(`${'a'.repeat(299)}\u{1F600} and more`),
 		}, {
-			lines: 'fix the flaky test',
+			matched: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route. On its own, the message matched: quick 80%, bug-fix 12%.',
+			matchedAlone: 'In daily.model-router.yaml, "fix the flaky test" went to the quick route.',
+			usedFirst: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so it ran on quick, the first route. On its own, the message matched: bug-fix 35%, quick 30%.',
+			stayedUnclear: 'In daily.model-router.yaml, "fix the flaky test" matched no route clearly, so the chat stayed on the quick route.',
+			continues: 'In daily.model-router.yaml, "fix the flaky test" stayed on the quick route because it continues earlier work, which no route\'s wording decides. On its own, the message matched: quick 90%, write 10%.',
+			wentBack: 'In daily.model-router.yaml, "fix the flaky test" went back to the quick route because it continues earlier work there, which no route\'s wording decides.',
+			cannotUse: 'In daily.model-router.yaml, "fix the flaky test" matched a route that can\'t be used, so the chat stayed on the quick route.',
+			noText: 'In daily.model-router.yaml, a message with no text went to the quick route.',
 			long: `${'a '.repeat(149)}bc…`,
 			emoji: `${'a'.repeat(299)}…`,
 		});
@@ -466,25 +482,22 @@ suite('ModelRoutersWidget', () => {
 		}, { own: true, ownAndElsewhere: true, onlyElsewhere: false, anotherFile: false, notARouter: false });
 	});
 
-	test('a router opened with text for a route has it at the end of that route\'s wording, as a change that is not saved', async () => {
-		const { widget, container, contextKeyService } = createWidget();
+	test('a chat about changing a router starts on the model of its first route, among its own agent\'s models', () => {
 		const file = URI.file('/home/.agents/model-routers/daily-driver.model-router.yaml');
-		const content = 'version: 1\ndescription: Two models.\nroutes:\n  - model: claude-opus\n    when: Building a feature.\n  - model: claude-haiku\n    when: Quick questions.\n';
-		const result = widget.openRouterWithAddition({ file, router: parseModelRouter(content, 'daily-driver.model-router.yaml').router!, content }, { route: 1, text: 'what does this flag do' });
-		const wording = [...container.querySelectorAll<HTMLTextAreaElement>('[aria-label^="When to use route"]')];
+		const router = (routes: ILanguageModelChatMetadata['modelRouterRoutes']) => model('model-router:daily-driver', 'Daily Driver', { detailsResource: file, modelRouterRoutes: routes });
+		// Another agent host has a model of the same id, which is not this window's own agent's.
+		const elsewhere = model('claude-opus', 'Opus', { vendor: 'remote', targetChatSessionType: 'remote-agent-host-copilot' });
+		const tuningModel = (...rows: ILanguageModelChatMetadata[]) => {
+			const listed = new Map(rows.map(row => [`${row.vendor}:${row.id}`, row]));
+			return getModelRouterTuningModel({ getLanguageModelIds: () => [...listed.keys()], lookupLanguageModel: id => listed.get(id) }, file);
+		};
 		assert.deepStrictEqual({
-			result,
-			wording: wording.map(input => input.value),
-			focused: wording.indexOf(mainWindow.document.activeElement as HTMLTextAreaElement),
-			hints: [...container.querySelectorAll('.model-router-form-route')].map(route => route.querySelector('.mcp-config-form-hint')?.textContent),
-			changed: contextKeyService.getContextKeyValue(ModelRouterFormChangedContext.key),
-		}, {
-			result: { kind: 'form' },
-			wording: ['Building a feature.', 'Quick questions. Examples: "what does this flag do"'],
-			focused: 1,
-			hints: [undefined, 'This wording is shown in Model Routers and sent with each message the router decides on.'],
-			changed: true,
-		});
+			firstRoute: tuningModel(elsewhere, models.get('haiku')!, models.get('opus')!, router([{ model: 'Opus', modelId: 'claude-opus' }, { model: 'Haiku', modelId: 'claude-haiku' }])),
+			// A host that does not say which model a route runs on, and a model that is gone, leave the chat on its default.
+			noModelId: tuningModel(models.get('opus')!, router([{ model: 'Opus' }])),
+			modelGone: tuningModel(models.get('haiku')!, router([{ model: 'Opus', modelId: 'claude-opus' }])),
+			noRouter: tuningModel(models.get('opus')!),
+		}, { firstRoute: `${harnessId}:claude-opus`, noModelId: undefined, modelGone: undefined, noRouter: undefined });
 	});
 
 	test('a form follows the agent\'s models as they are listed, without taking the focus from the field being typed in', () => {

@@ -57,7 +57,7 @@ suite('GitHubEnvironmentDevTunnelContribution', () => {
 		['stops a tunnel whose sign-in Dev Tunnels rejected', 0, 0, TunnelStates.disconnected({ providerId: 'github', sessionId: 'session', accountLabel: 'octocat' }), [
 			'start: octocat',
 			'stop secondary unless connected',
-			'signInRejected: Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, turn on Remote Tunnel Access with that account to sign in again, then try again.',
+			'signInRejected: Dev Tunnels rejected the sign-in that VS Code on the shared computer has for the GitHub account that the computer is shared with. On the shared computer, run \'Remote Tunnels: Turn on Remote Tunnel Access...\' from the Command Palette and sign in with that account again, then retry.',
 			'after 0 ms',
 		]],
 		['stops a tunnel that did not start', 0, 0, TunnelStates.disconnected(), [

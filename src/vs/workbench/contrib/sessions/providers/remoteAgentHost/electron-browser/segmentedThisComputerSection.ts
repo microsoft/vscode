@@ -51,6 +51,8 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly descriptionText = localize('segmentedThisComputer.description', "Local sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.");
 	private methods: readonly RemoteConnectionsMethod[] = [];
 	private itemsKey: string | undefined;
+	/** Whether the section is shown, as environment details can replace it. */
+	private visible = false;
 
 	constructor(
 		container: HTMLElement,
@@ -110,6 +112,16 @@ export class SegmentedThisComputerSection extends Disposable {
 		this.update();
 	}
 
+	/** Sets whether the section is shown, as environment details can replace it. */
+	setVisible(visible: boolean): void {
+		if (visible !== this.visible) {
+			this.visible = visible;
+			if (visible) {
+				this.sharing.logOfferDevTunnelExperimentTrigger();
+			}
+		}
+	}
+
 	getAccessibilityContent(): string {
 		const name = this.sharing.name;
 		return [
@@ -123,6 +135,10 @@ export class SegmentedThisComputerSection extends Disposable {
 	}
 
 	private update(): void {
+		if (this.visible) {
+			// Logged in every experiment arm as the section shows, before the arms render it differently.
+			this.sharing.logOfferDevTunnelExperimentTrigger();
+		}
 		const state = this.sharing.getState();
 		const active = this.sharing.activeMethod;
 		// Shows the method chosen last, so the control does not snap back while choices are being applied.
@@ -133,14 +149,21 @@ export class SegmentedThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		methods.push('devTunnel');
+		if (this.sharing.offersDevTunnel()) {
+			methods.push('devTunnel');
+		}
 		const itemsKey = `${methods.join(',')}:${availability}`;
+		// Recreated options keep focus on the same option, e.g. when Dev Tunnel is no longer offered.
+		const focused = itemsKey !== this.itemsKey ? this.methods.find((_method, index) => dom.isActiveElement(this.radio.optionElements[index])) : undefined;
 		if (itemsKey !== this.itemsKey) {
 			this.itemsKey = itemsKey;
 			this.methods = methods;
 			this.radio.setItems(methods.map(method => this.getItem(method, availability)));
 		}
 		this.radio.setActiveItem(methods.indexOf(shown));
+		if (focused) {
+			this.focusMethod(focused, availability);
+		}
 		const policyDisabled = availability === 'policyDisabled';
 		this.policy.hidden = !policyDisabled;
 		if (policyDisabled) {
@@ -164,6 +187,16 @@ export class SegmentedThisComputerSection extends Disposable {
 				: state.isConnecting
 					? localize('segmentedThisComputer.starting', "Remote connections are starting via {0}...", getMethodLabel(active))
 					: localize('segmentedThisComputer.statusOn', "Remote connections are on via {0}.", getMethodLabel(active));
+	}
+
+	/** Focuses the option of a method, or the selected option if that method is no longer offered or is disabled. */
+	private focusMethod(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): void {
+		const index = this.methods.indexOf(method);
+		if (index !== -1 && !this.getItem(method, availability).disabled) {
+			this.radio.focusItem(index);
+		} else {
+			this.radio.focusActiveItem();
+		}
 	}
 
 	private getItem(method: RemoteConnectionsMethod, availability: GitHubEnvironmentsAvailability): IRadioOptionItem {
