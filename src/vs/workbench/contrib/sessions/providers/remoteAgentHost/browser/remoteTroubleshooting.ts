@@ -164,11 +164,25 @@ function getSSHRemoteLogCommand(destination: string | undefined, remoteLog: stri
 	return destination && remoteLog && /^[\w.-]+(?:\/[\w.-]+)*$/.test(remoteLog) ? `ssh ${destination} tail -n 50 ${remoteLog}` : undefined;
 }
 
+/**
+ * Whether a connection attempt follows a failure, such as an automatic retry. Until the attempt ends, the
+ * troubleshooting page keeps explaining that failure instead of changing its layout for each attempt.
+ */
+export function isRetryingAfterFailure(remote: ICustomizationRemote, error: string | undefined): boolean {
+	return RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) && !!error;
+}
+
+/** Whether the remote is connecting or reconnecting without a failure to explain. */
+export function isConnectionPending(remote: ICustomizationRemote, error: string | undefined): boolean {
+	return (RemoteAgentHostConnectionStatus.isConnecting(remote.connectionStatus) || RemoteAgentHostConnectionStatus.isReconnecting(remote.connectionStatus))
+		&& !isRetryingAfterFailure(remote, error);
+}
+
 /** The remote's state and connection error, explained per connection type with the actions that may unblock it. */
 export function getRemoteTroubleshootingGuide(remote: ICustomizationRemote, info: IRemoteTroubleshootingInfo, error: string | undefined): IRemoteTroubleshootingGuide {
 	const status = remote.connectionStatus;
 	const connected = RemoteAgentHostConnectionStatus.isConnected(status);
-	const pending = RemoteAgentHostConnectionStatus.isConnecting(status) || RemoteAgentHostConnectionStatus.isReconnecting(status);
+	const pending = isConnectionPending(remote, error);
 	const incompatible = RemoteAgentHostConnectionStatus.isIncompatible(status);
 	const upgradeMethod = RemoteAgentHostConnectionStatus.isIncompatible(status) ? status.vscodeUpgradeMethod : undefined;
 	// Incompatible servers are explained per type, not by the error they report.
