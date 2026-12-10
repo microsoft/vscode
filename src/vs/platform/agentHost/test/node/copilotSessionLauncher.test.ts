@@ -3419,6 +3419,24 @@ suite('CopilotSessionLauncher ExP assignment context', () => {
 			],
 		});
 	});
+
+	test('assigns the context management variant on create and resume, alongside other runtime parameters', async () => {
+		assert.deepStrictEqual({
+			variant: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: ' 300k ', [CopilotCliVSCodeAssignmentContextKey]: 'vscode-flight-a:1;' }),
+			combined: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: 'control', [CopilotCliConfigKey.AdaptivePromptCache]: true }),
+			empty: await launchAssignments({ [CopilotCliConfigKey.ContextManagementVariant]: '  ' }),
+		}, {
+			variant: [
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_mai_code_2_rollover_threshold: '300k' } }], AssignmentContext: 'vscode-flight-a:1;' },
+			],
+			combined: [
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+				{ Features: [], Flights: {}, Configs: [{ Id: 'default', Parameters: { copilot_cli_anthropic_adaptive_prompt_cache_ttl: 'ttl_select_refresh_keepalive', copilot_cli_mai_code_2_rollover_threshold: 'control' } }], AssignmentContext: '' },
+			],
+			empty: [undefined, undefined],
+		});
+	});
 });
 
 suite('CopilotSessionLauncher canvas config', () => {

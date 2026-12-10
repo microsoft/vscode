@@ -175,18 +175,26 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
 /** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
 const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
+/** The runtime's ExP flag that selects its context management variant. */
+const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_threshold';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
  * as the adaptive prompt cache, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean, contextManagementVariant: unknown): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
-	if (!context && !adaptivePromptCache) {
+	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
+	const parameters: Record<string, string> = {
+		...(adaptivePromptCache ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } : {}),
+		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
+	};
+	const hasParameters = Object.keys(parameters).length > 0;
+	if (!context && !hasParameters) {
 		return {};
 	}
-	const configs = adaptivePromptCache ? [{ Id: 'default', Parameters: { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } }] : [];
+	const configs = hasParameters ? [{ Id: 'default', Parameters: parameters }] : [];
 	return { assignments: { Features: [], Flights: {}, Configs: configs, AssignmentContext: context } };
 }
 
@@ -438,6 +446,11 @@ export interface ICopilotSessionRuntime {
 	 * memory placement experiment applies to it. Independent of the experiment arm, so both arms report the same exposure.
 	 */
 	setMemoryModeEligible?(eligible: boolean): void;
+	/**
+	 * Whether this launch's context management variant follows its configuration default, so the variant experiment
+	 * applies to it. Independent of the experiment arm, so every arm reports the same exposure.
+	 */
+	setContextManagementVariantEligible?(eligible: boolean): void;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	createServerSdkTools(toolSearchActive?: boolean): Tool<any>[];
 	/** Tools that let the agent ask the user to turn on Computer Use; empty unless the runtime has it and it is off. */
@@ -1677,6 +1690,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const memoryUserPromptMode = memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryMode) === 'user-prompt';
 		// The mode is fixed with the SDK config, so the experiment's provenance must be too.
 		runtime.setMemoryModeEligible?.(memoryEnabled && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.MemoryModeDefaultControlled) === true);
+		// The variant is fixed with the SDK assignments, so its experiment provenance must be too.
+		runtime.setContextManagementVariantEligible?.(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariantDefaultControlled) === true);
 		const searchSubagentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SearchSubagent) === true;
 		const copilotConnectorsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostMcpConnectorsEnabledConfigKey) === true;
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
@@ -2012,6 +2027,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
 				),
 			},
 			github: {

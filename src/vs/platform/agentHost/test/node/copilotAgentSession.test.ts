@@ -140,7 +140,7 @@ import { buildCopilotSystemNotification, getCopilotSubagentDisplayNames } from '
 import { IAgentConfigurationService } from '../../node/agentConfigurationService.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import { AgentHostAssistedApprovalInstructionsConfigKey, AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostAutoReplyAnswer, AgentHostAutoReplyEnabledConfigKey, AgentHostComputerUseEnabledConfigKey, AgentHostDisableRepoInfoTelemetryConfigKey, AgentHostExtensionPermissionApprovalsConfigKey, AgentHostGlobalAutoApproveEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostMcpSamplingAllowedServersConfigKey, AgentHostMcpSkillsServerApprovalsConfigKey, AgentHostMcpToolRoutingEnabledConfigKey } from '../../common/agentHostSchema.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, CopilotSearchSubagentGrepNudgeSettingId } from '../../common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, CopilotContextManagementVariantSettingId, CopilotSearchSubagentGrepNudgeSettingId } from '../../common/copilotCliConfig.js';
 import { setAdvertisedAutoModeTiers } from '../../common/autoModeTiers.js';
 import { TestExperimentTriggerTelemetryService } from '../../../telemetry/test/common/experimentTriggerTestUtils.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
@@ -26702,6 +26702,42 @@ Use the attached image as context.
 				treatment: { beforeRootTurn: [], afterRootTurn: [trigger] },
 				'ineligible launch': { beforeRootTurn: [], afterRootTurn: [] },
 				'override added after launch': { beforeRootTurn: [], afterRootTurn: [trigger] },
+			});
+		});
+
+		test('reports the context management variant trigger in every arm when the runtime reports exposure, for launches whose variant followed the experiment', async () => {
+			const trigger = `config.${CopilotContextManagementVariantSettingId}`;
+			const results: Record<string, readonly string[]> = {};
+			// Eligibility is the launcher's snapshot of default-controlled provenance; later provenance
+			// changes don't relaunch the SDK session, so they must not change its exposure.
+			for (const [name, eligible, variant, liveDefaultControlled, assignmentContext] of [
+				['control', true, 'control', true, 'assignment-context'],
+				['treatment', true, '300k', true, 'assignment-context'],
+				['explicit user value at launch', false, '300k', true, 'assignment-context'],
+				['override added after launch', true, '300k', false, 'assignment-context'],
+				['before assignment context', true, '300k', true, undefined],
+			] as const) {
+				const telemetryService = new TestExperimentTriggerTelemetryService();
+				const { session } = await createAgentSession(disposables, {
+					telemetryService,
+					duringLaunch: runtime => runtime.setContextManagementVariantEligible?.(eligible),
+					rootValues: {
+						[CopilotCliConfigKey.ContextManagementVariant]: variant,
+						[CopilotCliConfigKey.ContextManagementVariantDefaultControlled]: liveDefaultControlled,
+						[CopilotCliVSCodeAssignmentContextKey]: assignmentContext,
+					},
+				});
+				session.reportContextManagementVariantExposure();
+				session.reportContextManagementVariantExposure();
+				results[name] = telemetryService.triggers.filter(t => t === trigger);
+			}
+
+			assert.deepStrictEqual(results, {
+				control: [trigger],
+				treatment: [trigger],
+				'explicit user value at launch': [],
+				'override added after launch': [trigger],
+				'before assignment context': [],
 			});
 		});
 

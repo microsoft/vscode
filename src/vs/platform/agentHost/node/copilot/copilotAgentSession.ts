@@ -43,7 +43,7 @@ import { ILogService, LogLevel } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
 import { ITelemetryService } from '../../../telemetry/common/telemetry.js';
 import { ICopilotHomeService } from '../../../environment/common/copilotHome.js';
-import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, isCopilotHydraFusionModelId } from '../../common/copilotCliConfig.js';
+import { AgentHostCopilotExecutionSubagentEnabledSettingId, AgentHostCopilotExecutionSubagentModelSettingId, AgentHostCopilotMemoryModeSettingId, AgentHostCopilotProgressUpdatesPromptSettingId, CopilotCliConfigKey, CopilotCliVSCodeAssignmentContextKey, copilotCliConfigSchema, CopilotContextManagementVariantSettingId, isCopilotHydraFusionModelId } from '../../common/copilotCliConfig.js';
 import { logSettingExperimentTrigger } from '../../../telemetry/common/experimentTrigger.js';
 import { withCustomizationEnablement } from '../../common/customizationEnablement.js';
 import { isAutoModeRoutingTier, isSupportedAutoModeTier, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
@@ -2328,6 +2328,7 @@ export class CopilotAgentSession extends Disposable {
 	private _progressUpdatesPromptEligible = false;
 	/** Whether the launched session enabled Copilot Memory with an experiment-controlled placement, fixed with its SDK config at launch. */
 	private _memoryModeEligible = false;
+	private _contextManagementVariantEligible = false;
 	private _pendingClientToolReplacement: ICopilotClientToolReplacement | undefined;
 	private readonly _appliedPluginSources: ReadonlySet<string>;
 	private readonly _appliedPluginDirectories: readonly URI[];
@@ -7069,6 +7070,7 @@ export class CopilotAgentSession extends Disposable {
 			configureClientTools: configuration => { this._clientToolConfiguration = configuration; },
 			setProgressUpdatesPromptEligible: eligible => { this._progressUpdatesPromptEligible = eligible; },
 			setMemoryModeEligible: eligible => { this._memoryModeEligible = eligible; },
+			setContextManagementVariantEligible: eligible => { this._contextManagementVariantEligible = eligible; },
 			createServerSdkTools: toolSearchActive => this._createServerSdkTools(toolSearchActive),
 			createComputerUseActivationTools: () => this._computerUseActivation.createTools(),
 			createModelRouterTools: () => this._modelRouterTools?.() ?? [],
@@ -10432,6 +10434,17 @@ export class CopilotAgentSession extends Disposable {
 
 	private _getConfiguredAgentMode(): string {
 		return this._configurationService.getChatEffectiveValue(this._configTarget(), platformSessionSchema, SessionConfigKey.Mode) ?? 'interactive';
+	}
+
+	/**
+	 * Called when the runtime reports that this session reached the point where the
+	 * context management variants diverge. The runtime reports it in every arm.
+	 */
+	reportContextManagementVariantExposure(): void {
+		// The launch decided whether the session's variant followed the experiment.
+		if (this._contextManagementVariantEligible) {
+			this._reportSettingExperimentTrigger(CopilotContextManagementVariantSettingId);
+		}
 	}
 
 	/**

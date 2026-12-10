@@ -73,6 +73,10 @@ export const enum CopilotCliConfigKey {
 	Opus48Prompt = 'opus48Prompt',
 	/** Opt Copilot SDK sessions into the runtime's adaptive Anthropic prompt cache. Off by default. */
 	AdaptivePromptCache = 'adaptivePromptCache',
+	/** Runtime context management variant for Copilot SDK sessions; empty uses the runtime default. */
+	ContextManagementVariant = 'contextManagementVariant',
+	/** Whether the workbench context management variant is controlled by its configuration default. */
+	ContextManagementVariantDefaultControlled = 'contextManagementVariantDefaultControlled',
 	/** Offer the runtime's client-side `run_program` tool for programmatic tool calling. Off by default. */
 	ProgrammaticToolCalling = 'programmaticToolCalling',
 	/** Run the runtime's purpose-built secret detection model in `/security-review`. Off by default. */
@@ -176,6 +180,8 @@ export const CopilotLocalIndexEnabledSettingId = 'github.copilot.chat.localIndex
 export const AgentHostOpus48PromptEnabledSettingId = 'chat.agentHost.opus48Prompt.enabled';
 
 export const CopilotAdaptivePromptCacheEnabledSettingId = 'chat.copilot.adaptivePromptCache.enabled';
+
+export const CopilotContextManagementVariantSettingId = 'chat.copilot.contextManagement.variant';
 
 export const CopilotProgrammaticToolCallingEnabledSettingId = 'chat.copilot.programmaticToolCalling.enabled';
 
@@ -444,6 +450,18 @@ export const copilotCliConfigSchema = createSchema({
 		type: 'boolean',
 		title: localize('agentHost.config.adaptivePromptCache.title', "Adaptive Prompt Cache"),
 		description: localize('agentHost.config.adaptivePromptCache.description', "When enabled, Copilot SDK sessions using Claude models choose a 5-minute or 1-hour prompt cache lifetime for each request, and keep the cache warm with small background requests while the session is idle or a tool is running."),
+		default: false,
+	}),
+	[CopilotCliConfigKey.ContextManagementVariant]: schemaProperty<string>({
+		type: 'string',
+		title: localize('agentHost.config.contextManagementVariant.title', "Context Management Variant"),
+		description: localize('agentHost.config.contextManagementVariant.description', "Selects an experimental context management variant for Copilot SDK sessions. Empty uses the runtime default."),
+		default: '',
+	}),
+	[CopilotCliConfigKey.ContextManagementVariantDefaultControlled]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.contextManagementVariantDefaultControlled.title', "Context Management Variant Default Control"),
+		description: localize('agentHost.config.contextManagementVariantDefaultControlled.description', "Whether the workbench context management variant setting has no explicit override. Used only to gate setting experiment telemetry."),
 		default: false,
 	}),
 	[CopilotCliConfigKey.ProgrammaticToolCalling]: schemaProperty<boolean>({
