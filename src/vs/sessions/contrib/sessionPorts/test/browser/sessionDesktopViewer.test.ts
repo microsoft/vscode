@@ -35,8 +35,8 @@ class TestRfb extends EventTarget {
 		this.focusCount++;
 	}
 
-	sendKey(_keysym: number, code: string, down: boolean): void {
-		this.sent.push(`${code} ${down ? 'down' : 'up'}`);
+	sendKey(keysym: number, code: string, down: boolean): void {
+		this.sent.push(`${code} ${keysym.toString(16)} ${down ? 'down' : 'up'}`);
 	}
 
 	/** Like noVNC, a disconnect the viewer asks for is clean. */
@@ -119,7 +119,7 @@ suite('SessionDesktopViewer', () => {
 			connectedTo: 'wss://desktop.example/vnc?tunnel=1',
 			beforeShown: { readOnly: true, focusOnClick: false, focusCount: 0 },
 			shown: { readOnly: false, focusOnClick: true, focusCount: 1 },
-			sent: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up', 'disconnect'],
+			sent: ['ShiftLeft ffe1 up', 'ShiftRight ffe2 up', 'ControlLeft ffe3 up', 'ControlRight ffe4 up', 'AltLeft ffe9 up', 'AltRight ffea up', 'AltLeft ff7e up', 'AltRight fe03 up', 'MetaLeft ffeb up', 'MetaRight ffec up', 'disconnect'],
 			states: [{ kind: 'connecting' }, { kind: 'connected' }],
 		});
 	});
@@ -214,7 +214,7 @@ suite('SessionDesktopViewer', () => {
 			connectedTo: 'ws://127.0.0.1:1234/secret',
 			options: { shared: true, wsProtocols: ['binary'] },
 			states: [{ kind: 'connecting' }, { kind: 'connected' }],
-			beforeSocketClosed: { disconnectRequested: 1, lastMessages: ['MetaRight up', 'disconnect'], relayClosed: 0 },
+			beforeSocketClosed: { disconnectRequested: 1, lastMessages: ['MetaRight ffec up', 'disconnect'], relayClosed: 0 },
 			closed: 1,
 		});
 	});

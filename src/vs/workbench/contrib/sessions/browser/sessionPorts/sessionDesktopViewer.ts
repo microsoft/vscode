@@ -22,6 +22,9 @@ const MODIFIER_KEYS: readonly (readonly [keysym: number, code: string])[] = [
 	[0xffe4, 'ControlRight'],
 	[0xffe9, 'AltLeft'],
 	[0xffea, 'AltRight'],
+	// noVNC maps Option and AltGr to Mode_switch and ISO_Level3_Shift on keysym-based servers.
+	[0xff7e, 'AltLeft'],
+	[0xfe03, 'AltRight'],
 	[0xffeb, 'MetaLeft'],
 	[0xffec, 'MetaRight'],
 ];

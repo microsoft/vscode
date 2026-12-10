@@ -14,8 +14,12 @@ import { Emitter } from '../../../../base/common/event.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { ChannelClient, ChannelServer, ProxyChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { mock } from '../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
 import { NullLogService } from '../../../log/common/log.js';
+import { INativeHostService } from '../../../native/common/native.js';
+import { generateSelfSignedCert } from '../../../tunnel/node/selfSignedCert.js';
 import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, type CloudSandboxPortRelayResult, type ICloudSandboxPortRelayRequest, type ICloudSandboxPortRelayService } from '../../common/cloudSandboxPortRelay.js';
 import { CloudSandboxPortRelayService } from '../../node/cloudSandboxPortRelayService.js';
 
@@ -119,15 +123,19 @@ suite('CloudSandboxPortRelayService', () => {
 		[ws, httpModule] = await Promise.all([import('ws'), import('http')]);
 	});
 
-	function localRelay(upstream: IUpstream, path: () => string = () => '/') {
+	function localRelay(upstream: Pick<IUpstream, 'url'>, path: () => string = () => '/', nativeHost: INativeHostService = new class extends mock<INativeHostService>() {
+		override async resolveProxy(): Promise<string> { return 'DIRECT'; }
+	}()) {
+		const configuration = new TestConfigurationService();
+		store.add(configuration.onDidChangeConfigurationEmitter);
 		return store.add(new class extends CloudSandboxPortRelayService {
 			upstreamSocket!: wsTypes.WebSocket;
 
-			protected override connectUpstream(ws: typeof wsTypes, url: URL, request: ICloudSandboxPortRelayRequest): wsTypes.WebSocket {
+			protected override connectUpstream(ws: typeof wsTypes, url: URL, request: ICloudSandboxPortRelayRequest, networkOptions: wsTypes.ClientOptions): wsTypes.WebSocket {
 				assert.strictEqual(url.href, `${ADDRESS.replace('https:', 'wss:')}/`);
-				return this.upstreamSocket = super.connectUpstream(ws, new URL(upstream.url(path())), request);
+				return this.upstreamSocket = super.connectUpstream(ws, new URL(upstream.url(path())), request, networkOptions);
 			}
-		}(new NullLogService()));
+		}(new NullLogService(), nativeHost, configuration));
 	}
 
 	test('rejects unexpected destinations before opening an upstream socket', async () => {
@@ -176,6 +184,59 @@ suite('CloudSandboxPortRelayService', () => {
 			protocol: 'binary',
 			toViewer: [{ text: 'RFB 003.008\n', isBinary: true }],
 			toPort: { text: 'client-init', isBinary: true },
+		});
+	});
+
+	test('reaches a TLS desktop only through the native proxy and keeps the two credentials separate', async () => {
+		const { createServer } = await import('https');
+		const { key, cert } = await generateSelfSignedCert();
+		const origin = createServer({ key, cert });
+		const desktop = new ws.WebSocketServer({ server: origin });
+		store.add(toDisposable(() => desktop.close()));
+		const originHeaders: (string | undefined)[] = [];
+		const connected = new DeferredPromise<wsTypes.WebSocket>();
+		desktop.on('connection', (socket, req) => {
+			originHeaders.push(req.headers.authorization, req.headers['proxy-authorization']);
+			connected.complete(socket);
+		});
+
+		const proxy = httpModule.createServer();
+		const proxyAuth = `Basic ${Buffer.from('test-user:test-password').toString('base64')}`;
+		const tunnels: (string | undefined)[][] = [];
+		proxy.on('connect', (req, socket) => {
+			store.add(toDisposable(() => socket.destroy()));
+			tunnels.push([req.url, req.headers['proxy-authorization'], req.headers.authorization]);
+			if (req.headers['proxy-authorization'] !== proxyAuth) {
+				socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="Desktop"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+				return;
+			}
+			socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+			origin.emit('connection', socket);
+		});
+		await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
+		store.add(toDisposable(() => proxy.close()));
+		const { port } = proxy.address() as AddressInfo;
+		const lookups: string[] = [];
+		// The TLS server has no listening port; only the authenticated CONNECT reaches it.
+		const service = localRelay({ url: () => 'wss://tunnelproxy/' }, undefined, new class extends mock<INativeHostService>() {
+			override async resolveProxy(url: string) { lookups.push(url); return `PROXY 127.0.0.1:${port}`; }
+			override async lookupAuthorization(info: Parameters<INativeHostService['lookupAuthorization']>[0]) {
+				lookups.push(`${info.scheme} ${info.host}:${info.port} ${info.realm}`);
+				return { username: 'test-user', password: 'test-password' };
+			}
+			override async loadCertificates() { return [cert]; }
+		}());
+
+		const url = openedUrl(await service.open(request, generateUuid()));
+		const client = await connect(ws, store, url);
+		assert.ok(typeof client === 'object');
+		const greeting = onMessage(client.socket);
+		(await connected.p).send(Buffer.from('RFB 003.008\n'));
+		assert.deepStrictEqual({ lookups, tunnels, originHeaders, greeting: await greeting }, {
+			lookups: [`${ADDRESS.replace('https:', 'wss:')}/`, `basic 127.0.0.1:${port} Desktop`],
+			tunnels: [['tunnelproxy:443', undefined, undefined], ['tunnelproxy:443', proxyAuth, undefined]],
+			originHeaders: [`Bearer ${ACCESS_TOKEN}`, undefined],
+			greeting: { text: 'RFB 003.008\n', isBinary: true },
 		});
 	});
 

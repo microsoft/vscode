@@ -1258,7 +1258,7 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	}
 
-	(isWeb ? test.skip : test)('Desktop leads the input pills for its sandbox without a close or hide action', async () => {
+	test('Desktop is native-only and leads the input pills for its sandbox without a close or hide action', async () => {
 		const configuration = new TestConfigurationService();
 		const main = 'vendor-chat:/main';
 		const child = 'vendor-chat:/child';
@@ -1270,12 +1270,18 @@ suite('AgentHostSessionInputPills', () => {
 		const support = observableValue<SessionDesktopSupport | undefined>('support', 'loading');
 		const state = observableValue<SessionPortsState>('ports', { kind: 'loaded', ports: [] });
 		const ports = upcastPartial<ISessionPorts>({ id: 'sandbox-a', desktopSupport: support, state });
-		harness.instantiationService.stub(ISessionPortsService, upcastPartial<ISessionPortsService>({
-			getPorts: session => isEqual(session, harness.sessionResource) ? ports : undefined,
-		}));
+		if (!isWeb) {
+			harness.instantiationService.stub(ISessionPortsService, upcastPartial<ISessionPortsService>({
+				getPorts: session => isEqual(session, harness.sessionResource) ? ports : undefined,
+			}));
+		}
 		await configuration.setUserConfiguration(SESSION_DESKTOP_ENABLED_SETTING, true);
 		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({ affectsConfiguration: key => key === SESSION_DESKTOP_ENABLED_SETTING }));
 		const before = harness.labels();
+		if (isWeb) {
+			assert.deepStrictEqual(before, ['1 Artifact']);
+			return;
+		}
 		support.set('preview', undefined);
 		const labels = harness.labels();
 		const button = harness.persistentContent.querySelector<HTMLElement>('[aria-label="Open Sandbox Desktop"]');

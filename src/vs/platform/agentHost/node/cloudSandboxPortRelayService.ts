@@ -11,7 +11,10 @@ import type * as wsTypes from 'ws';
 import { DeferredPromise, disposableTimeout } from '../../../base/common/async.js';
 import { Disposable, DisposableMap, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { isUUID } from '../../../base/common/uuid.js';
+import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { ILogService } from '../../log/common/log.js';
+import { INativeHostService } from '../../native/common/native.js';
+import { createNativeProxyAuth } from '../../request/node/nativeProxyAuth.js';
 import { CloudSandboxPortRelayFailure, CloudSandboxPortRelayResult, ICloudSandboxPortRelayRequest, ICloudSandboxPortRelayService, parseCloudSandboxPortRelayTarget } from '../common/cloudSandboxPortRelay.js';
 
 const UPSTREAM_HANDSHAKE_TIMEOUT = 20_000;
@@ -26,9 +29,12 @@ export class CloudSandboxPortRelayService extends Disposable implements ICloudSa
 	declare readonly _serviceBrand: undefined;
 
 	private readonly _relays = this._register(new DisposableMap<string, MutableDisposable<PortRelay>>());
+	private _proxyAuth: ReturnType<typeof createNativeProxyAuth> | undefined;
 
 	constructor(
 		@ILogService private readonly _logService: ILogService,
+		@INativeHostService private readonly _nativeHostService: INativeHostService,
+		@IConfigurationService private readonly _configurationService: IConfigurationService,
 	) {
 		super();
 	}
@@ -48,11 +54,11 @@ export class CloudSandboxPortRelayService extends Disposable implements ICloudSa
 		const slot = new MutableDisposable<PortRelay>();
 		this._relays.set(id, slot);
 		try {
-			const [ws, httpModule] = await Promise.all([import('ws'), import('http')]);
+			const [ws, httpModule, networkOptions] = await Promise.all([import('ws'), import('http'), this.getUpstreamNetworkOptions(target.url)]);
 			if (this._relays.get(id) !== slot) {
 				return { kind: 'failed', reason: 'failed' };
 			}
-			const upstream = this.connectUpstream(ws, target.url, request);
+			const upstream = this.connectUpstream(ws, target.url, request, networkOptions);
 			const relay = slot.value = new PortRelay(id, ws, httpModule, upstream, this._logService, () => this._relays.deleteAndDispose(id));
 			const result = await relay.opened;
 			return result.kind === 'opened' && relay.isClosed ? { kind: 'failed', reason: 'failed' } : result;
@@ -73,8 +79,31 @@ export class CloudSandboxPortRelayService extends Disposable implements ICloudSa
 		}
 	}
 
-	protected connectUpstream(ws: typeof wsTypes, url: URL, request: ICloudSandboxPortRelayRequest): wsTypes.WebSocket {
+	private async getUpstreamNetworkOptions(url: URL): Promise<wsTypes.ClientOptions> {
+		const route = await this._nativeHostService.resolveProxy(url.href);
+		if (route === 'DIRECT') {
+			return {};
+		}
+		const [{ createPacProxyAgent, getProxyURLFromResolverResult }, { getCACertificates }] = await Promise.all([
+			import('@vscode/proxy-agent/out/agent.js'), import('tls'),
+		]);
+		const { type } = getProxyURLFromResolverResult(route);
+		if (!route || type === 'EMPTY' || type === 'UNRECOGNIZED') {
+			throw new Error('Could not resolve a supported proxy route for the desktop connection.');
+		}
+		if (type === 'DIRECT') {
+			return {};
+		}
+		const systemCertificates = this._configurationService.inspect<boolean>('http.systemCertificates');
+		const ca = (systemCertificates.userLocalValue ?? systemCertificates.defaultValue ?? true)
+			? [...getCACertificates('default'), ...await this._nativeHostService.loadCertificates()] : undefined;
+		const { lookupProxyAuthorization } = await (this._proxyAuth ??= createNativeProxyAuth(this._nativeHostService, this._configurationService, this._logService));
+		return { agent: createPacProxyAgent(async () => route, { ca, lookupProxyAuthorization }), ca };
+	}
+
+	protected connectUpstream(ws: typeof wsTypes, url: URL, request: ICloudSandboxPortRelayRequest, networkOptions: wsTypes.ClientOptions): wsTypes.WebSocket {
 		return new ws.WebSocket(url, [...request.protocols], {
+			...networkOptions,
 			headers: { Authorization: `Bearer ${request.accessToken}` },
 			handshakeTimeout: UPSTREAM_HANDSHAKE_TIMEOUT,
 			perMessageDeflate: false,

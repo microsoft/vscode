@@ -104,3 +104,8 @@
 	overflow: hidden;
 	background-color: var(--vscode-editor-background);
 }
+
+.session-desktop-editor-screen.control:focus-within {
+	outline: var(--vscode-strokeThickness) solid var(--vscode-focusBorder);
+	outline-offset: calc(-1 * var(--vscode-strokeThickness));
+}

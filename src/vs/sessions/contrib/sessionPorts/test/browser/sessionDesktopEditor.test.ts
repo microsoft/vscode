@@ -35,8 +35,6 @@ class TestRfb extends EventTarget {
 	resizeSession = true;
 	disconnectCount = 0;
 	focusCount = 0;
-	/** The keys sent, in order. */
-	readonly sent: string[] = [];
 
 	constructor(readonly container: HTMLElement, readonly url: string) {
 		super();
@@ -46,9 +44,7 @@ class TestRfb extends EventTarget {
 		this.focusCount++;
 	}
 
-	sendKey(_keysym: number, code: string, down: boolean): void {
-		this.sent.push(`${code} ${down ? 'down' : 'up'}`);
-	}
+	sendKey(): void { }
 
 	disconnect(): void {
 		this.disconnectCount++;
@@ -377,12 +373,21 @@ suite('SessionDesktopEditor', () => {
 		await timeout(0);
 		rfbs[1].dispatchEvent(new CustomEvent('connect'));
 		const controlling = snapshot();
+		parent.style.setProperty('--vscode-focusBorder', 'rgb(1, 2, 3)');
+		parent.style.setProperty('--vscode-strokeThickness', '1px');
+		const hasFocusRing = () => {
+			const { outlineColor, outlineStyle, outlineWidth } = mainWindow.getComputedStyle(controlScreen);
+			return outlineColor === 'rgb(1, 2, 3)' && outlineStyle === 'solid' && outlineWidth === '1px';
+		};
+		const beforeFocus = hasFocusRing();
 		const canvas = controlScreen.appendChild(mainWindow.document.createElement('canvas'));
 		canvas.tabIndex = 0;
 		canvas.focus();
+		const withFocus = hasFocusRing();
 		canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, shiftKey: true, bubbles: true }));
 		const released = snapshot();
 		const focusRestored = mainWindow.document.activeElement === button;
+		const afterRelease = hasFocusRing();
 		await timeout(0);
 		editor.clearInput();
 
@@ -390,13 +395,13 @@ suite('SessionDesktopEditor', () => {
 			forwardedPorts: ports.forwarded,
 			desktopFocused: rfbs[1].focusCount,
 			focusRestored,
-			releasedKeys: rfbs[1].sent,
+			focusRing: [beforeFocus, withFocus, afterRelease],
 			connecting, watching, taking, controlling, released,
 		}, {
 			forwardedPorts: [6081],
 			desktopFocused: 1,
 			focusRestored: true,
-			releasedKeys: ['ShiftLeft up', 'ShiftRight up', 'ControlLeft up', 'ControlRight up', 'AltLeft up', 'AltRight up', 'MetaLeft up', 'MetaRight up'],
+			focusRing: [false, true, false],
 			connecting: { status: 'Getting the desktop ready...', statusShown: true, button: undefined, buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: undefined, viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			watching: { status: 'View only', statusShown: false, button: 'Interact with Desktop', buttonAriaLabel: 'Interact with Desktop', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
 			taking: { status: 'Connecting desktop input...', statusShown: true, button: 'Return to View Only', buttonAriaLabel: 'Return to View Only', hintShown: false, shown: 'read-only', viewers: [{ url: 'wss://desktop.example/', readOnly: true, disconnectCount: 0 }] },
