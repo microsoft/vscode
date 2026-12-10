@@ -3,13 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { DeferredPromise } from '../../../base/common/async.js';
+import { DeferredPromise, raceTimeout } from '../../../base/common/async.js';
 import { CancellationError, onUnexpectedError } from '../../../base/common/errors.js';
 import { Iterable } from '../../../base/common/iterator.js';
+import { Lazy } from '../../../base/common/lazy.js';
 import { Disposable, DisposableMap, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { autorun, IObservable } from '../../../base/common/observable.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { IExtensionLockService } from '../../../platform/extensions/common/extensionLock.js';
+import { extensionHostTerminationBudgetMs } from '../../services/extensions/common/extensionHostProtocol.js';
 import { ExtHostExtensionServiceShape } from '../common/extHost.protocol.js';
 
 /**
@@ -45,7 +47,7 @@ class LockRequest extends Disposable {
 export class MainThreadExtensionLocks extends Disposable {
 
 	private readonly _requests = this._register(new DisposableMap<string, LockRequest>());
-	private _isDraining = false;
+	private readonly _drained = new Lazy(() => this._drain());
 
 	constructor(
 		isConnected: IObservable<boolean>,
@@ -67,7 +69,7 @@ export class MainThreadExtensionLocks extends Disposable {
 	 * @returns A promise that resolves once the extension host holds the lock of the extension.
 	 */
 	acquire(callId: string, extensionId: string): Promise<void> {
-		if (this._isDraining) {
+		if (this._drained.hasValue) {
 			return Promise.reject(new CancellationError());
 		}
 		const request = new LockRequest(extensionId);
@@ -87,11 +89,16 @@ export class MainThreadExtensionLocks extends Disposable {
 	 * The extension host is about to be stopped. It keeps what it holds, but it is granted
 	 * nothing more: a task that starts now could not finish.
 	 *
+	 * Draining again does not start over: the extension host gets its time to finish once.
+	 *
 	 * @returns A promise that resolves once the extension host has no task left that holds a
 	 * lock, or has given up waiting for those tasks.
 	 */
-	async drain(): Promise<void> {
-		this._isDraining = true;
+	drain(): Promise<void> {
+		return this._drained.value;
+	}
+
+	private async _drain(): Promise<void> {
 		for (const [callId, request] of this._requests) {
 			if (!request.granted.isSettled) {
 				this.release(callId);
@@ -101,7 +108,8 @@ export class MainThreadExtensionLocks extends Disposable {
 		// never answers, and every window would then take the whole termination budget to close,
 		// whether or not an extension uses a lock.
 		if (Iterable.some(this._requests.values(), request => request.granted.isResolved)) {
-			await this._extHostExtensionService.$drainExtensionLocks();
+			// The extension host limits the time itself, this only guards against one that does not answer
+			await raceTimeout(this._extHostExtensionService.$drainExtensionLocks(), extensionHostTerminationBudgetMs);
 		}
 	}
 

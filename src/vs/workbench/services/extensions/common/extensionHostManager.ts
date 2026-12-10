@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { IntervalTimer, raceTimeout } from '../../../../base/common/async.js';
+import { IntervalTimer } from '../../../../base/common/async.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
 import * as errors from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
@@ -25,7 +25,7 @@ import { IWorkbenchEnvironmentService } from '../../environment/common/environme
 import { ExtHostCustomersRegistry, IInternalExtHostContext } from './extHostCustomers.js';
 import { ExtensionHostKind, extensionHostKindToString } from './extensionHostKind.js';
 import { IExtensionHostManager } from './extensionHostManagers.js';
-import { extensionHostTerminationBudgetMs, IExtensionDescriptionDelta } from './extensionHostProtocol.js';
+import { IExtensionDescriptionDelta } from './extensionHostProtocol.js';
 import { IExtensionHostProxy, IResolveAuthorityResult } from './extensionHostProxy.js';
 import { ExtensionRunningLocation } from './extensionRunningLocation.js';
 import { ActivationKind, ExtensionActivationReason, ExtensionHostStartup, IExtensionHost, IExtensionInspectInfo, IInternalExtensionService } from './extensions.js';
@@ -172,19 +172,14 @@ export class ExtensionHostManager extends Disposable implements IExtensionHostMa
 	}
 
 	public async drainExtensionLocks(): Promise<void> {
-		if (!this._hasStarted) {
-			return; // an extension host that is still starting holds no lock
+		const drained = Promise.resolve(this._proxy)
+			.then(proxy => proxy?.drainExtensionLocks())
+			.catch(err => this._logService.error(err));
+		if (this._hasStarted) {
+			await drained;
 		}
-		const proxy = await this._proxy;
-		if (!proxy) {
-			return;
-		}
-		try {
-			// The extension host limits the time itself, this only guards against one that does not answer
-			await raceTimeout(proxy.drainExtensionLocks(), extensionHostTerminationBudgetMs);
-		} catch (err) {
-			this._logService.error(err);
-		}
+		// An extension host that is still starting holds no lock and is not waited for. It is
+		// granted none either: its locks are drained as soon as it has started.
 	}
 
 	public override dispose(): void {

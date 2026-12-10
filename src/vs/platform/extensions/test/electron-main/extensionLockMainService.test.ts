@@ -28,11 +28,13 @@ suite('ExtensionLockMainService', () => {
 	function createService() {
 		const onBeforeCloseWindow = store.add(new Emitter<ICodeWindow>());
 		const onDidDestroyWindow = store.add(new Emitter<ICodeWindow>());
+		const onDidRenderProcessGone = store.add(new Emitter<ICodeWindow>());
 		const onWillLoadWindow = store.add(new Emitter<{ window: ICodeWindow; workspace: undefined; reason: LoadReason }>());
 
 		const service = store.add(new ExtensionLockMainService(
 			new class extends mock<IWindowsMainService>() {
 				override readonly onDidDestroyWindow = onDidDestroyWindow.event;
+				override readonly onDidRenderProcessGone = onDidRenderProcessGone.event;
 			},
 			new class extends mock<ILifecycleMainService>() {
 				override readonly onBeforeCloseWindow = onBeforeCloseWindow.event;
@@ -57,6 +59,7 @@ suite('ExtensionLockMainService', () => {
 			settle: () => timeout(0),
 			closeWindow: (windowId: number) => onBeforeCloseWindow.fire(fakeWindow(windowId)),
 			destroyWindow: (windowId: number) => onDidDestroyWindow.fire(fakeWindow(windowId)),
+			crashRenderer: (windowId: number) => onDidRenderProcessGone.fire(fakeWindow(windowId)),
 			reloadWindow: (windowId: number) => onWillLoadWindow.fire({ window: fakeWindow(windowId), workspace: undefined, reason: LoadReason.RELOAD }),
 		};
 	}
@@ -137,7 +140,8 @@ suite('ExtensionLockMainService', () => {
 
 	for (const [reason, goAway] of [
 		['closes', 'closeWindow'],
-		['is destroyed after a crash', 'destroyWindow'],
+		['loses its renderer process', 'crashRenderer'],
+		['is destroyed', 'destroyWindow'],
 		['loads again', 'reloadWindow'],
 	] as const) {
 		test(`releases what a window holds and waits for when the window ${reason}`, async () => {

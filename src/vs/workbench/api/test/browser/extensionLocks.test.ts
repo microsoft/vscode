@@ -9,6 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { observableValue } from '../../../../base/common/observable.js';
 import { mock } from '../../../../base/test/common/mock.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { ExtensionLockQueue, IExtensionLockService } from '../../../../platform/extensions/common/extensionLock.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
@@ -45,25 +46,54 @@ suite('ExtensionLocks', () => {
 	 * An extension host and the main thread side of the window it belongs to.
 	 *
 	 * @param log Is told when the extension host is asked to drain its locks.
+	 * @param answersDrain Whether the extension host answers when it is asked to drain its locks.
 	 */
-	function createExtensionHost(lockService: IExtensionLockService, log: string[] = []) {
+	function createExtensionHost(lockService: IExtensionLockService, log: string[] = [], answersDrain = true) {
 		const isConnected = observableValue('isConnected', true);
 		const mainThreadLocks = store.add(new MainThreadExtensionLocks(isConnected, new class extends mock<ExtHostExtensionServiceShape>() {
 			override $drainExtensionLocks(): Promise<void> {
 				log.push('the extension host is asked to drain its locks');
-				return extHostLocks.closeAll();
+				return answersDrain ? extHostLocks.closeAll() : new Promise<void>(() => { });
 			}
 		}, lockService));
 
+		// What the extension host sends and what it is answered only travels while the connection
+		// is up, and arrives in the order it was sent once the connection is back.
+		let connectionRestored: DeferredPromise<void> | undefined;
+		const travel = () => connectionRestored?.p;
+
 		const extHostLocks = new ExtHostExtensionLocks(SingleProxyRPCProtocol(new class extends mock<MainThreadExtensionServiceShape>() {
-			override $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
-				return mainThreadLocks.acquire(callId, extensionId);
+			override async $acquireExtensionLock(callId: string, extensionId: string): Promise<void> {
+				await travel();
+				try {
+					await mainThreadLocks.acquire(callId, extensionId);
+				} finally {
+					await travel();
+				}
 			}
 			override async $releaseExtensionLock(callId: string): Promise<void> {
+				await travel();
 				mainThreadLocks.release(callId);
 			}
 		}));
-		return { isConnected, mainThreadLocks, extHostLocks, lock: extHostLocks.createLock(extensionId) };
+
+		return {
+			isConnected,
+			mainThreadLocks,
+			extHostLocks,
+			lock: extHostLocks.createLock(extensionId),
+			/** The connection of a remote extension host breaks. Neither side has noticed yet. */
+			interruptConnection(): void {
+				connectionRestored = new DeferredPromise<void>();
+			},
+			/** The window reconnects, which is when the extension host learns about the loss at the latest. */
+			restoreConnection(): void {
+				extHostLocks.handleConnectionLost();
+				isConnected.set(true, undefined);
+				void connectionRestored?.complete();
+				connectionRestored = undefined;
+			},
+		};
 	}
 
 	/**
@@ -240,11 +270,12 @@ suite('ExtensionLocks', () => {
 		logOutcome(log, 'local', local.lock.withLock(other.run));
 		await settle();
 		log.push('--- connection lost');
+		remote.interruptConnection();
 		remote.isConnected.set(false, undefined);
-		remote.extHostLocks.cancelTasks();
+		remote.extHostLocks.handleConnectionLost();
 		await settle();
 		log.push('--- connection back');
-		remote.isConnected.set(true, undefined);
+		remote.restoreConnection();
 		await settle();
 		holding.finish();
 		await settle();
@@ -270,6 +301,75 @@ suite('ExtensionLocks', () => {
 			`remote waiting call resolves with 'remote waiting'`,
 		]);
 	});
+
+	test('a grant that reaches a remote extension host only once it is reconnected does not start the task', async () => {
+		const lockService = store.add(new TestExtensionLockService());
+		const local = createExtensionHost(lockService);
+		const remote = createExtensionHost(lockService);
+		const log: string[] = [];
+		const first = createTask(log, 'local 1');
+		const second = createTask(log, 'local 2');
+		const delayed = createTask(log, 'remote');
+
+		logOutcome(log, 'local 1', local.lock.withLock(first.run));
+		logOutcome(log, 'remote', remote.lock.withLock(delayed.run));
+		await settle();
+		log.push('--- the connection breaks, the lock is granted to the remote extension host');
+		remote.interruptConnection();
+		first.finish();
+		await settle();
+		log.push('--- the window notices and takes the lock back');
+		remote.isConnected.set(false, undefined);
+		logOutcome(log, 'local 2', local.lock.withLock(second.run));
+		await settle();
+		log.push('--- connection back, the grant arrives');
+		remote.restoreConnection();
+		await settle();
+		log.push('--- local 2 finishes');
+		second.finish();
+		await settle();
+		delayed.finish();
+		await settle();
+
+		assert.deepStrictEqual(log, [
+			'local 1 starts',
+			'--- the connection breaks, the lock is granted to the remote extension host',
+			'local 1 ends',
+			`local 1 call resolves with 'local 1'`,
+			'--- the window notices and takes the lock back',
+			'local 2 starts',
+			'--- connection back, the grant arrives',
+			'--- local 2 finishes',
+			'local 2 ends',
+			`local 2 call resolves with 'local 2'`,
+			'remote starts',
+			'remote ends',
+			`remote call resolves with 'remote'`,
+		]);
+	});
+
+	test('draining twice does not wait twice for an extension host that does not answer', () => runWithFakedTimers({}, async () => {
+		const log: string[] = [];
+		const { lock, mainThreadLocks } = createExtensionHost(store.add(new TestExtensionLockService()), log, false);
+		const held = createTask(log, 'held');
+
+		logOutcome(log, 'held', lock.withLock(held.run));
+		await settle();
+		const start = Date.now();
+		await mainThreadLocks.drain();
+		await mainThreadLocks.drain();
+		log.push(`drained twice after ${Date.now() - start}ms`);
+		held.finish();
+		await settle();
+
+		assert.deepStrictEqual(log, [
+			'held starts',
+			'the extension host is asked to drain its locks',
+			'drained twice after 5000ms',
+			'held ends',
+			`held call resolves with 'held'`,
+		]);
+	}));
 
 	test('on shutdown the running task is told to wrap up and awaited, and all other calls are rejected', async () => {
 		const { lock, extHostLocks } = createExtensionHost(store.add(new TestExtensionLockService()));

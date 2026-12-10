@@ -7,6 +7,7 @@ import type * as vscode from 'vscode';
 import { DeferredPromise } from '../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { onUnexpectedError } from '../../../base/common/errors.js';
+import { Emitter, Event } from '../../../base/common/event.js';
 import { generateUuid } from '../../../base/common/uuid.js';
 import { ExtensionIdentifier, ExtensionIdentifierMap } from '../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../platform/instantiation/common/instantiation.js';
@@ -39,10 +40,10 @@ export interface IExtHostExtensionLocks {
 	closeAll(): Promise<void>;
 
 	/**
-	 * Tells the tasks that run to wrap up, because the main thread took their locks back when
-	 * it lost the connection to this extension host.
+	 * The main thread lost the connection to this extension host and took its locks back. The
+	 * tasks that run are told to wrap up, and the calls that wait ask for the lock again.
 	 */
-	cancelTasks(): void;
+	handleConnectionLost(): void;
 }
 
 export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
@@ -51,6 +52,7 @@ export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
 
 	private readonly _proxy: MainThreadExtensionServiceShape;
 	private readonly _locks = new ExtensionIdentifierMap<ExtensionLock>();
+	private readonly _onDidLoseConnection = new Emitter<void>();
 	private _isClosed = false;
 
 	constructor(@IExtHostRpcService extHostRpc: IExtHostRpcService) {
@@ -58,7 +60,7 @@ export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
 	}
 
 	createLock(extensionId: ExtensionIdentifier): ExtensionLock {
-		const lock = new ExtensionLock(extensionId, this._proxy);
+		const lock = new ExtensionLock(extensionId, this._proxy, this._onDidLoseConnection.event);
 		this._locks.set(extensionId, lock);
 		if (this._isClosed) {
 			void lock.close();
@@ -75,10 +77,8 @@ export class ExtHostExtensionLocks implements IExtHostExtensionLocks {
 		await Promise.all([...this._locks.values()].map(lock => lock.close()));
 	}
 
-	cancelTasks(): void {
-		for (const lock of this._locks.values()) {
-			lock.cancelTasks();
-		}
+	handleConnectionLost(): void {
+		this._onDidLoseConnection.fire();
 	}
 }
 
@@ -107,17 +107,16 @@ export class ExtensionLock {
 	constructor(
 		extensionId: ExtensionIdentifier,
 		private readonly _proxy: MainThreadExtensionServiceShape,
+		private readonly _onDidLoseConnection: Event<void>,
 	) {
 		this._extensionId = extensionId.value;
 	}
 
 	async withLock<R>(task: (token: vscode.CancellationToken) => Thenable<R>): Promise<R> {
-		this._assertOpen();
-
-		const callId = generateUuid();
-		await this._acquire(callId);
+		const callId = await this._acquire();
 
 		const cancellation = new CancellationTokenSource();
+		const connectionListener = this._onDidLoseConnection(() => cancellation.cancel()); // the lock is lost
 		const done = new DeferredPromise<void>();
 		const running: IRunningTask = { cancellation, done: done.p };
 		this._running.add(running);
@@ -126,6 +125,7 @@ export class ExtensionLock {
 			return await task(cancellation.token);
 		} finally {
 			this._running.delete(running);
+			connectionListener.dispose();
 			cancellation.dispose();
 			this._release(callId);
 			void done.complete();
@@ -140,25 +140,43 @@ export class ExtensionLock {
 		for (const callId of this._waiting) {
 			this._release(callId); // makes the call that waits fail
 		}
-		this.cancelTasks();
-		await Promise.all([...this._running].map(running => running.done));
-	}
-
-	cancelTasks(): void {
 		for (const running of this._running) {
 			running.cancellation.cancel();
 		}
+		await Promise.all([...this._running].map(running => running.done));
 	}
 
-	private async _acquire(callId: string): Promise<void> {
-		this._waiting.add(callId);
-		try {
-			await this._proxy.$acquireExtensionLock(callId, this._extensionId);
-		} catch (error) {
-			this._assertOpen(); // the call stopped waiting because the lock was closed
-			throw error;
-		} finally {
-			this._waiting.delete(callId);
+	/**
+	 * @returns The id of the call that holds the lock.
+	 */
+	private async _acquire(): Promise<string> {
+		while (true) {
+			this._assertOpen();
+
+			const callId = generateUuid();
+			const connectionLost = Event.toPromise(this._onDidLoseConnection);
+			this._waiting.add(callId);
+			try {
+				const isGranted = await Promise.race([
+					this._proxy.$acquireExtensionLock(callId, this._extensionId).then(() => true),
+					connectionLost.then(() => false),
+				]);
+				if (isGranted) {
+					return callId;
+				}
+			} catch (error) {
+				this._assertOpen(); // the call stopped waiting because the lock was closed
+				throw error;
+			} finally {
+				this._waiting.delete(callId);
+				connectionLost.cancel();
+			}
+
+			// The connection was lost while this call waited. Its answer can no longer be trusted:
+			// a grant that was sent before the connection was lost only arrives once the
+			// connection is back, long after the main thread took that lock back. So this call is
+			// given up, and the lock is asked for again.
+			this._release(callId);
 		}
 	}
 
