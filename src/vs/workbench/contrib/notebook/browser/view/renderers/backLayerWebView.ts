@@ -144,6 +144,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 	private reversedPendingWebviewIdleInsetMapping: Map<string, IDisplayOutputViewModel> = new Map();
 
 	readonly markupPreviewMapping = new Map<string, IMarkupCellInitialization>();
+	private readonly markupPreviewRefreshRequests = new Set<string>();
 	private hiddenInsetMapping: Set<IDisplayOutputViewModel> = new Set();
 	private reversedInsetMapping: Map<string, IDisplayOutputViewModel> = new Map();
 	private localResourceRootsCache: URI[] | undefined = undefined;
@@ -1370,11 +1371,19 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 		});
 	}
 
-	async showMarkupPreview(newContent: IMarkupCellInitialization, forceRender = false) {
+	/** Requests a fresh render the next time this markup preview is shown. */
+	invalidateMarkupPreview(cellId: string): void {
+		if (!this._disposed) {
+			this.markupPreviewRefreshRequests.add(cellId);
+		}
+	}
+
+	async showMarkupPreview(newContent: IMarkupCellInitialization) {
 		if (this._disposed) {
 			return;
 		}
 
+		const forceRender = this.markupPreviewRefreshRequests.delete(newContent.cellId);
 		const entry = this.markupPreviewMapping.get(newContent.cellId);
 		if (!entry) {
 			return this.createMarkupPreview(newContent);
@@ -1458,6 +1467,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 				console.error(`Trying to delete a preview that does not exist: ${id}`);
 			}
 			this.markupPreviewMapping.delete(id);
+			this.markupPreviewRefreshRequests.delete(id);
 		}
 
 		if (cellIds.length) {
@@ -2000,6 +2010,7 @@ export class BackLayerWebView<T extends ICommonCellInfo> extends Themable {
 
 	override dispose() {
 		this._disposed = true;
+		this.markupPreviewRefreshRequests.clear();
 		this.webview?.dispose();
 		this.webview = undefined;
 		this.notebookEditor = null!;

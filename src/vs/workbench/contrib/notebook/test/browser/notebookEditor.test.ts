@@ -67,6 +67,8 @@ function createNotebookEditor(disposables: Pick<DisposableStore, 'add'>, configu
 		override onDidAddKernel = Event.None;
 		override onDidChangeSelectedNotebooks = Event.None;
 		override onDidChangeSourceActions = Event.None;
+		override getMatchingKernel() { return { all: [], suggestions: [], hidden: [], selected: undefined }; }
+		override getSourceActions() { return []; }
 	});
 	return disposables.add(instantiationService.createInstance(NotebookEditorWidget, {
 		...getDefaultNotebookCreationOptions(),
@@ -200,7 +202,7 @@ suite('NotebookEditor markdown execution', () => {
 			['1 + 1', 'javascript', CellKind.Code, [], {}]
 		], async (_editor, viewModel) => {
 			const execute = sinon.spy(async (_notebook: INotebookTextModel, _cells: Iterable<NotebookCellTextModel>) => { });
-			const widget = createNotebookEditor(disposables, new TestConfigurationService(), new class extends mock<INotebookExecutionService>() {
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
 				override executeNotebookCells = execute;
 			});
 			widget.viewModel = viewModel;
@@ -212,12 +214,12 @@ suite('NotebookEditor markdown execution', () => {
 			await widget.executeNotebookCells([cell]);
 
 			assert.deepStrictEqual({
-				previews: preview.args.map(([renderedCell, forceRender]) => [renderedCell.handle, forceRender]),
+				previews: preview.args.map(([renderedCell]) => renderedCell.handle),
 				executions: execute.args.map(([, cells]) => Array.from(cells, cell => cell.handle)),
 				state: cell.getEditState(),
 				content: cell.getText()
 			}, {
-				previews: [[cell.handle, true], [cell.handle, true]],
+				previews: [cell.handle, cell.handle],
 				executions: [viewModel.viewCells.map(cell => cell.handle), [cell.handle]],
 				state: CellEditState.Preview,
 				content: '<img src="missing.png">'
@@ -225,10 +227,25 @@ suite('NotebookEditor markdown execution', () => {
 		});
 	});
 
+	test('does not show a collapsed markdown cell when executing it', async () => {
+		await withTestNotebook([['markdown', 'markdown', CellKind.Markup, [], {}]], async (_editor, viewModel) => {
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
+				override async executeNotebookCells(): Promise<void> { }
+			});
+			widget.viewModel = viewModel;
+			const preview = sinon.stub(widget, 'createMarkupPreview').resolves();
+			const cell = viewModel.viewCells[0];
+			cell.isInputCollapsed = true;
+
+			await widget.executeNotebookCells();
+			assert.deepStrictEqual({ previews: preview.callCount, collapsed: cell.isInputCollapsed }, { previews: 0, collapsed: true });
+		});
+	});
+
 	test('does not execute against a notebook selected while markup is rendering', async () => {
 		await withTestNotebook([['markdown', 'markdown', CellKind.Markup, [], {}]], async (_editor, viewModel) => {
 			const execute = sinon.spy(async () => { });
-			const widget = createNotebookEditor(disposables, new TestConfigurationService(), new class extends mock<INotebookExecutionService>() {
+			const widget = createNotebookEditor(disposables, new TestConfigurationService({ editor: EDITOR_FONT_DEFAULTS }), new class extends mock<INotebookExecutionService>() {
 				override executeNotebookCells = execute;
 			});
 			widget.viewModel = viewModel;

@@ -51,13 +51,31 @@ suite('Notebook markup preview refresh', () => {
 		await view.showMarkupPreview({ ...cell });
 		messages.length = 0;
 
-		await view.showMarkupPreview({ ...cell }, true);
-		await view.showMarkupPreview({ ...cell }, true);
+		view.invalidateMarkupPreview(cell.cellId);
+		await view.showMarkupPreview({ ...cell });
+		view.invalidateMarkupPreview(cell.cellId);
+		await view.showMarkupPreview({ ...cell });
 
 		assert.deepStrictEqual(messages, [0, 1].map(() => ({
 			type: 'showMarkupCell', id: cell.cellId, handle: cell.cellHandle,
 			content: cell.content, top: cell.offset, metadata: undefined
 		})));
+	});
+
+	test('keeps a refresh pending until a hidden preview is rendered', async () => {
+		const { view, messages } = createWebview();
+		await view.showMarkupPreview({ ...cell });
+		await view.hideMarkupPreviews([cell.cellId]);
+		view.invalidateMarkupPreview(cell.cellId);
+		await view.unhideMarkupPreviews([cell.cellId]);
+		messages.length = 0;
+
+		await view.showMarkupPreview({ ...cell });
+		await view.showMarkupPreview({ ...cell });
+		assert.deepStrictEqual(messages, [{
+			type: 'showMarkupCell', id: cell.cellId, handle: cell.cellHandle,
+			content: cell.content, top: cell.offset, metadata: undefined
+		}]);
 	});
 
 	test('ordinary preview updates retain the unchanged-content optimization', async () => {

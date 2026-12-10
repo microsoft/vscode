@@ -2354,9 +2354,13 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		await Promise.all(cellsToExecute
 			.filter((cell): cell is MarkupCellViewModel => cell.cellKind === CellKind.Markup)
 			.map(cell => {
+				// Keep the refresh pending if the cell is collapsed or folded out of view.
+				this._webview?.invalidateMarkupPreview(cell.id);
 				cell.updateEditState(CellEditState.Preview, 'executeNotebookCells');
-				// External resources can change even when the markdown source is unchanged.
-				return this.createMarkupPreview(cell, true);
+				if (cell.isInputCollapsed) {
+					return;
+				}
+				return this.createMarkupPreview(cell);
 			}));
 		if (this.textModel !== textModel) {
 			return;
@@ -2773,7 +2777,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 		};
 	}
 
-	async createMarkupPreview(cell: MarkupCellViewModel, forceRender = false) {
+	async createMarkupPreview(cell: MarkupCellViewModel) {
 		if (!this._webview) {
 			return;
 		}
@@ -2810,7 +2814,7 @@ export class NotebookEditorWidget extends Disposable implements INotebookEditorD
 			offset: cellTop + top,
 			visible: true,
 			metadata: cell.metadata,
-		}, forceRender);
+		});
 	}
 
 	private cellIsHidden(cell: ICellViewModel): boolean {
