@@ -675,12 +675,13 @@ export function unwrappedGraphScene(layout: IUnwrappedSceneLayout): IUnwrappedSc
 export function unwrappedWaveScene(layout: IUnwrappedSceneLayout): IUnwrappedScene {
 	const crest = layout.bottom - Math.max(6, Math.floor((layout.bottom - layout.top) * 0.42));
 	const waveRow = (c: number, t: number, reduced: boolean) => crest + (reduced ? 0 : Math.sin(c * 0.22 + t / 1600) * 1.6 + Math.sin(c * 0.09 - t / 2400) * 1.1);
+	/** How far below its resting height the wave still is, as it rises from the bottom. */
+	const rise = (t: number) => (1 - ease(t / 900)) * (layout.bottom - crest);
 	return {
 		settle: 900,
 		ambient: true,
 		glyph(c, r, t, out, context) {
-			const rise = context.reduced ? 0 : (1 - ease(t / 900)) * (layout.bottom - crest);
-			const surface = waveRow(c, t, context.reduced) + rise;
+			const surface = waveRow(c, t, context.reduced) + (context.reduced ? 0 : rise(t));
 			const depth = (r - surface) / (layout.bottom - surface + 4);
 			if (depth <= 0) {
 				return false;
@@ -688,8 +689,9 @@ export function unwrappedWaveScene(layout: IUnwrappedSceneLayout): IUnwrappedSce
 			const shade = Math.min(1, 0.15 + depth * 1.4);
 			return shade > bayer[r % 4][c % 4] ? set(out, square, 0.9, 'accent') : false;
 		},
-		surface(c, t) {
-			return waveRow(c, t, false);
+		surface(c, t, reduced) {
+			// Blobby rides up with the wave instead of waiting for it in mid-air.
+			return waveRow(c, t, reduced) + (reduced ? 0 : rise(t));
 		},
 	};
 }

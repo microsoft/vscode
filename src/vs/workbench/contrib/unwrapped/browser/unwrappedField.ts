@@ -48,7 +48,7 @@ export interface IUnwrappedScene {
 	/** A short description of the cell under the pointer, such as a day and its count. */
 	describe?(c: number, r: number): string | undefined;
 	/** The surface height at a column, in rows, for anything that rides on the scene. */
-	surface?(c: number, t: number): number;
+	surface?(c: number, t: number, reduced: boolean): number;
 }
 
 interface IParticle {

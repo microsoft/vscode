@@ -418,21 +418,21 @@
 	height: 18px;
 }
 
-/* Each page's text arrives a beat after the one before. */
+/* The bits sweep first, then each line of the page arrives a beat after the one before. */
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > * {
-	animation: unwrapped-enter 500ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+	animation: unwrapped-enter 500ms cubic-bezier(0.2, 0.7, 0.2, 1) 220ms both;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(2) {
-	animation-delay: 80ms;
+	animation-delay: 300ms;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(3) {
-	animation-delay: 160ms;
+	animation-delay: 380ms;
 }
 
 .monaco-enable-motion .unwrapped-view .unwrapped-page.entering .unwrapped-text > :nth-child(n + 4) {
-	animation-delay: 240ms;
+	animation-delay: 460ms;
 }
 
 @keyframes unwrapped-enter {

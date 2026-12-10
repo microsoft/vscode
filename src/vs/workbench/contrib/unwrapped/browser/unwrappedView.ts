@@ -799,7 +799,7 @@ export class UnwrappedView extends AbstractCustomView {
 		if (!this.blobby.hidden && scene.surface) {
 			// Blobby rides the wave.
 			const column = Math.floor(unwrappedCols * 0.66);
-			const top = scene.surface(column, this.field.sceneTime) * unwrappedCellHeight;
+			const top = scene.surface(column, this.field.sceneTime, this.isReduced()) * unwrappedCellHeight;
 			const size = this.blobby.offsetHeight || 72;
 			this.blobby.style.transform = `translate(${column * unwrappedCellWidth - size / 2}px, ${top - size + 14}px)`;
 		}
