@@ -4827,6 +4827,33 @@ suite('AgentHostProtocolClient', () => {
 		assert.strictEqual(transport.sentMessages.length, before);
 	});
 
+	test('sends only scoped MCP intent and confirms or rejects the host response', async () => {
+		const { client, transport } = createClient();
+		await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: true });
+		transport.sentMessages.length = 0;
+		const session = URI.parse('vendor-session://host/opaque');
+		const outcomes: boolean[] = [];
+		for (const [index, enabled] of [false, true].entries()) {
+			let settled = false;
+			const pending = client.setSessionMcpServerEnabled!(session, 'opaque server', enabled).finally(() => { settled = true; });
+			await Promise.resolve();
+			outcomes.push(settled);
+			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: null });
+			await pending;
+			outcomes.push(settled);
+		}
+		const rejected = client.setSessionMcpServerEnabled!(session, 'opaque server', false);
+		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Host refused' } });
+		await assert.rejects(rejected, /Host refused/);
+		assert.deepStrictEqual({ requests: transport.sentMessages, outcomes }, {
+			requests: [false, true, false].map((enabled, index) => ({
+				jsonrpc: '2.0', id: index + 2, method: SetSessionMcpServerEnabledMethod,
+				params: { session: session.toString(), id: 'opaque server', enabled },
+			})),
+			outcomes: [false, true, false, true],
+		});
+	});
+
 	test('routes typed catalog transactions and native MCP requests without replaying failures', async () => {
 		const { client, transport } = createClient();
 		await connectClient(client, transport, { [AgentHostCatalogManagementCapability]: true });
@@ -4887,33 +4914,6 @@ suite('AgentHostProtocolClient', () => {
 		assert.deepStrictEqual({ request: transport.sentMessages.at(-1), result: await applied }, {
 			request: { jsonrpc: '2.0', id: 3, method: 'vscode/applyCustomizationInstallation', params: { provider: 'copilotcli', request } },
 			result: { kind: 'receipt', installationId: 'receipt' },
-		});
-	});
-
-	test('sends only scoped MCP intent and confirms or rejects the host response', async () => {
-		const { client, transport } = createClient();
-		await connectClient(client, transport, { [AgentHostSessionMcpEnablementCapability]: true });
-		transport.sentMessages.length = 0;
-		const session = URI.parse('vendor-session://host/opaque');
-		const outcomes: boolean[] = [];
-		for (const [index, enabled] of [false, true].entries()) {
-			let settled = false;
-			const pending = client.setSessionMcpServerEnabled!(session, 'opaque server', enabled).finally(() => { settled = true; });
-			await Promise.resolve();
-			outcomes.push(settled);
-			transport.fireMessage({ jsonrpc: '2.0', id: index + 2, result: null });
-			await pending;
-			outcomes.push(settled);
-		}
-		const rejected = client.setSessionMcpServerEnabled!(session, 'opaque server', false);
-		transport.fireMessage({ jsonrpc: '2.0', id: 4, error: { code: JsonRpcErrorCodes.InvalidRequest, message: 'Host refused' } });
-		await assert.rejects(rejected, /Host refused/);
-		assert.deepStrictEqual({ requests: transport.sentMessages, outcomes }, {
-			requests: [false, true, false].map((enabled, index) => ({
-				jsonrpc: '2.0', id: index + 2, method: SetSessionMcpServerEnabledMethod,
-				params: { session: session.toString(), id: 'opaque server', enabled },
-			})),
-			outcomes: [false, true, false, true],
 		});
 	});
 
