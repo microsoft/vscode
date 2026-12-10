@@ -1259,6 +1259,23 @@ suite('RemoteConnectionsActionViewItem', () => {
 		});
 	});
 
+	test('a tunnel rename entered after Dev Tunnels stop being offered changes nothing', async () => {
+		const { quickInput, remoteTunnel, configuration, openMenu, listOptions } = fixture('devTunnel', { quality: 'insider', offerDevTunnel: false });
+		await timeout(0);
+		remoteTunnel.fireStatus({ type: 'connected', info: { tunnelName: 'tunnel', isAttached: false }, serviceInstallFailed: false });
+		stub(quickInput, 'input').callsFake(async () => {
+			// Another window stops sharing through the Dev Tunnel while the prompt is open.
+			remoteTunnel.fireStatus({ type: 'disconnected' });
+			return 'renamed-tunnel';
+		});
+		openMenu();
+		const header = listOptions()?.headerText;
+		await listOptions()?.headerAction?.run();
+		assert.deepStrictEqual({ header, tunnel: configuration.getValue(CONFIGURATION_KEY_HOST_NAME) }, {
+			header: 'Shared as Dev Tunnel: tunnel', tunnel: undefined,
+		});
+	});
+
 	test('reports a failed environment rename', async () => {
 		const { quickInput, sharing, notifications, openMenu, listOptions } = fixture('githubEnvironment');
 		await timeout(0);

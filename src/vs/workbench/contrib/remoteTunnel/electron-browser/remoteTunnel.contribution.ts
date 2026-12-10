@@ -110,6 +110,8 @@ export async function promptToRenameRemoteTunnel(
 	quickInputService: IQuickInputService,
 	configurationService: IConfigurationService,
 	currentName: string | undefined,
+	/** Whether to still apply the entered name, which can change while the prompt is open. */
+	shouldApply: () => boolean = () => true,
 ): Promise<void> {
 	const name = await quickInputService.input({
 		title: localize('renameTunnel.title', "Rename Tunnel"),
@@ -119,7 +121,7 @@ export async function promptToRenameRemoteTunnel(
 		validateInput: async input => validateRemoteTunnelName(input),
 	});
 
-	if (name !== undefined) {
+	if (name !== undefined && shouldApply()) {
 		await configurationService.updateValue(CONFIGURATION_KEY_HOST_NAME, name || undefined, ConfigurationTarget.USER);
 	}
 }
@@ -339,13 +341,16 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		return session.session.accessToken || session.session.idToken;
 	}
 
-	/** Whether this computer is shared as a GitHub environment, which then stops tunnels other than one shared next to it. */
-	private isSharedAsGitHubEnvironment(): boolean {
+	/**
+	 * The GitHub account this computer is shared with as a GitHub environment, which stops tunnels other than one shared
+	 * next to it with that account, the one the environment's clients connect with.
+	 */
+	private getGitHubEnvironmentAccountId(): string | undefined {
 		return isGitHubEnvironmentBackend(this.configurationService.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId))
-			&& this.missionControlSharingService.enabled.get();
+			&& this.missionControlSharingService.enabled.get() ? this.missionControlSharingService.accountId : undefined;
 	}
 
-	private async startTunnel(asService: boolean, authenticationProviderId?: 'github', secondary = false): Promise<ConnectionInfo | 'canceled' | undefined> {
+	private async startTunnel(asService: boolean, authenticationProviderId?: 'github', gitHubEnvironmentAccountId?: string): Promise<ConnectionInfo | 'canceled' | undefined> {
 		if (this.connectionInfo) {
 			return this.connectionInfo;
 		}
@@ -356,7 +361,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		for (let i = 0; i < INVALID_TOKEN_RETRIES; i++) {
 			tokenProblems = false;
 
-			const authenticationSession = await this.getAuthenticationSession(authenticationProviderId);
+			const authenticationSession = await this.getAuthenticationSession(authenticationProviderId, gitHubEnvironmentAccountId);
 			if (authenticationSession === 'canceled') {
 				this.logger.info('Account selection canceled, not starting tunnel');
 				return 'canceled';
@@ -364,6 +369,12 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 			if (authenticationSession === undefined) {
 				this.logger.info('No authentication session available, not starting tunnel');
 				return undefined;
+			}
+			if (gitHubEnvironmentAccountId !== this.getGitHubEnvironmentAccountId()) {
+				// Otherwise the tunnel would be stopped, or replace how this computer is shared now.
+				this.logger.info('Sharing changed while choosing an account, not starting tunnel');
+				this.notificationService.info(localize('startTunnel.sharingChanged', "Remote Tunnel Access wasn't turned on because the way this computer is shared changed in the meantime. Try again."));
+				return 'canceled';
 			}
 
 			const result = await this.progressService.withProgress(
@@ -405,7 +416,11 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 						});
 						const token = this.getPreferredTokenFromSession(authenticationSession);
 						const account: IRemoteTunnelSession = { sessionId: authenticationSession.session.id, token, providerId: authenticationSession.providerId, accountLabel: authenticationSession.session.account.label };
-						this.remoteTunnelService.startTunnel({ active: true, asService, session: account, ...(secondary ? { secondary } : {}) }).then(status => {
+						// A tunnel next to the GitHub environment keeps a tunnel that already runs, e.g. one started for its clients.
+						const started = gitHubEnvironmentAccountId !== undefined
+							? this.remoteTunnelService.startSecondaryTunnel(account)
+							: this.remoteTunnelService.startTunnel({ active: true, asService, session: account });
+						started.then(status => {
 							if (!completed && (status.type === 'connected' || status.type === 'disconnected')) {
 								listener.dispose();
 								if (status.type === 'connected') {
@@ -427,9 +442,9 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 	}
 
 	/** Resolves to `'canceled'` when the account picker is dismissed without choosing an account, or the user declines to sign in. */
-	private async getAuthenticationSession(authenticationProviderId?: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
+	private async getAuthenticationSession(authenticationProviderId?: 'github', accountId?: string): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		if (authenticationProviderId) {
-			return this.getAuthenticationSessionForProvider(authenticationProviderId);
+			return this.getAuthenticationSessionForProvider(authenticationProviderId, accountId);
 		}
 
 		const authenticationProviders = await this.getAuthenticationProviders();
@@ -465,36 +480,42 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 		});
 	}
 
-	/** Resolves to `'canceled'` when the user declines to sign in. */
-	private async getAuthenticationSessionForProvider(providerId: 'github'): Promise<ExistingSessionItem | 'canceled' | undefined> {
+	/**
+	 * Resolves to `'canceled'` when the user declines to sign in, or, with an `accountId`, signs in with another account.
+	 */
+	private async getAuthenticationSessionForProvider(providerId: 'github', accountId?: string): Promise<ExistingSessionItem | 'canceled' | undefined> {
 		const provider = (await this.getAuthenticationProviders()).find(provider => provider.id === providerId);
 		if (!provider) {
 			return undefined;
 		}
 
-		const session = (await this.getAllSessions([provider]))[0];
+		const session = (await this.getAllSessions([provider])).find(session => accountId === undefined || session.session.account.id === accountId);
 		if (session) {
 			return session;
 		}
 
-		if (!await this.confirmGitHubSignIn(provider)) {
+		if (!await this.confirmGitHubSignIn(provider, accountId)) {
 			return 'canceled';
 		}
 
-		return this.createExistingSessionItem(
-			await this.authenticationService.createSession(provider.id, provider.scopes),
-			provider.id
-		);
+		const account = accountId !== undefined ? (await this.authenticationService.getAccounts(provider.id)).find(account => account.id === accountId) : undefined;
+		const created = await this.authenticationService.createSession(provider.id, provider.scopes, account ? { account } : undefined);
+		if (accountId !== undefined && created.account.id !== accountId) {
+			this.notificationService.error(localize('signIn.github.otherAccount', "Remote Tunnel Access wasn't turned on because you signed in with {0}. Sign in with the GitHub account that this computer is shared with as a GitHub environment.", created.account.label));
+			return 'canceled';
+		}
+		return this.createExistingSessionItem(created, provider.id);
 	}
 
 	/**
 	 * Explains why sharing needs a GitHub sign-in before the browser opens for it, and resolves to
-	 * whether the user wants to continue.
+	 * whether the user wants to continue. With an `accountId`, only that account's sign-in counts.
 	 */
-	private async confirmGitHubSignIn(provider: IAuthenticationProvider): Promise<boolean> {
+	private async confirmGitHubSignIn(provider: IAuthenticationProvider, accountId?: string): Promise<boolean> {
+		const isAccount = (id: string) => accountId === undefined || id === accountId;
 		// Sessions with the tunnel scopes that `getAllSessions` skipped were rejected by the tunnel service.
-		const hasRejectedSession = (await this.authenticationService.getSessions(provider.id, provider.scopes)).length > 0;
-		const isSignedIn = !hasRejectedSession && (await this.authenticationService.getAccounts(provider.id)).length > 0;
+		const hasRejectedSession = (await this.authenticationService.getSessions(provider.id, provider.scopes)).some(session => isAccount(session.account.id));
+		const isSignedIn = !hasRejectedSession && (await this.authenticationService.getAccounts(provider.id)).some(account => isAccount(account.id));
 		const { confirmed } = await this.dialogService.confirm({
 			type: 'info',
 			message: localize('signIn.github.message', "Sign in with GitHub to share this computer?"),
@@ -639,9 +660,9 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 				}
 
 				// While this computer is shared as a GitHub environment, which stops other tunnels, the tunnel runs next to it
-				// and turns off with it, so it doesn't run as a service.
-				const secondary = that.isSharedAsGitHubEnvironment();
-				const asService = options?.showServiceOption === false || secondary
+				// with its GitHub account and turns off with it, so it doesn't run as a service.
+				const gitHubEnvironmentAccountId = that.getGitHubEnvironmentAccountId();
+				const asService = options?.showServiceOption === false || gitHubEnvironmentAccountId !== undefined
 					? false
 					: await new Promise<boolean | undefined>(resolve => {
 						const disposables = new DisposableStore();
@@ -666,7 +687,7 @@ export class RemoteTunnelWorkbenchContribution extends Disposable implements IWo
 					return 'canceled';
 				}
 
-				const connectionInfo = await that.startTunnel(/* installAsService= */ asService, options?.authenticationProviderId, secondary);
+				const connectionInfo = await that.startTunnel(/* installAsService= */ asService, gitHubEnvironmentAccountId !== undefined ? 'github' : options?.authenticationProviderId, gitHubEnvironmentAccountId);
 				if (connectionInfo === 'canceled') {
 					return 'canceled';
 				}

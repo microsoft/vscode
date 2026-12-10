@@ -686,7 +686,7 @@ export class RemoteConnectionsSharing extends Disposable {
 					await this._missionControlSharingService.setEnvironmentName(name);
 				}
 			} else {
-				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName);
+				await promptToRenameRemoteTunnel(this._quickInputService, this._configurationService, currentName, () => !this._store.isDisposed && this.nameMethod === 'devTunnel');
 			}
 			await this._loadName(method);
 		} catch (error) {
