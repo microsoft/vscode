@@ -183,9 +183,9 @@ type AutomationColumnDefinition = {
 	readonly weight: number;
 	readonly minimumWidth: number;
 } & (
-	| { readonly id: AutomationSortColumn; readonly ascendingLabel: string; readonly descendingLabel: string }
-	| { readonly id: 'enabled'; readonly ascendingLabel?: undefined; readonly descendingLabel?: undefined }
-);
+		| { readonly id: AutomationSortColumn; readonly ascendingLabel: string; readonly descendingLabel: string }
+		| { readonly id: 'enabled'; readonly ascendingLabel?: undefined; readonly descendingLabel?: undefined }
+	);
 
 export const automationTableColumns: readonly AutomationColumnDefinition[] = [
 	{
