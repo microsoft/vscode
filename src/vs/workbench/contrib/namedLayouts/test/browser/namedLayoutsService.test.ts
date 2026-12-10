@@ -25,6 +25,7 @@ import { IPaneComposite } from '../../../../common/panecomposite.js';
 import { ILayoutSettings } from '../../../../services/configuration/common/configuration.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
+import { IHostService } from '../../../../services/host/browser/host.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
 import { TestStorageService } from '../../../../test/common/workbenchTestServices.js';
@@ -195,6 +196,8 @@ suite('NamedLayoutsService', () => {
 			},
 			/** Whether the main window is the active window, rather than a detached editor window. */
 			mainWindowActive: true,
+			/** Whether a window of the application has the focus, rather than another application. */
+			appFocused: true,
 			/** What happens as a group opens an editor, such as the user moving the focus elsewhere. */
 			onWillOpenEditor: undefined as (() => void) | undefined,
 			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
@@ -208,6 +211,7 @@ suite('NamedLayoutsService', () => {
 		instantiationService.stub(IStorageService, storageService);
 		instantiationService.stub(IConfigurationService, configurationService);
 		instantiationService.stub(ILogService, new NullLogService());
+		instantiationService.stub(IHostService, upcastPartial<IHostService>({ get hasFocus() { return window.appFocused; } }));
 		instantiationService.stub(IExtensionService, { whenInstalledExtensionsRegistered: () => Promise.resolve(true) });
 		const getViewContainerLocation = (id: string) => window.viewContainerLocations.get(id) ?? ViewContainerLocation.Sidebar;
 		instantiationService.stub(IViewDescriptorService, {
@@ -537,7 +541,7 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
-	test('the group that was active becomes the active group again only while the main window is the active window, as activating a group brings its window to the front', async () => {
+	test('the group that was active becomes the active group again only while the main window is the window that has the focus, as activating a group brings its window to the front, also over another application', async () => {
 		const { service, window, createGroup } = createWindow();
 		const [a, b] = ['/a', '/b'].map(fileEditor);
 		window.groups[0].add(a);
@@ -552,11 +556,21 @@ suite('NamedLayoutsService', () => {
 		// The focus moves to a detached editor window while the editors open
 		window.onWillOpenEditor = () => window.mainWindowActive = false;
 		await service.switchLayout(review);
+		const fromDetachedWindow = window.groups.indexOf(window.activeGroup);
+
+		// The user activates the second group in the main window, and the focus moves to another application while the editors open
+		window.onWillOpenEditor = undefined;
+		window.mainWindowActive = true;
+		window.activeGroup = window.groups[1];
+		await service.switchLayout(service.layouts[0]);
+		window.onWillOpenEditor = () => window.appFocused = false;
+		await service.switchLayout(review);
 
 		assert.deepStrictEqual({
 			groups: window.groups.map(group => group.editors.map(editor => editor.resource?.path)),
-			activeGroup: window.groups.indexOf(window.activeGroup),
-		}, { groups: [['/a'], ['/b']], activeGroup: 0 });
+			fromDetachedWindow,
+			fromOtherApplication: window.groups.indexOf(window.activeGroup),
+		}, { groups: [['/a'], ['/b']], fromDetachedWindow: 0, fromOtherApplication: 0 });
 	});
 
 	test('a switch to a layout that another window deletes while its editors move back leaves the window with the arrangement as its default layout, and reports that the layout is not active', async () => {

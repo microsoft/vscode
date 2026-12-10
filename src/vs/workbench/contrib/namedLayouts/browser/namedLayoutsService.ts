@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getActiveElement, isAncestorUsingFlowTo } from '../../../../base/browser/dom.js';
+import { getActiveElement, hasExternalFocus, isAncestorUsingFlowTo } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -20,6 +20,7 @@ import { IWorkbenchConfigurationService } from '../../../services/configuration/
 import { parseLayoutSettings } from '../../../services/configuration/common/configurationModels.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
+import { IHostService } from '../../../services/host/browser/host.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../services/panecomposite/browser/panecomposite.js';
 import { captureEditorPlacement, IEditorPlacement, isEditorPlacement, restoreEditorPlacement } from './editorPlacement.js';
@@ -156,6 +157,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		@IPaneCompositePartService private readonly paneCompositePartService: IPaneCompositePartService,
 		@IExtensionService extensionService: IExtensionService,
 		@ILogService private readonly logService: ILogService,
+		@IHostService private readonly hostService: IHostService,
 	) {
 		super();
 
@@ -730,8 +732,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const editorGroupsApplied = this.applyEditorGroups(state);
 		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
 		if (placement) {
-			// Activating an editor group of the main window brings it to the front, which it should not while another window is active
-			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, () => this.layoutService.activeContainer === this.layoutService.mainContainer);
+			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, () => this.isMainWindowFocused());
 		}
 		this.applyParts(state);
 		return editorGroupsApplied;
@@ -863,6 +864,15 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const placements = this.readEditorPlacements();
 		placements.set(this.activeLayoutId, captureEditorPlacement(this.editorGroupService.mainPart));
 		this.storeEditorPlacements(placements);
+	}
+
+	/**
+	 * Whether the main window is the window that has the focus, also when an embedded component of it has the focus, such as the
+	 * integrated browser. Activating an editor group of the main window brings the main window to the front, which it should not
+	 * over another window, also not over another application.
+	 */
+	private isMainWindowFocused(): boolean {
+		return (this.hostService.hasFocus || hasExternalFocus()) && this.layoutService.activeContainer === this.layoutService.mainContainer;
 	}
 
 	/**
