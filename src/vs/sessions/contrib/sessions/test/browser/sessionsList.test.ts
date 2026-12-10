@@ -4286,6 +4286,26 @@ suite('Sessions - SessionsList', () => {
 			});
 		});
 
+		test('phone drawer keeps the workspace icon and title aligned when a tapped row gains hover or focus', () => {
+			const { container } = renderList([createTestSession('Session').session]);
+			container.classList.add('monaco-workbench', 'agent-sessions-workbench', 'phone-layout', 'mobile-workbench');
+			const header = getHeader(container, 'Workspace');
+			const row = header.closest<HTMLElement>('.monaco-list-row')!;
+			const icon = header.querySelector<HTMLElement>('.session-section-icon')!;
+			const label = header.querySelector<HTMLElement>('.session-section-label')!;
+			const left = label.getBoundingClientRect().left;
+			const snapshot = () => [icon.offsetWidth > 0, label.getBoundingClientRect().left === left];
+			const initial = snapshot();
+			row.classList.add('hovered');
+			const hovered = snapshot();
+			row.classList.remove('hovered');
+			row.classList.add('focused');
+			row.closest<HTMLElement>('.monaco-list')!.focus();
+			const focused = snapshot();
+			header.classList.add('dropdown-active');
+			assert.deepStrictEqual([initial, hovered, focused, snapshot()], Array(4).fill([true, true]));
+		});
+
 		test('reports the experiment trigger where a header could show a status, whether or not the setting shows it', () => {
 			const trigger = [`config.${SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING}`];
 			const withPullRequest = (session: ISession): ISession => {
