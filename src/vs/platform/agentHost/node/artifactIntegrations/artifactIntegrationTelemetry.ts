@@ -22,8 +22,9 @@ export interface IArtifactIntegrationTelemetryReporter {
 
 /**
  * Reports, from the host's artifact integration ledger, every run that finishes and every change of an Autopilot rule.
- * Runs and rules recorded before this process loaded the ledger are not reported again. Only the built-in GitHub pull
- * request integration's IDs are reported; other integrations, which can be defined by extensions, report `other`.
+ * Each run is reported once, when it first finishes: reconciling an interrupted run can reopen it, and runs that had
+ * finished before this process loaded the ledger are not reported again. Only the built-in GitHub pull request
+ * integration's IDs are reported; other integrations, which can be defined by extensions, report `other`.
  */
 export class ArtifactIntegrationTelemetry extends Disposable {
 	constructor(
@@ -38,10 +39,11 @@ export class ArtifactIntegrationTelemetry extends Disposable {
 				return;
 			}
 			let previous: ArtifactIntegrationState | undefined;
+			const reportedRuns = new Set(ledger.state.get().runs.filter(isArtifactRunSettled).map(run => run.id));
 			this._register(autorun(reader => {
 				const state = ledger.state.read(reader);
 				if (previous) {
-					reportChanges(previous, state, reporter, getProvider);
+					reportChanges(previous, state, reportedRuns, reporter, getProvider);
 				}
 				previous = state;
 			}));
@@ -49,7 +51,7 @@ export class ArtifactIntegrationTelemetry extends Disposable {
 	}
 }
 
-function reportChanges(previous: ArtifactIntegrationState, state: ArtifactIntegrationState, reporter: IArtifactIntegrationTelemetryReporter, getProvider: (session: string) => string | undefined): void {
+function reportChanges(previous: ArtifactIntegrationState, state: ArtifactIntegrationState, reportedRuns: Set<string>, reporter: IArtifactIntegrationTelemetryReporter, getProvider: (session: string) => string | undefined): void {
 	const previousBindings = new Map(previous.bindings.map(binding => [binding.id, binding]));
 	for (const binding of state.bindings) {
 		const before = previousBindings.get(binding.id);
@@ -68,21 +70,27 @@ function reportChanges(previous: ArtifactIntegrationState, state: ArtifactIntegr
 				value: typeof newValue === 'boolean' ? (newValue ? 'on' : 'off') : modeName(binding.integrationId, option, newValue),
 				enabled,
 				cause: changeCause(before, binding, option.id, enabled),
-				newArtifact: !before,
 			});
 		}
 	}
 
-	const previousRuns = new Map(previous.runs.map(run => [run.id, run]));
 	const sessions = new Map(state.bindings.map(binding => [binding.id, binding.session]));
+	const runIds = new Set<string>();
 	for (const run of state.runs) {
-		const before = previousRuns.get(run.id);
-		if (!isArtifactRunSettled(run) || (before && isArtifactRunSettled(before))) {
+		runIds.add(run.id);
+		if (!isArtifactRunSettled(run) || reportedRuns.has(run.id)) {
 			continue;
 		}
+		reportedRuns.add(run.id);
 		const session = sessions.get(run.bindingId);
 		if (session) {
 			reporter.artifactRunSettled(toRunReport(run, session, getProvider(session)));
+		}
+	}
+	// A run pruned from the ledger never returns.
+	for (const id of reportedRuns) {
+		if (!runIds.has(id)) {
+			reportedRuns.delete(id);
 		}
 	}
 }

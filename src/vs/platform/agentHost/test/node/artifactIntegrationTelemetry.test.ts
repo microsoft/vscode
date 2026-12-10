@@ -37,11 +37,11 @@ suite('ArtifactIntegrationTelemetry', () => {
 		};
 	}
 
-	test('reports runs that finish and Autopilot rules that change after the ledger loaded, with only built-in IDs', async () => {
+	test('reports each run once, when it first finishes after the ledger loaded, and Autopilot rules that change, with only built-in IDs', async () => {
 		const loaded: ArtifactIntegrationState = {
 			version: 1, authority: 'host', revision: 1,
 			bindings: [binding('pr', gitHubPullRequestArtifactIntegrationId, configuration({ fixCI: true }))],
-			runs: [run('earlier', { state: 'completed' }), run('merge', {})],
+			runs: [run('earlier', { state: 'interrupted', indeterminate: true }), run('merge', {})],
 		};
 		const state = observableValue<ArtifactIntegrationState>('state', loaded);
 		const runs: IAgentHostArtifactRunSettledReport[] = [];
@@ -53,9 +53,12 @@ suite('ArtifactIntegrationTelemetry', () => {
 			new NullLogService(),
 		));
 		await timeout(0);
+		// Reconciling reopens interrupted runs: one that had finished before the ledger loaded, and one that finishes now.
+		state.set({ ...loaded, revision: 2, runs: [run('earlier', {}), run('merge', { state: 'interrupted', indeterminate: true, updatedAt: 1500 })] }, undefined);
+		state.set({ ...loaded, revision: 3, runs: [run('earlier', {}), run('merge', {})] }, undefined);
 
 		state.set({
-			...loaded, revision: 2,
+			...loaded, revision: 4,
 			bindings: [
 				binding('pr', gitHubPullRequestArtifactIntegrationId, configuration({ fixCI: false, merge: 'ifUnchanged' }, {
 					grants: { merge: { kind: 'user' } },
@@ -73,14 +76,14 @@ suite('ArtifactIntegrationTelemetry', () => {
 
 		assert.deepStrictEqual({ runs, automation }, {
 			runs: [
-				{ provider: 'copilot', session, integration: 'github.pullRequest', action: 'merge', option: 'none', source: 'manual', requestedBy: 'user', outcome: 'completed', dispatched: true, indeterminate: false, isRetry: false, durationMs: 2500 },
+				{ provider: 'copilot', session, integration: 'github.pullRequest', action: 'merge', option: 'none', source: 'manual', requestedBy: 'user', outcome: 'interrupted', dispatched: true, indeterminate: true, isRetry: false, durationMs: 500 },
 				{ provider: 'copilot', session, integration: 'github.pullRequest', action: 'fixCI', option: 'fixCI', source: 'automation', requestedBy: 'none', outcome: 'failed', dispatched: true, indeterminate: false, isRetry: true, durationMs: 200 },
 				{ provider: 'copilot', session, integration: 'other', action: 'other', option: 'none', source: 'manual', requestedBy: 'agent', outcome: 'cancelled', dispatched: false, indeterminate: false, isRetry: false, durationMs: 0 },
 			],
 			automation: [
-				{ provider: 'copilot', session, integration: 'github.pullRequest', option: 'fixCI', value: 'off', enabled: false, cause: 'attemptLimit', newArtifact: false },
-				{ provider: 'copilot', session, integration: 'github.pullRequest', option: 'merge', value: 'ifUnchanged', enabled: true, cause: 'user', newArtifact: false },
-				{ provider: 'copilot', session, integration: 'other', option: 'other', value: 'on', enabled: true, cause: 'agent', newArtifact: true },
+				{ provider: 'copilot', session, integration: 'github.pullRequest', option: 'fixCI', value: 'off', enabled: false, cause: 'attemptLimit' },
+				{ provider: 'copilot', session, integration: 'github.pullRequest', option: 'merge', value: 'ifUnchanged', enabled: true, cause: 'user' },
+				{ provider: 'copilot', session, integration: 'other', option: 'other', value: 'on', enabled: true, cause: 'agent' },
 			],
 		});
 	});

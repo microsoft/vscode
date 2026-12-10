@@ -1234,7 +1234,7 @@ type IAgentHostArtifactRunSettledEvent = IAgentHostEventTelemetry & {
 
 type IAgentHostArtifactRunSettledClassification = IAgentHostEventClassification & {
 	owner: 'benibenj';
-	comment: 'One event per finished run of an artifact integration action on the agent host, such as Merge or Fix Checks on a pull request artifact, whether a person, an agent or an Autopilot rule asked for it, to measure how the actions are used and how often they fail.';
+	comment: 'One event per run of an artifact integration action on the agent host, when it first finishes, such as Merge or Fix Checks on a pull request artifact, whether a person, an agent or an Autopilot rule asked for it, to measure how the actions are used and how often they fail.';
 	provider: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host provider of the session, or unknown.' };
 	agentSessionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The agent host session identifier, the same value as agentSessionId on the other agentHost events.' };
 	integration: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The built-in integration that ran the action, such as github.pullRequest, or other.' };
@@ -1242,9 +1242,9 @@ type IAgentHostArtifactRunSettledClassification = IAgentHostEventClassification 
 	option: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The Autopilot rule that asked for an automation run, such as fixCI or merge; none for a manual run, or other.' };
 	source: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether a person or agent asked for the run (manual) or an Autopilot rule did (automation).' };
 	requestedBy: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Who asked for a manual run: user or agent; none for an automation run.' };
-	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'How the run ended: completed, skipped, failed, cancelled or interrupted.' };
+	outcome: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'How the run first ended: completed, skipped, failed, cancelled or interrupted. Each run is reported once, so a later reconciliation of an interrupted run is not reported.' };
 	dispatched: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run reached the point of changing the resource or sending its prompt.' };
-	indeterminate: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run ended with an unknown outcome that needs reconciling.' };
+	indeterminate: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run first ended with an unknown outcome that needs reconciling.' };
 	isRetry: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Whether the run retried an earlier attempt of the same automation occurrence.' };
 	durationMs: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; isMeasurement: true; comment: 'Milliseconds from the run being requested to it ending.' };
 };
@@ -1257,7 +1257,6 @@ export interface IAgentHostArtifactAutomationChangedReport {
 	readonly value: string;
 	readonly enabled: boolean;
 	readonly cause: 'user' | 'agent' | 'attemptLimit' | 'integration' | 'unknown';
-	readonly newArtifact: boolean;
 }
 
 type IAgentHostArtifactAutomationChangedEvent = IAgentHostEventTelemetry & {
@@ -1268,7 +1267,6 @@ type IAgentHostArtifactAutomationChangedEvent = IAgentHostEventTelemetry & {
 	value: string;
 	enabled: boolean;
 	cause: 'user' | 'agent' | 'attemptLimit' | 'integration' | 'unknown';
-	newArtifact: boolean;
 };
 
 type IAgentHostArtifactAutomationChangedClassification = IAgentHostEventClassification & {
@@ -1281,7 +1279,6 @@ type IAgentHostArtifactAutomationChangedClassification = IAgentHostEventClassifi
 	value: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The rule\'s new value: on or off for a switch, or the mode of a built-in rule with modes, such as never, ifUnchanged or always for merge; other for other modes.' };
 	enabled: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the rule is on after the change.' };
 	cause: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What changed the rule: user, agent, attemptLimit (turned off after its attempts failed), integration (turned off by the integration, for example because the pull request changed or the rule changed), or unknown.' };
-	newArtifact: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'Whether the rule was set when the artifact was first connected to the integration, such as Autopilot chosen when creating a pull request, rather than changed later.' };
 };
 
 type IAgentHostLanguageModelToolInvokedEvent = LanguageModelToolInvokedEvent & IAgentHostEventTelemetry & {
@@ -2813,7 +2810,6 @@ export class AgentHostTelemetryReporter {
 			value: report.value,
 			enabled: report.enabled,
 			cause: report.cause,
-			newArtifact: report.newArtifact,
 		});
 	}
 

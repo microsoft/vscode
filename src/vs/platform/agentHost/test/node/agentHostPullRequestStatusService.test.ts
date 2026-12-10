@@ -260,6 +260,7 @@ suite('AgentHostPullRequestStatusService', () => {
 		const gitHubStates: ISessionGitHubState[] = [];
 		const publishedStateKeys: string[] = [];
 		const chatGitStates = new Map<string, ISessionGitState>();
+		const persistence = { fail: false };
 		const legacyService = createTestGitHubService(new class extends mock<IGitHubClient>() {
 			override readonly credentials = credentials;
 			override readonly pullRequests = resources;
@@ -302,7 +303,7 @@ suite('AgentHostPullRequestStatusService', () => {
 			override readonly onDidRefreshSessionGitState = Event.None;
 			override readonly onDidChangeSessionGitHubState = Event.None;
 			override readonly getSessionGitState = (key: string) => chatGitStates.get(key);
-			override async setSessionGitHubState(sessionKey: string, state: ISessionGitHubState): Promise<void> {
+			override async setSessionGitHubState(sessionKey: string, state: ISessionGitHubState, options?: { readonly requirePersisted?: boolean }): Promise<void> {
 				gitHubStates.push(state);
 				publishedStateKeys.push(sessionKey);
 				const currentMeta = stateManager.getSessionState(sessionKey)?._meta;
@@ -310,6 +311,9 @@ suite('AgentHostPullRequestStatusService', () => {
 					...readSessionGitHubState(currentMeta, REPOSITORY),
 					...state,
 				}));
+				if (persistence.fail && options?.requirePersisted) {
+					throw new Error('The GitHub state was not persisted');
+				}
 			}
 		}();
 		const configurationService = disposables.add(new AgentConfigurationService(stateManager, logService));
@@ -335,7 +339,7 @@ suite('AgentHostPullRequestStatusService', () => {
 			{ pullRequestUrls: [pullRequestUrl], pullRequestBranchName: 'feature' },
 		));
 
-		return { service, stateManager, subscriptions, credentials, resources, gitHubStates, publishedStateKeys, chatGitStates, session, observedTokens, statusLogs, errors, configurationService, pullRequestStates };
+		return { service, stateManager, subscriptions, credentials, resources, gitHubStates, publishedStateKeys, chatGitStates, session, observedTokens, statusLogs, errors, configurationService, pullRequestStates, persistence };
 	}
 
 	test('logs unavailable real background sponsorship without creating a legacy watcher', async () => {
@@ -847,6 +851,16 @@ suite('AgentHostPullRequestStatusService', () => {
 			{ state: 'open', previousState: 'unknown', source: 'visibleWatch', recordedAs: 'none', artifactIntegrationsEnabled: false, agentMergeEnabled: false },
 			{ state: 'merged', previousState: 'open', source: 'mergeAction', recordedAs: 'artifact', artifactIntegrationsEnabled: false, agentMergeEnabled: false },
 		]);
+	});
+
+	test('does not report a pull request state that was not persisted', async () => {
+		const { service, session, pullRequestStates, persistence } = createHarness();
+		persistence.fail = true;
+
+		service.markPullRequestMerged(session, pullRequestUrl);
+		await pump();
+
+		assert.deepStrictEqual(pullRequestStates, []);
 	});
 
 	test('records a successful merge after its pull request watch was disposed', async () => {

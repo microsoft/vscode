@@ -630,7 +630,7 @@ export class AgentHostPullRequestStatusService extends Disposable implements IAg
 		void this._gitStateService.setSessionGitHubState(folder.stateKey, {
 			pullRequestState: state,
 			pullRequestStateUrl: pullRequestUrl,
-		}).then(
+		}, { requirePersisted: true }).then(
 			// Reported once the state is persisted, which keeps a state from being reported again after a restart.
 			() => this._telemetryReporter.pullRequestStateChanged(report),
 			error => this._logService.warn(`[AgentHostPullRequestStatusService] Failed to publish pull request state: session=${folder.sessionUri}, pr=${pullRequestUrl}, state=${state}, error=${error}`),
