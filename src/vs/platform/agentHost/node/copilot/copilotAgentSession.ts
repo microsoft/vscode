@@ -1433,11 +1433,8 @@ export class CopilotAgentSession extends Disposable {
 	get workingDirectory(): URI | undefined { return this._workingDirectory; }
 
 	/**
-	 * Whether the trust the SDK session was created with for its working
-	 * directory still matches what a create would grant under `trust` now. A
-	 * resumed session never has a grant, so it matches only while no grant
-	 * would be made. It also checks whether custom agent hooks, which need
-	 * every session folder to be trusted, would still be sent.
+	 * Whether the working-directory grant and custom agent hooks applied at
+	 * launch still match the current workspace trust.
 	 */
 	isWorkingDirectoryTrustCurrent(trust: IAgentHostWorkspaceTrust | undefined): boolean {
 		return this._wrapper?.launchWorkingDirectoryTrust === getCopilotWorkingDirectoryTrust(this._launchPlan, trust)
