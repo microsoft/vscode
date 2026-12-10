@@ -18,8 +18,9 @@ import { IWorkbenchConfigurationService } from '../../../services/configuration/
 import { parseLayoutSettings } from '../../../services/configuration/common/configurationModels.js';
 import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
-import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../services/layout/browser/layoutService.js';
+import { IPartsLayoutState, IWorkbenchLayoutService, Parts, Position } from '../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../services/panecomposite/browser/panecomposite.js';
+import { captureEditorPlacement, IEditorPlacement, isEditorPlacement, restoreEditorPlacement } from './editorPlacement.js';
 import { getLayoutSettingsResource, ILayoutSettingsStore } from './layoutSettingsFileSystemProvider.js';
 import { DEFAULT_NAMED_LAYOUT_ID, INamedLayout, INamedLayoutsService, NAMED_LAYOUTS_ENABLED_SETTING } from './namedLayouts.js';
 
@@ -39,6 +40,12 @@ const ACTIVE_LAYOUT_STORAGE_KEY = 'workbench.namedLayouts.activeLayout';
  * the editor grid that it could not apply, until its editor groups change.
  */
 const DEFAULT_LAYOUT_STORAGE_KEY = 'workbench.namedLayouts.defaultLayout';
+
+/**
+ * Where the editors of the main window of a workspace were when the window left each layout, by the identifier of the layout, so that
+ * they move back when the layout applies again. They are stored for the workspace, as other workspaces have other editors.
+ */
+const EDITOR_PLACEMENTS_STORAGE_KEY = 'workbench.namedLayouts.editorPlacements';
 
 /**
  * What a layout arranges. Each part is stored under its own key, and saving writes only the values that the window changed, so that
@@ -232,6 +239,7 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			if (this.activeLayoutId === DEFAULT_NAMED_LAYOUT_ID) {
 				this.storeDefaultLayoutState(this.captureDefaultLayoutState());
 			}
+			this.storeEditorPlacement();
 
 			const layout: INamedLayout = { id: generateUuid(), name: toLayoutName(name) };
 			this.storeLayoutState(layout.id, state);
@@ -269,12 +277,19 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 			} else {
 				this.saveActiveLayout();
 			}
+			this.storeEditorPlacement();
 
+			// Applying the editor grid can move the focus out of the editors, as it merges the group that has it
+			const editorHadFocus = this.layoutService.hasFocus(Parts.EDITOR_PART);
+			let editorGroupsApplied: boolean;
 			if (layout.id === DEFAULT_NAMED_LAYOUT_ID) {
-				this.applyDefaultLayout();
+				editorGroupsApplied = this.applyDefaultLayout();
 			} else {
-				this.applyState(this.readLayoutState(layout.id));
+				editorGroupsApplied = this.applyState(this.readLayoutState(layout.id));
 				this.setActiveLayout(layout.id);
+			}
+			if (editorGroupsApplied) {
+				await this.restoreEditorPlacement(editorHadFocus);
 			}
 
 			return true;
@@ -319,7 +334,10 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 
 			if (layout.id === this.activeLayoutId) {
 				this.showFullArrangement();
-				this.applyDefaultLayout();
+				const editorHadFocus = this.layoutService.hasFocus(Parts.EDITOR_PART);
+				if (this.applyDefaultLayout()) {
+					await this.restoreEditorPlacement(editorHadFocus);
+				}
 			}
 
 			// Other windows stop listing a layout once it has no name, so the name is removed first
@@ -327,6 +345,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 				this.storageService.remove(layoutStorageKey(layout.id, key), StorageScope.APPLICATION);
 			}
 			this.storedLayouts = this.readStoredLayouts();
+			// Where the editors were for the layout is dropped as the layout no longer exists
+			this.storeEditorPlacements(this.readEditorPlacements());
 			this._onDidChangeLayouts.fire();
 
 			return true;
@@ -503,14 +523,16 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	 * Applies the stored state of the default layout and makes it the active layout. While it is active, its state is what the
 	 * window shows, except for an editor grid that does not apply, as an editor cannot move into fewer editor groups: the
 	 * default layout keeps that grid until its editor groups change.
+	 * @returns whether the editor grid of the default layout applied, or the default layout has none stored.
 	 */
-	private applyDefaultLayout(): void {
+	private applyDefaultLayout(): boolean {
 		const state = this.readDefaultLayoutState();
 		const applied = state ? this.applyState(state) : true;
 		this.setActiveLayout(DEFAULT_NAMED_LAYOUT_ID);
 		if (!applied && state?.editorGroups) {
 			this.storeDefaultLayoutState({ editorGroups: state.editorGroups });
 		}
+		return applied;
 	}
 
 	/**
@@ -790,6 +812,46 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	private storeDefaultLayoutState({ sideBar, panel, auxiliaryBar, editorGroups }: INamedLayoutState): void {
 		// The default layout shares the pinned view containers of the profile
 		this.storageService.store(DEFAULT_LAYOUT_STORAGE_KEY, JSON.stringify({ sideBar, panel, auxiliaryBar, editorGroups }), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+	}
+
+	/** Stores where the editors of the main window are for the active layout, as the window leaves it. */
+	private storeEditorPlacement(): void {
+		const placements = this.readEditorPlacements();
+		placements.set(this.activeLayoutId, captureEditorPlacement(this.editorGroupService.mainPart));
+		this.storeEditorPlacements(placements);
+	}
+
+	/**
+	 * Moves the editors of the main window back to where they were when the window left the active layout, after its editor grid applied.
+	 * @param focus whether to focus the active editor group, as the editors had focus before the editor grid applied.
+	 */
+	private async restoreEditorPlacement(focus: boolean): Promise<void> {
+		const placement = this.readEditorPlacements().get(this.activeLayoutId);
+		if (placement) {
+			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, focus);
+		}
+	}
+
+	/** Returns the stored editor placements of the default layout and of the named layouts that exist, as windows of other workspaces can have deleted others. */
+	private readEditorPlacements(): Map<string, IEditorPlacement> {
+		const placements = new Map<string, IEditorPlacement>();
+		const value = parse(this.storageService.get(EDITOR_PLACEMENTS_STORAGE_KEY, StorageScope.WORKSPACE));
+		if (isRecord(value)) {
+			for (const [id, placement] of Object.entries(value)) {
+				if ((id === DEFAULT_NAMED_LAYOUT_ID || this.hasStoredLayout(id)) && isEditorPlacement(placement)) {
+					placements.set(id, placement);
+				}
+			}
+		}
+		return placements;
+	}
+
+	private storeEditorPlacements(placements: ReadonlyMap<string, IEditorPlacement>): void {
+		if (placements.size) {
+			this.storageService.store(EDITOR_PLACEMENTS_STORAGE_KEY, JSON.stringify(Object.fromEntries(placements)), StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		} else {
+			this.storageService.remove(EDITOR_PLACEMENTS_STORAGE_KEY, StorageScope.WORKSPACE);
+		}
 	}
 }
 

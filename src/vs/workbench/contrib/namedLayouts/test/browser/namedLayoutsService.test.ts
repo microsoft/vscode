@@ -8,17 +8,20 @@ import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { DisposableStore } from '../../../../../base/common/lifecycle.js';
+import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget, WillSaveStateReason } from '../../../../../platform/storage/common/storage.js';
 import { IViewDescriptorService, ViewContainer, ViewContainerLocation } from '../../../../common/views.js';
+import { EditorInput } from '../../../../common/editor/editorInput.js';
 import { IPaneComposite } from '../../../../common/panecomposite.js';
 import { ILayoutSettings } from '../../../../services/configuration/common/configuration.js';
-import { EditorGroupLayout, GroupOrientation, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
+import { EditorGroupLayout, GroupLayoutArgument, GroupOrientation, IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../../services/editor/common/editorGroupsService.js';
 import { IExtensionService } from '../../../../services/extensions/common/extensions.js';
 import { IPartsLayoutState, IWorkbenchLayoutService, Position } from '../../../../services/layout/browser/layoutService.js';
 import { IPaneCompositePartService, IPinnedViewContainerState } from '../../../../services/panecomposite/browser/panecomposite.js';
@@ -71,6 +74,56 @@ suite('NamedLayoutsService', () => {
 		}
 	}
 
+	/** An editor group of the main window with its editors, which are pinned and not sticky, as an editor group moves and opens them. */
+	class TestEditorGroup {
+		private static nextId = 1;
+
+		readonly id = TestEditorGroup.nextId++;
+		readonly stickyCount = 0;
+		editors: EditorInput[] = [];
+		activeEditor: EditorInput | null = null;
+
+		constructor(private readonly onDidFocus: () => void) { }
+
+		get count(): number { return this.editors.length; }
+		getEditors(): EditorInput[] { return [...this.editors]; }
+		getIndexOfEditor(editor: EditorInput): number { return this.editors.indexOf(editor); }
+		isSticky(): boolean { return false; }
+		focus(): void { this.onDidFocus(); }
+
+		add(editor: EditorInput, index = this.editors.length): void {
+			if (!this.editors.includes(editor)) {
+				this.editors.splice(index, 0, editor);
+			}
+			this.activeEditor ??= editor;
+		}
+
+		moveEditor(editor: EditorInput, target: IEditorGroup, options?: IEditorOptions): boolean {
+			assert.ok(target instanceof TestEditorGroup);
+			this.editors = this.editors.filter(candidate => candidate !== editor);
+			if (this.activeEditor === editor) {
+				this.activeEditor = this.editors[0] ?? null;
+			}
+			target.add(editor, options?.index);
+			return true;
+		}
+
+		async openEditor(editor: EditorInput): Promise<undefined> {
+			this.add(editor);
+			this.activeEditor = editor;
+			return undefined;
+		}
+	}
+
+	function countGroups(groups: readonly GroupLayoutArgument[]): number {
+		return groups.reduce((sum, group) => sum + (group.groups ? countGroups(group.groups) : 1), 0);
+	}
+
+	/** An editor on a file, as the window restores it: a new instance that shows the same. */
+	function fileEditor(path: string): EditorInput {
+		return upcastPartial<EditorInput>({ typeId: 'file', resource: URI.file(path), canMove: () => true });
+	}
+
 	/**
 	 * A window whose parts and editor groups show what was applied last, and whose Zen mode hides the parts until it ends.
 	 * A part keeps the view container that it shows when what applies has none that the window has. Applying editor groups
@@ -82,7 +135,9 @@ suite('NamedLayoutsService', () => {
 	 * disabled, and with `sideBarWindowPinned`, the window has its own pinned view containers of the side bar, as stored
 	 * for its workspace. With `otherViewContainers`, registered view containers that the pinned view containers of the bars do not
 	 * have, which a bar adds, pinned, to those that the window gets. The layout service reports the window restored, including its
-	 * editors, once `whenRestored` resolves.
+	 * editors, once `whenRestored` resolves. The editor groups have editors: applying fewer groups merges the editors of the others into
+	 * the last one that stays, and applying more adds empty groups, as the editor part does. Merging groups moves the focus out of the
+	 * editors, and focusing a group moves it back.
 	 */
 	function createWindow(restore?: { layout: Record<string, unknown>; defaultLayout?: Record<string, unknown>; zenMode?: boolean; groupMaximized?: boolean; parts?: IPartsLayoutState; editorGroups?: EditorGroupLayout; missingViewContainers?: string[]; disabled?: boolean; sideBarWindowPinned?: IPinnedViewContainerState[]; otherViewContainers?: string[]; whenRestored?: Promise<void> }) {
 		const storageService = store.add(new TestStorageService());
@@ -90,6 +145,8 @@ suite('NamedLayoutsService', () => {
 		const onDidChangeZenMode = store.add(new Emitter<boolean>());
 		const onDidChangeGroupMaximized = store.add(new Emitter<boolean>());
 		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
+		const createGroup = () => new TestEditorGroup(() => window.editorFocused = true);
+		const groups = Array.from({ length: countGroups((restore?.editorGroups ?? singleGroup).groups) }, createGroup);
 		const window = {
 			parts: restore?.parts ?? partsState(true, Position.BOTTOM),
 			partsApplied: 0,
@@ -106,6 +163,10 @@ suite('NamedLayoutsService', () => {
 			windowPinned: new Map<ViewContainerLocation, readonly IPinnedViewContainerState[]>(restore?.sideBarWindowPinned ? [[ViewContainerLocation.Sidebar, restore.sideBarWindowPinned]] : []),
 			editorGroups: restore?.editorGroups ?? singleGroup,
 			editorGroupsApplied: 0,
+			/** The editor groups with their editors, in the order in which they appear. */
+			groups,
+			activeGroup: groups[0],
+			editorFocused: false,
 			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
 			editorMoveVetoed: false,
 			zenMode: false,
@@ -183,6 +244,7 @@ suite('NamedLayoutsService', () => {
 			toggleZenMode,
 			isZenModeActive: () => window.zenMode,
 			onDidChangeZenMode: onDidChangeZenMode.event,
+			hasFocus: () => window.editorFocused,
 		});
 		const toggleMaximizeGroup = () => {
 			window.groupMaximized = !window.groupMaximized;
@@ -205,7 +267,26 @@ suite('NamedLayoutsService', () => {
 					window.editorGroupsApplied++;
 					window.groupMaximized = false;
 					window.parts = { ...window.parts, panel: { ...window.parts.panel, maximized: false } };
+					const count = countGroups(layout.groups);
+					while (window.groups.length > count) {
+						const merged = window.groups.pop()!;
+						const last = window.groups[window.groups.length - 1];
+						merged.editors.forEach(editor => last.add(editor));
+						if (window.activeGroup === merged) {
+							window.activeGroup = last;
+						}
+						window.editorFocused = false;
+					}
+					while (window.groups.length < count) {
+						window.groups.push(createGroup());
+					}
 					return true;
+				},
+				getGroups: () => window.groups.map(group => upcastPartial<IEditorGroup>(group)),
+				get activeGroup() { return upcastPartial<IEditorGroup>(window.activeGroup); },
+				activateGroup: (group: IEditorGroup | number) => {
+					window.activeGroup = window.groups.find(candidate => candidate.id === (typeof group === 'number' ? group : group.id))!;
+					return upcastPartial<IEditorGroup>(window.activeGroup);
 				},
 				hasMaximizedGroup: () => window.groupMaximized,
 				toggleMaximizeGroup,
@@ -295,7 +376,7 @@ suite('NamedLayoutsService', () => {
 
 		const service = store.add(instantiationService.createInstance(NamedLayoutsService));
 
-		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled };
+		return { service, window, storageService, configurationService, toggleZenMode, toggleMaximizeGroup, storedLayouts, storeFromOtherWindow, removeFromOtherWindow, removeViewContainer, addViewContainer, dropFromBar, getPinned, setPinned, setEnabled, createGroup };
 	}
 
 	/** Collects the keys of the layouts that this window writes. */
@@ -330,6 +411,41 @@ suite('NamedLayoutsService', () => {
 			onDefault: { active: 'Default', parts: partsState(true, Position.BOTTOM), editorGroups: singleGroup, activeLayoutStored: undefined },
 			onDebug: { active: 'Debug', parts: debugParts, editorGroups: debugEditorGroups, defaultLayout: { ...partsState(true, Position.BOTTOM), editorGroups: singleGroup } },
 			stored: [{ name: 'Debug', ...debugParts, editorGroups: debugEditorGroups, ...profilePinned }],
+		});
+	});
+
+	test('switching back to a layout moves the editors back into the editor groups that they were in when the window of the workspace left it, with the focus in the editors when they had it, also to the default layout as the active layout is deleted, which drops where its editors were', async () => {
+		const { service, window, storageService, createGroup } = createWindow();
+		const [a, b, c] = ['/a', '/b', '/c'].map(fileEditor);
+		window.groups[0].add(a);
+		await window.groups[0].openEditor(b);
+		const review = (await service.createLayout('Review'))!;
+		const placement = () => ({
+			groups: window.groups.map(group => group.editors.map(editor => editor.resource?.path)),
+			activeEditors: window.groups.map(group => group.activeEditor?.resource?.path),
+			activeGroup: window.groups.indexOf(window.activeGroup),
+			editorFocused: window.editorFocused,
+		});
+		const storedPlacements = () => Object.keys(JSON.parse(storageService.get('workbench.namedLayouts.editorPlacements', StorageScope.WORKSPACE) ?? '{}'));
+
+		// The user splits the editor area, moves an editor into the new group and works in it
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		window.activeGroup = window.groups[1];
+		window.editorFocused = true;
+
+		await service.switchLayout(service.layouts[0]);
+		const onDefault = placement();
+		await window.groups[0].openEditor(c);
+		await service.switchLayout(review);
+		const onReview = { ...placement(), stored: storedPlacements() };
+		await service.deleteLayout(review);
+
+		assert.deepStrictEqual({ onDefault, onReview, afterDelete: { ...placement(), stored: storedPlacements() } }, {
+			onDefault: { groups: [['/a', '/b']], activeEditors: ['/b'], activeGroup: 0, editorFocused: true },
+			onReview: { groups: [['/a', '/c'], ['/b']], activeEditors: ['/a', '/b'], activeGroup: 1, editorFocused: true, stored: ['default', review.id] },
+			afterDelete: { groups: [['/a', '/c', '/b']], activeEditors: ['/c'], activeGroup: 0, editorFocused: true, stored: ['default'] },
 		});
 	});
 
