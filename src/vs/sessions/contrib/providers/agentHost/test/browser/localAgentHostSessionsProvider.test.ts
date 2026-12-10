@@ -9619,6 +9619,45 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	});
 
+	for (const outcome of ['fails', 'is skipped'] as const) {
+		test(`first send falls back when eager create ${outcome} during remembered agent restore`, async () => {
+			const ask: AgentCustomization = { type: CustomizationType.Agent, id: 'ask', uri: 'copilot-builtin:/agents/ask.agent.md', name: 'Ask' };
+			const storageService = disposables.add(new InMemoryStorageService());
+			storageService.store(agentHostAgentPickerStorageKey('agent-host-copilotcli'), ask.uri, StorageScope.PROFILE, StorageTarget.MACHINE);
+			let sendCalls = 0;
+			let sentAgent: string | undefined;
+			const provider = createProvider(disposables, agentHost, undefined, {
+				storageService,
+				openSession: true,
+				...(outcome === 'fails' ? { workspaceTrustError: new Error('trust lookup failed') } : { workspaceTrusted: false }),
+				sendRequest: async (resource, _message, options) => {
+					sendCalls++;
+					sentAgent = options?.modeInfo?.modeInstructions?.uri?.toString();
+					agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Agent Restore Fallback' }));
+					return { kind: 'sent' as const, data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+				},
+			});
+			const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+			const pendingBeforeSend = provider.isRestoringAgent(session.sessionId);
+			const chat = await provider.createNewChat(session.sessionId);
+			const committed = await provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+
+			assert.deepStrictEqual({
+				pendingBeforeSend,
+				pendingAfterSend: provider.isRestoringAgent(session.sessionId),
+				sendCalls,
+				sentAgent,
+				title: committed.title.get(),
+			}, {
+				pendingBeforeSend: true,
+				pendingAfterSend: false,
+				sendCalls: 1,
+				sentAgent: undefined,
+				title: 'Agent Restore Fallback',
+			});
+		});
+	}
+
 	test('draft disposal cancels a send waiting for config resolution', async () => {
 		const provider = createProvider(disposables, agentHost);
 		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);

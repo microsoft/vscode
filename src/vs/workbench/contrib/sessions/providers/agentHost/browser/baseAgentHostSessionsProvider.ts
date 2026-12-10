@@ -10215,6 +10215,12 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		await newSession.waitForConfigurationReady(() => this._refreshNewSessionConfig(newSession, { strict: true }));
 		await newSession.waitForEagerCreate();
+		if (!newSession.hasBackendSession && newSession.pendingAgentRestore.get()) {
+			// Without a backend subscription, this draft cannot publish the host catalog needed to
+			// resolve the remembered agent. Clear the pending selection and let the first-message
+			// path retry session creation.
+			this.setAgent(newSession.sessionId, undefined);
+		}
 		await newSession.waitForAgentRestore();
 		if (this._getNewSession(newSession.sessionId) !== newSession) {
 			throw new Error('Session was disposed before its configuration could be applied.');
