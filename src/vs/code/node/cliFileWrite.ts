@@ -43,6 +43,7 @@ export const nodeFileWriteOperations: IFileWriteOperations = {
 	readFile: path => readFileSync(path),
 	stat: path => statSync(path),
 	truncate: (path, length) => truncateSync(path, length),
+	unlink: path => unlinkSync(path),
 	writeFile: (path, data, options) => writeFileSync(path, data, options),
 };
 
