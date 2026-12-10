@@ -152,6 +152,7 @@ function createMockItemsModel(counts?: ICustomizationCounts): IAICustomizationIt
 		override getPluginCount(): IObservable<number> {
 			return pluginCount;
 		}
+		override async whenSectionLoaded(): Promise<void> { }
 	}();
 }
 
@@ -215,6 +216,7 @@ function renderWidget(ctx: ComponentFixtureContext, options?: { mcpServerCount?:
 			reg.defineInstance(IAgentHostCustomizationService, new class extends mock<IAgentHostCustomizationService>() {
 				override readonly onDidChangeCustomizations = Event.None;
 				override getMcpServers() { return []; }
+				override async whenCustomizationsReady(): Promise<boolean> { return true; }
 			}());
 			reg.define(IAICustomizationMcpServerCountService, AICustomizationMcpServerCountService);
 			reg.defineInstance(IAgentPluginService, new class extends mock<IAgentPluginService>() {
