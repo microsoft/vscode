@@ -388,6 +388,7 @@ interface ISessionOptionsPersistenceHarness {
 
 interface ISendHarness {
 	readonly _store?: { readonly isDisposed: boolean };
+	readonly _hostQuickChatTarget?: IObservable<{ readonly providerId: string } | undefined>;
 	readonly _detached?: boolean;
 	readonly uriIdentityService?: { readonly extUri: typeof extUri };
 	readonly configurationService?: IConfigurationService;
@@ -1982,7 +1983,7 @@ suite('NewChatWidget', () => {
 			assert.deepStrictEqual(states, [undefined, undefined, 'agenthost-env env env/file/-/project/a.ts', 'agenthost-other wsl wsl/file/-/project/a.ts']);
 		});
 
-		function createFolderlessHarness(quickChat = true, optOutEnabled = true) {
+		function createFolderlessHarness(quickChat = true, optOutEnabled = true, noWorkspaceSelected = quickChat) {
 			const remote: ISessionCreationEnvironment = { id: 'agenthost-ssh', kind: 'remote', label: 'SSH', icon: Codicon.remote, providerIds: ['agenthost-ssh'] };
 			const tunnel: ISessionCreationEnvironment = { id: 'agenthost-tunnel', kind: 'remote', label: 'Dead Tunnel', icon: Codicon.remote, providerIds: ['agenthost-tunnel'] };
 			const jobs: ISessionCreationEnvironment = { id: 'agenthost-jobs', kind: 'remote', label: 'Jobs', icon: Codicon.remote, providerIds: ['agenthost-jobs'] };
@@ -2002,7 +2003,6 @@ suite('NewChatWidget', () => {
 			const cloudTarget = { providerId: 'cloud', sessionType: { ...type, id: 'cloud' } };
 			const targets = observableValue('targets', [remoteTarget, localTarget]);
 			let selectedFolder: URI | undefined = quickChat ? undefined : folder;
-			let noWorkspaceSelected = quickChat;
 			let pendingSelection = Promise.resolve();
 			const opened: (ICreateNewSessionOptions | undefined)[] = [];
 			const errors: string[] = [];
@@ -2035,6 +2035,7 @@ suite('NewChatWidget', () => {
 				uriIdentityService: { extUri },
 				_workspacePicker: {
 					get selectedFolderUri() { return selectedFolder; },
+					get isRestoringSelection() { return !selectedFolder && !noWorkspaceSelected; },
 					isNoWorkspaceSelected: () => noWorkspaceSelected,
 					whenWorkspaceRestored: async () => true,
 					getEnvironmentWorkspace: () => undefined,
@@ -2220,6 +2221,31 @@ suite('NewChatWidget', () => {
 				opened: state.opened,
 			}, {
 				providerId: 'cloud', environment: 'cloud', opened: [{ providerId: 'cloud' }],
+			});
+		});
+
+		test('a phone prepares and reuses the Cloud creation draft, never a different quick-chat provider', async () => {
+			const state = createFolderlessHarness(true, false, false);
+			state.picked.set(undefined, undefined); // The phone has a place picker, not the desktop environment picker.
+			state.session.set(undefined, undefined);
+			state.targets.set([state.remoteTarget, state.cloudTarget], undefined);
+			const target = observableValue<{ providerId: string } | undefined>('phone target', { providerId: state.cloudTarget.providerId });
+			const submitted: (string | undefined)[] = [];
+			Object.assign(state.widget, {
+				_hostQuickChatTarget: target,
+				_newChatInput: { submit: async () => { submitted.push(state.session.get()?.providerId); return true; } },
+			});
+			const sent = await state.widget.submitInput();
+			const draft = state.session.get();
+			await state.restore();
+			const reused = !!draft && state.session.get() === draft;
+			state.session.set(undefined, undefined);
+			const moved = state.widget.submitInput();
+			target.set(undefined, undefined);
+			const sentAfterMove = await moved;
+			await state.restore();
+			assert.deepStrictEqual({ opened: state.opened, reused, sent, sentAfterMove, submitted, session: state.session.get(), persisted: state.persisted }, {
+				opened: [{ providerId: 'cloud' }], reused: true, sent: true, sentAfterMove: false, submitted: ['cloud'], session: undefined, persisted: [],
 			});
 		});
 
@@ -6335,15 +6361,19 @@ suite('NewChatWidget', () => {
 		});
 	});
 
-	test('opens the workspace picker without sending when no workspace is selected', async () => {
+	test('sends a phone Cloud quick chat without opening the picker and refuses to retarget it', async () => {
+		const draft = upcastPartial<ISession>({ providerId: 'cloud', isQuickChat: constObservable(true) });
+		const session = observableValue<ISession | undefined>('draft', undefined);
+		const target = observableValue<{ providerId: string } | undefined>('selected place', undefined);
 		let pickerOpenCount = 0;
-		let sendCount = 0;
+		const sent: string[] = [];
 
-		const result = await send.call({
+		const harness: ISendHarness = {
 			notificationService: { error: () => { } },
 			_pendingBackgroundSends: { set: () => { }, deleteAndDispose: () => { } },
-			recentWorkspacesService: { restoreDismissedWorkspace: () => assert.fail('No session was sent') },
-			_session: constObservable(undefined),
+			recentWorkspacesService: { restoreDismissedWorkspace: () => assert.fail('No workspace was selected') },
+			_session: session,
+			_hostQuickChatTarget: target,
 			_feedbackItems: constObservable([]),
 			_workspacePicker: {
 				selectedFolderUri: undefined,
@@ -6351,15 +6381,13 @@ suite('NewChatWidget', () => {
 				clearAttachedContext: () => { },
 				showPicker: () => pickerOpenCount++,
 			},
-			_isQuickChatComposer: constObservable(false),
+			_isQuickChatComposer: derived(reader => session.read(reader)?.isQuickChat?.read(reader) ?? false),
 			_comparisonSelection: { enabled: constObservable(false) },
 			agentFeedbackService: { removeFeedback: () => { } },
 			newSessionComposerService: { notifyWillSendRequest: () => { } },
 			sessionsManagementService: {
 				onDidSendRequest: Event.None,
-				sendNewChatRequest: async () => {
-					sendCount++;
-				},
+				sendNewChatRequest: async (draft, options) => { sent.push(`${draft.providerId}: ${options.query}`); },
 			},
 			logService: { error: () => { } },
 			_getWorkspaceRoots: () => [],
@@ -6367,13 +6395,14 @@ suite('NewChatWidget', () => {
 			_isCurrentSendTarget: () => true,
 			_hasSelectionFollowedFrom: () => false,
 			_getComparisonIntent: () => undefined,
-		}, 'work across contexts');
-
-		assert.deepStrictEqual({ result, pickerOpenCount, sendCount }, {
-			result: false,
-			pickerOpenCount: 1,
-			sendCount: 0,
-		});
+		};
+		const required = await send.call(harness, 'needs repository');
+		session.set(draft, undefined);
+		target.set({ providerId: 'cloud' }, undefined);
+		const accepted = await send.call(harness, 'hello');
+		const redirected = send.call(harness, 'must not move');
+		target.set(undefined, undefined); // Switched to a computer while the selection was being validated.
+		assert.deepStrictEqual([required, accepted, await redirected, pickerOpenCount, sent], [false, true, false, 1, ['cloud: hello']]);
 	});
 
 	for (const outcome of ['missing', 'error', 'changed'] as const) {

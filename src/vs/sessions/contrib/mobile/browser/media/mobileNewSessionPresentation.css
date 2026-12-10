@@ -92,6 +92,10 @@
 	border-radius: var(--vscode-cornerRadius-circle);
 }
 
+.mobile-new-session .sessions-workspace-category-picker-slot .action-label.workspace-optional:not(:hover, :focus-visible, [aria-expanded='true']) {
+	border-style: dotted;
+}
+
 .mobile-new-session-content.welcome-phrases-visible .new-session-welcome-message {
 	margin: auto 0 var(--vscode-spacing-size160);
 	flex-shrink: 0;
