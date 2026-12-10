@@ -91,7 +91,7 @@ import { setHostSessionContextKeys } from '../../../../workbench/contrib/session
 import { SessionUsesCombinedConfigPickerContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { Menus } from '../../../../workbench/contrib/sessions/browser/menus.js';
 import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
-import { pickDateTime } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
+import { pickDateTimeAtAnchor } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 
 const $ = DOM.$;
 
@@ -2011,24 +2011,19 @@ export function renderForm(
 	endDateButton.element.setAttribute('aria-haspopup', 'dialog');
 	endDateButton.element.setAttribute('aria-expanded', 'false');
 	endDateButton.element.setAttribute('aria-describedby', endDateError.id);
-	endDateButton.enabled = !!quickInputService;
 	const clearEndDateButton = disposables.add(new Button(durationRow, { ...defaultButtonStyles, secondary: true }));
 	clearEndDateButton.label = localize('automation.form.clearEndDate', "Clear");
 	clearEndDateButton.element.setAttribute('aria-label', localize('automation.form.clearEndDateAria', "Clear End Date"));
 	const pickerCancellation = cancelOnDispose(disposables);
 	disposables.add(endDateButton.onDidClick(async () => {
-		if (!quickInputService) {
-			return;
-		}
 		endDateButton.element.setAttribute('aria-expanded', 'true');
 		try {
-			const date = await pickDateTime(quickInputService, {
+			const date = await pickDateTimeAtAnchor(contextViewService, endDateButton.element, {
 				title: localize('automation.form.pickEndDate', "End Date"),
 				confirmLabel: localize('automation.form.selectEndDate', "Select"),
 				hint: localize('automation.form.endDateHint', "Pick a day and time. Times use this device's time zone."),
 				summary: date => localize('automation.form.endDateSummary', "Ends {0}", date.toLocaleString(undefined, { timeZoneName: 'short' })),
 				initialValue: state.endDate && isAutomationAfterDate(state.endDate) ? new Date(state.endDate) : undefined,
-				anchor: endDateButton.element,
 			}, pickerCancellation);
 			if (date && !disposables.isDisposed) {
 				state.endDate = date.toISOString();

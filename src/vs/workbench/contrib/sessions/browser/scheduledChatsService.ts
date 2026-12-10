@@ -26,7 +26,6 @@ import { Message, MessageKind } from '../../../../platform/agentHost/common/stat
 import { validateAutomationRunAt } from '../../../../platform/agentHost/common/automationRequest.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
-import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../services/chat/common/chatEntitlementService.js';
 import { ChatInteractivity, ISession, SessionStatus } from '../../../services/sessions/common/session.js';
@@ -51,7 +50,7 @@ import { ISessionGroupsService } from './sessionGroupsService.js';
 import { ISessionsService } from './sessionsService.js';
 import { IPendingSessionItem } from './views/pendingSessions.js';
 import { IChatScheduledRequest, IChatScheduledRequestEditing } from '../../chat/common/model/chatViewModel.js';
-import { pickScheduledChatTime } from './scheduledChatTimePicker.js';
+import { IScheduledChatTimePickerService } from './scheduledChatTimePicker.js';
 
 const handoffStorageKey = 'sessions.scheduledChatHandoffs';
 const receiptStorageKey = 'sessions.scheduledChatReceipts';
@@ -138,7 +137,7 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 		@ISessionsManagementService private readonly sessionsManagementService: ISessionsManagementService,
 		@ISessionDraftsService private readonly draftsService: ISessionDraftsService,
 		@IChatEntitlementService private readonly entitlementService: IChatEntitlementService,
-		@IQuickInputService private readonly quickInputService: IQuickInputService,
+		@IScheduledChatTimePickerService private readonly timePickerService: IScheduledChatTimePickerService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ITextModelService private readonly textModelService: ITextModelService,
 		@IFileService private readonly fileService: IFileService,
@@ -660,7 +659,12 @@ export class ScheduledChatsService extends Disposable implements IScheduledChats
 	}
 
 	private async pickTime(anchor?: HTMLElement, onSendNow?: () => Promise<void>): Promise<Date | undefined> {
-		return pickScheduledChatTime(this.quickInputService, anchor, onSendNow);
+		const choice = await this.timePickerService.pickTime(anchor, !!onSendNow);
+		if (choice === 'sendNow') {
+			await onSendNow?.();
+			return undefined;
+		}
+		return choice;
 	}
 
 	private async preview(automation: IAutomationDescriptor): Promise<void> {

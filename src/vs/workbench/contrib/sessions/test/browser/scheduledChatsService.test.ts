@@ -17,7 +17,6 @@ import { ITextModelService } from '../../../../../editor/common/services/resolve
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { IFileService } from '../../../../../platform/files/common/files.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
-import { IPickOptions, IQuickInputHideEvent, IQuickInputService, IQuickPickItem, IQuickWidget, QuickInputHideReason, QuickPickInput } from '../../../../../platform/quickinput/common/quickInput.js';
 import { InMemoryStorageService, StorageScope } from '../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../services/chat/common/chatEntitlementService.js';
 import { ChatInteractivity, IChat, ISession, SessionStatus } from '../../../../services/sessions/common/session.js';
@@ -35,6 +34,7 @@ import { IAutomationDescriptor, IAutomationRun } from '../../../chat/common/auto
 import { AutomationMutationGuard, IAutomationRunRequestResult, IAutomationService, ICreateAutomationOptions, IUpdateAutomationOptions } from '../../../chat/common/automations/automationService.js';
 import { CHAT_AUTOMATIONS_ENABLED_SETTING } from '../../../chat/common/automations/automationsEnabled.js';
 import { IScheduledChatRequestOptions, ScheduledChatsService } from '../../browser/scheduledChatsService.js';
+import { IScheduledChatTimePickerService, ScheduledChatTimeChoice } from '../../browser/scheduledChatTimePicker.js';
 import { ISessionsService } from '../../browser/sessionsService.js';
 import { IScheduledSessionDraft, ISessionDraftsService } from '../../browser/sessionDraftsService.js';
 import { ISessionGroupsService } from '../../browser/sessionGroupsService.js';
@@ -44,8 +44,8 @@ import { SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SEND_LATER_ENABLED_SETTING } 
 import { ISessionsChangeEvent, ISessionsManagementService } from '../../common/sessionsManagement.js';
 
 suite('Scheduled chat handoffs', () => {
-	// The custom picker fixture chooses the 15th of next month at 9:30. Tests that use it freeze the clock at a local
-	// midday mid-month, so the picker's initial suggestion never rounds into another month.
+	// The time picker fixture's custom time is 9:30 on the 15th of next month. Tests that use it freeze the clock,
+	// which makes that `customTime`.
 	const fixedNow = new Date(2030, 4, 15, 12, 0).getTime();
 	const customTime = new Date(2030, 5, 15, 9, 30);
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -86,7 +86,7 @@ suite('Scheduled chat handoffs', () => {
 		let runResult: IAutomationRunRequestResult = { kind: 'accepted' };
 		let configuration: Awaited<ReturnType<ISessionsManagementService['getAutomationSessionConfiguration']>> = { sessionTemplate: { modelId: 'chosen-model', config: { permission: 'default' } } };
 		const dispatched: IAutomationDescriptor[] = [];
-		const pickerAnchors: Pick<IPickOptions<IQuickPickItem>, 'anchor' | 'anchorPosition'>[] = [];
+		const pickerAnchors: (HTMLElement | undefined)[] = [];
 		const automations = observableValue<readonly IAutomationDescriptor[]>('automations', []);
 		const runs = observableValue<readonly IAutomationRun[]>('runs', []);
 		const sessionsChanged = disposables.add(new Emitter<ISessionsChangeEvent>());
@@ -173,36 +173,16 @@ suite('Scheduled chat handoffs', () => {
 				}
 			}
 		};
-		const quickInput = new class extends mock<IQuickInputService>() {
-			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T> & { canPickMany: true }): Promise<T[] | undefined>;
-			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T> & { canPickMany: false }): Promise<T | undefined>;
-			override pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: Omit<IPickOptions<T>, 'canPickMany'>): Promise<T | undefined>;
-			override async pick<T extends IQuickPickItem>(items: QuickPickInput<T>[] | Promise<QuickPickInput<T>[]>, options?: IPickOptions<T>): Promise<T | T[] | undefined> {
+		const timePicker = new class extends mock<IScheduledChatTimePickerService>() {
+			override async pickTime(anchor?: HTMLElement, offerSendNow?: boolean): Promise<ScheduledChatTimeChoice | undefined> {
 				picks++;
-				pickerAnchors.push({ anchor: options?.anchor, anchorPosition: options?.anchorPosition });
+				pickerAnchors.push(anchor);
 				await pickerWait;
-				const choices = (await items).filter((item): item is T => item.type !== 'separator');
-				const item = sendNow ? choices.find(item => item.label === 'Send Now') : customTime ? choices.at(-1) : choices.find(item => item.label === 'In 5 Minutes');
-				return options?.canPickMany ? item && [item] : item;
-			}
-			override createQuickWidget(): IQuickWidget {
-				const onDidHide = disposables.add(new Emitter<IQuickInputHideEvent>());
-				const picker = upcastPartial<IQuickWidget>({
-					onDidHide: onDidHide.event,
-					show: () => {
-						pickerAnchors.push({ anchor: picker.anchor, anchorPosition: picker.anchorPosition });
-						const form = picker.widget as HTMLElement;
-						form.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
-						[...form.querySelectorAll<HTMLElement>('[role="gridcell"]')].find(cell => cell.textContent === '15')!.click();
-						const time = form.querySelector('select')!;
-						time.selectedIndex = 38;
-						time.dispatchEvent(new InputEvent('change'));
-						form.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!.click();
-					},
-					hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
-					dispose: () => { },
-				});
-				return picker;
+				if (sendNow) {
+					return offerSendNow ? 'sendNow' : undefined;
+				}
+				const now = new Date();
+				return customTime ? new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30) : new Date(now.getTime() + 5 * 60_000);
 			}
 		};
 		const service = disposables.add(new ScheduledChatsService(config, automationService,
@@ -214,7 +194,7 @@ suite('Scheduled chat handoffs', () => {
 			new class extends mock<IChatEntitlementService>() {
 				override readonly sentiment = {};
 				override readonly onDidChangeSentiment = Event.None;
-			}, quickInput, storage,
+			}, timePicker, storage,
 			new class extends mock<ITextModelService>() { }, new class extends mock<IFileService>() { },
 			new class extends mock<IWorkingCopyService>() { override isDirty() { return false; } },
 			new class extends mock<IChatService>() {
@@ -317,7 +297,7 @@ suite('Scheduled chat handoffs', () => {
 	}
 
 	for (const existingChat of [false, true]) {
-		test(`anchors the time picker and custom calendar above the send controls (existing chat: ${existingChat})`, () => runWithFakedTimers({ startTime: fixedNow }, async () => {
+		test(`opens the time picker beside the send controls (existing chat: ${existingChat})`, () => runWithFakedTimers({ startTime: fixedNow }, async () => {
 			const fixture = create();
 			fixture.customTime = true;
 			const source = registerInput(fixture.service);
@@ -326,10 +306,7 @@ suite('Scheduled chat handoffs', () => {
 			} else {
 				await fixture.service.schedule(input, target, session, 'new-composition', undefined, source.anchor);
 			}
-			assert.deepStrictEqual(fixture.pickerAnchors, [
-				{ anchor: source.anchor, anchorPosition: 'above' },
-				{ anchor: source.anchor, anchorPosition: 'above' },
-			]);
+			assert.deepStrictEqual(fixture.pickerAnchors, [source.anchor]);
 		}));
 	}
 
@@ -347,7 +324,7 @@ suite('Scheduled chat handoffs', () => {
 		});
 	});
 
-	test('rescheduling anchors both time pickers above the scheduled message', () => runWithFakedTimers({ startTime: fixedNow }, async () => {
+	test('rescheduling opens the time picker beside the scheduled message', () => runWithFakedTimers({ startTime: fixedNow }, async () => {
 		const fixture = create();
 		const source = registerInput(fixture.service);
 		await fixture.service.scheduleChatInput(source.widget);
@@ -358,7 +335,7 @@ suite('Scheduled chat handoffs', () => {
 			anchors: fixture.pickerAnchors.slice(1),
 			runAt: fixture.automations.get()[0].schedule.runAt,
 		}, {
-			anchors: [{ anchor, anchorPosition: 'above' }, { anchor, anchorPosition: 'above' }],
+			anchors: [anchor],
 			runAt: customTime.toISOString(),
 		});
 	}));
@@ -422,12 +399,12 @@ suite('Scheduled chat handoffs', () => {
 			text: updated.request?.text, prompt: updated.prompt, enabled: updated.enabled,
 			runAt: updated.schedule.runAt, calls: fixture.calls, recoveredInputs: fixture.recoveredInputs,
 			editing: fixture.service.items.get()[0].editing,
-			anchors: fixture.pickerAnchors.slice(1).map(options => options.anchor === anchor && options.anchorPosition === 'above'),
+			anchors: fixture.pickerAnchors.slice(1).map(pickerAnchor => pickerAnchor === anchor),
 			recoveryText: parse(fixture.storage.get('sessions.scheduledChatHandoffs', StorageScope.PROFILE)!).handoffs[0].input.inputText,
 		}, {
 			text: 'Changed scheduled message', prompt: 'Changed scheduled message', enabled: true,
 			runAt: customTime.toISOString(), calls: ['openChat', 'update'], recoveredInputs: [],
-			editing: undefined, anchors: [true, true], recoveryText: 'Changed scheduled message',
+			editing: undefined, anchors: [true], recoveryText: 'Changed scheduled message',
 		});
 	}));
 
@@ -985,7 +962,7 @@ suite('Scheduled chat handoffs', () => {
 				target: automation.target.kind === 'workspace' ? automation.target.folderUri.toString() : undefined,
 				template: automation.sessionTemplate,
 			})),
-			anchored: fixture.pickerAnchors.at(-1)?.anchor === anchor,
+			anchored: fixture.pickerAnchors.at(-1) === anchor,
 		}, {
 			calls: ['update', 'run'], requestsCreated: 1,
 			dispatched: [{
@@ -996,6 +973,14 @@ suite('Scheduled chat handoffs', () => {
 			}],
 			anchored: true,
 		});
+	});
+
+	test('a failed Send Now from the time picker rejects the reschedule', async () => {
+		const fixture = create();
+		await fixture.service.schedule(input, target, session, 'composition');
+		await fixture.service.items.get()[0].open();
+		fixture.sendNow = true;
+		await assert.rejects(() => fixture.scheduledDraft.reschedule($('div'), async () => { throw new Error('Dispatch failed'); }), /Dispatch failed/);
 	});
 
 	test('Send Now propagates a host failure before a new session starts', async () => {

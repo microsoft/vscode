@@ -31,6 +31,7 @@ import { SessionsManagementService } from '../../../../workbench/contrib/session
 import { ISessionChangesStatsCache, SessionChangesStatsCache } from '../../../../workbench/services/sessions/common/sessionChangesStatsCache.js';
 import { ISessionDraftsService, SessionDraftsService } from '../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
 import { IScheduledChatsService, ScheduledChatsService } from '../../../../workbench/contrib/sessions/browser/scheduledChatsService.js';
+import { IScheduledChatTimePickerService, ScheduledChatTimePickerService } from '../../../../workbench/contrib/sessions/browser/scheduledChatTimePicker.js';
 import { ISideChatPlacementService, SideChatPlacementService } from '../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
 import { IWorkspaceFolderRepositories, WorkspaceFolderRepositories } from '../../../../workbench/contrib/sessions/browser/workspaceFolderRepositories.js';
 
@@ -58,4 +59,5 @@ registerSingleton(ISessionComparisonService, SessionComparisonService, Instantia
 registerSingleton(ISessionsManagementService, SessionsManagementService, InstantiationType.Eager);
 registerSingleton(ISessionDraftsService, SessionDraftsService, InstantiationType.Delayed);
 registerSingleton(IWorkspaceFolderRepositories, WorkspaceFolderRepositories, InstantiationType.Delayed);
+registerSingleton(IScheduledChatTimePickerService, ScheduledChatTimePickerService, InstantiationType.Delayed);
 registerSingleton(IScheduledChatsService, ScheduledChatsService, InstantiationType.Delayed);

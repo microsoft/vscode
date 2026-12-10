@@ -69,6 +69,7 @@ import { SessionInboxDecisionsService } from '../sessionInboxDecisionsService.js
 import { ISessionsListUndoService, SessionsListUndoService } from '../sessionsListUndoService.js';
 import { ISessionDraftsService, SessionDraftsService } from '../sessionDraftsService.js';
 import { IScheduledChatsService, ScheduledChatsService } from '../scheduledChatsService.js';
+import { IScheduledChatTimePickerService, ScheduledChatTimePickerService } from '../scheduledChatTimePicker.js';
 import { IChatWindowService } from '../../../chatWindow/browser/chatWindow.js';
 import { NullChatWindowService } from '../../../chatWindow/browser/nullChatWindowService.js';
 import { EditorWindowMainSessionHost, EditorWindowShownChatService, IEditorWindowShownChatService } from '../agentsView/editorWindowMainSessionHost.js';
@@ -170,6 +171,7 @@ registerEditorWindowSessionsSingleton(IFocusedSessionHostService, FocusedSession
 registerEditorWindowSessionsSingleton(IGitHubService, GitHubService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionWorktreeCleanupService, SessionWorktreeCleanupService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(ISessionDraftsService, SessionDraftsService, InstantiationType.Delayed);
+registerEditorWindowSessionsSingleton(IScheduledChatTimePickerService, ScheduledChatTimePickerService, InstantiationType.Delayed);
 registerEditorWindowSessionsSingleton(IScheduledChatsService, ScheduledChatsService, InstantiationType.Delayed);
 // Editor windows open no separate chat windows: the chats' input toolbars, which inject it, find none
 registerEditorWindowSessionsSingleton(IChatWindowService, NullChatWindowService, InstantiationType.Delayed);
