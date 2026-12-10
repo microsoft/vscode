@@ -2441,7 +2441,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				);
 			} else {
 				failureStage = 'authentication';
-				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration));
+				// A turn without a model selection keeps the chat's current model, so that is the model to authenticate for.
+				const currentModel = lastTurnModelSelection(this._getSessionState(sessionKey, this._getChatURIOrDefault(request.sessionResource, resolvedSession, existingState)));
+				await this._ensureRequiredAuthentication(this._createModelSelection(request.userSelectedModelId, request.modelConfiguration) ?? currentModel);
 				if (this._isInvocationAbandoned(cancellationToken)) {
 					return {};
 				}
