@@ -108,14 +108,19 @@ import './services/power/electron-browser/powerService.js';
 import { registerSingleton } from '../platform/instantiation/common/extensions.js';
 import { IUserDataInitializationService, UserDataInitializationService } from './services/userData/browser/userDataInit.js';
 import { SyncDescriptor } from '../platform/instantiation/common/descriptors.js';
+import { registerSharedProcessRemoteService } from '../platform/ipc/electron-browser/services.js';
+import { CLOUD_SANDBOX_PORT_RELAY_CHANNEL, ICloudSandboxPortRelayService } from '../platform/agentHost/common/cloudSandboxPortRelay.js';
 
 registerSingleton(IUserDataInitializationService, new SyncDescriptor(UserDataInitializationService, [[]], true));
+registerSharedProcessRemoteService(ICloudSandboxPortRelayService, CLOUD_SANDBOX_PORT_RELAY_CHANNEL);
 
 
 //#endregion
 
 
 //#region --- workbench contributions
+
+import './contrib/sessions/browser/sessionPorts/sessionDesktop.contribution.js';
 
 // Onboarding
 import './contrib/onboarding/electron-browser/onboardingTryout.contribution.js';

@@ -15,6 +15,9 @@ import { localize } from '../../../../nls.js';
 /** Toggles the side pane (editor area and auxiliary bar). Registered in `baseSessionLayoutController.ts`. */
 export const TOGGLE_SIDE_PANEL_COMMAND_ID = 'workbench.action.agentToggleSidePanel';
 
+/** Opens the session's Desktop tab. Registered in `sessionDesktop.contribution.ts`. */
+export const OPEN_SESSION_DESKTOP_COMMAND_ID = 'workbench.action.agentSessions.openDesktop';
+
 /** Unarchives a session. Registered in `sessionsViewActions.ts`. */
 export const UNARCHIVE_SESSION_COMMAND_ID = 'sessionsViewPane.unarchiveSession';
 
