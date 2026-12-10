@@ -1388,8 +1388,10 @@ export class AgentHostSessionConfigPicker extends Disposable {
 			},
 			isBranchPicker
 				// Count the branches rather than the items, which add the default branch's remote only for worktrees.
-				? getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder)
+				? { ...getBranchPickerListOptions((branchCompletions ?? items).length, filterPlaceholder), title: schema.title, description: schema.description }
 				: {
+					title: schema.title,
+					description: schema.description,
 					...(items.length > 10 ? { showFilter: true, filterPlaceholder } : {}),
 					className: isolationRecommendation?.className,
 					minWidth: isolationRecommendation?.minWidth ?? 255,
@@ -2494,7 +2496,7 @@ export class AgentHostSessionConfigPickerContribution extends Disposable impleme
 	}
 
 	private _createEnumPermissionPicker(picker: AgentHostClaudePermissionModePicker | AgentHostCodexApprovalsPicker, host: ISessionHost): PickerActionViewItem {
-		if (this._phonePresenter.supportsUnifiedConfiguration) {
+		if (this._phonePresenter.supportsUnifiedConfiguration?.get()) {
 			picker.setPickerPresenter(anchor => this._phonePresenter.showCombinedModeAndModelSheet(anchor, {
 				kind: 'session',
 				getSessionContext: () => createChatPhoneInputSessionContext(host.session.get(), host.chat.get()),
@@ -2514,7 +2516,7 @@ export class AgentHostSessionConfigPickerContribution extends Disposable impleme
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
 			}
-			if (this._phonePresenter.supportsUnifiedConfiguration) {
+			if (this._phonePresenter.supportsUnifiedConfiguration?.get()) {
 				return this._createNewSessionPermissionPicker(instantiationService);
 			}
 			const host = instantiationService.invokeFunction(accessor => accessor.get(ISessionHost));
