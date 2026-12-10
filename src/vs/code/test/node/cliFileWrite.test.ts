@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, wr
 import { tmpdir } from 'os';
 import { join } from '../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
-import { invalidFileWriteArguments, readFileWriteArguments, validateFileWriteArguments, writeFileElevated } from '../../node/cliFileWrite.js';
+import { IFileWriteOperations, invalidFileWriteArguments, nodeFileWriteOperations, readFileWriteArguments, validateFileWriteArguments, writeFileElevated } from '../../node/cliFileWrite.js';
 
 suite('cliFileWrite', () => {
 
@@ -181,6 +181,74 @@ suite('cliFileWrite', () => {
 			assert.throws(() => writeFileElevated({ source, target }));
 			assert.strictEqual(readFileSync(target, 'utf8'), 'old contents');
 			chmodSync(target, 0o666);
+		});
+
+		test('restores the original mode when writing fails', () => {
+			const chmodCalls: number[] = [];
+			const readOnlyMode = 0o444;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				chmod: (_path, mode) => chmodCalls.push(mode),
+				readFile: () => Buffer.from('new contents'),
+				stat: () => ({ mode: readOnlyMode, isFile: () => true }),
+				truncate: () => { },
+				writeFile: () => { throw new Error('simulated write failure'); },
+			};
+
+			assert.throws(() => writeFileElevated({ source: 'source.txt', target: 'target.txt' }, { unlock: true }, ops), /simulated write failure/);
+			assert.deepStrictEqual(chmodCalls, [readOnlyMode | 0o200, readOnlyMode]);
+		});
+
+		test('does not change the mode when the target is writable', () => {
+			const chmodCalls: number[] = [];
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				chmod: (_path, mode) => chmodCalls.push(mode),
+				readFile: () => Buffer.from('new contents'),
+				stat: () => ({ mode: 0o644, isFile: () => true }),
+				truncate: () => { },
+				writeFile: () => { },
+			};
+
+			writeFileElevated({ source: 'source.txt', target: 'target.txt' }, { unlock: true }, ops);
+
+			assert.deepStrictEqual(chmodCalls, []);
+		});
+
+		test('reports a failure to restore the original mode', () => {
+			let chmodCalls = 0;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				chmod: () => {
+					if (++chmodCalls === 2) {
+						throw new Error('simulated restore failure');
+					}
+				},
+				readFile: () => Buffer.from('new contents'),
+				stat: () => ({ mode: 0o444, isFile: () => true }),
+				truncate: () => { },
+				writeFile: () => { },
+			};
+
+			assert.throws(() => writeFileElevated({ source: 'source.txt', target: 'target.txt' }, { unlock: true }, ops), /simulated restore failure/);
+		});
+
+		test('reports both a write failure and a failure to restore the original mode', () => {
+			let chmodCalls = 0;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				chmod: () => {
+					if (++chmodCalls === 2) {
+						throw new Error('simulated restore failure');
+					}
+				},
+				readFile: () => Buffer.from('new contents'),
+				stat: () => ({ mode: 0o444, isFile: () => true }),
+				truncate: () => { },
+				writeFile: () => { throw new Error('simulated write failure'); },
+			};
+
+			assert.throws(() => writeFileElevated({ source: 'source.txt', target: 'target.txt' }, { unlock: true }, ops), /simulated write failure.*simulated restore failure/);
 		});
 	});
 });
