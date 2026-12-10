@@ -41,6 +41,7 @@ import { INotificationService } from '../../../../../platform/notification/commo
 import { Link } from '../../../../../platform/opener/browser/link.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../../platform/telemetry/common/experimentTrigger.js';
 import { defaultButtonStyles } from '../../../../../platform/theme/browser/defaultStyles.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
@@ -1680,6 +1681,7 @@ export class AutomationsCustomViewContribution extends Disposable {
 		@IConfigurationService configurationService: IConfigurationService,
 		@ICommandService commandService: ICommandService,
 		@IStorageService storageService: IStorageService,
+		@ITelemetryService telemetryService: ITelemetryService,
 	) {
 		super();
 
@@ -1724,6 +1726,11 @@ export class AutomationsCustomViewContribution extends Disposable {
 				});
 			}
 		};
+		// A window that closed with Automations open decides here, in every arm, whether the cards view comes back; with the
+		// modal on, nothing reopens on its own.
+		if (customViewService.desiredCustomViewId === AUTOMATIONS_CUSTOM_VIEW_ID && contextKeyService.getContextKeyValue<boolean>(ChatAutomationsEnabledContext.key) === true) {
+			logUnconfiguredSettingExperimentTrigger(telemetryService, configurationService, AUTOMATIONS_MODAL_SETTING);
+		}
 		updateRegistration();
 		this._register(configurationService.onDidChangeConfiguration(event => {
 			if (event.affectsConfiguration(AUTOMATIONS_MODAL_SETTING)) {
