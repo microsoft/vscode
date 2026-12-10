@@ -407,6 +407,40 @@ suite('AcpAgent', () => {
 		}
 	});
 
+	test('disposing a provisional chat during native creation cannot close its replacement', async () => {
+		const gate = new DeferredPromise<void>();
+		const log = new NullLogService();
+		const state = new AgentHostStateManager(log);
+		const configuration = new AgentConfigurationService(state, log);
+		configuration.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+		let pending = true;
+		const provider = new AcpAgent({ id: 'lazy', command: 'fixture' }, () => agentProcess.transport, log, configuration, upcastPartial<IAgentHostCustomizationEnablementService>({
+			initializeSession: async () => { },
+			resolve: () => pending ? { kind: 'pending', reason: 'workingDirectory' } : { kind: 'resolved', enabled: false, enablement: [], workingDirectory: { kind: 'workspaceless' } },
+		}));
+		try {
+			await provider.chats.createChat(chat, session);
+			pending = false;
+			agentProcess.handlers.set('session/new', async () => { await gate.p; return { sessionId: 'old' }; });
+			agentProcess.handlers.set('session/close', () => ({}));
+			const first = provider.chats.sendMessage(chat, 'disposed', undefined, undefined, 'one');
+			await agentProcess.nextMessage('session/new');
+			await provider.chats.disposeChat(chat, session);
+			agentProcess.handlers.set('session/new', () => ({ sessionId: 'replacement' }));
+			await provider.chats.createChat(chat, session);
+			await gate.complete();
+			await first;
+			agentProcess.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
+			await provider.chats.sendMessage(chat, 'live', undefined, undefined, 'two');
+			assert.deepStrictEqual(await agentProcess.nextMessage('session/close'), { sessionId: 'old' });
+			assert.deepStrictEqual(await agentProcess.nextMessage('session/prompt'), { sessionId: 'replacement', prompt: [{ type: 'text', text: 'live' }] });
+		} finally {
+			provider.dispose();
+			configuration.dispose();
+			state.dispose();
+		}
+	});
+
 	test('disabling an MCP server resumes the same session on a peer never given that server', async () => {
 		const log = new NullLogService();
 		const state = new AgentHostStateManager(log);

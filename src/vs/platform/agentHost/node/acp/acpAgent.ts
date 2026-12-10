@@ -5,7 +5,8 @@
 
 import { spawn } from 'child_process';
 import * as os from 'os';
-import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 import { equals } from '../../../../base/common/objects.js';
@@ -326,7 +327,7 @@ export class AcpAgent extends Disposable implements IAgent {
 		return this._createNativeChat(chat, owner, options, cwd, shared, mcpServers);
 	}
 
-	private async _createNativeChat(chat: URI, owner: IAgentChatContext['owner'], options: IAgentCreateChatOptions | undefined, cwd: string, shared: IAcpConnection, mcpServers: readonly AcpMcpServer[]): Promise<IAgentCreateChatResult> {
+	private async _createNativeChat(chat: URI, owner: IAgentChatContext['owner'], options: IAgentCreateChatOptions | undefined, cwd: string, shared: IAcpConnection, mcpServers: readonly AcpMcpServer[], token = CancellationToken.None): Promise<IAgentCreateChatResult> {
 		let sessionId: string;
 		let setup: IAcpSessionSetup | null;
 		const connection = mcpServers.length ? await this._connect(true) : shared;
@@ -339,6 +340,10 @@ export class AcpAgent extends Disposable implements IAgent {
 				connection.disposables.dispose();
 			}
 			throw this._describeError(error, connection);
+		}
+		if (token.isCancellationRequested) {
+			await this._closeNativeSession(sessionId, connection);
+			throw new CancellationError();
 		}
 		const state = this._track(chat, sessionId, cwd, connection, () => owner.get(), mcpServers);
 		this._noteHostSession(sessionId, owner.get());
@@ -353,7 +358,9 @@ export class AcpAgent extends Disposable implements IAgent {
 			}
 		} catch (error) {
 			// A failed native creation has no providerData; leave any provisional chat eligible to retry.
-			await this._closeNativeChat(chat);
+			if (this._chats.get(chat.toString()) === state) {
+				await this._closeNativeChat(state);
+			}
 			throw error;
 		}
 		return { providerData: this._providerData(state), backingSession: AgentSession.uri(this.id, sessionId), resolvedWorkingDirectory: URI.file(cwd) };
@@ -507,20 +514,24 @@ export class AcpAgent extends Disposable implements IAgent {
 	private async _closeChat(chat: URI): Promise<void> {
 		this._provisional.get(chat.toString())?.preparing?.cancel();
 		this._provisional.delete(chat.toString());
-		await this._closeNativeChat(chat);
+		const state = this._chats.get(chat.toString());
+		if (state) {
+			await this._closeNativeChat(state);
+		}
 	}
 
-	private async _closeNativeChat(chat: URI): Promise<void> {
-		const state = this._chats.get(chat.toString());
-		if (!state) {
-			return;
-		}
+	private async _closeNativeChat(state: IAcpChatState): Promise<void> {
 		this._untrack(state);
 		state.preparingTurn?.cancel();
 		this._cancelPermissions(state.sessionId);
 		const connection = state.connection;
+		state.connection = undefined;
+		await this._closeNativeSession(state.sessionId, connection);
+	}
+
+	private async _closeNativeSession(sessionId: string, connection: IAcpConnection | undefined): Promise<void> {
 		if (connection?.initialize.agentCapabilities?.sessionCapabilities?.close) {
-			await connection.client.request('session/close', { sessionId: state.sessionId }).catch(error => {
+			await connection.client.request('session/close', { sessionId }).catch(error => {
 				this._logService.warn(`[ACP:${this._config.id}] session/close failed: ${error instanceof Error ? error.message : String(error)}`);
 			});
 		}
@@ -549,9 +560,8 @@ export class AcpAgent extends Disposable implements IAgent {
 					throw new Error(localize('acp.pendingWorkspace', "The chat workspace is not ready yet."));
 				}
 				if (!preparing.token.isCancellationRequested) {
-					const result = await this._createNativeChat(chat, pending.owner, { ...pending.options, config: undefined }, directory?.fsPath ?? os.homedir(), shared, servers);
+					const result = await this._createNativeChat(chat, pending.owner, { ...pending.options, config: undefined }, directory?.fsPath ?? os.homedir(), shared, servers, preparing.token);
 					if (this._provisional.get(key) !== pending) {
-						await this._closeChat(chat);
 						return;
 					}
 					this._provisional.delete(key);
@@ -562,6 +572,14 @@ export class AcpAgent extends Disposable implements IAgent {
 					this._fire(new AcpTurnMapper(chat, turnId ?? generateUuid()).finish('cancelled'));
 					return;
 				}
+			} catch (error) {
+				if (!preparing.token.isCancellationRequested) {
+					throw error;
+				}
+				if (this._provisional.get(key) === pending) {
+					this._fire(new AcpTurnMapper(chat, turnId ?? generateUuid()).finish('cancelled'));
+				}
+				return;
 			} finally {
 				pending.preparing = undefined;
 				preparing.dispose();
