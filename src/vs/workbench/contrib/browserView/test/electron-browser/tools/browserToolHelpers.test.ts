@@ -15,6 +15,8 @@ import { IToolInvocation } from '../../../../chat/common/tools/languageModelTool
 import { IBrowserViewWorkbenchService } from '../../../common/browserView.js';
 import { BrowserEditorInput } from '../../../common/browserEditorInput.js';
 import { errorResult, getBrowserPagesContext, formatBrowserEditorList, getSessionId, invokeFunctionResultToToolResult } from '../../../electron-browser/tools/browserToolHelpers.js';
+import { ListBrowserPagesTool } from '../../../electron-browser/tools/listBrowserPagesTool.js';
+import { CancellationToken } from '../../../../../../base/common/cancellation.js';
 
 suite('browserToolHelpers - failure reporting', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
@@ -71,6 +73,22 @@ suite('browserToolHelpers - failure reporting', () => {
 			sessionId(undefined, subagent),
 			sessionId(parent, undefined),
 		], [subagent.toString(), subagent.toString(), subagent.toString(), parent.toString()]);
+	});
+
+	test('only a call rendered in a chat offers to help share an unshared page', async () => {
+		const chat = URI.parse('agent-host-copilot:/session-1');
+		const tool = new ListBrowserPagesTool(
+			upcastPartial<IEditorService>({ activeEditor: undefined, visibleEditors: [] }),
+			upcastPartial<IBrowserViewWorkbenchService>({ getContextualBrowserViews: () => new Map([['page-1', upcastPartial<BrowserEditorInput>({ model: undefined })]]) }),
+			upcastPartial<IAgentNetworkFilterService>({ isEnabled: () => false }),
+		);
+		const offersToShare = async (sessionResource: URI | undefined) => {
+			const result = await tool.invoke(upcastPartial<IToolInvocation>({ context: sessionResource && { sessionResource }, originatingChatResource: chat }), async () => 0, { report: () => { } }, CancellationToken.None);
+			const part = result.content[0];
+			return part.kind === 'text' && part.value.includes('help the user share an existing page');
+		};
+
+		assert.deepStrictEqual({ headless: await offersToShare(undefined), rendered: await offersToShare(chat) }, { headless: false, rendered: true });
 	});
 
 	test('browser context explains active network filtering', () => {

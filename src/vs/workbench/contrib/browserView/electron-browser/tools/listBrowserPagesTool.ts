@@ -44,7 +44,8 @@ export class ListBrowserPagesTool implements IToolImpl {
 			{
 				activeSessionId,
 				sandboxSessionId: invocation.context?.sandboxNetworkRestrictions?.sandboxEnabled ? activeSessionId : undefined,
-				canPromptUser: activeSessionId !== undefined && !invocation.context?.sandboxNetworkRestrictions?.sandboxEnabled,
+				// Only a call rendered in a chat can show the share prompt.
+				canPromptUser: !!invocation.context && !invocation.context.sandboxNetworkRestrictions?.sandboxEnabled,
 			},
 		);
 		return {

@@ -3821,8 +3821,14 @@ suite('AgentHostSessionInputPills', () => {
 		});
 
 		const ownerIds = getAgentHostSessionBrowserOwnerIds(sessionResource, state, state.defaultChat);
+		// The agent host stamps a subagent's owner with the session's own query fields kept.
+		const queriedSessionResource = sessionResource.with({ query: 'view=main' });
+		const queriedOwnerIds = getAgentHostSessionBrowserOwnerIds(queriedSessionResource, state, state.defaultChat);
 
-		assert.deepStrictEqual(['subagent/tool-1', 'subagent/tool-2'].map(chatId => ownerIds.has(sessionResource.with({ fragment: chatId, query: null }).toString())), [true, true]);
+		assert.deepStrictEqual({
+			nested: ['subagent/tool-1', 'subagent/tool-2'].map(chatId => ownerIds.has(sessionResource.with({ fragment: chatId, query: null }).toString())),
+			withQuery: ['subagent/tool-1', 'subagent/tool-2'].map(chatId => queriedOwnerIds.has(queriedSessionResource.with({ fragment: chatId }).toString())),
+		}, { nested: [true, true], withQuery: [true, true] });
 	});
 
 	test('includes browsers owned by opaque tool-origin chat URIs', () => {

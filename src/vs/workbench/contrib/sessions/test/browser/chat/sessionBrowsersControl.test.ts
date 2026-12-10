@@ -20,7 +20,7 @@ interface IControlSpec {
 	readonly browsers?: readonly {
 		readonly title?: string;
 		readonly url?: string;
-		readonly owner?: 'main' | 'subagent' | 'other' | 'unowned';
+		readonly owner?: 'main' | 'subagent' | 'nestedSubagent' | 'other' | 'unowned';
 		readonly sharingState?: BrowserViewSharingState;
 	}[];
 	readonly enabled?: boolean;
@@ -28,6 +28,8 @@ interface IControlSpec {
 	readonly visible?: boolean;
 	/** Start with only the main chat, so the subagent can be added later. */
 	readonly withoutSubagent?: boolean;
+	/** Add a subagent started by the subagent, plus a tool origin that points back to form a cycle. */
+	readonly withNestedSubagent?: boolean;
 }
 
 interface IControlHarness {
@@ -49,7 +51,15 @@ function createControl(spec: IControlSpec, store: ReturnType<typeof ensureNoDisp
 		override readonly status = constObservable(SessionStatus.InProgress);
 		override readonly origin = { kind: ChatOriginKind.Tool, parentChat: mainChat.resource };
 	}();
-	const chats = observableValue<readonly IChat[]>('chats', spec.withoutSubagent ? [mainChat] : [mainChat, subagent]);
+	const nestedSubagent = new class extends mock<IChat>() {
+		override readonly resource = URI.parse('chat:subagent-1');
+		override readonly origin = { kind: ChatOriginKind.Tool, parentChat: subagent.resource };
+	}();
+	const cycle = new class extends mock<IChat>() {
+		override readonly resource = subagent.resource;
+		override readonly origin = { kind: ChatOriginKind.Tool, parentChat: nestedSubagent.resource };
+	}();
+	const chats = observableValue<readonly IChat[]>('chats', spec.withoutSubagent ? [mainChat] : spec.withNestedSubagent ? [mainChat, nestedSubagent, cycle, subagent] : [mainChat, subagent]);
 	const session = new class extends mock<ITestSessionWithChat>() {
 		override readonly resource = URI.parse('session:main');
 		override readonly chats = chats;
@@ -58,6 +68,7 @@ function createControl(spec: IControlSpec, store: ReturnType<typeof ensureNoDisp
 	const inputs = (spec.browsers ?? []).map((browser, index) => {
 		const ownerId = browser.owner === 'subagent'
 			? subagent.resource.toString()
+			: browser.owner === 'nestedSubagent' ? nestedSubagent.resource.toString()
 			: browser.owner === 'other' ? 'chat:other' : browser.owner === 'unowned' ? undefined : mainChat.resource.toString();
 		const model = new class extends mock<IBrowserViewModel>() {
 			override readonly owner = ownerId ? { type: 'agent' as const, sessionId: ownerId } : { type: 'user' as const };
@@ -194,6 +205,12 @@ suite('SessionBrowsersControl', () => {
 			}],
 			openedBrowser: 'browser-1',
 		});
+	});
+
+	test('lists browsers of nested subagents', () => {
+		const harness = createControl({ browsers: [{ title: 'Nested Preview', owner: 'nestedSubagent' }], withNestedSubagent: true }, store);
+
+		assert.deepStrictEqual(sections(harness.control), [{ title: 'Browsers', entries: [{ label: 'Nested Preview', icon: 'globe' }] }]);
 	});
 
 	test('shows a subagent browser registered before the subagent joins the session', () => {
