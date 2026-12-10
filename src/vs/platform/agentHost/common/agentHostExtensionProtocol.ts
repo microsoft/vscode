@@ -73,7 +73,7 @@ export const DevContainerUserStateNotification = 'vscode/devContainers/userState
 export const DevContainerConnectFailureNotification = 'vscode/devContainers/connectFailure';
 
 export const devContainerConnectionParamsValidator = vObj({ connectionId: vString() });
-const devContainerEngineValidator = vEnum('docker', 'wslc');
+const devContainerEngineValidator = vEnum('docker', 'wslc', 'appleContainer');
 export const devContainerConnectParamsValidator = vObj({ connectionId: vString(), workspaceFolder: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), requireRunning: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 export const devContainerConnectEnvironmentParamsValidator = vObj({ connectionId: vString(), environmentId: vString(), image: vString(), name: vString(), resume: vOptionalProp(vBoolean()), sandboxEnabled: vOptionalProp(vBoolean()), persistUserState: vOptionalProp(vBoolean()), engine: vOptionalProp(devContainerEngineValidator) });
 /** Selects the workspace or the environment whose existing engine to report; without either, only the available engines are reported. */

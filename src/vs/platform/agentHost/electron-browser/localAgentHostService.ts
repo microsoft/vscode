@@ -74,6 +74,7 @@ import {
 	IAgentHostInspectInfo,
 	type IAgentHostDebugLogsArtifact,
 	type AgentHostDevTunnelResponse,
+	AgentHostDevTunnelError,
 	type IAgentHostDevTunnelRequest,
 	type IAgentHostDevTunnelSharingHandler,
 	IAgentHostManagementService,
@@ -353,7 +354,7 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 					response = {};
 				}
 			} catch (error) {
-				response = { error: toErrorMessage(error) };
+				response = { error: toErrorMessage(error), ...(error instanceof AgentHostDevTunnelError ? { reason: error.reason } : {}) };
 			}
 			await management.completeDevTunnelRequest(request.id, response);
 		} catch (error) {

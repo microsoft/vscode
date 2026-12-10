@@ -39,6 +39,7 @@ import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/
 import { NullGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/test/common/testGitHubEnvironmentDevTunnelService.js';
 import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 import { IProgressService } from '../../../platform/progress/common/progress.js';
+import { JSON_RPC_INTERNAL_ERROR, ProtocolError } from '../../../platform/agentHost/common/state/sessionProtocol.js';
 
 suite('VS Code Actions', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -401,10 +402,24 @@ suite('VS Code Actions', () => {
 		});
 	}
 
-	for (const [name, existingTunnel, confirmed] of [
-		['shares the computer through a Dev Tunnel after asking', undefined, true],
-		['reuses the Dev Tunnel the computer is shared through', { name: 'laptop', tunnelId: 'tunnel' }, true],
-		['opens nothing when the user declines', undefined, false],
+	const askedToShare = `confirm: Share 'Laptop' through a Dev Tunnel?`;
+	const openedThroughTunnel = 'open: vscode-remote://tunnel%2Blaptop/home/me/project';
+	for (const [name, availability, existingTunnel, confirmed, shareError, expected] of [
+		['shares the computer through a Dev Tunnel after asking', 'available', undefined, true, undefined, [askedToShare, 'share', openedThroughTunnel]],
+		['reuses the Dev Tunnel the computer is shared through', 'available', { name: 'laptop', tunnelId: 'tunnel' }, true, undefined, [openedThroughTunnel]],
+		['opens nothing when the user declines', 'available', undefined, false, undefined, [askedToShare]],
+		['explains in its own words why the computer could not be shared', 'available', undefined, true, new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'No window', { reason: 'noWindow' }), [
+			askedToShare,
+			'share',
+			`error: Couldn't share 'Laptop' through a Dev Tunnel: No VS Code window is open on 'Laptop' to start the Dev Tunnel. Open VS Code on 'Laptop', then try again.`,
+		]],
+		['reports an error without a known reason as is', 'available', undefined, true, new ProtocolError(JSON_RPC_INTERNAL_ERROR, 'Busy'), [askedToShare, 'share', `error: Couldn't share 'Laptop' through a Dev Tunnel: Busy`]],
+		['explains that its agent host does not support it', 'unsupported', undefined, true, undefined, [
+			`error: Can't open folders on 'Laptop' in an editor window. Editor windows can't connect through GitHub environments, and the agent host on 'Laptop' doesn't support sharing 'Laptop' through a Dev Tunnel.`,
+		]],
+		['explains that it needs a connection', 'disconnected', undefined, true, undefined, [
+			`error: Can't open folders on 'Laptop' in an editor window while the Agents window isn't connected to 'Laptop'. Connect to 'Laptop', then try again.`,
+		]],
 	] as const) {
 		test(`opens the folders of a GitHub environment's session through a Dev Tunnel: ${name}`, async () => {
 			const calls: string[] = [];
@@ -415,13 +430,17 @@ suite('VS Code Actions', () => {
 				getEntryByAddress: () => ({ name: 'Laptop', connection: { type: RemoteAgentHostEntryType.CloudSandbox, address: 'cloudsandbox:environment', environmentId: 'environment', environmentKind: 'user-local' } }),
 			});
 			instantiationService.stub(IGitHubEnvironmentDevTunnelService, upcastPartial<IGitHubEnvironmentDevTunnelService>({
-				canShare: () => true,
+				getSharingAvailability: () => availability,
 				getTunnel: () => existingTunnel,
 				share: async () => {
 					calls.push('share');
+					if (shareError) {
+						throw shareError;
+					}
 					return { name: 'laptop', tunnelId: 'tunnel' };
 				},
 			}));
+			instantiationService.stub(INotificationService, upcastPartial<INotificationService>({ error: message => { calls.push(`error: ${message}`); } }));
 			instantiationService.stub(IDialogService, upcastPartial<IDialogService>({
 				confirm: async confirmation => {
 					calls.push(`confirm: ${confirmation.message}`);
@@ -440,9 +459,7 @@ suite('VS Code Actions', () => {
 
 			await instantiationService.invokeFunction(openSessionInVSCode, createSession('environment-session', true, folders));
 
-			const opened = 'open: vscode-remote://tunnel%2Blaptop/home/me/project';
-			const asked = 'confirm: Share \'Laptop\' through a Dev Tunnel?';
-			assert.deepStrictEqual(calls, existingTunnel ? [opened] : confirmed ? [asked, 'share', opened] : [asked]);
+			assert.deepStrictEqual(calls, expected);
 		});
 	}
 

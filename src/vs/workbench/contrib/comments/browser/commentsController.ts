@@ -55,6 +55,8 @@ import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uri
 import { threadHasMeaningfulComments } from './commentsModel.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
 import { IsSessionsWindowContext } from '../../../common/contextkeys.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { logUnconfiguredSettingExperimentTrigger } from '../../../../platform/telemetry/common/experimentTrigger.js';
 
 export const ID = 'editor.contrib.review';
 
@@ -536,6 +538,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		getOtherWidgets: widget => Array.from(this._floatingWidgets).filter(other => other !== widget),
 		getRoom: () => this._floatingWidgetRoom
 	};
+	private readonly _isEditorWindow: boolean;
 
 	constructor(
 		editor: ICodeEditor,
@@ -551,9 +554,11 @@ export class CommentController extends Disposable implements IEditorContribution
 		@IKeybindingService private readonly keybindingService: IKeybindingService,
 		@IAccessibilityService private readonly accessibilityService: IAccessibilityService,
 		@INotificationService private readonly notificationService: INotificationService,
-		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService
+		@IUriIdentityService private readonly uriIdentityService: IUriIdentityService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super();
+		this._isEditorWindow = !IsSessionsWindowContext.getValue(contextKeyService);
 		this._commentInfos = [];
 		this._commentWidgets = [];
 		this._pendingNewCommentCache = {};
@@ -1218,6 +1223,7 @@ export class CommentController extends Disposable implements IEditorContribution
 			continueOnCommentReply = this.commentService.removeContinueOnComment({ uniqueOwner, uri: editor.uri, range: thread.range, isReply: true });
 		}
 		const threadStyle = this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		this.logThreadStyleTrigger();
 		const pending = pendingComment ?? continueOnCommentReply?.comment;
 		const commentWidget: ICommentThreadEditorWidget = threadStyle === 'floating'
 			? this.instantiationService.createInstance(ReviewFloatingWidget, this.editor, uniqueOwner, thread, pending, pendingEdits, this._floatingWidgetHost)
@@ -1251,6 +1257,17 @@ export class CommentController extends Disposable implements IEditorContribution
 
 	private _getFloatingWidgetLayoutKey(widget: ReviewFloatingWidget): string {
 		return JSON.stringify([widget.editor.getModel()?.uri.toString(), widget.uniqueOwner, widget.commentThread.threadId]);
+	}
+
+	/**
+	 * Logs the experiment trigger of the thread style once an editor shows a comment thread, whose widget the style
+	 * decides. Commenting ranges look the same in either style. The Agents window shows comment widgets only while another
+	 * experiment-controlled setting opts in, so its windows don't log it.
+	 */
+	private logThreadStyleTrigger(): void {
+		if (this._isEditorWindow) {
+			logUnconfiguredSettingExperimentTrigger(this.telemetryService, this.configurationService, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING);
+		}
 	}
 
 	/**
@@ -1444,6 +1461,7 @@ export class CommentController extends Disposable implements IEditorContribution
 		if (!this.editor) {
 			return;
 		}
+		this.commentService.logCommentAction(ownerId, 'startThread', 0);
 		this.commentService.createCommentThreadTemplate(ownerId, this.editor.getModel()!.uri, range, this.editor.getId());
 		this.processNextThreadToAdd();
 		return;

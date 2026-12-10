@@ -329,7 +329,7 @@ suite('MobileRepositoryPicker', () => {
 		});
 	});
 
-	test('shows loading and returns the original repository value from a touch selection', async () => {
+	test('shows loading, keeps the source order and returns the original repository value from a touch selection', async () => {
 		const { picker, container, trigger } = createPicker();
 		const repositories = new DeferredPromise<readonly string[]>();
 		const result = picker.pickRepository(() => repositories.p);
@@ -352,8 +352,8 @@ suite('MobileRepositoryPicker', () => {
 			focusRestored: dom.getActiveElement() === trigger,
 		}, {
 			initial: { message: 'Loading repositories…', busy: 'true', focused: true },
-			labels: ['Mixed.Owner/Some-Repo', 'Zebra/Repo.Two'],
-			selection: 'Mixed.Owner/Some-Repo',
+			labels: ['Zebra/Repo.Two', 'Mixed.Owner/Some-Repo'],
+			selection: 'Zebra/Repo.Two',
 			open: false,
 			focusRestored: true,
 		});
