@@ -429,6 +429,24 @@ suite('AgentHostRemoteByokNotification', () => {
 		assert.deepStrictEqual({ replaced, afterBoth: fixture.summary()?.id }, { replaced: 'agentHost.remoteByok.unavailableModels', afterBoth: undefined });
 	});
 
+	test('a dismissed warning stays hidden until reload when the host starts or stops serving some of the models', () => {
+		const unavailable = { first: 'privateEndpoint', second: 'requestHeaders' } as const;
+		const states: (string | undefined)[] = [];
+		for (const [servingFirst, unavailableFirst, servingThen, unavailableThen] of [
+			[false, unavailable, true, { second: 'requestHeaders' }],
+			[true, { second: 'requestHeaders' }, false, unavailable],
+		] as const) {
+			const fixture = createFixture({ models: [createModel({ id: 'first' }), createModel({ id: 'second' })] });
+			fixture.setUnavailable('host', servingFirst, unavailableFirst);
+			fixture.show();
+			states.push(fixture.summary()?.id);
+			fixture.dismiss();
+			fixture.setUnavailable('host', servingThen, unavailableThen);
+			states.push(fixture.summary()?.id);
+		}
+		assert.deepStrictEqual(states, ['agentHost.remoteByok', undefined, 'agentHost.remoteByok.unavailableModels', undefined]);
+	});
+
 	test('refreshes existing inputs when the first BYOK model is added', () => {
 		const fixture = createFixture();
 		const visibility: boolean[] = [];

@@ -39,6 +39,10 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 	private _shownContext: IChatInputNotificationContext | undefined;
 	/** The warnings shown in {@link _shownContext}. */
 	private readonly _shownIds = new Set<string>();
+	/** Whether the user dismissed a warning, which then stays hidden until the window reloads, whichever variant applies. */
+	private _dismissedByUser = false;
+	/** Whether this contribution is dismissing a shown warning that no longer applies, rather than the user dismissing it. */
+	private _dismissingIneligible = false;
 
 	constructor(
 		@IChatInputNotificationService private readonly _notificationService: IChatInputNotificationService,
@@ -97,6 +101,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 				};
 			},
 			onDidShow: context => this._onDidShow(REMOTE_BYOK_NOTIFICATION_ID, context),
+			onDismiss: () => this._onDidDismiss(),
 			dismissible: true,
 			autoDismissOnMessage: false,
 			mute,
@@ -113,6 +118,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 				actions: [this._createShowReasonsAction(context)],
 			}),
 			onDidShow: context => this._onDidShow(UNAVAILABLE_BYOK_MODELS_NOTIFICATION_ID, context),
+			onDismiss: () => this._onDidDismiss(),
 			dismissible: true,
 			autoDismissOnMessage: false,
 			mute,
@@ -139,11 +145,22 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		}
 	}
 
+	private _onDidDismiss(): void {
+		if (!this._dismissingIneligible) {
+			this._dismissedByUser = true;
+		}
+	}
+
 	private _refresh(): void {
-		// Once a shown warning becomes ineligible, do not show it again in this instance.
+		// Once a shown warning becomes ineligible, do not show it again in this instance. Another variant can replace it.
 		for (const id of this._shownIds) {
 			if (this._shownContext && !this._isEligible(id, this._shownContext)) {
-				this._notificationService.dismissNotification(id);
+				this._dismissingIneligible = true;
+				try {
+					this._notificationService.dismissNotification(id);
+				} finally {
+					this._dismissingIneligible = false;
+				}
 			}
 		}
 		this._notificationService.refresh();
@@ -158,6 +175,7 @@ export class AgentHostRemoteByokNotificationContribution extends Disposable impl
 		// Wait for an initialized session of a remotely running Copilot harness, and respect hidden AI features and permanent muting.
 		const authority = getRemoteCopilotAgentHostAuthority(context.sessionType, this._environmentService.remoteAuthority);
 		if (!context.sessionResource || !context.sessionType || !authority
+			|| this._dismissedByUser
 			|| this._chatEntitlementService.sentiment.hidden
 			|| this._storageService.getBoolean(REMOTE_BYOK_NOTIFICATION_DISABLED_STORAGE_KEY, StorageScope.PROFILE, false)) {
 			return false;
