@@ -56,8 +56,10 @@ export function captureEditorPlacement(part: IEditorPart): IEditorPlacement {
  * stays where it is. So does an editor that refuses to move, and the last editor of a group, as the group could close without it.
  * A sticky editor stays sticky. Resolves once each group shows its active editor, also one that a group shows as another editor
  * moved out of it, so that what changes as an editor shows, such as the editor area showing again, has happened.
+ * @param canActivateGroup whether the group that was active can become the active group again once the editors show, which brings
+ * the window of the part to the front.
  */
-export async function restoreEditorPlacement(part: IEditorPart, placement: IEditorPlacement): Promise<void> {
+export async function restoreEditorPlacement(part: IEditorPart, placement: IEditorPlacement, canActivateGroup: () => boolean = () => true): Promise<void> {
 	const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
 	if (groups.length !== placement.groups.length) {
 		return;
@@ -98,7 +100,7 @@ export async function restoreEditorPlacement(part: IEditorPart, placement: IEdit
 
 	// A group can close while the editors open
 	const activeGroup: IEditorGroup | undefined = groups[placement.activeGroup];
-	if (activeGroup && part.getGroup(activeGroup.id) === activeGroup && activeGroup !== part.activeGroup) {
+	if (activeGroup && part.getGroup(activeGroup.id) === activeGroup && activeGroup !== part.activeGroup && canActivateGroup()) {
 		part.activateGroup(activeGroup);
 	}
 }

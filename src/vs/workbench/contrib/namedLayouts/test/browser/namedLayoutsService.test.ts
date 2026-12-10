@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { isAncestorUsingFlowTo, setParentFlowTo } from '../../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../../base/browser/window.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
 import { IStringDictionary } from '../../../../../base/common/collections.js';
@@ -35,6 +36,9 @@ suite('NamedLayoutsService', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	const LAYOUT_STORAGE_KEY_PREFIX = 'workbench.namedLayouts.layout.';
+
+	/** Gives the editors element of each window an ID of its own, as what shows outside of the editors flows to them by ID. */
+	let editorsElementIds = 0;
 
 	function partsState(sideBarVisible: boolean, panelPosition: Position, viewContainerId = 'workbench.view.explorer'): IPartsLayoutState {
 		return {
@@ -154,6 +158,7 @@ suite('NamedLayoutsService', () => {
 		const onDidChangeViewContainers = store.add(new Emitter<{ added: { container: ViewContainer; location: ViewContainerLocation }[]; removed: { container: ViewContainer; location: ViewContainerLocation }[] }>());
 		const editorsElement = mainWindow.document.body.appendChild(mainWindow.document.createElement('div'));
 		editorsElement.tabIndex = 0;
+		editorsElement.id = `named-layouts-test-editors-${editorsElementIds++}`;
 		store.add(toDisposable(() => editorsElement.remove()));
 		/** Shows the editor area again over a maximized panel, as the layout does when an editor shows or a group activates. */
 		const showEditor = () => {
@@ -182,9 +187,14 @@ suite('NamedLayoutsService', () => {
 			/** The editor groups with their editors, in the order in which they appear. */
 			groups,
 			activeGroup: groups[0],
-			/** The editors of the main window, which have the focus when a group has it. */
+			/** The editors of the main window, which have the focus when a group or what an editor shows outside of them, such as a webview, has it. */
 			editorsElement,
-			get editorFocused() { return mainWindow.document.activeElement === editorsElement; },
+			get editorFocused() {
+				const activeElement = mainWindow.document.activeElement;
+				return !!activeElement && isAncestorUsingFlowTo(activeElement, editorsElement);
+			},
+			/** Whether the main window is the active window, rather than a detached editor window. */
+			mainWindowActive: true,
 			/** What happens as a group opens an editor, such as the user moving the focus elsewhere. */
 			onWillOpenEditor: undefined as (() => void) | undefined,
 			/** Whether an editor refuses to move, so that a layout with fewer editor groups does not apply. */
@@ -265,6 +275,8 @@ suite('NamedLayoutsService', () => {
 			isZenModeActive: () => window.zenMode,
 			onDidChangeZenMode: onDidChangeZenMode.event,
 			getContainer: () => editorsElement,
+			mainContainer: mainWindow.document.body,
+			get activeContainer() { return window.mainWindowActive ? mainWindow.document.body : editorsElement; },
 			isVisible: (part: Parts) => part !== Parts.EDITOR_PART || !window.parts.panel.maximized,
 		});
 		const toggleMaximizeGroup = () => {
@@ -297,7 +309,7 @@ suite('NamedLayoutsService', () => {
 							window.activeGroup = last;
 						}
 						if (window.editorFocused) {
-							editorsElement.blur();
+							(mainWindow.document.activeElement as HTMLElement).blur();
 						}
 					}
 					while (window.groups.length < count) {
@@ -477,7 +489,7 @@ suite('NamedLayoutsService', () => {
 		});
 	});
 
-	test('the editors get the focus back only when they had it and it did not move elsewhere meanwhile, such as to a view while editors open, or to the editors of a detached window', async () => {
+	test('the editors get the focus back only when they had it and it did not move elsewhere meanwhile, such as to a view while editors open, or to the editors of a detached window, also when it was in what an editor shows outside of the editors, such as a webview', async () => {
 		const { service, window, createGroup } = createWindow();
 		const [a, b] = ['/a', '/b'].map(fileEditor);
 		window.groups[0].add(a);
@@ -507,12 +519,44 @@ suite('NamedLayoutsService', () => {
 		window.editorsElement.focus();
 		window.onWillOpenEditor = () => view.focus();
 		await service.switchLayout(service.layouts[0]);
+		const movedWhileEditorsOpen = focused();
 
-		assert.deepStrictEqual({ fromDetachedWindow, fromWindow, movedWhileEditorsOpen: focused() }, {
+		// A webview shows outside of the editors, which it flows to
+		window.onWillOpenEditor = undefined;
+		await service.switchLayout(review);
+		const webview = focusTarget('webview');
+		setParentFlowTo(webview, window.editorsElement);
+		webview.focus();
+		await service.switchLayout(service.layouts[0]);
+
+		assert.deepStrictEqual({ fromDetachedWindow, fromWindow, movedWhileEditorsOpen, fromWebview: focused() }, {
 			fromDetachedWindow: 'detached editors',
 			fromWindow: 'window',
 			movedWhileEditorsOpen: 'view',
+			fromWebview: 'editors',
 		});
+	});
+
+	test('the group that was active becomes the active group again only while the main window is the active window, as activating a group brings its window to the front', async () => {
+		const { service, window, createGroup } = createWindow();
+		const [a, b] = ['/a', '/b'].map(fileEditor);
+		window.groups[0].add(a);
+		window.groups[0].add(b);
+		const review = (await service.createLayout('Review'))!;
+		window.editorGroups = twoGroups;
+		window.groups.push(createGroup());
+		window.groups[0].moveEditor(b, upcastPartial<IEditorGroup>(window.groups[1]));
+		window.activeGroup = window.groups[1];
+		await service.switchLayout(service.layouts[0]);
+
+		// The focus moves to a detached editor window while the editors open
+		window.onWillOpenEditor = () => window.mainWindowActive = false;
+		await service.switchLayout(review);
+
+		assert.deepStrictEqual({
+			groups: window.groups.map(group => group.editors.map(editor => editor.resource?.path)),
+			activeGroup: window.groups.indexOf(window.activeGroup),
+		}, { groups: [['/a'], ['/b']], activeGroup: 0 });
 	});
 
 	test('a switch to a layout that another window deletes while its editors move back leaves the window with the arrangement as its default layout, and reports that the layout is not active', async () => {

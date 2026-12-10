@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { getActiveElement, isAncestorOfActiveElement } from '../../../../base/browser/dom.js';
+import { getActiveElement, isAncestorUsingFlowTo } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Sequencer } from '../../../../base/common/async.js';
 import { Emitter } from '../../../../base/common/event.js';
@@ -730,7 +730,8 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 		const editorGroupsApplied = this.applyEditorGroups(state);
 		const placement = editorGroupsApplied ? this.readEditorPlacements().get(layoutId) : undefined;
 		if (placement) {
-			await restoreEditorPlacement(this.editorGroupService.mainPart, placement);
+			// Activating an editor group of the main window brings it to the front, which it should not while another window is active
+			await restoreEditorPlacement(this.editorGroupService.mainPart, placement, () => this.layoutService.activeContainer === this.layoutService.mainContainer);
 		}
 		this.applyParts(state);
 		return editorGroupsApplied;
@@ -865,12 +866,13 @@ export class NamedLayoutsService extends Disposable implements INamedLayoutsServ
 	}
 
 	/**
-	 * Whether the focus is in the editors of the main window. Layouts arrange the main window, so the editors of a detached
-	 * editor window do not count.
+	 * Whether the focus is in the editors of the main window, also in what an editor shows outside of them, such as a webview. Layouts
+	 * arrange the main window, so the editors of a detached editor window do not count.
 	 */
 	private hasMainEditorFocus(): boolean {
 		const container = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART);
-		return !!container && isAncestorOfActiveElement(container);
+		const activeElement = getActiveElement();
+		return !!container && !!activeElement && isAncestorUsingFlowTo(activeElement, container);
 	}
 
 	/**
