@@ -7,7 +7,7 @@ import { localize } from '../../../../nls.js';
 import { ILogService } from '../../../log/common/log.js';
 import { AgentModelSourceUnavailableError, type IAgentModelInfo, type IAgentTurnModelResolution } from '../../common/agent.js';
 import { ContextSizeConfigKey } from '../../common/agentModelConfiguration.js';
-import type { ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import type { AgentModelRouterDecisionInstruction, ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { isPresentationOnlyToolCall } from '../../common/meta/agentToolCallMeta.js';
 import { readUsageInfoMeta } from '../../common/meta/agentUsageMeta.js';
 import { modelContextSizes, modelContextSizeTokens, modelDefaultContextSize, modelRouterLabel, modelRouterNameFromModelId, resolveModelRouter, routeListsModel, type IModelRouter, type IResolvedModelRoute, type ModelRouterContextSize, type ModelRouterEffortLevel } from '../../common/modelRouter.js';
@@ -75,7 +75,8 @@ export interface IModelRouterPickCallQuestion {
 	readonly name: string;
 	/** A `choice` picks one of the options, and a `score` rates on them as levels. */
 	readonly kind: 'choice' | 'score';
-	readonly instructions: string;
+	/** The instructions in the pieces they were put together from: text, and the router's guidance or its routes where they are in them. */
+	readonly instructions: readonly AgentModelRouterDecisionInstruction[];
 	/** The answers offered, in the order they were sent. Those of the question that picks a route are the call's routes. */
 	readonly options: readonly { readonly value: string; readonly description: string }[];
 	readonly routesAreOptions?: boolean;
@@ -94,7 +95,7 @@ export interface IModelRouterPickCall {
 	readonly routes: readonly { readonly id: string; readonly description: string }[];
 	/** The questions asked, in order. */
 	readonly questions: readonly IModelRouterPickCallQuestion[];
-	/** The router's guidance and its routes as the instructions of the questions have them, word for word, when any does. */
+	/** The router's guidance and its routes as the instructions of the questions have them, word for word, when any has them. */
 	readonly guidance?: string;
 	readonly routesText?: string;
 }

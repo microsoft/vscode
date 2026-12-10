@@ -150,7 +150,7 @@ export interface IAgentModelRouterDecisionRequest {
 	readonly routesText?: string;
 }
 
-/** The most of a request a decision's card carries. A request to a decision model is smaller than this. */
+/** The most text a request on a decision's card has, all of it together. A request to a decision model is smaller than this. */
 const MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH = 256 * 1024;
 const MAX_MODEL_ROUTER_DECISION_QUESTIONS = 8;
 const MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS = 16;
@@ -341,9 +341,17 @@ function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterD
 		return {};
 	}
 	const { model, durationMs, answered, input, inputKind, questions, routes, guidance, routesText } = value as Record<string, unknown>;
-	const isText = (text: unknown): text is string => typeof text === 'string' && text.length <= MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH;
+	// All the text of the request is counted together, as a client draws all of it.
+	let length = 0;
+	const isText = (text: unknown): text is string => {
+		if (typeof text !== 'string') {
+			return false;
+		}
+		length += text.length;
+		return length <= MAX_MODEL_ROUTER_DECISION_REQUEST_LENGTH;
+	};
 	const isOption = (option: unknown): option is IAgentModelRouterDecisionOption => !!option && typeof option === 'object' && isText((option as IAgentModelRouterDecisionOption).value) && isText((option as IAgentModelRouterDecisionOption).description);
-	if (typeof model !== 'string' || !model || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0 || !isText(input) || (inputKind !== 'text' && inputKind !== 'json')
+	if (!isText(model) || !model || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0 || !isText(input) || (inputKind !== 'text' && inputKind !== 'json')
 		|| !Array.isArray(questions) || questions.length > MAX_MODEL_ROUTER_DECISION_QUESTIONS || !Array.isArray(routes) || routes.length > MAX_MODEL_ROUTER_DECISION_CARD_ROUTES
 		|| (guidance !== undefined && !isText(guidance)) || (routesText !== undefined && !isText(routesText))) {
 		return {};
@@ -354,7 +362,7 @@ function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterD
 			return {};
 		}
 		const { name, title, kind, instructions, options, routesAreOptions } = question as Record<string, unknown>;
-		if (typeof name !== 'string' || !name || (kind !== 'choice' && kind !== 'score')
+		if (!isText(name) || !name || (title !== undefined && !isText(title)) || (kind !== 'choice' && kind !== 'score')
 			|| !Array.isArray(instructions) || instructions.length > MAX_MODEL_ROUTER_DECISION_INSTRUCTIONS
 			|| !Array.isArray(options) || options.length > MAX_MODEL_ROUTER_DECISION_OPTIONS || !options.every(isOption)) {
 			return {};
@@ -372,7 +380,7 @@ function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterD
 		}
 		readQuestions.push({
 			name,
-			...(typeof title === 'string' && title ? { title } : {}),
+			...(title ? { title } : {}),
 			kind,
 			instructions: pieces,
 			options: options.map(option => ({ value: option.value, description: option.description })),
@@ -382,7 +390,7 @@ function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterD
 	const readRoutes: { id: string; description: string }[] = [];
 	for (const route of routes as unknown[]) {
 		const { id, description } = (route && typeof route === 'object' ? route : {}) as { id?: unknown; description?: unknown };
-		if (typeof id !== 'string' || !id || !isText(description)) {
+		if (!isText(id) || !id || !isText(description)) {
 			return {};
 		}
 		readRoutes.push({ id, description });

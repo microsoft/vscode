@@ -9,7 +9,7 @@ import { isHighSurrogate } from '../../../../base/common/strings.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
 import type { IAgentTurnModelDecision } from '../../common/agent.js';
-import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type AgentModelRouterDecisionInclude, type AgentModelRouterDecisionInstruction, type IAgentModelRouterDecisionCard, type IAgentModelRouterDecisionMatch, type IAgentModelRouterDecisionQuestion, type IAgentModelRouterDecisionRequest, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
+import { AgentSystemNotificationKind, MAX_MODEL_ROUTER_DECISION_MATCHES, toAgentSystemNotificationMeta, type AgentModelRouterDecisionInclude, type IAgentModelRouterDecisionCard, type IAgentModelRouterDecisionMatch, type IAgentModelRouterDecisionQuestion, type IAgentModelRouterDecisionRequest, type ModelRouterDecisionAction, type ModelRouterDecisionReason } from '../../common/meta/agentSystemNotificationMeta.js';
 import { getReasoningEffortLabel } from '../../common/reasoningEffort.js';
 import { MessageKind, ResponsePartKind, TurnState, type IModelRoutedInfo } from '../../common/state/sessionState.js';
 import type { IModelRouterPick, IModelRouterPickCall, IModelRouterPickRequest } from './copilotModelRouter.js';
@@ -314,23 +314,6 @@ function questionTitle(name: string): string | undefined {
 	}
 }
 
-/**
- * A question's instructions in pieces: its own text, and where it has the router's guidance or its routes in
- * it, that. The pieces put together, with each of those as its text, are the instructions as they were sent.
- */
-function instructionPieces(instructions: string, { guidance, routesText }: IModelRouterPickCall): AgentModelRouterDecisionInstruction[] {
-	let pieces: AgentModelRouterDecisionInstruction[] = [{ kind: 'text', text: instructions }];
-	const includes: [AgentModelRouterDecisionInclude, string | undefined][] = [['routes', routesText], ['guidance', guidance]];
-	for (const [include, included] of includes) {
-		if (included) {
-			pieces = pieces.flatMap(piece => piece.kind === 'text'
-				? piece.text.split(included).flatMap((text, index): AgentModelRouterDecisionInstruction[] => [...(index ? [{ kind: include }] : []), ...(text ? [{ kind: 'text' as const, text }] : [])])
-				: [piece]);
-		}
-	}
-	return pieces;
-}
-
 /** The request to the decision model in its parts, with what the router's file says in it once. */
 function describeRequest({ call, pick }: IModelRouterDecisionInput): IAgentModelRouterDecisionRequest {
 	const questions = call.questions.map((question): IAgentModelRouterDecisionQuestion => {
@@ -339,7 +322,7 @@ function describeRequest({ call, pick }: IModelRouterDecisionInput): IAgentModel
 			name: question.name,
 			...(title ? { title } : {}),
 			kind: question.kind,
-			instructions: instructionPieces(question.instructions, call),
+			instructions: question.instructions,
 			options: question.options,
 			...(question.routesAreOptions ? { routesAreOptions: true } : {}),
 		};

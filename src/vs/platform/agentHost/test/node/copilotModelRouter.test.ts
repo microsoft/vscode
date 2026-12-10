@@ -131,9 +131,9 @@ suite('CopilotModelRouter', () => {
 			decisionModel: 'decider', durationMs: 1200, text: 'rename this variable', input: '{\n  "request": "rename ```this``` variable"\n}', inputKind: 'json',
 			routes: [{ id: 'opus', description: 'Opus. Use for: Planning.' }, { id: 'haiku', description: 'Haiku. Use for: Small edits.' }],
 			questions: [
-				{ name: 'model', kind: 'choice', instructions: 'Pick a model.\n\nThe guidance:\nPrefer *opus* | always.', options: [], routesAreOptions: true },
-				{ name: 'carriesOn', kind: 'choice', instructions: 'Which turn?', options: [{ value: 'opus', description: 'Carries on with opus.' }, { value: 'other', description: 'New work.' }] },
-				{ name: 'effort', kind: 'score', instructions: 'How much effort?\n\nOpus: Planning.\nHaiku: Small edits.\n\nThe guidance:\nPrefer *opus* | always.', options: [{ value: 'Low', description: 'A lookup.' }] },
+				{ name: 'model', kind: 'choice', instructions: [{ kind: 'text', text: 'Pick a model.\n\nThe guidance:\n' }, { kind: 'guidance' }], options: [], routesAreOptions: true },
+				{ name: 'carriesOn', kind: 'choice', instructions: [{ kind: 'text', text: 'Which turn?' }], options: [{ value: 'opus', description: 'Carries on with opus.' }, { value: 'other', description: 'New work.' }] },
+				{ name: 'effort', kind: 'score', instructions: [{ kind: 'text', text: 'How much effort?\n\n' }, { kind: 'routes' }, { kind: 'text', text: '\n\nThe guidance:\n' }, { kind: 'guidance' }], options: [{ value: 'Low', description: 'A lookup.' }] },
 			],
 			guidance: 'Prefer *opus* | always.', routesText: 'Opus: Planning.\nHaiku: Small edits.',
 		};

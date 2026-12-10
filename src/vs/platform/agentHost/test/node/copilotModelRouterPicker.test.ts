@@ -159,6 +159,8 @@ suite('DecisionsModelRouterPicker', () => {
 	});
 
 	test('maps answers to a pick, and a tie to no pick', async () => {
+		// The routes as the effort question's instructions have them.
+		const routesText = 'Haiku: Small edits.\nOpus: Planning.';
 		const answers = (tied: boolean): IAgentDecisionsResult => ({
 			model: 'gpt-6-luna-decisions',
 			answers: [
@@ -177,14 +179,30 @@ suite('DecisionsModelRouterPicker', () => {
 				decisionModel: 'gpt-6-luna-decisions', durationMs: 0, text: 'plan the migration',
 				input: asked?.context.kind === 'text' ? asked.context.text : undefined, inputKind: 'text',
 				routes: asked?.questions.flatMap(question => question.kind === 'choice' ? question.options.map(option => ({ id: option.value, description: option.description })) : []),
-				// The question that picks a route offers the routes, and a score's levels are its options.
+				// The question that picks a route offers the routes, and a score's levels are its options. The
+				// instructions are in pieces, with the routes as that where the effort question ends with them.
 				questions: asked?.questions.map(question => question.kind === 'choice'
-					? { name: question.name, kind: question.kind, instructions: question.instructions, options: [], routesAreOptions: true }
-					: { name: question.name, kind: question.kind, instructions: question.instructions, options: question.kind === 'score' ? question.levels.map(level => ({ value: level.label, description: level.description })) : [] }),
+					? { name: question.name, kind: question.kind, instructions: [{ kind: 'text', text: question.instructions }], options: [], routesAreOptions: true }
+					: { name: question.name, kind: question.kind, instructions: [{ kind: 'text', text: question.instructions.slice(0, -routesText.length) }, { kind: 'routes' }], options: question.kind === 'score' ? question.levels.map(level => ({ value: level.label, description: level.description })) : [] }),
 				// What the instructions have of the router's file, word for word. This router has no guidance.
-				routesText: 'Haiku: Small edits.\nOpus: Planning.',
+				routesText,
 			},
 		]);
+	});
+
+	test('says where the guidance and the routes are in the instructions, and not where their words are', async () => {
+		// Guidance as short as a word of the instructions is in them once, where it was put.
+		let asked: IAgentDecisionsRequest | undefined;
+		const { call } = await new DecisionsModelRouterPicker(async request => { asked = request; return { model: 'decider', answers: [{ kind: 'choice', name: 'model', value: 'opus', tied: false, confidence: 1, probabilities: [{ value: 'opus', probability: 1 }] }] }; }).pick(pickRequest({ guidance: 'the' }));
+		const whole = (pieces: readonly { kind: string; text?: string }[]) => pieces.map(piece => piece.kind === 'text' ? piece.text : piece.kind === 'guidance' ? call?.guidance : call?.routesText).join('');
+		assert.deepStrictEqual({
+			pieces: call?.questions.map(question => question.instructions.map(piece => piece.kind)),
+			// The pieces put together are the instructions that were sent.
+			whole: call?.questions.map(question => whole(question.instructions)),
+		}, {
+			pieces: [['text', 'text', 'guidance'], ['text', 'routes', 'text', 'guidance']],
+			whole: asked?.questions.map(question => question.instructions),
+		});
 	});
 
 	test('reports an account that can\'t use the decision model separately from an outage', async () => {
