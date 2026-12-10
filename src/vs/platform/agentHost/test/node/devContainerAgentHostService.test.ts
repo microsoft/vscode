@@ -39,7 +39,7 @@ import { IRequestService } from '../../../request/common/request.js';
 import { writeUserDataCertificatesFile } from '../../../request/node/certificates.js';
 import { IGitHubService } from '../../../github/common/githubService.js';
 import { URI } from '../../../../base/common/uri.js';
-import { DevContainerAgentHostMainService, getDevContainerCliPath, getDevContainerExecArgs, IDevContainerRelay, IDevContainerShellExec, parseDevContainerFolderContainers, parseDevContainerMounts, parseDevContainerUpResult, RemoteDevContainerAgentHostService, waitForDevContainerRelayConnection } from '../../node/devContainerAgentHostService.js';
+import { DevContainerAgentHostMainService, getDevContainerCliPath, getDevContainerExecArgs, IDevContainerDockerCli, IDevContainerRelay, IDevContainerShellExec, parseDevContainerFolderContainers, parseDevContainerMounts, parseDevContainerUpResult, RemoteDevContainerAgentHostService, waitForDevContainerRelayConnection } from '../../node/devContainerAgentHostService.js';
 import { getDefaultDevContainerIdLabels, getDevContainerSecurityOptions, getDevContainerStateVolumeLabels, getDevContainerStateVolumeName, IDevContainerSecurityOptions } from '../../node/devContainerState.js';
 import { ISshExec, shellEscape } from '../../node/sshRemoteAgentHostHelpers.js';
 import { AgentHostClientForwardingEnvVar } from '../../common/agentService.js';
@@ -460,6 +460,10 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 
 	startDevContainerShell(connectionId: string, workspaceFolder: readonly string[], token: CancellationToken): Promise<IDevContainerShellExec> {
 		return super._startShell(connectionId, workspaceFolder, token, process.env);
+	}
+
+	runDevContainerCli(connectionId: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+		return super._runDevContainer(connectionId, args, CancellationToken.None, process.env);
 	}
 
 	protected override _createExec(_connectionId: string, workspaceFolder: string | readonly string[], _token: CancellationToken, environment?: NodeJS.ProcessEnv): ISshExec {
@@ -2234,7 +2238,7 @@ suite('Dev Container Agent Host Main Service', () => {
 		const service = store.add(new class extends TestDevContainerAgentHostMainService {
 			readonly cliDockerPaths: string[] = [];
 			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
-				this.cliDockerPaths.push(`${args[0]} ${await this._getDevContainerDockerPath(connectionId)}`);
+				this.cliDockerPaths.push(`${args[0]} ${(await this._getDevContainerDockerCli(connectionId)).path}`);
 				return super._runDevContainer(connectionId, args, token, environment);
 			}
 		}());
@@ -2306,7 +2310,7 @@ suite('Dev Container Agent Host Main Service', () => {
 			readonly cliDockerPaths: string[] = [];
 			readonly appleCommands: string[] = [];
 			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
-				this.cliDockerPaths.push(`${args[0]} ${basename(await this._getDevContainerDockerPath(connectionId))}`);
+				this.cliDockerPaths.push(`${args[0]} ${basename((await this._getDevContainerDockerCli(connectionId)).path)}`);
 				return super._runDevContainer(connectionId, args, token, environment);
 			}
 			protected override _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -2352,6 +2356,27 @@ suite('Dev Container Agent Host Main Service', () => {
 			sharesClientNetwork: true,
 			sandboxNotice: true,
 		});
+	});
+
+	(isWindows ? test.skip : test)('runs the Apple container CLI that the host found in the container shell and other Dev Containers CLI processes', async () => {
+		const spawned: string[] = [];
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			protected override _getConnectionEngine(): DevContainerEngine {
+				return 'appleContainer';
+			}
+			protected override _spawnDevContainer(args: readonly string[], _environment: NodeJS.ProcessEnv, dockerCli?: IDevContainerDockerCli): ChildProcessWithoutNullStreams {
+				spawned.push(`${args[0]} ${basename(dockerCli?.path ?? 'docker')} ${dockerCli?.containerExecutable}`);
+				return spawn('/bin/sh', ['-c', 'exit 0']);
+			}
+		}());
+		// Not on the `PATH`, see the variable of `getContainerWrapperEnvironment`.
+		service.engineExecutables = { docker: 'docker', appleContainer: '/opt/container/bin/container' };
+		(await service.startDevContainerShell('apple', ['--workspace-folder', '/workspace'], CancellationToken.None)).dispose();
+		await service.runDevContainerCli('apple', ['up', '--workspace-folder', '/workspace']);
+		assert.deepStrictEqual(spawned, [
+			'exec containerWrapper.sh /opt/container/bin/container',
+			'up containerWrapper.sh /opt/container/bin/container',
+		]);
 	});
 
 	test('lets connections wait for a start of Apple container\'s services in progress, which makes its API available before it installed the kernel', async () => {
