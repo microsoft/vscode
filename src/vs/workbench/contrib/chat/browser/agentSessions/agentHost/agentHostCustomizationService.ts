@@ -58,9 +58,13 @@ import { IOutputService } from '../../../../../services/output/common/output.js'
 import { IMcpService } from '../../../../../contrib/mcp/common/mcpTypes.js';
 import { MCP } from '../../../../mcp/common/modelContextProtocol.js';
 import { ContributionEnablementState } from '../../../common/enablement.js';
-import { getLocalAgentHostSessionProvider } from './agentHostSessionUri.js';
+import { getLocalAgentHostSessionProvider, isLocalCopilotAgentHostSession } from './agentHostSessionUri.js';
 
 export const IAgentHostCustomizationService = createDecorator<IAgentHostCustomizationService>('agentHostCustomizationService');
+
+function scopedMcpServerId(sessionResource: URI, rawId: string): string {
+	return `${sessionResource.authority}/${rawId}`;
+}
 
 export function getMcpServerDisplayLabel(server: Pick<IAgentHostMcpServer, 'name' | 'displayName'>): string {
 	return server.displayName
@@ -368,7 +372,7 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 					&& runtimePlugin.effectiveEnabled === undefined && plugin?.load?.kind === CustomizationLoadStatus.Loading
 					&& isCustomizationEnabled(server);
 				return {
-					id: this._scopedMcpServerId(sessionResource, server.id),
+					id: scopedMcpServerId(sessionResource, server.id),
 					name: server.name,
 					skillBundle: server.children?.length && isCustomizationEnabled(server) && (!plugin || isCustomizationEnabled(plugin))
 						? { id: server.id, count: server.children.length } : undefined,
@@ -481,12 +485,17 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		]);
 	}
 
-	showMcpServerLog(sessionResource: URI, serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
+	protected _getMcpLogSessionResource(resource: URI): URI {
+		return resource;
+	}
+
+	showMcpServerLog(resource: URI, serverId: string, beforeShow?: () => Promise<void>): Promise<void> {
+		const sessionResource = this._getMcpLogSessionResource(resource);
 		const target = this._resolveTarget(sessionResource);
 		if (!target) {
 			return Promise.resolve();
 		}
-		const entry = flattenMcpServerCustomizations(target.customizations).find(({ server }) => this._scopedMcpServerId(sessionResource, server.id) === serverId);
+		const entry = flattenMcpServerCustomizations(target.customizations).find(({ server }) => scopedMcpServerId(resource, server.id) === serverId);
 		if (!entry) {
 			return Promise.resolve();
 		}
@@ -497,10 +506,10 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 		return this._mcpLogRegistry.show(channelId, beforeShow);
 	}
 
-	/** Starts recording sessions with advertised diagnostic channels or explicitly revealed output. */
+	/** Retains local Copilot MCP failures even if the server recovers before Output is opened. */
 	protected _trackMcpDiagnostics(sessionResource: URI, target: Pick<IAgentHostCustomizationTarget, 'connection' | 'customizations'>, revealed = false): void {
 		const servers = flattenMcpServerCustomizations(target.customizations);
-		if (!revealed && !this._mcpDiagnosticSessions.has(sessionResource) && !servers.some(({ server }) => readMcpServerLogsChannelTemplate(server._meta))) {
+		if (!revealed && !this._mcpDiagnosticSessions.has(sessionResource) && !servers.some(({ server }) => readMcpServerLogsChannelTemplate(server._meta) || (isLocalCopilotAgentHostSession(sessionResource) && server.state.kind === McpServerStatus.Error))) {
 			return;
 		}
 		this._mcpDiagnosticSessions.add(sessionResource);
@@ -896,10 +905,6 @@ export abstract class AbstractAgentHostCustomizationService extends Disposable i
 			}
 		}
 		return undefined;
-	}
-
-	protected _scopedMcpServerId(sessionResource: URI, rawId: string): string {
-		return `${sessionResource.authority}/${rawId}`;
 	}
 
 	private _isScopedMcpServerIdForRawId(serverId: string, rawId: string): boolean {

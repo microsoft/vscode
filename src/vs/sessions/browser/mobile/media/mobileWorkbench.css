@@ -221,15 +221,19 @@
 
 /* Toasts already sit at the top under the safe area (phoneLayout.css). Here
  * they become snackbars: one raised card per message, entering from the top
- * edge they are anchored to, with a message clamped to two lines and actions
- * that are real touch targets. The notification center keeps the full text. */
+ * edge they are anchored to, with actions that are real touch targets. A
+ * phone cannot hover, so the close and expand buttons always show, and an
+ * expanded message wraps in full. */
 
 .monaco-workbench.mobile-workbench > .notifications-toasts .notification-toast-container > .notification-toast {
 	transform: translate3d(0, -16px, 0);
 	transition: transform var(--mobile-motion-push) var(--mobile-ease-out), opacity var(--mobile-motion-fade) ease-out;
 }
 
-.monaco-workbench.mobile-workbench > .notifications-toasts .notification-toast-container > .notification-toast.notification-fade-in {
+/* Toasts swap fade-in for fade-in-done once shown; both must keep the card
+ * below the header instead of sliding back to its entry offset. */
+.monaco-workbench.mobile-workbench > .notifications-toasts .notification-toast-container > .notification-toast.notification-fade-in,
+.monaco-workbench.mobile-workbench > .notifications-toasts .notification-toast-container > .notification-toast.notification-fade-in-done {
 	transform: none;
 }
 
@@ -245,10 +249,19 @@
 .monaco-workbench.mobile-workbench .notifications-list-container .notification-list-item .notification-list-item-message {
 	font-size: var(--vscode-fontSize-body2);
 	line-height: 20px;
-	display: -webkit-box;
-	-webkit-line-clamp: 2;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
+}
+
+/* The list measures expanded rows with a hidden helper sized for the 450px
+ * desktop toast. Size it to the phone message column instead: the card minus
+ * its padding and icon, and one touch target per toolbar button. */
+.monaco-workbench.mobile-workbench .notifications-list-container .notification-offset-helper {
+	width: calc(100% - 58px - var(--notification-toolbar-actions, 1) * 48px) !important;
+	font-size: var(--vscode-fontSize-body2);
+	line-height: 20px;
+}
+
+.monaco-workbench.mobile-workbench .notifications-list-container .notification-list-item .notification-list-item-toolbar-container {
+	display: block;
 }
 
 .monaco-workbench.mobile-workbench .notifications-list-container .notification-list-item .notification-list-item-toolbar-container .action-label {

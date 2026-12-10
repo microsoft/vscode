@@ -17,8 +17,8 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
 import { ChatMoveSettingId } from '../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { defaultAgentMergeConfiguration } from '../../../../../platform/agentHost/common/agentMerge.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
-import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
-import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
+import { TestConfigurationService, TestExperimentConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
@@ -28,6 +28,8 @@ import { ResultKind } from '../../../../../platform/keybinding/common/keybinding
 import { IListService, ListService } from '../../../../../platform/list/browser/listService.js';
 import { NullLogService } from '../../../../../platform/log/common/log.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
+import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
+import { TestExperimentTriggerTelemetryService } from '../../../../../platform/telemetry/test/common/experimentTriggerTestUtils.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { BlockedSessions } from '../../../../../workbench/contrib/sessions/browser/blockedSessions.js';
 import { IGitHubService } from '../../../../../workbench/contrib/sessions/browser/github/githubService.js';
@@ -35,6 +37,7 @@ import { GitHubPullRequestCIModel } from '../../../../../workbench/contrib/sessi
 import { GitHubPullRequestModel } from '../../../../../workbench/contrib/sessions/browser/github/models/githubPullRequestModel.js';
 import { ISessionAgentMergeConfiguration, ISessionAgentMergeService } from '../../../../../workbench/contrib/sessions/browser/sessionAgentMerge.js';
 import { IsPhoneLayoutContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SESSIONS_LIST_NESTED_STATUS_SETTING } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { GitHubCIOverallStatus, GitHubPullRequestState, IGitHubPullRequest } from '../../../../../workbench/contrib/sessions/common/github/types.js';
 import { ISessionGroup } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
 import { isSessionChatItem, SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING, SessionsGrouping, SessionsSorting } from '../../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
@@ -96,19 +99,30 @@ suite('Nested session status', () => {
 		readonly enableKeyboardCommands?: boolean;
 		readonly gitHubService?: IGitHubService;
 		readonly agentMergeService?: ISessionAgentMergeService;
+		readonly configuration?: TestConfigurationService;
+		readonly telemetryService?: ITelemetryService;
+		readonly phone?: boolean;
 	} = {}) {
 		const harness = createListHarness(disposables, sessions, options);
 		const context = harness.store.add(new ContextKeyService(new TestConfigurationService()));
 		const phone = IsPhoneLayoutContext.bindTo(context);
+		phone.set(!!options.phone);
 		harness.instantiationService.stub(IContextKeyService, context);
+		if (options.telemetryService) {
+			harness.instantiationService.stub(ITelemetryService, options.telemetryService);
+		}
 		if (options.enableKeyboardCommands) {
 			harness.instantiationService.stub(IListService, harness.store.add(new ListService()));
 		}
 		if (options.hoverService) {
 			harness.instantiationService.stub(IHoverService, options.hoverService);
 		}
-		if (options.enableDrag || options.showHeaderStatus) {
+		if (options.configuration) {
+			harness.store.add(options.configuration.onDidChangeConfigurationEmitter);
+			harness.instantiationService.stub(IConfigurationService, options.configuration);
+		} else if (options.enabled || options.enableDrag || options.showHeaderStatus) {
 			const configuration = new TestConfigurationService({
+				[SESSIONS_LIST_NESTED_STATUS_SETTING]: !!options.enabled,
 				[ChatMoveSettingId.Enabled]: !!options.enableDrag,
 				[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING]: !!options.showHeaderStatus,
 			});
@@ -163,6 +177,44 @@ suite('Nested session status', () => {
 			twistie.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
 			twistie.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
 		}
+	}
+
+	/** A working session whose repository has pull request 7. */
+	function buildWorkingPullRequestSession(id: string) {
+		const fixture = buildTestSession({
+			id, title: 'Working', workspace: 'project', repository: 'owner/repo',
+			status: SessionStatus.InProgress, chats: [{ id: 'peer', title: 'Peer' }],
+		});
+		const artifacts = observableValue<readonly ISessionArtifact[]>('artifacts', []);
+		const workspace = fixture.session.workspace.get();
+		const folder = workspace?.folders[0];
+		const gitRepository = folder?.gitRepository;
+		assert.ok(workspace && folder && gitRepository);
+		const session: ISession = {
+			...fixture.session,
+			artifacts,
+			workspace: constObservable({
+				...workspace,
+				folders: [{
+					...folder,
+					gitRepository: {
+						...gitRepository,
+						gitHubInfo: constObservable({
+							owner: 'owner', repo: 'repo',
+							pullRequest: { number: 7, uri: URI.parse('https://github.com/owner/repo/pull/7') },
+						}),
+					},
+				}],
+			}),
+		};
+		return { fixture, session, artifacts };
+	}
+
+	async function setNestedStatusSetting(configuration: TestConfigurationService, value: boolean): Promise<void> {
+		await configuration.setUserConfiguration(SESSIONS_LIST_NESTED_STATUS_SETTING, value);
+		configuration.onDidChangeConfigurationEmitter.fire(upcastPartial<IConfigurationChangeEvent>({
+			affectsConfiguration: key => key === SESSIONS_LIST_NESTED_STATUS_SETTING,
+		}));
 	}
 
 	test('ranks categories and acknowledges only actionable updates, keeping drafts idle', () => {
@@ -277,32 +329,7 @@ suite('Nested session status', () => {
 	});
 
 	test('uses failing CI of a working parent without changing blocked-session semantics', () => {
-		const fixture = buildTestSession({
-			id: 'working-ci', title: 'Working', workspace: 'project', repository: 'owner/repo',
-			status: SessionStatus.InProgress, chats: [{ id: 'peer', title: 'Peer' }],
-		});
-		const artifacts = observableValue<readonly ISessionArtifact[]>('artifacts', []);
-		const workspace = fixture.session.workspace.get();
-		const folder = workspace?.folders[0];
-		const gitRepository = folder?.gitRepository;
-		assert.ok(workspace && folder && gitRepository);
-		const session: ISession = {
-			...fixture.session,
-			artifacts,
-			workspace: constObservable({
-				...workspace,
-				folders: [{
-					...folder,
-					gitRepository: {
-						...gitRepository,
-						gitHubInfo: constObservable({
-							owner: 'owner', repo: 'repo',
-							pullRequest: { number: 7, uri: URI.parse('https://github.com/owner/repo/pull/7') },
-						}),
-					},
-				}],
-			}),
-		};
+		const { fixture, session, artifacts } = buildWorkingPullRequestSession('working-ci');
 		const pullRequest = observableValue<IGitHubPullRequest | undefined>('pullRequest', upcastPartial<IGitHubPullRequest>({
 			number: 7, headSha: 'sha7', isDraft: false, state: GitHubPullRequestState.Open,
 		}));
@@ -704,6 +731,100 @@ suite('Nested session status', () => {
 			desktop: [false, false, true, true],
 			phone: [false, false],
 			restored: [true, true],
+		});
+	});
+
+	test('stays off without an assignment and follows the experiment live, including Compact\'s trailing status', async () => {
+		const fixture = buildTestSession({
+			id: 'setting', title: 'Parent', workspace: 'project', mainChatIsRead: true,
+			chats: [{ id: 'child', title: 'Child', status: SessionStatus.NeedsInput, isRead: true }],
+		});
+		const configuration = new TestExperimentConfigurationService({});
+		const { list, context, container } = createList([fixture.session], { enabled: true, collapsed: [fixture.session], configuration });
+		const snapshot = () => ({
+			enabled: list.statusConfig?.enabled.get(),
+			context: context.getContext(container.querySelector<HTMLElement>('.monaco-list')!).getValue<boolean>(SessionsListNestedStatusEnabledContext.key),
+			containerClass: !!container.querySelector('.nested-status-enabled'),
+			trailingStatus: !!list.getItemRow({ session: fixture.session.resource })?.querySelector('.session-status-edge.visible'),
+		});
+		const off = snapshot();
+		await setNestedStatusSetting(configuration, true);
+		assert.deepStrictEqual({ off, on: snapshot() }, {
+			off: { enabled: false, context: false, containerClass: false, trailingStatus: false },
+			on: { enabled: true, context: true, containerClass: true, trailingStatus: true },
+		});
+	});
+
+	test('reads no CI for working sessions while its setting is off', async () => {
+		const { session } = buildWorkingPullRequestSession('setting-ci');
+		const pullRequest = constObservable(upcastPartial<IGitHubPullRequest>({ number: 7, headSha: 'sha7', isDraft: false, state: GitHubPullRequestState.Open }));
+		let reads = 0;
+		const gitHubService = upcastPartial<IGitHubService>({
+			createPullRequestModelReference: () => {
+				reads++;
+				return { object: upcastPartial<GitHubPullRequestModel>({ pullRequest }), dispose: () => { } };
+			},
+			createPullRequestCIModelReference: () => ({ object: upcastPartial<GitHubPullRequestCIModel>({ overallStatus: constObservable(GitHubCIOverallStatus.Failure) }), dispose: () => { } }),
+		});
+		const agentMergeService = upcastPartial<ISessionAgentMergeService>({
+			getStateObservable: () => constObservable(undefined),
+			getConfigurationObservable: () => constObservable<ISessionAgentMergeConfiguration | undefined>({ enabled: false, actions: defaultAgentMergeConfiguration }),
+		});
+		// Legacy section status still evaluates CI, but never for working sessions.
+		const configuration = new TestConfigurationService({
+			[SESSIONS_LIST_NESTED_STATUS_SETTING]: false,
+			[SESSIONS_LIST_SHOW_UNREAD_IN_COLLAPSED_SECTIONS_SETTING]: true,
+		});
+		const { list } = createList([session], { enabled: true, configuration, gitHubService, agentMergeService });
+		const off = reads;
+		await setNestedStatusSetting(configuration, true);
+		assert.deepStrictEqual({ off, on: { read: reads > 0, failingCI: [...list.statusConfig!.failingCI.get()] } }, {
+			off: 0,
+			on: { read: true, failingCI: ['setting-ci'] },
+		});
+	});
+
+	test('resurfaces acknowledged nested status after its setting is turned off and on again', async () => {
+		const fixture = buildTestSession({
+			id: 'setting-ack', title: 'Parent', workspace: 'project',
+			chats: [{ id: 'peer', title: 'Peer', status: SessionStatus.NeedsInput }],
+		});
+		const configuration = new TestConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: true });
+		const { list } = createList([fixture.session], { enabled: true, collapsed: [fixture.session], configuration });
+		list.setFocusedItem({ session: fixture.session.resource });
+		setCollapsedByClick(list, fixture.session, false);
+		const acknowledged = summary(list, fixture.session).top;
+		await setNestedStatusSetting(configuration, false);
+		await setNestedStatusSetting(configuration, true);
+		assert.deepStrictEqual({ acknowledged, resurfaced: summary(list, fixture.session).top }, {
+			acknowledged: undefined,
+			resurfaced: { category: NestedStatusCategory.NeedsInput, count: 1 },
+		});
+	});
+
+	test('reports the setting\'s experiment trigger in every arm where the list could show nested status', () => {
+		const trigger = `config.${SESSIONS_LIST_NESTED_STATUS_SETTING}`;
+		const session = buildTestSession({ id: 'trigger', title: 'Parent', workspace: 'project' }).session;
+		const triggers = (options: Parameters<typeof createList>[1], configuration: TestConfigurationService) => {
+			const telemetryService = new TestExperimentTriggerTelemetryService();
+			const fixture = createList([session], { ...options, configuration, telemetryService });
+			const before = telemetryService.triggers.filter(name => name === trigger);
+			fixture.phone.set(false);
+			return { before, desktop: telemetryService.triggers.filter(name => name === trigger) };
+		};
+		const assigned = (value: boolean) => new TestExperimentConfigurationService({ [SESSIONS_LIST_NESTED_STATUS_SETTING]: value });
+		assert.deepStrictEqual({
+			treatment: triggers({ enabled: true }, assigned(true)),
+			control: triggers({ enabled: true }, assigned(false)),
+			phone: triggers({ enabled: true, phone: true }, assigned(true)),
+			userConfigured: triggers({ enabled: true }, new TestExperimentConfigurationService({}, { [SESSIONS_LIST_NESTED_STATUS_SETTING]: false })),
+			unavailable: triggers({}, assigned(true)),
+		}, {
+			treatment: { before: [trigger], desktop: [trigger] },
+			control: { before: [trigger], desktop: [trigger] },
+			phone: { before: [], desktop: [trigger] },
+			userConfigured: { before: [], desktop: [] },
+			unavailable: { before: [], desktop: [] },
 		});
 	});
 

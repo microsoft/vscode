@@ -200,6 +200,17 @@ export class IconSelectBox extends Disposable {
 		}
 	}
 
+	/** Refreshes aliases and results without changing the current value or search query. */
+	refresh(): void {
+		this.currentAlias = this.resolveCurrentAlias();
+		this.filterIcons();
+	}
+
+	private resolveCurrentAlias(): ThemeIcon | undefined {
+		const id = this.currentIconId;
+		return id && !this.options.icons.some(icon => icon.id === id) ? this.options.resolveAlias?.(id) : undefined;
+	}
+
 	private getTextItems(filter: string): readonly IIconSelectBoxTextItem[] {
 		return this.options.getTextItems?.(filter, this.currentIconId) ?? [];
 	}
@@ -391,7 +402,7 @@ export class IconSelectBox extends Disposable {
 			return;
 		}
 		this.currentIconId = id;
-		const alias = id && this.options.resolveAlias && !this.options.icons.some(icon => icon.id === id) ? this.options.resolveAlias(id) : undefined;
+		const alias = this.resolveCurrentAlias();
 		const renderedTextItems = this.renderedIcons.flatMap(item => item.text ? [item.text] : []);
 		// The text options may depend on the current value; only a changed set of options is rendered again
 		if (this.currentAlias?.id !== alias?.id || !equals(this.getTextItems(this.inputBox?.value ?? ''), renderedTextItems, (a, b) => a.text === b.text && a.label === b.label)) {

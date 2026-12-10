@@ -7,153 +7,172 @@ importers:
     configDependencies: {}
     packageManagerDependencies:
       pnpm:
-        specifier: 12.16.0
-        version: 12.16.0
+        specifier: 12.26.0
+        version: 12.26.0
 
 packages:
 
-  '@pnpm/exe.android-arm64@12.16.0':
-    resolution: {integrity: sha512-Air4kk1RA4C8PGkkIH91eme/ERTV6xEmPfJS+OO1UMMzx7ZDeM44WGfcizGPnQbWiqfJ0l7TSttzYzQ0FvRLIA==}
+  '@pnpm/exe.android-arm64@12.26.0':
+    resolution: {integrity: sha512-OY1jWzRb3IfN1Z5+IyILgc9LW7M0z5PGGnqrSS3g5f28Eu1g1eKEVlS8wtBfpn4isxtmmYD8xCIfwXZNpdvsbw==}
     cpu: [arm64]
     os: [android]
 
-  '@pnpm/exe.android-x64@12.16.0':
-    resolution: {integrity: sha512-MHQdX7J3b12gsBbKSV4phbGZaIAYxhIbXRS2E56XgVXpcL9R+HiQ/Aq9PDkJtNVaOaGfrFR9kzGMLF4PXk6jRw==}
+  '@pnpm/exe.android-x64@12.26.0':
+    resolution: {integrity: sha512-RisG0x6N4iJ0GQ+48BjY83F9vrySNTOzVxvh0r5WMpDZZwvCVLVXYNvuiy/kbLT6Qdeyc6P2JWgWr6wFshY94Q==}
     cpu: [x64]
     os: [android]
 
-  '@pnpm/exe.darwin-arm64@12.16.0':
-    resolution: {integrity: sha512-0kMENoYlVTxiCPWf7fXEF3EtYXUySilIC+UAe5Z7kC8keY8+ul8ddhuHjSU0e85qlKDIJfIxDYACse/Lx8It/Q==}
+  '@pnpm/exe.darwin-arm64@12.26.0':
+    resolution: {integrity: sha512-pk0zRMEYZUf63PSn9sc9IQ8tLixHRpAGem34qyKAYtTKELcbufQ2X271MlS6EJbGiciFC21Wea3h3wWBra1vHQ==}
     cpu: [arm64]
     os: [darwin]
 
-  '@pnpm/exe.darwin-x64@12.16.0':
-    resolution: {integrity: sha512-jsS6Q5gTjRD4TOyyFazO/3ctRHfigGtLatfV2ZxCGd0/ZD/m/9RIT8P38oyo+r3ARHhgL7YPT8dXmj5UGd9iSA==}
+  '@pnpm/exe.darwin-x64@12.26.0':
+    resolution: {integrity: sha512-anyxq5Ew6iNpXYu2h+jW5WeZMPX/kv7TbHLm9k4rnRIb50MNJJfmaoTEKAdDUrO+ny9I2aF5pN/05RuzWPhdbQ==}
     cpu: [x64]
     os: [darwin]
 
-  '@pnpm/exe.freebsd-x64@12.16.0':
-    resolution: {integrity: sha512-Rs8pV7jAhRnAzKdJWU20ECeRB4KUdV5xChUvmXyaHq+60+UfUhYVJjL0btApxX/AIBscrK/+tjP3w6RTb9RDCA==}
+  '@pnpm/exe.freebsd-x64@12.26.0':
+    resolution: {integrity: sha512-IY70n6CTJv3Dv/pez7irOjAFaWWe+vzKqVbiPRnpEGCheIMwc/58as+jnYeRKlCqmyTncTaVRMhXj/JSUvhJFA==}
     cpu: [x64]
     os: [freebsd]
 
-  '@pnpm/exe.linux-arm64-musl@12.16.0':
-    resolution: {integrity: sha512-1p8s61byKqiaDi+TatmMoxFVFPXpLwrHBI4CZBJlH2A58hi3EfqfDgWB5w2IutciGrBQ5DxVFE8VsbITnpqfUQ==}
+  '@pnpm/exe.linux-arm64-musl@12.26.0':
+    resolution: {integrity: sha512-46GKcquLpXDdeE3SwEf9yg76fETb6EdA0k62+nGvJZTS4gzpSGn9Bkf956KusALiJvD+NFhyRn9dE5U+xH0XyA==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@pnpm/exe.linux-arm64@12.16.0':
-    resolution: {integrity: sha512-6vwpzcLhopnnz/x537ET62PBFh8QxWsE9miRT8lhHXYuq0WVXxT6L6W0BcjZNVEQyp1WggdHq4qt8LXrdk2RFQ==}
+  '@pnpm/exe.linux-arm64@12.26.0':
+    resolution: {integrity: sha512-UrKGXpcTmvm7S8nEMCcJk0nRq/GtuJU+bhYaXtjQ/9nKT9HEINmMLEZJeli9wfgfgr+cWP1hv4SPhgZAOERX/w==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@pnpm/exe.linux-ppc64@12.16.0':
-    resolution: {integrity: sha512-58n7z+x7M/gWK+lhoRrABp0X2dYvUGhdjKb1S0UCm1I7v1KwltEvAIlWgYSyq9/jOqTp/uCtZE9dU1sP/fqs3Q==}
+  '@pnpm/exe.linux-loong64@12.26.0':
+    resolution: {integrity: sha512-88idddQ+WUIjGX6ypUqci9ZQuDtDGkEyn76FiCYv1p1gtDj5IpuVDYahmOd2cUwyyXZFXs/UklpTjE4fOPLTTA==}
+    cpu: [loong64]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.linux-ppc64@12.26.0':
+    resolution: {integrity: sha512-viCV1LiKWKRKG0OXJV0Sgw6kQ5mm2LpAb2oymCSOP6ASM/AY8yBNYCQP9m9kToI7ajhxRNxqG3YZpuSuxs9/3A==}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@pnpm/exe.linux-riscv64@12.16.0':
-    resolution: {integrity: sha512-N81hKRql41PisaxO0EJcmBVvGjQ+aY8vgprPhB6DFaCzohuT0EAfsc5icM/NZkdFLLaglYja8zAk3E59ToNUaA==}
+  '@pnpm/exe.linux-riscv64@12.26.0':
+    resolution: {integrity: sha512-8t9RG7Hratl//OFCTYSsRWhykfnlMt+yYmpyr9waaZE9rl9YEJjjn4/OH+H3QxkhrAMfJI0DFdw1yWTXQ3CUfw==}
     cpu: [riscv64]
     os: [linux]
     libc: [glibc]
 
-  '@pnpm/exe.linux-s390x@12.16.0':
-    resolution: {integrity: sha512-8UfyGGA9o8IqdoPtCg9c/t7Ht/ArO+T318Yomlp36WvImnBj3etnO0GKh0CPOp7fG+AvNcspxCXIr5vNjYo84w==}
+  '@pnpm/exe.linux-s390x@12.26.0':
+    resolution: {integrity: sha512-dnYk5INg16EfkVIP8+SxznEFmtvAHeZZ/bZauUMKUTicSqzq+9gaNZerNaqMImgcn7RwLRQBgq+YO9mWEDTeSw==}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@pnpm/exe.linux-x64-musl@12.16.0':
-    resolution: {integrity: sha512-BCp9UPPqS9wyZmfB1CeX8ODpUaY3icHPNQvnlutDUymexM0frPxgd1Qf1iWfC+IhvszevGnVlkUqEITSMowHNw==}
+  '@pnpm/exe.linux-x64-musl@12.26.0':
+    resolution: {integrity: sha512-erYpcj7GU3NU7++XkszdcCmYSXfED7GqyNJB5Rsfy1vdkO3r82GnAbATibVNITHeLIeJWqcw2Ayf3G2QEiTJKg==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@pnpm/exe.linux-x64@12.16.0':
-    resolution: {integrity: sha512-NSZrQRBatoGG4C14DBYyQHnUGQA1fejrwoiKRnqyzFFXPFbydK8avYcLu3evb9Nry8iGIQujRnwysdCNmSFBlg==}
+  '@pnpm/exe.linux-x64@12.26.0':
+    resolution: {integrity: sha512-MZiMSTkC8buH3EGfkDootc2WvE/5tUzXhrM6hVcCgDWS7WbU7AefjLAp7hEjBw74E88JXglp7d+A0BSbRt91yA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@pnpm/exe.win32-arm64@12.16.0':
-    resolution: {integrity: sha512-RsPE7hktWUn+oCi5IlnpMGBBMO+Lgf+VUUgiqrBHsdmdpTk3KDOM9TA0xOgK+xwvQdLtvc28JwigR4HmGMNyIQ==}
+  '@pnpm/exe.netbsd-x64@12.26.0':
+    resolution: {integrity: sha512-ujMZzueds7rfEMDbvexTaLpFTLBdU01H79yMN28RXfnyLb9rDe8uMGLq2QsvuCfFBL21riaEdK7Yolv93/y5aQ==}
+    cpu: [x64]
+    os: [netbsd]
+
+  '@pnpm/exe.win32-arm64@12.26.0':
+    resolution: {integrity: sha512-CeNctRVkKRRVGGwJ3Nb9hoyh0P/+ULMBmLsfXUw6AE17hEH0kVSiwdbnZqgy7G0EhYmEuIRAEIUnwRUSX377Vw==}
     cpu: [arm64]
     os: [win32]
 
-  '@pnpm/exe.win32-x64@12.16.0':
-    resolution: {integrity: sha512-mphDCqBvSu7o8j3DqnVDkpCf0HKaKJjEdlN6ymfpxh4VUYw5SW4zQLGmvjdxUUZZb6nuU/R8bTn2rAdJdYCk5w==}
+  '@pnpm/exe.win32-x64@12.26.0':
+    resolution: {integrity: sha512-p0x3aUOh+4BHLQvvE8DTpCzOYWe9tWdbiqtUwljCSfkXk/OeWTKDlCqzTd3rxAsZhDQkTIULWeMitJZqkWGt6g==}
     cpu: [x64]
     os: [win32]
 
-  pnpm@12.16.0:
-    resolution: {integrity: sha512-6czJGguNUtopfBaEH57gXz3dYxvXV+8mohFofUo43mU8YURTZJKUQ4xYvnTCumLVPmM6ThU3CMASKW0PPuJ7Ng==}
+  pnpm@12.26.0:
+    resolution: {integrity: sha512-W05eCOcD3LyL/gkedH0c9ws0Sdlto5E3sFDLSQTz6qTOPPnkX7CaMpCmTwPY6LNw+VuQ75qTf9APs5+DNINFqQ==}
     engines: {node: '>=18'}
     hasBin: true
 
 snapshots:
 
-  '@pnpm/exe.android-arm64@12.16.0':
+  '@pnpm/exe.android-arm64@12.26.0':
     optional: true
 
-  '@pnpm/exe.android-x64@12.16.0':
+  '@pnpm/exe.android-x64@12.26.0':
     optional: true
 
-  '@pnpm/exe.darwin-arm64@12.16.0':
+  '@pnpm/exe.darwin-arm64@12.26.0':
     optional: true
 
-  '@pnpm/exe.darwin-x64@12.16.0':
+  '@pnpm/exe.darwin-x64@12.26.0':
     optional: true
 
-  '@pnpm/exe.freebsd-x64@12.16.0':
+  '@pnpm/exe.freebsd-x64@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-arm64-musl@12.16.0':
+  '@pnpm/exe.linux-arm64-musl@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-arm64@12.16.0':
+  '@pnpm/exe.linux-arm64@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-ppc64@12.16.0':
+  '@pnpm/exe.linux-loong64@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-riscv64@12.16.0':
+  '@pnpm/exe.linux-ppc64@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-s390x@12.16.0':
+  '@pnpm/exe.linux-riscv64@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-x64-musl@12.16.0':
+  '@pnpm/exe.linux-s390x@12.26.0':
     optional: true
 
-  '@pnpm/exe.linux-x64@12.16.0':
+  '@pnpm/exe.linux-x64-musl@12.26.0':
     optional: true
 
-  '@pnpm/exe.win32-arm64@12.16.0':
+  '@pnpm/exe.linux-x64@12.26.0':
     optional: true
 
-  '@pnpm/exe.win32-x64@12.16.0':
+  '@pnpm/exe.netbsd-x64@12.26.0':
     optional: true
 
-  pnpm@12.16.0:
+  '@pnpm/exe.win32-arm64@12.26.0':
+    optional: true
+
+  '@pnpm/exe.win32-x64@12.26.0':
+    optional: true
+
+  pnpm@12.26.0:
     optionalDependencies:
-      '@pnpm/exe.android-arm64': 12.16.0
-      '@pnpm/exe.android-x64': 12.16.0
-      '@pnpm/exe.darwin-arm64': 12.16.0
-      '@pnpm/exe.darwin-x64': 12.16.0
-      '@pnpm/exe.freebsd-x64': 12.16.0
-      '@pnpm/exe.linux-arm64': 12.16.0
-      '@pnpm/exe.linux-arm64-musl': 12.16.0
-      '@pnpm/exe.linux-ppc64': 12.16.0
-      '@pnpm/exe.linux-riscv64': 12.16.0
-      '@pnpm/exe.linux-s390x': 12.16.0
-      '@pnpm/exe.linux-x64': 12.16.0
-      '@pnpm/exe.linux-x64-musl': 12.16.0
-      '@pnpm/exe.win32-arm64': 12.16.0
-      '@pnpm/exe.win32-x64': 12.16.0
+      '@pnpm/exe.android-arm64': 12.26.0
+      '@pnpm/exe.android-x64': 12.26.0
+      '@pnpm/exe.darwin-arm64': 12.26.0
+      '@pnpm/exe.darwin-x64': 12.26.0
+      '@pnpm/exe.freebsd-x64': 12.26.0
+      '@pnpm/exe.linux-arm64': 12.26.0
+      '@pnpm/exe.linux-arm64-musl': 12.26.0
+      '@pnpm/exe.linux-loong64': 12.26.0
+      '@pnpm/exe.linux-ppc64': 12.26.0
+      '@pnpm/exe.linux-riscv64': 12.26.0
+      '@pnpm/exe.linux-s390x': 12.26.0
+      '@pnpm/exe.linux-x64': 12.26.0
+      '@pnpm/exe.linux-x64-musl': 12.26.0
+      '@pnpm/exe.netbsd-x64': 12.26.0
+      '@pnpm/exe.win32-arm64': 12.26.0
+      '@pnpm/exe.win32-x64': 12.26.0
 
 ---
 lockfileVersion: '9.0'
@@ -186,8 +205,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13
       '@microsoft/copilot-sdk':
-        specifier: 2.0.9-unstable.47594419563.gbb95951
-        version: 2.0.9-unstable.47594419563.gbb95951
+        specifier: 2.0.11
+        version: 2.0.11
       '@parcel/watcher':
         specifier: ^2.5.6
         version: 2.5.6
@@ -198,8 +217,8 @@ importers:
         specifier: ^0.1.1
         version: 0.1.5
       '@vscode/diff':
-        specifier: 0.0.2-175
-        version: 0.0.2-175
+        specifier: 0.0.2-176
+        version: 0.0.2-176
       '@vscode/fs-copyfile':
         specifier: 2.0.0
         version: 2.0.0
@@ -333,8 +352,8 @@ importers:
         specifier: ^3.2.13
         version: 3.2.13
       '@vscode/diff':
-        specifier: 0.0.2-175
-        version: 0.0.2-175
+        specifier: 0.0.2-176
+        version: 0.0.2-176
       '@vscode/iconv-lite-umd':
         specifier: 0.7.1
         version: 0.7.1
@@ -510,52 +529,52 @@ packages:
   '@microsoft/applicationinsights-shims@2.0.2':
     resolution: {integrity: sha512-PoHEgsnmcqruLNHZ/amACqdJ6YYQpED0KSRe6J7gIJTtpZC1FfFU9b1fmDKDKtFoUSrPzEh1qzO3kmRZP0betg==}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-f3XKtdh/7C8HPKcBVYiWHhh8ueMbQTAqRW/189DfaP+Sgj4iDeAWYZHoVoNNx5BCfzuRwr0Pbk3ix7D9+spKFw==}
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.11':
+    resolution: {integrity: sha512-SNe+SCssuHGjgg9UNmPG+0XJ2ZGJpGsWgnFlgBQND5RSzqgcuhYE20w9nNFEUMODbvDFF110GUJAPpXhYvw/Cw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-00s0ArvM0ylu6LLKN4MlnS/Q4dUrCXqJ3NyX9f0MRxqD2b/b5HdyDoZGYn9SCOSIT661FhhjYJkLpkxAIuSAyw==}
+  '@microsoft/copilot-sdk-darwin-x64@2.0.11':
+    resolution: {integrity: sha512-4AdTahvajQKCuYQtw+brg7LIj50b0Wn+pDpb1B1vafbZ0unabE3DHYhb/nKswPDVBAEf3tf2dWdG60W6xBCzgw==}
     cpu: [x64]
     os: [darwin]
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-xJ5y3j5vf0Duci/V/M9GwM1qQxXjw0B84Z4MJTX3YWukOOsa1pIkUuoN909UcJtmuNkBeyiw8BgDGqwB8ep+1Q==}
+  '@microsoft/copilot-sdk-linux-arm64@2.0.11':
+    resolution: {integrity: sha512-UaSjVOZF3A8ws3MyIcATSBoCj5tO7Aqll+w7954tukYHTtVhZvzpfJPZ1flaW6BCJKUYno7e047dw8tB3UCKTw==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-3JJdy9XeKd7TcsievtczO4P6s4ePIi57K3taJ90xa4g2kRSwjXzDZpIY2xFW4hm2bWf7xapJ9Ne/zeiK/jta+A==}
+  '@microsoft/copilot-sdk-linux-x64@2.0.11':
+    resolution: {integrity: sha512-ij8JsvhcrR3eXa7AAvVNx7XQeSsqG02jF0e31iaMFB64LRCgwb9pvtLx0IdAk0YGF3FFLGk2IgznQN+99eHRSw==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-7jBKEAFzpbNlFd2HLM5+LriScU9RW7ebV0L4/n6Gj4Z0dUIYUGsz+jCUq2Kf0jd4fWjaNbe1oM1sGqF9xbLExA==}
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.11':
+    resolution: {integrity: sha512-3HwHsr9P//qKl7R/aORUHGf1JfwD0Rb+WaqFLhZXi0h6HEszZDN49GdOfU9ztgYaAcyhi4iGKks1BX768vjcpQ==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-81uVMjK2nIGeAmKG+cKJjYzIUdam2nF1I+gq+d56O/vQpimkY2dChA6a9UpDp1cJEYtg0tmSn1EmIM/3GIiRgg==}
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.11':
+    resolution: {integrity: sha512-aEI5DHQGM3dc6teEZkZ2M5xD55mq2W9fhOsdXggZMZtstMLmgruqw7DtjBVyimrLQs4Ds1SCAJk7q8Ws3A/LuA==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-anhoGQw5d2vvC6Jo7gJUgbb6fA1X45LO9I4CXaWLdIQrHPlEoiRdycA6ZId+qomNStkEYgjQjBjTwKkoPmQ1Rg==}
+  '@microsoft/copilot-sdk-win32-arm64@2.0.11':
+    resolution: {integrity: sha512-Fdyjfo6nvfJ2F6RpFke89qzGmmOkxiGPKOXN8Xc4Bq5U1sWAH19knIJ98b9a8scpXq0oFyvkTOKTuTV9bvwqTg==}
     cpu: [arm64]
     os: [win32]
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-NO5thp5oAkEP1RQ2jFhq5nZnvjC6RizZ1Mywk1eNWKTD/P9NcBcPuxTNfiwqw1szl5KkdRVHr7N+esQERHZnaQ==}
+  '@microsoft/copilot-sdk-win32-x64@2.0.11':
+    resolution: {integrity: sha512-RfxSk9jE94AwpvTEgcQKAFfF4SHNpfu3cMmijoB7tTWS2Axu5vzSN9OIsZrJZPiy5FHGEmUQTheqDiaQ/e0y9Q==}
     cpu: [x64]
     os: [win32]
 
-  '@microsoft/copilot-sdk@2.0.9-unstable.47594419563.gbb95951':
-    resolution: {integrity: sha512-bSLRlMvBDaEqkbcehHl/KryVGfHdAdc/sq3+68AfnXMFnJCeLFve0IKVC0fb9BqJab/t5GdPphk7i6kUR2/L0w==}
+  '@microsoft/copilot-sdk@2.0.11':
+    resolution: {integrity: sha512-eS8kz3klqW+5sqRT/exphNOWWfJT4fdat2ChHD3BNWOY4xQma6FKkmxLoW1ZtwLjxv1+2v3G17iKmx6KE7ozxw==}
     engines: {node: ^20.19.0 || >=22.12.0}
 
   '@microsoft/dynamicproto-js@1.1.9':
@@ -578,8 +597,8 @@ packages:
   '@vscode/deviceid@0.1.5':
     resolution: {integrity: sha512-D0be67wWo7WyyBqHnRkL2bK7lp7CDH/EMN4kMV6INoKc7kxRL3nsTtngt9JZrOcZdnW59gquGRk+6KFIDyD3QA==}
 
-  '@vscode/diff@0.0.2-175':
-    resolution: {integrity: sha512-+xoGa66rvn6WQ3VHkOyvBx4g3ltdW0h/mkYvsLVOAIHdozO7BGO6+hvlOIBSC8uBAB6yBPkqvn0IlLcaxhzUFg==}
+  '@vscode/diff@0.0.2-176':
+    resolution: {integrity: sha512-3XqtfKAesjjXJcAzMO50yuyIlL0jc8UZPCsX/2zhS6HjfCvT39NoODUHKnSMcmXiU2wIDWxMdf9/ANj9P76oIA==}
 
   '@vscode/fs-copyfile@2.0.0':
     resolution: {integrity: sha512-ARb4+9rN905WjJtQ2mSBG/q4pjJkSRun/MkfCeRkk7h/5J8w4vd18NCePFJ/ZucIwXx/7mr9T6nz9Vtt1tk7hg==}
@@ -1103,45 +1122,45 @@ snapshots:
 
   '@microsoft/applicationinsights-shims@2.0.2': {}
 
-  '@microsoft/copilot-sdk-darwin-arm64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-darwin-arm64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-darwin-x64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-darwin-x64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-arm64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-linux-arm64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-linux-x64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-linux-x64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-linuxmusl-arm64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-linuxmusl-x64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-arm64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-win32-arm64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk-win32-x64@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk-win32-x64@2.0.11':
     optional: true
 
-  '@microsoft/copilot-sdk@2.0.9-unstable.47594419563.gbb95951':
+  '@microsoft/copilot-sdk@2.0.11':
     dependencies:
       koffi: 3.2.1
       lossless-json: 4.3.3
       vscode-jsonrpc: 10.0.0
       zod: 4.6.7
     optionalDependencies:
-      '@microsoft/copilot-sdk-darwin-arm64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-darwin-x64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-linux-arm64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-linux-x64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-win32-arm64': 2.0.9-unstable.47594419563.gbb95951
-      '@microsoft/copilot-sdk-win32-x64': 2.0.9-unstable.47594419563.gbb95951
+      '@microsoft/copilot-sdk-darwin-arm64': 2.0.11
+      '@microsoft/copilot-sdk-darwin-x64': 2.0.11
+      '@microsoft/copilot-sdk-linux-arm64': 2.0.11
+      '@microsoft/copilot-sdk-linux-x64': 2.0.11
+      '@microsoft/copilot-sdk-linuxmusl-arm64': 2.0.11
+      '@microsoft/copilot-sdk-linuxmusl-x64': 2.0.11
+      '@microsoft/copilot-sdk-win32-arm64': 2.0.11
+      '@microsoft/copilot-sdk-win32-x64': 2.0.11
 
   '@microsoft/dynamicproto-js@1.1.9': {}
 
@@ -1163,7 +1182,7 @@ snapshots:
       fs-extra: 11.2.0
       uuid: 14.0.0
 
-  '@vscode/diff@0.0.2-175': {}
+  '@vscode/diff@0.0.2-176': {}
 
   '@vscode/fs-copyfile@2.0.0':
     dependencies:

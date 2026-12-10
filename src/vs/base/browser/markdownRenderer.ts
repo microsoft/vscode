@@ -321,6 +321,11 @@ export function renderMarkdown(markdown: IMarkdownString, options: MarkdownRende
 			}
 			activateLink(markdown, options, mouseEvent);
 		};
+		disposables.add(DOM.addDisposableListener(outElement, 'mousedown', (e) => {
+			if (e.button === 1 && e.target instanceof Element && e.target.closest('a[data-href]')) {
+				e.preventDefault();
+			}
+		}));
 		disposables.add(DOM.addDisposableListener(outElement, 'click', clickCb));
 		disposables.add(DOM.addDisposableListener(outElement, 'auxclick', clickCb));
 

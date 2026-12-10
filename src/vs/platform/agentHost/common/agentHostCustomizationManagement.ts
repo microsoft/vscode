@@ -95,9 +95,16 @@ export const pluginMarketplaceResultValidator = vObj({
 	managed: vBoolean(),
 	available: vBoolean(),
 	team: vOptionalProp(vBoolean()),
+	autoUpdate: vOptionalProp(vBoolean()),
+	autoUpdateManaged: vOptionalProp(vBoolean()),
 });
 export const pluginMarketplacesResultValidator = vArray(pluginMarketplaceResultValidator);
-export const pluginMarketplaceItemsResultValidator = vArray(vObj({ name: nonEmptyString, description: vOptionalProp(vString()) }));
+export const pluginMarketplaceItemsResultValidator = vArray(vObj({
+	name: nonEmptyString,
+	description: vOptionalProp(vString()),
+	managedDesiredEnabled: vOptionalProp(vBoolean()),
+	assignment: vOptionalProp(vObj({ state: nonEmptyString, reason: vOptionalProp(vString()) })),
+}));
 export const removePluginMarketplaceResultValidator = vObj({ removed: vBoolean(), dependentPlugins: vOptionalProp(vArray(vString())) });
 export const refreshPluginMarketplacesResultValidator = vArray(vObj({ name: nonEmptyString, success: vBoolean(), error: vOptionalProp(vString()) }));
 

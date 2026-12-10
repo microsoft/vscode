@@ -9,7 +9,8 @@ import type { IAgentDecisionsRequest, IAgentDecisionsResult } from '../common/ag
 import { Emitter, Event, Relay } from '../../../base/common/event.js';
 import { Disposable, DisposableStore, IDisposable, IReference, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { equals } from '../../../base/common/objects.js';
-import { constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { autorun, constObservable, derived, IObservable, ISettableObservable, observableValue, observableFromEvent } from '../../../base/common/observable.js';
+import { toErrorMessage } from '../../../base/common/errorMessage.js';
 import { mark } from '../../../base/common/performance.js';
 import { StopWatch } from '../../../base/common/stopwatch.js';
 import { Schemas } from '../../../base/common/network.js';
@@ -45,6 +46,7 @@ import type { OtlpExportLogsParams } from '../common/state/protocol/channels-otl
 import { AgentHostStartupTelemetry } from '../common/agentHostStartupTelemetry.js';
 import { reviveConnectionDiagnosticError } from '../common/connectionDiagnostics.js';
 import type { IAgentHostMcpAuthenticationRequest } from '../common/agentHostExtensionProtocol.js';
+import type { IAgentHostDevTunnelStatus } from '../common/meta/agentHostDevTunnelMeta.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from '../common/agentHostSavedChat.js';
 import type { AgentCanvasOpenAnswer, AgentCanvasOpenResult, AgentProvider, AgentSandboxCertificateOperation, IAgentCustomizationInstallationApplyRequest, IAgentCustomizationInstallationPreparation, IAgentSandboxRequirementsReport, IAgentSandboxRequirementsVerification } from '../common/agent.js';
 import { AgentHostClientConnectionKind } from '../common/agentHostTelemetry.js';
@@ -71,6 +73,10 @@ import {
 	type IAgentExtensionInventory,
 	IAgentHostInspectInfo,
 	type IAgentHostDebugLogsArtifact,
+	type AgentHostDevTunnelResponse,
+	AgentHostDevTunnelError,
+	type IAgentHostDevTunnelRequest,
+	type IAgentHostDevTunnelSharingHandler,
 	IAgentHostManagementService,
 	IAgentHostManagedSettingsDiagnostics,
 	IAgentHostNetworkDiagnosticsInfo,
@@ -208,6 +214,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	private _protocolClient: AgentHostProtocolClient | undefined;
 	private _mcpAuthenticationHandler: ((request: IAgentHostMcpAuthenticationRequest) => Promise<boolean>) | undefined;
 	private readonly _recentFoldersProviders = new Set<() => readonly URI[]>();
+	private readonly _devTunnelSharingHandler = observableValue<IAgentHostDevTunnelSharingHandler | undefined>(this, undefined);
+	private _devTunnelSharingStatus: IAgentHostDevTunnelStatus | undefined;
 	private _connectStarted = false;
 	private _didAcquireInitialMessagePort = false;
 	private _didConnectInitially = false;
@@ -313,6 +321,45 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		this._register(toDisposable(() => ipcRenderer.removeListener(AgentHostWillRestartIpcChannel, onWillRestart)));
 		this._register(this._configurationService.onDidChangeConfiguration(() => this._forwardOTelPolicy()));
 		this._register(this._otelPolicyReadiness.onDidChange(() => this._forwardOTelPolicy()));
+		this._register(autorun(reader => {
+			// Only the window contribution that shares this computer's Dev Tunnel reports it, so other windows leave management alone.
+			const handler = this._devTunnelSharingHandler.read(reader);
+			if (!handler || this._connection.read(reader) === undefined) {
+				return;
+			}
+			const management = this._getManagementService();
+			// A restarted agent host has to learn the status again.
+			if (this._devTunnelSharingStatus) {
+				management.setDevTunnelStatus(this._devTunnelSharingStatus).catch(error => this._logService.warn(`${LOG_PREFIX} Failed to report the Dev Tunnel status`, error));
+			}
+			reader.store.add(management.onDidRequestDevTunnel(request => void this._handleDevTunnelRequest(management, handler, request)));
+		}));
+	}
+
+	/** Handles the request if this window claims it first, as each window receives it. */
+	private async _handleDevTunnelRequest(management: IAgentHostManagementService, handler: IAgentHostDevTunnelSharingHandler, request: IAgentHostDevTunnelRequest): Promise<void> {
+		try {
+			if (!await management.claimDevTunnelRequest(request.id)) {
+				return;
+			}
+			let response: AgentHostDevTunnelResponse;
+			try {
+				if (request.action === 'share') {
+					if (!request.accountId) {
+						throw new Error('The GitHub environment has no account.');
+					}
+					response = { tunnel: await handler.share(request.accountId) };
+				} else {
+					await handler.stop();
+					response = {};
+				}
+			} catch (error) {
+				response = { error: toErrorMessage(error), ...(error instanceof AgentHostDevTunnelError ? { reason: error.reason } : {}) };
+			}
+			await management.completeDevTunnelRequest(request.id, response);
+		} catch (error) {
+			this._logService.error(`${LOG_PREFIX} Failed to handle a Dev Tunnel request`, error);
+		}
 	}
 
 	startAgentHost(): void {
@@ -537,6 +584,28 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		});
 	}
 
+	registerDevTunnelSharingHandler(handler: IAgentHostDevTunnelSharingHandler): IDisposable {
+		if (this._devTunnelSharingHandler.get()) {
+			throw new Error('Dev Tunnel sharing handler is already registered');
+		}
+		this._devTunnelSharingHandler.set(handler, undefined);
+		return toDisposable(() => {
+			if (this._devTunnelSharingHandler.get() === handler) {
+				this._devTunnelSharingHandler.set(undefined, undefined);
+			}
+		});
+	}
+
+	setDevTunnelSharingStatus(status: IAgentHostDevTunnelStatus): void {
+		if (equals(this._devTunnelSharingStatus, status)) {
+			return;
+		}
+		this._devTunnelSharingStatus = status;
+		if (this._connection.get() !== undefined) {
+			this._getManagementService().setDevTunnelStatus(status).catch(error => this._logService.warn(`${LOG_PREFIX} Failed to report the Dev Tunnel status`, error));
+		}
+	}
+
 	listSessions(): Promise<IAgentSessionMetadata[]> {
 		this._startupTelemetry?.sessionListRequested();
 		if (!this._didStartInitialSessionList) {
@@ -560,7 +629,9 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 	}
 
 	createSession(config?: IAgentCreateSessionConfig): Promise<URI> {
-		if (config?.provider === 'copilotcli' && config.workingDirectories?.length === 1 && config.workingDirectories[0].scheme === Schemas.file) {
+		if (config?.provider === 'copilotcli' && !config.workingDirectories?.length) {
+			config = { ...config, sessionSyncWorkspace: { kind: 'workspaceless' } };
+		} else if (config?.provider === 'copilotcli' && config.workingDirectories?.length === 1 && config.workingDirectories[0].scheme === Schemas.file) {
 			const directory = config.workingDirectories[0];
 			const explicitWorkspace = readSessionMultiRootMetadata(config._meta);
 			const editorFolder = getAgentHostClientType(this._clientInfo) === AgentHostClientType.EditorWindow
@@ -802,6 +873,18 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return client.refreshPluginMarketplaces!(provider, session, name, chat);
 	}
 
+	checkPluginUpdates(provider: string, session: URI, chat?: URI) {
+		return this._getManagementService().checkPluginUpdates(provider, session, chat);
+	}
+
+	updatePlugins(provider: string, plugins?: readonly string[], session?: URI, chat?: URI) {
+		return this._getManagementService().updatePlugins(provider, plugins, session, chat);
+	}
+
+	setPluginMarketplaceAutoUpdate(provider: string, name: string, enabled: boolean) {
+		return this._getManagementService().setPluginMarketplaceAutoUpdate(provider, name, enabled);
+	}
+
 	async searchCustomizationMarketplace(provider: string, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {
 		return (await this._getPluginManagementClient(true)).searchCustomizationMarketplace!(provider, session, request);
 	}
@@ -834,8 +917,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().sessionConfigCompletions(params);
 	}
 
-	completions(params: CompletionsParams): Promise<CompletionsResult> {
-		return this._requireClient().completions(params);
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> {
+		return this._requireClient().completions(chat, params);
 	}
 
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> {

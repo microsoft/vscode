@@ -78,7 +78,7 @@ export class AgentHostCommitOperationHandler implements IChangesetOperationHandl
 		if (!await this._gitService.getRepositoryRoot(workingDirectory)) {
 			throw new ProtocolError(JsonRpcErrorCodes.InternalError, localize('agentHost.changeset.commit.notGitRepository', "Changeset owner's working directory is not a Git repository: {0}", sessionUri));
 		}
-		const branchName = (await this._gitService.getCurrentBranchName?.(workingDirectory))
+		const branchName = (await this._gitService.getCurrentBranchName(workingDirectory))
 			?? await this._gitService.getCurrentBranch(workingDirectory);
 
 		const hasUncommitted = await this._gitService.hasUncommittedChanges(workingDirectory);

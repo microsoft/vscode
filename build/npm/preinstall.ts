@@ -8,7 +8,7 @@ import * as os from 'os';
 import { isCloudSandbox } from './cloudSandbox.ts';
 import { checkPackageManager, getPinnedPnpmVersion } from '../lib/pnpm.ts';
 import { getNodeGypHeadersDirectory, installNodeGypHeaders } from './nodeGypHeaders.ts';
-import { readNativeBuildConfig } from './pnpm/nativeBuildEnv.ts';
+import { headerOverlayDir, readNativeBuildConfig } from './pnpm/nativeBuildEnv.ts';
 
 if (!process.env.npm_config_node_gyp) {
 	// pnpm passes the node-gyp that it builds native modules with to the scripts it runs.
@@ -140,7 +140,7 @@ async function installHeaders() {
 	if (local !== undefined) {
 		const localHeaderPath = getNodeGypHeadersDirectory(local.target);
 		if (localHeaderPath && fs.existsSync(localHeaderPath)) {
-			copyCustomHeaders(path.join(import.meta.dirname, 'headers'), localHeaderPath);
+			copyCustomHeaders(headerOverlayDir, localHeaderPath);
 		}
 	}
 }

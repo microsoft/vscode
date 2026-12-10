@@ -35,18 +35,20 @@ import type { IDevContainerAgentHostMainService } from './devContainerAgentHost.
 import type { IConnectionDiagnosticError } from './connectionDiagnostics.js';
 import type { IAgentHostGitHubEnvironmentRegistration, IAgentHostMcpAuthenticationRequest } from './agentHostExtensionProtocol.js';
 import type { IAgentHostGitHubEnvironmentStatus } from './meta/agentHostGitHubEnvironmentMeta.js';
+import type { AgentHostDevTunnelErrorReason, IAgentHostDevTunnel, IAgentHostDevTunnelStatus } from './meta/agentHostDevTunnelMeta.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { IAgentHostSavedChat, IAgentHostSavedChatContinuation, IAgentHostSavedChatContinuationResult } from './agentHostSavedChat.js';
 import type { CompletionsParams, CompletionsResult, CreateTerminalParams, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { AutomationCapabilities, InitializeResult } from './state/protocol/common/commands.js';
 import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } from './state/protocol/channels-changeset/commands.js';
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from './state/protocol/channels-automation/commands.js';
+import type { AutomationEntry } from './state/protocol/channels-automation/state.js';
 import type { ActionEnvelope, ClientAutomationAction, ClientAutomationRunAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, ChatAction, TerminalAction, ClientAnnotationsAction, ClientChangesetAction } from './state/sessionActions.js';
 import type { ContentEncoding, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWatchState, ResourceWriteParams, ResourceWriteResult, CreateResourceWatchParams, CreateResourceWatchResult, IStateSnapshot } from './state/sessionProtocol.js';
 import { ComponentToState, StateComponents, type RootState } from './state/sessionState.js';
 import type { ModelSourceRegistration } from './state/protocol/state.js';
 import type { ISessionArtifact } from './sessionArtifacts.js';
-import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
+import { type AgentCanvasDefinitionSnapshot, type AgentProvider, type AgentSandboxCertificateOperation, type IAgentSandboxRequirementsReport, type IAgentSandboxRequirementsVerification, CLAUDE_AGENT_PROVIDER_ID, CODEX_AGENT_PROVIDER_ID, type AuthenticateParams, type AuthenticateResult, type IAgentCanvasCloseRequest, type IAgentCanvasOpenRequest, type AgentCanvasOpenAnswer, type AgentCanvasOpenResult, type IAgentCreateChatRequestOptions, type IAgentCreateChatWorkspace, type IAgentCreateSessionConfig, type IAgentCustomizationInstallation, type IAgentCustomizationInstallationApplyRequest, type IAgentCustomizationInstallationApplyResult, type IAgentCustomizationInstallationPreparation, type IAgentCustomizationInstallationRequest, type IAgentCustomizationMarketplaceSearchRequest, type IAgentCustomizationMarketplaceSearchResult, type IAgentExtensionInventory, type IAgentHostManagedSettingsSnapshot, type IAgentHostNetworkEndpoint, type IAgentManagedPluginRetryEntry, type IAgentModelInfo, type IAgentPluginInstallation, type IAgentPluginInstallRequest, type IAgentPluginMarketplace, type IAgentPluginMarketplaceItem, type IAgentPluginMarketplaceRefreshResult, type IAgentPluginMarketplaceRemoveResult, type IAgentPluginUninstallRequest, type IAgentPluginUpdateCheck, type IAgentPluginUpdateResult, type IAgentResolveSessionConfigParams, type IAgentSessionConfigCompletionsParams, type IAgentSessionMetadata, type IMcpNotification, type IAgentImportChatOptions, type IAgentHostShutdownOptions } from './agent.js';
 
 // ---- Provider-model re-exports (compatibility) ------------------------------
 // New provider code imports these from agent.ts.
@@ -958,6 +960,35 @@ export interface IAgentHostModelSourceRegistration {
 	readonly registration: ModelSourceRegistration;
 }
 
+/** Asks a window to share this computer through a Dev Tunnel next to its GitHub environment, or to stop. */
+export interface IAgentHostDevTunnelRequest {
+	readonly id: string;
+	readonly action: 'share' | 'stop';
+	/** For `share`: the GitHub account of the GitHub environment, whose Dev Tunnels sign-in this computer uses. */
+	readonly accountId?: string;
+}
+
+/** How a window handled an {@link IAgentHostDevTunnelRequest}: the shared tunnel, nothing when it stopped, or why it failed. */
+export type AgentHostDevTunnelResponse = { readonly tunnel?: IAgentHostDevTunnel } | { readonly error: string; readonly reason?: AgentHostDevTunnelErrorReason };
+
+/** Thrown by an {@link IAgentHostDevTunnelSharingHandler} with a reason that clients explain in their own words. */
+export class AgentHostDevTunnelError extends Error {
+	constructor(readonly reason: AgentHostDevTunnelErrorReason, message: string) {
+		super(message);
+	}
+}
+
+/** Shares this computer through its application's Dev Tunnel next to its GitHub environment. */
+export interface IAgentHostDevTunnelSharingHandler {
+	/**
+	 * Shares this computer through a Dev Tunnel with a Dev Tunnels sign-in for the given GitHub account, without
+	 * prompting, or resolves to the tunnel already shared that way.
+	 */
+	share(accountId: string): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link share}. */
+	stop(): Promise<void>;
+}
+
 /**
  * Recent session activity of one agent provider, counted from the host's
  * session registry. Contains only counts.
@@ -994,6 +1025,17 @@ export interface IAgentHostManagementService {
 	 * relay lane times out.
 	 */
 	getRemoteDeviceCount(): Promise<number>;
+	/**
+	 * Fires when a client of this computer's GitHub environment asks to share or stop sharing it through a Dev Tunnel.
+	 * Every window receives it; the one whose {@link claimDevTunnelRequest} succeeds handles it and calls
+	 * {@link completeDevTunnelRequest}.
+	 */
+	readonly onDidRequestDevTunnel: Event<IAgentHostDevTunnelRequest>;
+	/** Resolves to `true` for the first window that claims the request, which then has to complete it. */
+	claimDevTunnelRequest(id: string): Promise<boolean>;
+	completeDevTunnelRequest(id: string, response: AgentHostDevTunnelResponse): Promise<void>;
+	/** Reports the Dev Tunnel this computer is shared through next to its GitHub environment. */
+	setDevTunnelStatus(status: IAgentHostDevTunnelStatus): Promise<void>;
 
 	/**
 	 * Local-only compatibility path for session fields not yet represented by
@@ -1038,6 +1080,9 @@ export interface IAgentHostManagementService {
 	closeSessionCanvas(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	/** Local-only bridge for retrying the plugins a live chat's managed settings require. */
 	retryManagedPlugins(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentManagedPluginRetryEntry[]>;
+	checkPluginUpdates(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	updatePlugins(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	setPluginMarketplaceAutoUpdate(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	/**
 	 * Local-only bridge for the owning client process to report whether the
 	 * machine is fully awake, rather than asleep or in a background maintenance wake.
@@ -1132,7 +1177,7 @@ export interface IAgentService {
 	/** Records a verified Copilot continuation and archives only safely covered saved chats. */
 	completeSavedChatContinuation?(request: IAgentHostSavedChatContinuation): Promise<IAgentHostSavedChatContinuationResult>;
 	/** Removes an Automation and returns exact backend session URIs deleted by this request. */
-	deleteAutomation?(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string): Promise<readonly string[]>;
+	deleteAutomation?(resource: string, deleteHistory: boolean, legacySessions?: readonly URI[], requestId?: string, precondition?: AutomationOperationPrecondition): Promise<readonly string[]>;
 	acknowledgeAutomationDeletion?(requestId: string): Promise<void>;
 	/** Permanently adopts an external session without sending a message, and resolves to the session's exact resource. */
 	importSession?(session: URI, options?: IAgentImportSessionOptions): Promise<URI | void>;
@@ -1186,6 +1231,9 @@ export interface IAgentService {
 	browsePluginMarketplace?(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
 	removePluginMarketplace?(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refreshPluginMarketplaces?(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations?(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
 	prepareCustomizationInstallation?(provider: AgentProvider, session: URI, request: IAgentCustomizationInstallationRequest | { readonly installationId: string }): Promise<IAgentCustomizationInstallationPreparation>;
@@ -1237,7 +1285,9 @@ export interface IAgentService {
 	 * Return completion items for a partially-typed input (e.g. an `@`-mention
 	 * inside a user message the user is composing). Delegates to a pluggable
 	 * set of {@link IAgentHostCompletionItemProvider}s registered with the
-	 * agent host.
+	 * agent host. `params.channel` is the chat URI (`ahp-chat:`) the user is
+	 * composing in; a session URI is also accepted from older clients to mean
+	 * that session's default chat.
 	 *
 	 * Note: this method does not accept a {@link CancellationToken} because
 	 * `CancellationToken`s do not round-trip through the IPC boundary today
@@ -1383,7 +1433,7 @@ export interface IAgentService {
 	/** Turns the `multipleChatProviders.enabled` host setting on, as a client mirroring it would. */
 	enableMultipleChatProviders?(): void;
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
-	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
+	runAutomation(params: RunAutomationParams, precondition?: AutomationOperationPrecondition): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
 
 	/**
@@ -1397,8 +1447,9 @@ export interface IAgentService {
 	 * rather than {@link URI} objects so that authority-less scheme URIs
 	 * like `ahp-root://` survive the wire format without normalization.
 	 * Queued dispatches return a promise that settles after application or rejection.
+	 * `automationPrecondition` applies to Automation update and removal actions.
 	 */
-	dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContext?: IAgentHostClientTelemetryContext, credentials?: IAgentHostCredentialSource): void | Promise<void>;
+	dispatchAction(channel: string, action: SessionAction | ChatAction | TerminalAction | ClientChangesetAction | ClientAnnotationsAction | IRootConfigChangedAction | ClientAutomationAction | ClientAutomationRunAction, clientId: string, clientSeq: number, clientContext?: IAgentHostClientTelemetryContext, credentials?: IAgentHostCredentialSource, automationPrecondition?: AutomationOperationPrecondition): void | Promise<void>;
 
 	/**
 	 * List the contents of a directory on the agent host's filesystem.
@@ -1467,6 +1518,12 @@ export interface IAgentService {
 	 */
 	onResourceWatchUnsubscribed(channel: string): boolean;
 }
+
+/**
+ * Runs in the host's Automation mutation queue just before an operation on an existing Automation is applied, with
+ * the Automation as it is then and the sessions the operation would delete. Throwing rejects the operation.
+ */
+export type AutomationOperationPrecondition = (automation: AutomationEntry, deletedSessions: readonly string[]) => void | Promise<void>;
 
 /** Options for {@link IAgentService.importSession}. Whether to reload a loaded chat is the host's decision. */
 export type IAgentImportSessionOptions = Pick<IAgentImportChatOptions, 'takeOver'>;
@@ -1677,7 +1734,8 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	closeSessionCanvas?(session: URI, request: IAgentCanvasCloseRequest, chat: URI): Promise<void>;
 	resolveSessionConfig(params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult>;
 	sessionConfigCompletions(params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult>;
-	completions(params: CompletionsParams): Promise<CompletionsResult>;
+	/** Return input completion items for `chat`, the chat (`ahp-chat:`) the user is composing in. */
+	completions(chat: URI, params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult>;
 	listAutomationTriggerDefinitions(params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult>;
 	runAutomation(params: RunAutomationParams): Promise<RunAutomationResult>;
 	fetchAutomationRuns(params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult>;
@@ -1766,6 +1824,20 @@ export interface IAgentConnection extends Partial<IAgentHostCustomizationManagem
 	registerGitHubEnvironment?(accountId: string, credential: string, name?: string): Promise<IAgentHostGitHubEnvironmentRegistration>;
 	unregisterGitHubEnvironment?(accountId: string): Promise<void>;
 
+	// ---- Dev Tunnel -------------------------------------------------------
+	/**
+	 * The Dev Tunnel the host is shared through next to the GitHub environment this connection reaches it through, or
+	 * `undefined` while the host does not offer the `vscode.devTunnel` capability to this connection.
+	 */
+	readonly devTunnel?: IObservable<IAgentHostDevTunnelStatus | undefined>;
+	/**
+	 * Asks the host to also share itself through a Dev Tunnel, with its own Dev Tunnels sign-in, and resolves to the
+	 * tunnel. Requires the `vscode.devTunnel` capability.
+	 */
+	shareDevTunnel?(): Promise<IAgentHostDevTunnel>;
+	/** Stops a Dev Tunnel shared with {@link shareDevTunnel}. */
+	stopDevTunnel?(): Promise<void>;
+
 	// ---- Filesystem operations ----------------------------------------------
 	/** Estimates reclaimable allocation on local or remote hosts, optionally cached for an idle session. Unsupported hosts must not fall back to per-file RPCs. */
 	measureWorktreeDiskUsage?(root: URI, token: CancellationToken, session?: URI): Promise<number | undefined>;
@@ -1808,6 +1880,13 @@ export interface IAgentHostService extends IAgentConnection {
 	sealMissionControlCredential?(request: IMissionControlCredentialSealingRequest): Promise<string>;
 	getMissionControlEnvironmentId?(): Promise<string | undefined>;
 	getMissionControlEnvironmentName?(): Promise<string | undefined>;
+	/**
+	 * Handles requests of clients of this computer's GitHub environment to also share it through a Dev Tunnel; one
+	 * window handles each request. Available only through the local native Agent Host management connection.
+	 */
+	registerDevTunnelSharingHandler?(handler: IAgentHostDevTunnelSharingHandler): IDisposable;
+	/** Reports the Dev Tunnel this computer is shared through next to its GitHub environment, also to a restarted Agent Host. */
+	setDevTunnelSharingStatus?(status: IAgentHostDevTunnelStatus): void;
 	/**
 	 * The number of other devices connected to this computer through Remote Connections, `0` while the Agent Host is
 	 * not connected. Available only through the local native Agent Host management connection.
@@ -1861,6 +1940,12 @@ export interface IAgentHostService extends IAgentConnection {
 	browsePluginMarketplace?(provider: AgentProvider, session: URI | undefined, name: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceItem[]>;
 	removePluginMarketplace?(provider: AgentProvider, session: URI, name: string, force?: boolean, chat?: URI): Promise<IAgentPluginMarketplaceRemoveResult>;
 	refreshPluginMarketplaces?(provider: AgentProvider, session: URI, name?: string, chat?: URI): Promise<readonly IAgentPluginMarketplaceRefreshResult[]>;
+	/** Compare installed plugins with cached catalogs in a live chat. An entry with `error` has unknown availability. */
+	checkPluginUpdates?(provider: AgentProvider, session: URI, chat?: URI): Promise<readonly IAgentPluginUpdateCheck[]>;
+	/** Update the given plugin specs, or all installed plugins when omitted, then reload live chats. */
+	updatePlugins?(provider: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI): Promise<readonly IAgentPluginUpdateResult[]>;
+	/** Persist the runtime's per-marketplace `autoUpdate` user setting. */
+	setPluginMarketplaceAutoUpdate?(provider: AgentProvider, name: string, enabled: boolean): Promise<void>;
 	searchCustomizationMarketplace?(provider: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult>;
 	listCustomizationInstallations?(provider: AgentProvider, session: URI): Promise<readonly IAgentCustomizationInstallation[]>;
 	/** Returns a review or a configuration request, bound to the exact backend session by an ownership token. */

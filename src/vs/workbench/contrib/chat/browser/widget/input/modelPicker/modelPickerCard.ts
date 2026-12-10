@@ -26,7 +26,7 @@ import { createMessageBanner, HYDRA_FUSION_LEARN_MORE_URL, repeatsMessageBanner 
 import { getChangedModelConfigProperties, getModelConfigChoices, getModelConfigProperty, getModelConfigValueLabel, IModelConfigProperty, IModelConfigurationAccess, isExtendedContext, MODEL_CONFIG_GROUP_CONTEXT, MODEL_CONFIG_GROUP_EFFORT, ModelConfigChangeListener, setModelConfigValues } from './modelPickerModelConfig.js';
 import { getCategoryLabel, getPriceCategoryLabel, getRoutingModelBadge, isAutoModel, isHighCostCategory, isHydraFusionModel, isMultiplierPricing } from './modelPickerPresentation.js';
 import { IModelSpeedVariants } from './modelPickerVariants.js';
-import { getOrganizationDefaultDescription } from './modelPickerBadges.js';
+import { getOrganizationDefaultDescription, IOrganizationDefaultModel } from './modelPickerBadges.js';
 import { IModelPickerComparisonVariant } from './modelPickerComparison.js';
 
 /**
@@ -75,7 +75,7 @@ export interface IModelCardOptions {
 	/** Whether the model is pinned, when pinning is offered here. */
 	readonly isPinned?: boolean;
 	/** The organization default represented by this card, including either speed variant. */
-	readonly organizationDefaultModel?: ILanguageModelChatMetadataAndIdentifier;
+	readonly organizationDefault?: IOrganizationDefaultModel;
 	/** The caller mounts the header separately from the scrollable card body. */
 	readonly externalHeader?: boolean;
 	readonly onTogglePin?: (pinned: boolean) => void;
@@ -217,7 +217,7 @@ export class ModelCard extends DisposableStore {
 		const disclosureChanged = options.pricingDisclosure !== this._options.pricingDisclosure;
 		const alternativeChanged = !routingAlternativesEqual(options.routingAlternatives, this._options.routingAlternatives);
 		const choicesChanged = !modelChoicesEqual(options.modelChoices, this._options.modelChoices) || options.name !== this._options.name || options.description !== this._options.description;
-		const changed = options.model !== this._options.model || options.isPinned !== this._options.isPinned || options.organizationDefaultModel !== this._options.organizationDefaultModel || options.externalHeader !== this._options.externalHeader || disclosureChanged || alternativeChanged || choicesChanged;
+		const changed = options.model !== this._options.model || options.isPinned !== this._options.isPinned || options.organizationDefault !== this._options.organizationDefault || options.externalHeader !== this._options.externalHeader || disclosureChanged || alternativeChanged || choicesChanged;
 		if (options.model.identifier !== this._options.model.identifier) {
 			this._configurationChangeVersion++;
 		}
@@ -364,8 +364,8 @@ export class ModelCard extends DisposableStore {
 		const context = this._configProperty(MODEL_CONFIG_GROUP_CONTEXT);
 
 		this._renderHeader();
-		if (this._options.organizationDefaultModel) {
-			dom.append(this.element, dom.$('.chat-model-card-description.chat-model-card-org-default', undefined, getOrganizationDefaultDescription(this._options.organizationDefaultModel.metadata.name)));
+		if (this._options.organizationDefault) {
+			dom.append(this.element, dom.$('.chat-model-card-description.chat-model-card-org-default', undefined, getOrganizationDefaultDescription(this._options.organizationDefault)));
 		}
 		const tooltip = this._options.description ?? metadata.tooltip;
 		if (tooltip) {

@@ -15,7 +15,7 @@ import { CommentMenus } from './commentMenus.js';
 import { ICellRange } from '../../notebook/common/notebookRange.js';
 import { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-import { COMMENTS_SECTION, ICommentsConfiguration } from '../common/commentsConfiguration.js';
+import { COMMENTS_SECTION, COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING, CommentThreadStyle, ICommentsConfiguration } from '../common/commentsConfiguration.js';
 import { IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 import { CommentContextKeys } from '../common/commentContextKeys.js';
@@ -23,8 +23,31 @@ import { ILogService } from '../../../../platform/log/common/log.js';
 import { CommentsModel, ICommentsModel } from './commentsModel.js';
 import { IModelService } from '../../../../editor/common/services/model.js';
 import { Schemas } from '../../../../base/common/network.js';
+import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 
 export const ICommentService = createDecorator<ICommentService>('commentService');
+
+/**
+ * What a user did with comments: started a new thread, submitted a comment or reply, toggled a reaction, or ran one
+ * of a thread's additional actions, such as resolving it.
+ */
+export type CommentUserAction = 'startThread' | 'submit' | 'react' | 'threadAction';
+
+type CommentActionEvent = {
+	action: CommentUserAction;
+	threadStyle: CommentThreadStyle;
+	commentCount: number;
+	extensionId: string;
+};
+
+type CommentActionClassification = {
+	owner: 'alexr00';
+	comment: 'A user action on comments, such as submitting a comment or a reply, to measure engagement with comments and compare it between comment thread styles.';
+	action: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'What the user did: startThread (started a new thread), submit (submitted a comment or reply), react (toggled a reaction) or threadAction (ran an additional action of a thread, such as resolving it).' };
+	threadStyle: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'How comment threads are shown in the editor: inline or floating.' };
+	commentCount: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; isMeasurement: true; comment: 'The number of comments in the thread before the action. 0 when submitting starts a new thread.' };
+	extensionId: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The extension that provides the comments, or empty when VS Code provides them.' };
+};
 
 interface IResourceCommentThreadEvent {
 	resource: URI;
@@ -56,6 +79,8 @@ export interface INotebookCommentThreadChangedEvent extends CommentThreadChanged
 export interface ICommentController {
 	id: string;
 	label: string;
+	/** The extension that registered the controller, or `undefined` when VS Code registered it. */
+	readonly extensionId?: string;
 	features: {
 		reactionGroup?: CommentReaction[];
 		reactionHandler?: boolean;
@@ -115,6 +140,11 @@ export interface ICommentService {
 	updateCommentingRanges(ownerId: string, resourceHints?: CommentingRangeResourceHint): void;
 	hasReactionHandler(uniqueOwner: string): boolean;
 	toggleReaction(uniqueOwner: string, resource: URI, thread: CommentThread<IRange | ICellRange>, comment: Comment, reaction: CommentReaction): Promise<void>;
+	/**
+	 * Logs what a user did with the comments of a controller.
+	 * @param commentCount The number of comments in the thread before the action.
+	 */
+	logCommentAction(uniqueOwner: string, action: CommentUserAction, commentCount: number): void;
 	setActiveEditingCommentThread(commentThread: CommentThread<IRange | ICellRange> | null): void;
 	setCurrentCommentThread(commentThread: CommentThread<IRange | ICellRange> | undefined): void;
 	setActiveCommentAndThread(uniqueOwner: string, commentInfo: { thread: CommentThread<IRange | ICellRange>; comment?: Comment } | undefined): Promise<void>;
@@ -193,7 +223,8 @@ export class CommentService extends Disposable implements ICommentService {
 		@IContextKeyService contextKeyService: IContextKeyService,
 		@IStorageService private readonly storageService: IStorageService,
 		@ILogService private readonly logService: ILogService,
-		@IModelService private readonly modelService: IModelService
+		@IModelService private readonly modelService: IModelService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService
 	) {
 		super();
 		this._handleConfiguration();
@@ -449,10 +480,23 @@ export class CommentService extends Disposable implements ICommentService {
 		const commentController = this._commentControls.get(uniqueOwner);
 
 		if (commentController) {
-			return commentController.toggleReaction(resource, thread, comment, reaction, CancellationToken.None);
+			const commentCount = thread.comments?.length ?? 0;
+			await commentController.toggleReaction(resource, thread, comment, reaction, CancellationToken.None);
+			this.logCommentAction(uniqueOwner, 'react', commentCount);
 		} else {
 			throw new Error('Not supported');
 		}
+	}
+
+	logCommentAction(uniqueOwner: string, action: CommentUserAction, commentCount: number): void {
+		const controller = this._commentControls.get(uniqueOwner);
+		this.telemetryService.publicLog2<CommentActionEvent, CommentActionClassification>('comments/action', {
+			action,
+			// Threads are shown inline for any value other than floating, which the setting can hold when it was edited by hand.
+			threadStyle: this.configurationService.getValue<CommentThreadStyle>(COMMENTS_THREAD_EXPERIMENTAL_STYLE_SETTING) === 'floating' ? 'floating' : 'inline',
+			commentCount,
+			extensionId: controller?.extensionId ?? '',
+		});
 	}
 
 	hasReactionHandler(uniqueOwner: string): boolean {
