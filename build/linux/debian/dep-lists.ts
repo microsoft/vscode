@@ -21,6 +21,7 @@ export const recommendedDeps = [
 	'libvulkan1', // Move to additionalDeps once support for Trusty and Jessie are dropped.
 	'bubblewrap', // agent command sandboxing
 	'socat', // agent command sandboxing
+	'libssl3t64 | libssl3', // OpenSSL 3, loaded dynamically by vsce-sign, which doesn't support OpenSSL 4.
 ];
 
 export const referenceGeneratedDepsByArch = {

@@ -21,10 +21,14 @@ export function getAdditionalDeps(arch: RpmArchString): string[] {
 	];
 }
 
-export const recommendedDeps = [
-	'bubblewrap', // agent command sandboxing
-	'socat', // agent command sandboxing
-];
+// Dependencies that we can only recommend since some of the older distros don't provide them.
+export function getRecommendedDeps(arch: RpmArchString): string[] {
+	return [
+		'bubblewrap', // agent command sandboxing
+		'socat', // agent command sandboxing
+		arch === 'armv7hl' ? 'libssl.so.3' : 'libssl.so.3()(64bit)', // OpenSSL 3, loaded dynamically by vsce-sign, which doesn't support OpenSSL 4.
+	];
+}
 
 export const referenceGeneratedDepsByArch = {
 	'x86_64': [
