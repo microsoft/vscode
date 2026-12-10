@@ -53,6 +53,8 @@ import { AHP_SESSION_NOT_FOUND, AhpErrorCodes, ClientProtocolError, JsonRpcError
 import type { AgentChatMoveDestination } from '../../../../../../platform/agentHost/common/agentHostChatMove.js';
 import { PROTOCOL_VERSION } from '../../../../../../platform/agentHost/common/state/protocol/version/registry.js';
 import { SessionConfigKey } from '../../../../../../platform/agentHost/common/sessionConfigKeys.js';
+import { AgentHostSandboxConfigKey, sandboxConfigSchema } from '../../../../../../platform/agentHost/common/sandboxConfigSchema.js';
+import { AgentHostSandboxSource } from '../../../../../../workbench/services/agentHost/common/agentHostSandboxSource.js';
 import { getWorkingDirectoryKey, getWorkingDirectoryScopeId } from '../../../../../../platform/agentHost/common/agentHostWorkingDirectories.js';
 import { buildBranchChangesetUri, buildFolderChangesetOwnerUri } from '../../../../../../platform/agentHost/common/changesetUri.js';
 import { withSessionNonRepositoryFolders } from '../../../../../../platform/agentHost/common/meta/agentSessionNonRepositoryFoldersMeta.js';
@@ -125,6 +127,8 @@ import { ICopilotHomeService } from '../../../../../../platform/environment/comm
 import { TestCopilotHomeService } from '../../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { MockLabelService } from '../../../../../../workbench/services/label/test/common/mockLabelService.js';
 import { TestPathService } from '../../../../../../workbench/test/browser/workbenchTestServices.js';
+import { IUserDataProfileService } from '../../../../../../workbench/services/userDataProfile/common/userDataProfile.js';
+import { TestUserDataProfileService } from '../../../../../../workbench/test/common/workbenchTestServices.js';
 import type { CanvasState } from '../../../../../../platform/agentHost/common/state/protocol/channels-canvas/state.js';
 import { buildOpenSessionLinkForChat } from '../../../../../../platform/agentHost/common/openSessionLink.js';
 import { requireMintedTestChatOwner } from '../../../../../../platform/agentHost/test/common/mintedChatUri.js';
@@ -793,7 +797,7 @@ class BackendSchemeTestProvider extends LocalAgentHostSessionsProvider {
 
 function createProvider(disposables: DisposableStore, agentHostService: MockAgentHostService, contributions = [
 	{ type: 'agent-host-copilotcli', name: 'copilot', displayName: 'Copilot', description: 'test', icon: undefined },
-], options?: { chatSessionsService?: Partial<IChatSessionsService>; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; getChatModel?: (resource: URI) => IChatModel | undefined; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<ITestSessionWithChat | undefined>; visibleSessions?: IObservable<readonly (ITestSessionWithChat | undefined)[]>; windowSessions?: IObservable<readonly ITestSessionWithChat[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; sessionTools?: (resource: URI) => readonly ToolDefinition[]; mcpAppTools?: (resource: URI) => readonly ToolDefinition[]; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; untrustedUris?: readonly URI[]; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; telemetryService?: ITelemetryService; providerCtor?: typeof LocalAgentHostSessionsProvider; extUri?: IExtUri }): LocalAgentHostSessionsProvider {
+], options?: { chatSessionsService?: Partial<IChatSessionsService>; sendRequest?: (resource: URI, message: string, options?: IChatSendRequestOptions) => Promise<ChatSendResult>; acquireOrLoadSession?: (resource: URI) => Promise<IChatModelReference | undefined>; languageModelsService?: Partial<ILanguageModelsService>; languageModelIds?: string[]; lookupLanguageModel?: (modelId: string) => ILanguageModelChatMetadata | undefined; languageModelChanges?: Event<string>; hiddenLanguageModelIds?: ReadonlySet<string>; languageModelVisibilityChanges?: Event<void>; getChatModel?: (resource: URI) => IChatModel | undefined; openSession?: boolean; configurationService?: IConfigurationService; activeSession?: IObservable<ITestSessionWithChat | undefined>; visibleSessions?: IObservable<readonly (ITestSessionWithChat | undefined)[]>; windowSessions?: IObservable<readonly ITestSessionWithChat[]>; activeClient?: Omit<SessionActiveClient, 'clientId'>; sessionTools?: (resource: URI) => readonly ToolDefinition[]; mcpAppTools?: (resource: URI) => readonly ToolDefinition[]; activeClientAgents?: IObservable<readonly AgentCustomization[]>; activeClientScope?: (sessionType: string, roots: readonly URI[]) => IAgentCustomizationScope; storageService?: IStorageService; userDataProfileService?: IUserDataProfileService; recentWorkspacesService?: ISessionsRecentWorkspacesService; isSessionsWindow?: boolean; confirmDelete?: boolean; workspaceTrusted?: boolean; untrustedUris?: readonly URI[]; requestWorkspaceTrust?: (uri: URI) => Promise<boolean>; workspaceTrustBarrier?: DeferredPromise<void>; workspaceTrustError?: Error; setUrisTrust?: (uris: URI[], trusted: boolean) => Promise<void>; gitHubService?: IGitHubService; devContainerAgentHostService?: IDevContainerAgentHostService; sessionsProvidersService?: ISessionsProvidersService; pathService?: IPathService; labelService?: ILabelService; telemetryService?: ITelemetryService; providerCtor?: typeof LocalAgentHostSessionsProvider; extUri?: IExtUri }): LocalAgentHostSessionsProvider {
 	const instantiationService = disposables.add(new TestInstantiationService());
 
 	instantiationService.stubInstance(AgentHostArtifactIntegrations, { setConnection: () => { }, dispose: () => { } });
@@ -888,6 +892,9 @@ function createProvider(disposables: DisposableStore, agentHostService: MockAgen
 	instantiationService.stub(ILogService, new NullLogService());
 	const storageService = options?.storageService ?? disposables.add(new InMemoryStorageService());
 	instantiationService.stub(IStorageService, storageService);
+	if (options?.userDataProfileService) {
+		instantiationService.stub(IUserDataProfileService, options.userDataProfileService);
+	}
 	instantiationService.stub(IUriIdentityService, upcastPartial<IUriIdentityService>({ extUri: options?.extUri ?? extUriIgnorePathCase }));
 	instantiationService.stub(ISessionsRecentWorkspacesService, options?.recentWorkspacesService ?? upcastPartial<ISessionsRecentWorkspacesService>({
 		onDidChangeRecentWorkspaces: Event.None,
@@ -9136,6 +9143,79 @@ suite('LocalAgentHostSessionsProvider', () => {
 			},
 			{ initialSandbox: undefined, remembered: { [SessionConfigKey.Mode]: 'plan' } },
 		);
+	});
+
+	test('draft resolution syncs a cached sandboxSource onto hosts missing that entry and tolerates storage failures', async () => {
+		const storageService = disposables.add(new InMemoryStorageService());
+		const configurationService = new TestConfigurationService({
+			[AgentSandboxSettingId.AgentSandboxEnabled]: 'on',
+			[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true,
+		});
+		const userDataProfileService = new TestUserDataProfileService();
+		// Pre-allocate the profile's source ID (simulating a second host sharing connectionKind or a wiped host config).
+		const preSeed = new AgentHostSandboxSource(storageService, userDataProfileService, configurationService, new NullLogService());
+		const cachedSourceId = await preSeed.resolveSourceId(agentHost.clientConnectionKind);
+
+		agentHost.setRootState({
+			agents: [{ provider: 'copilotcli', displayName: 'Copilot', description: '', models: [] } as AgentInfo],
+			config: {
+				schema: sandboxConfigSchema.toProtocol(),
+				values: { [AgentHostSandboxConfigKey.SandboxBySource]: {} },
+			},
+		});
+		agentHost.resolveSessionConfigResult = {
+			schema: createVSCodeSessionConfigSchema({
+				[SessionConfigKey.SandboxSource]: { type: 'string', title: 'Sandbox Source', sessionMutable: true },
+			}),
+			values: { isolation: 'worktree', [SessionConfigKey.SandboxSource]: cachedSourceId },
+		};
+
+		const sandboxPatches: unknown[] = [];
+		const dispatchStub = stub(agentHost, 'dispatch').callsFake((_channel, action) => {
+			if (action.type === ActionType.RootConfigChanged && Object.hasOwn(action.config, AgentHostSandboxConfigKey.SandboxBySource)) {
+				const patch = action.config[AgentHostSandboxConfigKey.SandboxBySource];
+				sandboxPatches.push(patch);
+				const root = agentHost.rootState.value;
+				if (root && !(root instanceof Error) && root.config) {
+					agentHost.setRootState({
+						...root,
+						config: {
+							...root.config,
+							values: {
+								...root.config.values,
+								[AgentHostSandboxConfigKey.SandboxBySource]: {
+									...(root.config.values[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, unknown>),
+									...(patch as Record<string, unknown>),
+								},
+							},
+						},
+					});
+				}
+			}
+		});
+		disposables.add(toDisposable(() => dispatchStub.restore()));
+
+		const provider = createProvider(disposables, agentHost, undefined, { storageService, userDataProfileService, configurationService });
+		const session = provider.createNewSession(URI.parse('file:///home/user/project'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, () => !provider.isSessionConfigResolving(session.sessionId, session.mainChat.get().resource).get());
+
+		// Now verify that a failing shared-storage allocation does not break draft config resolution.
+		const failingStorage = disposables.add(new class extends InMemoryStorageService {
+			override async compareAndSwapApplicationSharedValue(): Promise<{ swapped: boolean; currentValue: string | undefined }> {
+				throw new Error('storage unavailable');
+			}
+		}());
+		const failingProvider = createProvider(disposables, agentHost, undefined, { storageService: failingStorage, userDataProfileService, configurationService });
+		const resilientSession = failingProvider.createNewSession(URI.parse('file:///home/user/project-2'), failingProvider.sessionTypes[0].id);
+		await waitForSessionConfig(failingProvider, resilientSession, () => !failingProvider.isSessionConfigResolving(resilientSession.sessionId, resilientSession.mainChat.get().resource).get());
+
+		assert.deepStrictEqual({
+			syncedEntries: sandboxPatches,
+			resilientConfigResolved: !!failingProvider.getSessionConfig(resilientSession.sessionId, resilientSession.mainChat.get().resource),
+		}, {
+			syncedEntries: [{ [cachedSourceId!]: { rules: { enabled: 'on', allowLocalNetwork: true } } }],
+			resilientConfigResolved: true,
+		});
 	});
 
 	test('draft config refresh stays local and send waits for the resolved values', async () => {

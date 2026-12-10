@@ -3605,7 +3605,7 @@ interface INewSessionConstructionContext {
 	 * present from the very first `resolveConfig`/`createSession`.
 	 */
 	readonly initialConfigValues?: Record<string, unknown>;
-	readonly resolveSandboxSource?: () => Promise<string | undefined> | string | undefined;
+	readonly resolveSandboxSource?: (connection: IAgentConnection) => Promise<string | undefined> | string | undefined;
 	readonly resolveInitialPermissionConfig?: (config: ResolveSessionConfigResult) => Record<string, unknown>;
 	readonly initialModeId?: string;
 	/**
@@ -4314,13 +4314,18 @@ class NewSession extends Disposable {
 				const permissions = !this._hasResolvedConfig ? this._resolveInitialPermissionConfig?.(discovered) : undefined;
 				const worktree = !this._hasResolvedConfig ? this._getInitialWorktreeConfig(discovered) : undefined;
 				const initial: Record<string, unknown> = { ...filterSessionConfigValues(discovered.schema, normalizeAgentHostApprovalConfig(this._configurationService, discovered, values ?? {})), ...worktree, ...permissions };
-				if (discovered.schema.properties[SessionConfigKey.SandboxSource] && initial[SessionConfigKey.SandboxSource] === undefined && this._resolveSandboxSource) {
-					const sandboxSource = await this._resolveSandboxSource();
-					if (seq !== this._configRequestSeq) {
-						return false;
-					}
-					if (sandboxSource) {
-						initial[SessionConfigKey.SandboxSource] = sandboxSource;
+				if (discovered.schema.properties[SessionConfigKey.SandboxSource] && this._resolveSandboxSource && this._initialSessionTemplate?.config?.[SessionConfigKey.SandboxSource] === undefined) {
+					try {
+						const pendingSource = this._resolveSandboxSource(connection);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (seq !== this._configRequestSeq) {
+							return false;
+						}
+						if (sandboxSource) {
+							initial[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error(`[${this._providerId}] Failed to resolve sandbox source`, error);
 					}
 				}
 				if (Object.entries(initial).some(([key, value]) => !equals(value, discovered.values[key]))) {
@@ -4501,14 +4506,18 @@ class NewSession extends Disposable {
 					return;
 				}
 				let eagerConfig = this._getEagerCreateConfigValues();
-				if (this._resolveSandboxSource && eagerConfig?.[SessionConfigKey.SandboxSource] === undefined) {
-					const pendingSource = this._resolveSandboxSource();
-					const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
-					if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
-						return;
-					}
-					if (sandboxSource) {
-						eagerConfig = { ...eagerConfig, [SessionConfigKey.SandboxSource]: sandboxSource };
+				if (this._resolveSandboxSource && this._initialSessionTemplate?.config?.[SessionConfigKey.SandboxSource] === undefined) {
+					try {
+						const pendingSource = this._resolveSandboxSource(connection);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (this.cancellationToken.isCancellationRequested || this._eagerCreateSuspended || !isAllowed()) {
+							return;
+						}
+						if (sandboxSource) {
+							eagerConfig = { ...eagerConfig, [SessionConfigKey.SandboxSource]: sandboxSource };
+						}
+					} catch (error) {
+						this._logService.error(`[${this._providerId}] Failed to resolve sandbox source for eager create`, error);
 					}
 				}
 				this._backendUri = backendUri;
@@ -6435,7 +6444,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 				authenticationPending: this.authenticationPending,
 				logService: this._logService,
 				initialConfigValues,
-				resolveSandboxSource: sessionType.id === CopilotCLISessionType.id ? () => this._resolveSandboxSource() : undefined,
+				resolveSandboxSource: sessionType.id === CopilotCLISessionType.id ? targetConnection => this._resolveSandboxSource(targetConnection) : undefined,
 				initialModeId,
 				// A draft's isolation and base branch, which its template leaves to the definition
 				initialWorktreeConfiguration: quickChat || !initialAutomationConfiguration?.isolationMode && !initialAutomationConfiguration?.branch ? undefined : {
@@ -12007,8 +12016,7 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 	}
 
-	protected _resolveSandboxSource(): Promise<string | undefined> | string | undefined {
-		const connection = this.connection;
+	protected _resolveSandboxSource(connection: IAgentConnection | undefined = this.connection): Promise<string | undefined> | string | undefined {
 		return connection ? this._sandboxSource.sync(connection) : undefined;
 	}
 

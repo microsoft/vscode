@@ -267,7 +267,7 @@ export const sandboxConfigSchema = createSchema({
 export const defaultAgentHostSandbox: ISandboxConfigValue = {
 	enabled: AgentSandboxEnabledValue.Off,
 	allowNetwork: true,
-	allowLocalNetwork: false,
+	allowLocalNetwork: true,
 	allowUnsandboxedCommands: true,
 	sandboxMcpServers: true,
 	sandboxLspServers: true,
@@ -438,6 +438,7 @@ export function isChatDefaultSandboxEnabled(
 	const enabled = resolveChatBaseSandboxConfig(rootConfig.values, chatValues)?.enabled;
 	return enabled !== undefined ? enabled === AgentSandboxEnabledValue.On : undefined;
 }
+
 /**
  * Maps modern workbench sandbox setting IDs (the ones the engine asks about)
  * to the sub-keys inside the agent host's `sandbox` config object.

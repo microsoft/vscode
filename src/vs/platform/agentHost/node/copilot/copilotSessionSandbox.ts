@@ -25,7 +25,7 @@ import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTele
 import { CopilotCliConfigKey, copilotCliConfigSchema } from '../../common/copilotCliConfig.js';
 import { SessionConfigKey } from '../../common/sessionConfigKeys.js';
 import type { MessageAttachment, ToolDefinition } from '../../common/state/protocol/state.js';
-import { AgentHostSandboxKey } from '../../common/sandboxConfigSchema.js';
+import { AgentHostSandboxKey, readChatSandboxSource } from '../../common/sandboxConfigSchema.js';
 import { SAVE_SESSION_SANDBOX_PATH, SAVE_WORKSPACE_SANDBOX_PATH, type ISandboxPathGrant, type ISessionSandboxPaths } from '../../common/sandboxPathGrant.js';
 import { ISessionDataService } from '../../common/sessionDataService.js';
 import { getVSCodeSandboxReadRoots } from '../../common/vscodeSandboxPaths.js';
@@ -686,8 +686,7 @@ export class CopilotSessionSandbox extends Disposable {
 				this._options.onDidChangeRuntimeConfig?.();
 			}
 			if (!unchanged) {
-				const rawSource = this._configurationService.getChatConfigValues(target)?.[SessionConfigKey.SandboxSource];
-				const sandboxSource = typeof rawSource === 'string' && rawSource.length > 0 ? rawSource : undefined;
+				const sandboxSource = readChatSandboxSource(this._configurationService.getChatConfigValues(target));
 				const result = await measureAgentProviderOperation(recorder, 'sandboxRpc', () => applySandboxConfig(session, sandboxConfig, this._options.sessionId, this._logService, isResume || requestedSelection !== undefined, () => !!this._options.isSessionClosed?.(session), sandboxSource));
 				if (this._store.isDisposed || this._options.isSessionClosed?.(session)) {
 					return;

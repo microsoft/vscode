@@ -30,6 +30,8 @@ export interface IUserDataProfileService {
 	readonly _serviceBrand: undefined;
 	readonly currentProfile: IUserDataProfile;
 	readonly onDidChangeCurrentProfile: Event<DidChangeUserDataProfileEvent>;
+	/** Resolves once an in-flight {@link updateCurrentProfile} transition finishes its joined reloads, or `undefined` when idle. */
+	readonly currentProfileSettled?: Promise<void>;
 	updateCurrentProfile(currentProfile: IUserDataProfile): Promise<void>;
 }
 

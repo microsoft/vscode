@@ -21,7 +21,7 @@ import { APPLICATION_SCOPES, APPLY_ALL_PROFILES_SETTING, type IWorkbenchConfigur
 import { IUserDataProfileService } from '../../userDataProfile/common/userDataProfile.js';
 
 /** Setting IDs that affect a profile's sandbox entry on an agent host. */
-export const SANDBOX_SOURCE_SETTING_KEYS: readonly string[] = [
+const SANDBOX_SOURCE_SETTING_KEYS: readonly string[] = [
 	...Object.keys(sandboxSettingIdToAgentHostKey),
 	AgentSandboxSettingId.AgentSandboxCredentialEnvVars,
 ];
@@ -220,15 +220,11 @@ export function readSandboxSourceEntry(
 			candidates.push(inspected.userRemoteValue);
 		}
 		if (!(key === AgentHostSandboxKey.AdvancedRuntime && otherMachine)) {
-			if (useApplicationValue && !useUserLocalValue) {
+			if (useUserLocalValue) {
+				candidates.push(inspected.userLocalValue);
+			}
+			if (useApplicationValue) {
 				candidates.push(inspected.applicationValue);
-			} else {
-				if (useUserLocalValue) {
-					candidates.push(inspected.userLocalValue);
-				}
-				if (useApplicationValue) {
-					candidates.push(inspected.applicationValue);
-				}
 			}
 			candidates.push(inspected.defaultValue);
 			// Safe fallback when defaultValue is absent (never reads workspace, policy, or foreign remote values).
@@ -282,6 +278,10 @@ export class AgentHostSandboxSource {
 		return this._userDataProfileService?.currentProfile?.settingsResource;
 	}
 
+	private _currentProfileSettled(): Promise<void> | undefined {
+		return this._userDataProfileService?.currentProfileSettled;
+	}
+
 	private _isNonDefaultProfile(): boolean {
 		const profile = this._userDataProfileService?.currentProfile;
 		return !!profile && !profile.isDefault && !profile.useDefaultFlags?.settings;
@@ -292,12 +292,16 @@ export class AgentHostSandboxSource {
 		return `chat.sandbox.sourceId:${connectionKind ?? AgentHostClientConnectionKind.Unknown}:${getComparisonKey(resource)}`;
 	}
 
-	/** Synchronously reads this profile's opaque source ID if it has already been allocated. */
-	getSourceId(connectionKind: AgentHostClientConnectionKind | undefined, resource: URI | undefined = this.currentProfileResource): string | undefined {
-		if (!resource) {
+	/** Synchronously reads this profile's opaque source ID if it has already been allocated and no profile switch is settling. */
+	getSourceId(connectionKind: AgentHostClientConnectionKind | undefined, resource?: URI): string | undefined {
+		if (resource === undefined && this._currentProfileSettled()) {
 			return undefined;
 		}
-		return this._storageService.get(this._storageKey(resource, connectionKind), StorageScope.APPLICATION_SHARED);
+		const targetResource = resource ?? this.currentProfileResource;
+		if (!targetResource) {
+			return undefined;
+		}
+		return this._storageService.get(this._storageKey(targetResource, connectionKind), StorageScope.APPLICATION_SHARED);
 	}
 
 	/** Returns this profile's opaque source ID, allocating one atomically across windows if needed. */
@@ -317,22 +321,24 @@ export class AgentHostSandboxSource {
 		return currentValue;
 	}
 
-	/** Reads the current profile's sandbox entry (`{ rules, policy }`) for `connectionKind`. */
-	readEntry(connectionKind: AgentHostClientConnectionKind | undefined): ISandboxSourceEntry {
-		return readSandboxSourceEntry(this._configurationService, connectionKind, { isNonDefaultProfile: this._isNonDefaultProfile() });
+	private _getSandboxBySourceRoot(connection: Pick<IAgentConnection, 'rootState'>) {
+		const root = connection.rootState?.value;
+		return root && !(root instanceof Error) && root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]
+			? root.config
+			: undefined;
 	}
 
 	private _dispatchIfNeeded(
 		connection: Pick<IAgentConnection, 'clientConnectionKind' | 'rootState' | 'dispatch'>,
 		sourceId: string,
 	): boolean {
-		const root = connection.rootState?.value;
-		if (!root || root instanceof Error || !root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+		const rootConfig = this._getSandboxBySourceRoot(connection);
+		if (!rootConfig) {
 			return false;
 		}
 		const isNonDefaultProfile = this._isNonDefaultProfile();
 		const desired = readSandboxSourceEntry(this._configurationService, connection.clientConnectionKind, { isNonDefaultProfile });
-		const rawBySource = root.config.values[AgentHostSandboxConfigKey.SandboxBySource];
+		const rawBySource = rootConfig.values[AgentHostSandboxConfigKey.SandboxBySource];
 		const bySource = sandboxConfigSchema.validate(AgentHostSandboxConfigKey.SandboxBySource, rawBySource) ? rawBySource : undefined;
 		const current = bySource?.[sourceId];
 		if (!current || !equalsSandboxSourceEntry(current, desired)) {
@@ -351,12 +357,15 @@ export class AgentHostSandboxSource {
 
 	/**
 	 * Synchronously syncs the current profile's entry when its source ID is
-	 * already allocated, or falls back to {@link ensureSynced} on first boot.
+	 * already allocated and no profile switch is settling, or falls back to
+	 * {@link ensureSynced} on first boot or during a profile switch.
 	 */
 	sync(connection: Pick<IAgentConnection, 'clientConnectionKind' | 'rootState' | 'dispatch'>): Promise<string | undefined> | string | undefined {
-		const root = connection.rootState?.value;
-		if (!root || root instanceof Error || !root.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+		if (!this._getSandboxBySourceRoot(connection)) {
 			return undefined;
+		}
+		if (this._currentProfileSettled()) {
+			return this.ensureSynced(connection);
 		}
 		const existing = this.getSourceId(connection.clientConnectionKind);
 		if (existing) {
@@ -367,13 +376,20 @@ export class AgentHostSandboxSource {
 
 	/**
 	 * Ensures the current profile's `sandboxBySource[sourceId]` entry exists and
-	 * is up to date on `connection`. Returns the `sourceId` when the host
+	 * is up to date on `connection`, waiting for any in-flight profile switch to
+	 * finish reloading configuration first. Returns the `sourceId` when the host
 	 * supports `sandboxBySource`, or `undefined` on older hosts / unready state.
 	 */
 	async ensureSynced(connection: Pick<IAgentConnection, 'clientConnectionKind' | 'rootState' | 'dispatch'>): Promise<string | undefined> {
-		for (let attempt = 0; attempt < 3; attempt++) {
-			const rootBefore = connection.rootState?.value;
-			if (!rootBefore || rootBefore instanceof Error || !rootBefore.config?.schema.properties[AgentHostSandboxConfigKey.SandboxBySource]) {
+		for (let attempt = 0; attempt < 5; attempt++) {
+			const settling = this._currentProfileSettled();
+			if (settling) {
+				await settling;
+				if (this._currentProfileSettled()) {
+					continue;
+				}
+			}
+			if (!this._getSandboxBySourceRoot(connection)) {
 				return undefined;
 			}
 			const profileResource = this.currentProfileResource;
@@ -385,7 +401,7 @@ export class AgentHostSandboxSource {
 				return undefined;
 			}
 			// Guard against a profile switch while resolving the ID so we never push one profile's values under another's key.
-			if (!isEqual(profileResource, this.currentProfileResource)) {
+			if (this._currentProfileSettled() || !isEqual(profileResource, this.currentProfileResource)) {
 				continue;
 			}
 			return this._dispatchIfNeeded(connection, sourceId) ? sourceId : undefined;

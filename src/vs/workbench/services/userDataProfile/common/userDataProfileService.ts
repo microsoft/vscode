@@ -20,6 +20,9 @@ export class UserDataProfileService extends Disposable implements IUserDataProfi
 	private _currentProfile: IUserDataProfile;
 	get currentProfile(): IUserDataProfile { return this._currentProfile; }
 
+	private _currentProfileSettled: Promise<void> | undefined;
+	get currentProfileSettled(): Promise<void> | undefined { return this._currentProfileSettled; }
+
 	constructor(
 		currentProfile: IUserDataProfile
 	) {
@@ -35,6 +38,7 @@ export class UserDataProfileService extends Disposable implements IUserDataProfi
 		this._currentProfile = userDataProfile;
 		const joiners: Promise<void>[] = [];
 		const settled = new DeferredPromise<void>();
+		this._currentProfileSettled = settled.p;
 		this._onDidChangeCurrentProfile.fire({
 			previous,
 			profile: userDataProfile,
@@ -46,6 +50,9 @@ export class UserDataProfileService extends Disposable implements IUserDataProfi
 		try {
 			await Promises.settled(joiners);
 		} finally {
+			if (this._currentProfileSettled === settled.p) {
+				this._currentProfileSettled = undefined;
+			}
 			settled.complete();
 		}
 	}

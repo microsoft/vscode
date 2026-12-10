@@ -110,6 +110,7 @@ suite('Session sandbox configuration', () => {
 		});
 		const chatA = create('profile-a', { [SessionConfigKey.SandboxSource]: 'src-a' });
 		const chatB = create('profile-b', { [SessionConfigKey.SandboxSource]: 'src-b' });
+		const chatMissingSource = create('missing-source', { [SessionConfigKey.SandboxSource]: 'src-missing' });
 		const legacyChat = create('legacy-chat');
 		const target = (session: string) => ({ session, chat: buildDefaultChatUri(session) });
 		const summarize = (session: string) => {
@@ -117,7 +118,7 @@ suite('Session sandbox configuration', () => {
 			return { enabled: s.enabled, allowLocalNetwork: s.allowLocalNetwork, allowNetwork: s.allowNetwork };
 		};
 
-		const initial = { a: summarize(chatA), b: summarize(chatB), legacy: summarize(legacyChat) };
+		const initial = { a: summarize(chatA), b: summarize(chatB), missing: summarize(chatMissingSource), legacy: summarize(legacyChat) };
 
 		// Assigning a host profile overrides personal rules, while VS Code policy still overrides the profile.
 		configuration.updateRootConfig({
@@ -155,6 +156,7 @@ suite('Session sandbox configuration', () => {
 			initial: {
 				a: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
 				b: { enabled: 'on', allowLocalNetwork: false, allowNetwork: true },
+				missing: { enabled: 'off', allowLocalNetwork: true, allowNetwork: true },
 				legacy: { enabled: 'on', allowLocalNetwork: undefined, allowNetwork: false },
 			},
 			withProfile: {

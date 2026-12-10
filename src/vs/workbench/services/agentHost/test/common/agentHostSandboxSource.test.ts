@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { DeferredPromise } from '../../../../../base/common/async.js';
 import { Event } from '../../../../../base/common/event.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { isUUID } from '../../../../../base/common/uuid.js';
@@ -20,7 +21,9 @@ import { AgentNetworkDomainSettingId } from '../../../../../platform/networkFilt
 import { Registry } from '../../../../../platform/registry/common/platform.js';
 import { AgentSandboxSettingId } from '../../../../../platform/sandbox/common/settings.js';
 import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
+import { toUserDataProfile } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
 import { APPLY_ALL_PROFILES_SETTING, type IWorkbenchConfigurationService } from '../../../configuration/common/configuration.js';
+import { UserDataProfileService } from '../../../userDataProfile/common/userDataProfileService.js';
 import { TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
 import { AgentHostSandboxSource, readSandboxSourceEntry } from '../../common/agentHostSandboxSource.js';
 
@@ -302,5 +305,82 @@ suite('AgentHostSandboxSource', () => {
 				registry.deregisterConfigurations([testNode]);
 			}
 		}
+	});
+
+	test('sync and getSourceId wait for an in-flight profile switch so previous profile settings are never written under the new profile ID', async () => {
+		const profileA = toUserDataProfile('profile-a', 'Profile A', URI.file('/profiles/a'), URI.file('/cache/a'));
+		const profileB = toUserDataProfile('profile-b', 'Profile B', URI.file('/profiles/b'), URI.file('/cache/b'));
+		const profileService = store.add(new UserDataProfileService(profileA));
+		const storage = store.add(new InMemoryStorageService());
+		const settings = new TestConfigurationService({
+			[AgentSandboxSettingId.AgentSandboxEnabled]: 'off',
+			[AgentSandboxSettingId.AgentSandboxAllowLocalNetwork]: true,
+		});
+		const reloadB = new DeferredPromise<void>();
+		store.add(profileService.onDidChangeCurrentProfile(e => {
+			e.join((async () => {
+				await reloadB.p;
+				await settings.setUserConfiguration(AgentSandboxSettingId.AgentSandboxEnabled, 'on');
+				await settings.setUserConfiguration(AgentSandboxSettingId.AgentSandboxAllowLocalNetwork, false);
+			})());
+		}));
+
+		const source = new AgentHostSandboxSource(storage, profileService, settings, new NullLogService());
+		// Pre-allocate both profile source IDs so the synchronous path would otherwise fire immediately.
+		const idA = await source.resolveSourceId(AgentHostClientConnectionKind.Local, profileA.settingsResource);
+		const idB = await source.resolveSourceId(AgentHostClientConnectionKind.Local, profileB.settingsResource);
+
+		const dispatched: Record<string, ISandboxSourceEntry>[] = [];
+		const bySource: Record<string, ISandboxSourceEntry> = {};
+		const rootState: IAgentSubscription<RootState> = {
+			value: {
+				agents: [],
+				config: {
+					schema: sandboxConfigSchema.toProtocol(),
+					values: { [AgentHostSandboxConfigKey.SandboxBySource]: bySource },
+				},
+			},
+			verifiedValue: undefined,
+			onDidChange: Event.None,
+			onWillApplyAction: Event.None,
+			onDidApplyAction: Event.None,
+		};
+		const connection = {
+			clientConnectionKind: AgentHostClientConnectionKind.Local,
+			rootState,
+			dispatch: (_channel: string, action: unknown) => {
+				const patch = (action as IRootConfigChangedAction).config[AgentHostSandboxConfigKey.SandboxBySource] as Record<string, ISandboxSourceEntry>;
+				dispatched.push(patch);
+				Object.assign(bySource, patch);
+			},
+		};
+
+		// Start switching to profile B: currentProfile is already B while config still has A's settings.
+		const switchPromise = profileService.updateCurrentProfile(profileB);
+		const sourceIdWhileSwitching = source.getSourceId(AgentHostClientConnectionKind.Local);
+		const pendingSync = source.sync(connection);
+		await Promise.resolve();
+		await Promise.resolve();
+		const dispatchesWhileSwitching = dispatched.length;
+
+		reloadB.complete();
+		await switchPromise;
+		const resolvedId = await pendingSync;
+
+		assert.deepStrictEqual({
+			distinctIds: idA !== idB,
+			sourceIdWhileSwitching,
+			dispatchesWhileSwitching,
+			resolvedId,
+			sourceIdAfterSettle: source.getSourceId(AgentHostClientConnectionKind.Local),
+			dispatched,
+		}, {
+			distinctIds: true,
+			sourceIdWhileSwitching: undefined,
+			dispatchesWhileSwitching: 0,
+			resolvedId: idB,
+			sourceIdAfterSettle: idB,
+			dispatched: [{ [idB!]: { rules: { enabled: 'on', allowLocalNetwork: false } } }],
+		});
 	});
 });

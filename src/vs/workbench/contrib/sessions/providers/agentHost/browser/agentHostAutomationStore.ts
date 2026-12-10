@@ -728,10 +728,14 @@ export class AgentHostAutomationStore extends Disposable implements ISessionsPro
 			if (scope) {
 				await this._captureCustomizations(definition, scope, undefined, customizationIds);
 			}
-			if (!descriptor.conversation && definition.session.provider === COPILOT_CLI_AGENT_PROVIDER_ID && definition.session.config?.[SessionConfigKey.SandboxSource] === undefined) {
-				const sandboxSource = await this._boundaryMapper?.resolveSandboxSource?.();
-				if (sandboxSource) {
-					definition.session.config = { ...definition.session.config, [SessionConfigKey.SandboxSource]: sandboxSource };
+			if (!descriptor.conversation && definition.session.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+				try {
+					const sandboxSource = await this._boundaryMapper?.resolveSandboxSource?.();
+					if (sandboxSource && definition.session.config?.[SessionConfigKey.SandboxSource] === undefined) {
+						definition.session.config = { ...definition.session.config, [SessionConfigKey.SandboxSource]: sandboxSource };
+					}
+				} catch (error) {
+					this._logService.warn(`[AgentHostAutomationStore] Failed to resolve sandbox source for Automation ${resource}`, error);
 				}
 			}
 			const state = await this._dispatchAndWait(

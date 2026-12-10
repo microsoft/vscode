@@ -950,13 +950,18 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 			let created: URI;
 			let launchModel: ModelSelection | undefined;
 			try {
-				if (entry.provider === COPILOT_CLI_AGENT_PROVIDER_ID && config[SessionConfigKey.SandboxSource] === undefined) {
-					const sandboxSource = await this._sandboxSource.ensureSynced(this._agentHostService);
-					if (this._entries.get(sessionResource) !== entry || entry.disposed) {
-						return undefined;
-					}
-					if (sandboxSource) {
-						config[SessionConfigKey.SandboxSource] = sandboxSource;
+				if (entry.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+					try {
+						const pendingSource = this._sandboxSource.sync(this._agentHostService);
+						const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+						if (this._entries.get(sessionResource) !== entry || entry.disposed) {
+							return undefined;
+						}
+						if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+							config[SessionConfigKey.SandboxSource] = sandboxSource;
+						}
+					} catch (error) {
+						this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source', error);
 					}
 				}
 				config = await resolveInitialAgentHostApprovalConfig(this._configurationService, this._agentHostService, entry.provider, workingDirectory, config);
@@ -1148,14 +1153,19 @@ export class AgentHostUntitledProvisionalSessionService extends Disposable imple
 					}
 				}
 				if (!reused) {
-					if (provider === COPILOT_CLI_AGENT_PROVIDER_ID && config[SessionConfigKey.SandboxSource] === undefined) {
-						const sandboxSource = await this._sandboxSource.ensureSynced(this._agentHostService);
-						if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
-							this._restoreImportedConversation(newSessionResource, imported);
-							return undefined;
-						}
-						if (sandboxSource) {
-							config[SessionConfigKey.SandboxSource] = sandboxSource;
+					if (provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+						try {
+							const pendingSource = this._sandboxSource.sync(this._agentHostService);
+							const sandboxSource = typeof pendingSource === 'string' || pendingSource === undefined ? pendingSource : await pendingSource;
+							if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {
+								this._restoreImportedConversation(newSessionResource, imported);
+								return undefined;
+							}
+							if (sandboxSource && config[SessionConfigKey.SandboxSource] === undefined) {
+								config[SessionConfigKey.SandboxSource] = sandboxSource;
+							}
+						} catch (error) {
+							this._logService.error('[AgentHostProvisional] Failed to resolve sandbox source for folder change', error);
 						}
 					}
 					if (this._entries.get(oldSessionResource) !== oldEntry || oldEntry.disposed) {

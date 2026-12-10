@@ -3911,12 +3911,19 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		onFailureStage('prepareTurn');
 		// Ensure this profile's sandboxBySource entry exists on the host (recreating it if missing) before the turn runs.
 		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
-			const pendingSync = this._sandboxSource.sync(this._config.connection);
-			if (pendingSync && typeof pendingSync !== 'string') {
-				await raceCancellationError(pendingSync, cancellationToken);
-				if (this._isInvocationAbandoned(cancellationToken)) {
-					return;
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				if (pendingSync && typeof pendingSync !== 'string') {
+					await raceCancellationError(pendingSync, cancellationToken);
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return;
+					}
 				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before turn', error);
 			}
 		}
 		// Synchronous, so the turn dispatched next observes the current script.
@@ -7465,13 +7472,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
-		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID && !config?.[SessionConfigKey.SandboxSource]) {
-			const sandboxSource = await raceCancellationError(this._sandboxSource.ensureSynced(this._config.connection), cancellationToken);
-			if (this._isInvocationAbandoned(cancellationToken)) {
-				throw new CancellationError();
-			}
-			if (sandboxSource) {
-				config = { ...config, [SessionConfigKey.SandboxSource]: sandboxSource };
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				const sandboxSource = typeof pendingSync === 'string' || pendingSync === undefined
+					? pendingSync
+					: await raceCancellationError(pendingSync, cancellationToken);
+				if (this._isInvocationAbandoned(cancellationToken)) {
+					throw new CancellationError();
+				}
+				if (sandboxSource && !config?.[SessionConfigKey.SandboxSource]) {
+					config = { ...config, [SessionConfigKey.SandboxSource]: sandboxSource };
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before creating session', error);
 			}
 		}
 		if (config && Object.keys(config).length > 0) {
