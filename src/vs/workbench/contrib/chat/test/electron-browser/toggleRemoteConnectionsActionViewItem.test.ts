@@ -100,6 +100,13 @@ class TestRemoteTunnelService extends mock<IRemoteTunnelService>() {
 		return this.mode;
 	}
 
+	override async demoteTunnel(): Promise<TunnelMode> {
+		if (this.mode.active && !this.mode.secondary && !this.mode.asService) {
+			this.fireMode({ ...this.mode, secondary: true });
+		}
+		return this.mode;
+	}
+
 	deferInitialState(): void {
 		this._deferInitialState = true;
 	}
@@ -888,6 +895,26 @@ suite('RemoteConnectionsActionViewItem', () => {
 				sharing: 'disabled',
 				tunnel: method === 'off' ? 'off' : { secondary: false },
 				checked: method === 'off' ? [true, false, false] : [false, false, true],
+			});
+		});
+	}
+
+	for (const source of ['continueOn', 'remotesEditor'] as const) {
+		test(`choosing GitHub Environments from ${source} while a Dev Tunnel shares this computer ${source === 'continueOn' ? 'keeps the tunnel running next to the GitHub environment' : 'stops the tunnel'}`, async () => {
+			const { instantiation, run, sharing, remoteTunnel } = fixture();
+			await timeout(0);
+			remoteTunnel.fireMode({ active: true, asService: false, session: { providerId: 'github', sessionId: 'session', accountLabel: 'Account' } });
+			remoteTunnel.fireStatus({ type: 'connected', info: { tunnelName: 'laptop', isAttached: false }, serviceInstallFailed: false });
+			const state = store.add(instantiation.createInstance(RemoteConnectionsState));
+			const sharingChoice = store.add(instantiation.createInstance(RemoteConnectionsSharing, state, () => run(), source));
+			await sharingChoice.selectMethod('githubEnvironment');
+			await timeout(0);
+			assert.deepStrictEqual({
+				sharing: sharing.state.get(),
+				tunnel: remoteTunnel.mode.active ? { secondary: !!remoteTunnel.mode.secondary } : 'off',
+			}, {
+				sharing: 'enabled',
+				tunnel: source === 'continueOn' ? { secondary: true } : 'off',
 			});
 		});
 	}

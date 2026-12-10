@@ -135,9 +135,9 @@ export interface IRemoteGitHubEnvironmentShare {
 }
 
 /**
- * Shares directly connected remote agent hosts (SSH, WSL, tunnels) as GitHub
- * environments with this window's GitHub account, so other applications that
- * support GitHub environments can use them.
+ * Shares directly connected remote agent hosts (SSH, WSL, tunnels, Dev Containers)
+ * as GitHub environments with this window's GitHub account, so other applications
+ * that support GitHub environments can use them.
  */
 export interface IRemoteGitHubEnvironmentSharingService {
 	readonly _serviceBrand: undefined;

@@ -584,10 +584,17 @@ export class RemoteConnectionsSharing extends Disposable {
 		const switching = this.usesGitHubEnvironment !== isGitHubEnvironmentBackend(method);
 		// A Dev Tunnel shared next to the GitHub environment keeps running and becomes the method, only the GitHub environment turns off.
 		const secondaryTunnel = switching && method === 'devTunnel' ? await this._getSecondaryTunnelMode() : undefined;
+		// Continue on keeps a Dev Tunnel that shares this computer running next to the GitHub environment, so that its
+		// clients stay connected. It is kept before the method changes, which stops a Dev Tunnel shared on its own.
+		const keptTunnel = switching && method === 'githubEnvironment' && this._source === 'continueOn' && await this._keepTunnelNextToGitHubEnvironment();
 		if (switching) {
 			try {
 				await this._configurationService.updateValue(AgentHostRemoteConnectionsSettingId, method, ConfigurationTarget.USER);
 			} catch (error) {
+				if (keptTunnel) {
+					// The Dev Tunnel remains the method.
+					await this._remoteTunnelService.promoteSecondaryTunnel().catch(() => undefined);
+				}
 				return this._fail(error, 'settingsUpdate');
 			}
 		} else if (enabled) {
@@ -603,7 +610,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			return { result: 'applied', backend: 'devTunnel' };
 		}
 		// Sharing a GitHub Environment also stops a Dev Tunnel that failed to stop before, e.g. when the choice is tried again.
-		if (switching || isGitHubEnvironmentBackend(method)) {
+		if (!keptTunnel && (switching || isGitHubEnvironmentBackend(method))) {
 			try {
 				await this._remoteTunnelService.stopTunnel();
 			} catch (error) {
@@ -647,6 +654,17 @@ export class RemoteConnectionsSharing extends Disposable {
 			return mode.active && mode.secondary ? mode : undefined;
 		} catch {
 			return undefined;
+		}
+	}
+
+	/** Keeps a Dev Tunnel that is the sharing method running next to the GitHub environment, and resolves to whether one is. */
+	private async _keepTunnelNextToGitHubEnvironment(): Promise<boolean> {
+		try {
+			const mode = await this._remoteTunnelService.demoteTunnel();
+			return mode.active && !!mode.secondary;
+		} catch {
+			// Stops the Dev Tunnel then, as when the method is chosen elsewhere.
+			return false;
 		}
 	}
 

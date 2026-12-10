@@ -51,7 +51,11 @@ export async function executeToggleRemoteConnections(accessor: ServicesAccessor,
 		};
 		if (!enabled) {
 			try {
-				await remoteTunnelService.stopTunnel();
+				// A Dev Tunnel shared next to the GitHub environment keeps running, e.g. one that Continue on kept.
+				const mode = await remoteTunnelService.getMode();
+				if (!mode.active || !mode.secondary) {
+					await remoteTunnelService.stopTunnel();
+				}
 			} catch (error) {
 				return isCancellationError(error) ? 'canceled' : fail(error, 'stopDevTunnel');
 			}

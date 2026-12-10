@@ -170,6 +170,13 @@ export class RemoteTunnelService extends Disposable implements IRemoteTunnelServ
 		return this._mode;
 	}
 
+	async demoteTunnel(): Promise<TunnelMode> {
+		if (this._mode.active && !this._mode.secondary && !this._mode.asService) {
+			this.setMode({ ...this._mode, secondary: true });
+		}
+		return this._mode;
+	}
+
 	async stopSecondaryTunnel(options?: { readonly unlessConnected?: boolean; readonly onlyIfDisconnected?: boolean }): Promise<void> {
 		// Decided on the current mode and status, so a tunnel that was promoted, or that a client got, keeps running.
 		if (this._mode.active && this._mode.secondary
