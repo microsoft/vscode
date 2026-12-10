@@ -8,4 +8,4 @@ import { unwrappedCrowd } from '../../../browser/celebrations/unwrappedCrowd.js'
 import { unwrappedCelebrationFixtures } from './unwrappedCelebrationFixtureUtils.js';
 
 // Keep this list in step with the celebration's moments: each gets a settled still.
-export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedCrowd, ['finale']));
+export default defineThemedFixtureGroup({ path: 'sessions/unwrapped/' }, unwrappedCelebrationFixtures(unwrappedCrowd, ['first', 'crowd', 'turns', 'busiest', 'streak', 'rhythm', 'saves', 'languages', 'commits', 'github', 'verdict', 'finale']));

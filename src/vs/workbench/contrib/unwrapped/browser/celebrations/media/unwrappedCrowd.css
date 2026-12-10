@@ -3,9 +3,43 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+/* Cursor Crowd: the whole stage is one canvas; the share actions sit on top at the finale. */
 .unwrapped-crowd {
 	position: absolute;
 	inset: 0;
-	padding: var(--vscode-spacing-size400);
+	overflow: hidden;
 	outline: none;
+}
+
+/* The stage takes keyboard focus and draws its own focus ring around what it shows, so no frame around the editor. */
+.monaco-workbench .unwrapped-celebration .unwrapped-crowd:focus,
+.monaco-workbench .unwrapped-celebration .unwrapped-crowd:focus-visible {
+	outline: none;
+}
+
+.unwrapped-crowd .unwrapped-crowd-canvas {
+	position: absolute;
+	top: 0;
+	left: 0;
+}
+
+.unwrapped-crowd .unwrapped-crowd-share {
+	position: absolute;
+	z-index: 1;
+}
+
+.monaco-enable-motion .unwrapped-crowd .unwrapped-crowd-share {
+	animation: unwrapped-crowd-share-in 250ms ease-out;
+}
+
+@keyframes unwrapped-crowd-share-in {
+	from {
+		opacity: 0;
+		transform: translateY(6px);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
 }
