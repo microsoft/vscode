@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual } from 'assert';
-import 'mocha';
 import { Uri } from 'vscode';
 import { urlToUri } from '../util/url';
 

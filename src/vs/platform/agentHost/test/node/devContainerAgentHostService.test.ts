@@ -12,7 +12,7 @@ import { existsSync } from 'fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { CancellationToken } from '../../../../base/common/cancellation.js';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { basename, delimiter, dirname, join, resolve } from '../../../../base/common/path.js';
 import { VSBuffer } from '../../../../base/common/buffer.js';
@@ -179,6 +179,8 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 	/** The exit code and error output of a failing Agent Host start command. */
 	startFailure: ((command: string) => { readonly code: number; readonly stderr: string } | undefined) | undefined;
 	cacheMountConfigured = false;
+	/** Whether `up` mounts the shared server cache volume, which an engine that can't share volumes between containers doesn't. */
+	sharesServerCache = true;
 	hostDirectoryOwnedByCurrentUser = true;
 	readonly checkedHostDirectories: string[] = [];
 
@@ -360,7 +362,7 @@ class TestDevContainerAgentHostMainService extends DevContainerAgentHostMainServ
 			this.linkedBeforeLifecycle = this.localCommands.some(command => command.args[2] === 'root' && !!command.args.at(-1)?.includes('link_state'));
 			return Promise.resolve({ stdout: `${JSON.stringify(this.userCommandsExitCode ? { outcome: 'error', description: 'postCreateCommand from devcontainer.json failed.', message: 'npm ERR! Your cache folder contains root-owned files: /home/node/.npm, run: sudo chown -R node /home/node/.npm' } : { outcome: 'success' })}\n`, stderr: '', code: this.userCommandsExitCode });
 		}
-		const expectedUpArgs = ['up', '--log-level', 'debug', '--workspace-folder', '/workspace', ...this.sandboxConfigurationPrepared ? ['--config', '/workspace/.devcontainer/devcontainer.json', '--override-config', '/sandbox/devcontainer.json'] : [], ...this.cacheMountConfigured ? [] : ['--mount', devContainerServerCacheMount], ...this.expectExistingContainer ? ['--expect-existing-container'] : []];
+		const expectedUpArgs = ['up', '--log-level', 'debug', '--workspace-folder', '/workspace', ...this.sandboxConfigurationPrepared ? ['--config', '/workspace/.devcontainer/devcontainer.json', '--override-config', '/sandbox/devcontainer.json'] : [], ...this.cacheMountConfigured || !this.sharesServerCache ? [] : ['--mount', devContainerServerCacheMount], ...this.expectExistingContainer ? ['--expect-existing-container'] : []];
 		// Tests read the id labels from `devContainerArgs`.
 		args = args.filter((arg, i) => arg !== '--id-label' && args[i - 1] !== '--id-label');
 		if (args.includes('--skip-post-create')) {
@@ -975,6 +977,8 @@ suite('Dev Container Agent Host Main Service', () => {
 				// Another configuration's container is not the one a connection with the folder reuses.
 				container('otherConfiguration', 'running', join('.devcontainer', 'other', 'devcontainer.json')),
 			],
+			// Not available in this test.
+			appleContainer: [],
 		};
 		const failing = new Set<DevContainerEngine>();
 		const stalling = new Set<DevContainerEngine>();
@@ -2295,6 +2299,97 @@ suite('Dev Container Agent Host Main Service', () => {
 		});
 	});
 
+	test('runs an Apple container Dev Container through the Docker CLI wrapper after starting Apple\'s services, without nested sandboxing or the shared server cache', async () => {
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			readonly cliDockerPaths: string[] = [];
+			readonly appleCommands: string[] = [];
+			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
+				this.cliDockerPaths.push(`${args[0]} ${basename(await this._getDevContainerDockerPath(connectionId))}`);
+				return super._runDevContainer(connectionId, args, token, environment);
+			}
+			protected override _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (command === '/usr/local/bin/container') {
+					this.appleCommands.push(args.join(' '));
+					// The services are not running until they are started.
+					return Promise.resolve({ stdout: '', stderr: '', code: args[1] === 'status' && this.appleCommands.length === 1 ? 1 : 0 });
+				}
+				return super._runLocalCommand(command, args);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', appleContainer: '/usr/local/bin/container' };
+		service.sandboxSupported = true;
+		service.sharesServerCache = false;
+		const output: string[] = [];
+		store.add(service.onDidOutput(event => output.push(event.data)));
+		const result = await service.connect({ connectionId: 'apple', workspaceFolder: '/workspace', name: 'Project Dev Container', engine: 'appleContainer', sandboxEnabled: true });
+		await service.stopContainer('/workspace');
+		await service.connect({ connectionId: 'reconnect', workspaceFolder: '/workspace', name: 'Project Dev Container', engine: 'appleContainer', resume: true });
+		assert.deepStrictEqual({
+			engines: await service.getEngines(),
+			cliDockerPaths: [...new Set(service.cliDockerPaths)],
+			appleCommands: service.appleCommands,
+			dockerEngines: [...new Set(service.dockerEngines)],
+			serverCacheMounts: service.devContainerArgs.filter(args => args[0] === 'up' && args.some(arg => arg.includes('source=vscode,target=/vscode'))).length,
+			sharedCacheExecs: service.localCommands.filter(command => command.args[0] === 'exec').length,
+			sandboxPrepared: service.sandboxConfigurationPrepared,
+			sandboxSupported: result.sandboxSupported,
+			sharesClientNetwork: result.sharesClientNetwork,
+			sandboxNotice: output.some(text => text.includes('Sandboxing is not supported in Apple containers')),
+		}, {
+			engines: { available: ['docker', 'appleContainer'] },
+			// The Dev Containers CLI runs the wrapper, see `_spawnDevContainer`.
+			cliDockerPaths: ['read-configuration containerWrapper.sh', 'up containerWrapper.sh'],
+			// Each connection checks the services, and the first one starts them.
+			appleCommands: ['system status', 'system start --enable-kernel-install', 'system status'],
+			// The launcher's own commands run with the wrapper too.
+			dockerEngines: ['appleContainer'],
+			serverCacheMounts: 0,
+			sharedCacheExecs: 0,
+			sandboxPrepared: false,
+			sandboxSupported: false,
+			sharesClientNetwork: true,
+			sandboxNotice: true,
+		});
+	});
+
+	test('lets connections wait for a start of Apple container\'s services in progress, which makes its API available before it installed the kernel', async () => {
+		const startBegan = new DeferredPromise<void>();
+		const finishStart = new DeferredPromise<void>();
+		const service = store.add(new class extends TestDevContainerAgentHostMainService {
+			readonly events: string[] = [];
+			private _started = false;
+			protected override async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environment?: NodeJS.ProcessEnv) {
+				this.events.push(`${connectionId} ${args[0]}`);
+				// Connections to different folders run at the same time; the test service runs the Dev Containers CLI for /workspace.
+				return super._runDevContainer(connectionId, args.map(arg => arg === '/second' ? '/workspace' : arg), token, environment);
+			}
+			protected override async _runLocalCommand(command: string, args: readonly string[]): Promise<{ stdout: string; stderr: string; code: number }> {
+				if (command === '/usr/local/bin/container') {
+					this.events.push(args.join(' '));
+					if (args[1] === 'start') {
+						this._started = true;
+						startBegan.complete();
+						await finishStart.p;
+						this.events.push('started');
+					}
+					// The status succeeds as soon as the start began.
+					return { stdout: '', stderr: '', code: args[1] === 'status' && !this._started ? 1 : 0 };
+				}
+				return super._runLocalCommand(command, args);
+			}
+		}());
+		service.engineExecutables = { docker: 'docker', appleContainer: '/usr/local/bin/container' };
+		service.sharesServerCache = false;
+		const first = service.connect({ connectionId: 'first', workspaceFolder: '/workspace', name: 'First', engine: 'appleContainer' });
+		await startBegan.p;
+		const second = service.connect({ connectionId: 'second', workspaceFolder: '/second', name: 'Second', engine: 'appleContainer' });
+		await timeout(10);
+		finishStart.complete();
+		await Promise.all([first, second]);
+		// Neither connection checks the services again or runs the Dev Containers CLI before the start finished.
+		assert.deepStrictEqual(service.events.slice(0, service.events.indexOf('started') + 1), ['system status', 'system start --enable-kernel-install', 'started']);
+	});
+
 	test('reports the engine that has a source\'s container, so that its connections keep using it', async () => {
 		// Labels of the configuration that `up --workspace-folder` selects when there is no `.devcontainer` folder.
 		const idLabels = (folder: string, configFile = join(folder, '.devcontainer.json')) => getDefaultDevContainerIdLabels(process.platform, folder, configFile);
@@ -2302,11 +2397,13 @@ suite('Dev Container Agent Host Main Service', () => {
 			// Another configuration's container of the folder, which `up` does not reuse.
 			docker: [idLabels('/workspace', join('/workspace', '.devcontainer', 'other', 'devcontainer.json'))],
 			wslc: [idLabels('/workspace')],
+			appleContainer: [],
 		};
 		const volumes: Record<DevContainerEngine, readonly (readonly string[])[]> = {
 			docker: [],
 			// A workspace's state volume outlives its removed container.
 			wslc: [getDevContainerStateVolumeLabels(idLabels('/state-workspace')), ['vscode.agents.environment=environment']],
+			appleContainer: [],
 		};
 		const service = store.add(new class extends TestDevContainerAgentHostMainService {
 			protected override _runDocker(args: readonly string[], _token?: CancellationToken, engine: DevContainerEngine = 'docker') {

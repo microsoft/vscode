@@ -11,7 +11,7 @@ import { isErrorWithActions, toErrorMessage } from '../../../../base/common/erro
 import { Disposable, DisposableMap, DisposableStore, IDisposable, MutableDisposable, toDisposable, IReference } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
 import { IArtifactModel } from '../../../../platform/artifactIntegrations/common/artifactIntegration.js';
-import { derived, IObservable, ISettableObservable, observableValue, recomputeInitiallyAndOnChange, waitForState } from '../../../../base/common/observable.js';
+import { derived, IObservable, IReader, ISettableObservable, observableValue, recomputeInitiallyAndOnChange, waitForState } from '../../../../base/common/observable.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { URI } from '../../../../base/common/uri.js';
 import { hasKey } from '../../../../base/common/types.js';
@@ -473,10 +473,10 @@ export class SessionsManagementService extends Disposable implements ISessionsMa
 		return undefined;
 	}
 
-	getSessionForChatResource(resource: URI): { session: ISession; chat: IChat } | undefined {
+	getSessionForChatResource(resource: URI, reader?: IReader): { session: ISession; chat: IChat } | undefined {
 		// The first request can use a chat before its provider publishes the session.
 		for (const session of [...this._getAllSessions(), ...this.getInFlightNewSessionRequests()]) {
-			const chat = getSessionChatOfResource(session, resource, this.uriIdentityService.extUri);
+			const chat = getSessionChatOfResource(session, resource, this.uriIdentityService.extUri, reader);
 			if (chat) {
 				return { session, chat };
 			}

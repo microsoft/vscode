@@ -74,6 +74,8 @@ interface IEnvironmentCommands {
 	readonly reportUserStateMount?: (error?: unknown) => void;
 	/** Container settings that smoke tests add, see {@link readDevContainerEnvironmentTestConfiguration}. */
 	readonly testConfiguration?: IDevContainerEnvironmentTestConfiguration;
+	/** Whether the container mounts the shared vscode volume of the server cache, true when omitted. */
+	readonly shareServerCache?: boolean;
 }
 
 export interface IPreparedDevContainerEnvironment {
@@ -196,7 +198,7 @@ export async function prepareDevContainerEnvironment(source: IDevContainerEnviro
 	}));
 	const cliArgs = ['--override-config', configPath, ...idLabels.flatMap(label => ['--id-label', label])];
 	// Lifecycle commands run after linking user state, so their changes to it persist.
-	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, ...persistUserState ? ['--skip-post-create'] : [], '--mount', devContainerServerCacheMount, ...userStateMountArgs]);
+	const up = await commands.devcontainer(['up', '--log-level', 'debug', ...cliArgs, ...persistUserState ? ['--skip-post-create'] : [], ...commands.shareServerCache === false ? [] : ['--mount', devContainerServerCacheMount], ...userStateMountArgs]);
 	const errors: ParseError[] = [];
 	const result: unknown = parse(up.stdout.trim().split(/\r?\n/).at(-1) ?? '', errors);
 	if (isRecord(result) && typeof result.containerId === 'string' && result.containerId) {

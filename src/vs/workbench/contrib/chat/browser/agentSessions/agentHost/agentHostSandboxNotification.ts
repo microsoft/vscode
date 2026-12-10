@@ -9,7 +9,7 @@ import { raceTimeout } from '../../../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../../../base/common/errors.js';
 import { createCommandUri, escapeUntrustedMarkdown, MarkdownString } from '../../../../../../base/common/htmlContent.js';
-import { Disposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { ResourceMap, ResourceSet } from '../../../../../../base/common/map.js';
 import { autorun, waitForState } from '../../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../../base/common/platform.js';
@@ -18,8 +18,7 @@ import { URI } from '../../../../../../base/common/uri.js';
 import { generateUuid } from '../../../../../../base/common/uuid.js';
 import { localize } from '../../../../../../nls.js';
 import { isAgentHostSandboxDisablingBlocked } from '../../../../../../platform/agentHost/browser/agentHostSandboxToggle.js';
-import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
-import { isCustomizationEnabled } from '../../../../../../platform/agentHost/common/customizationEnablement.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { IAgentHostEnablementService } from '../../../../../../platform/agentHost/common/agentHostEnablementService.js';
 import { COPILOT_CLI_AGENT_PROVIDER_ID, type IAgentSandboxRequirementsReport } from '../../../../../../platform/agentHost/common/agent.js';
 import { IAgentConnection, IAgentHostService } from '../../../../../../platform/agentHost/common/agentService.js';
@@ -31,7 +30,6 @@ import { SessionConfigKey } from '../../../../../../platform/agentHost/common/se
 import { isSessionConfigWritable, validateChatPickerConfigWrite } from '../../../../../../platform/agentHost/common/sessionConfigProperties.js';
 import { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
 import { SessionState, StateComponents, type SessionConfigState } from '../../../../../../platform/agentHost/common/state/sessionState.js';
-import { McpServerStatus } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { dispatchAgentHostConfigChange, getAgentHostBackendChat, getAgentHostChatConfig, hostPublishesCompleteChatConfig, readAgentHostChatSandboxState } from './applyAgentHostSessionConfig.js';
 import { CommandsRegistry } from '../../../../../../platform/commands/common/commands.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
@@ -39,12 +37,10 @@ import { IDialogService } from '../../../../../../platform/dialogs/common/dialog
 import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { updateSandboxProfile } from '../../../../../../platform/sandbox/common/sandboxProfiles.js';
 import { AgentSandboxEnabledValue, AgentSandboxSettingId } from '../../../../../../platform/sandbox/common/settings.js';
-import { IStorageService } from '../../../../../../platform/storage/common/storage.js';
+import { IStorageService, StorageScope, StorageTarget } from '../../../../../../platform/storage/common/storage.js';
 import { IChatEntitlementService } from '../../../../../services/chat/common/chatEntitlementService.js';
 import { IWorkbenchEnvironmentService } from '../../../../../services/environment/common/environmentService.js';
 import { IChatWidgetService } from '../../chat.js';
-import { getPresentableMcpServerCustomizations, IAgentHostCustomizationService, scopedMcpServerId } from './agentHostCustomizationService.js';
-import { isLocalCopilotAgentHostSession } from './agentHostSessionUri.js';
 import { ChatInputNotificationActionKind, ChatInputNotificationSeverity, IChatInputNotificationAction, IChatInputNotificationService } from '../../widget/input/chatInputNotificationService.js';
 import { IAgentHostSandboxRepairCommandRunner, IAgentHostSandboxRepairService } from './agentHostSandboxRepairService.js';
 
@@ -85,10 +81,15 @@ function formatCommand(argv: readonly string[]): string {
 /** How long Restart waits for the agent host to come back before reporting a failure. */
 const AGENT_HOST_RESTART_TIMEOUT_MS = 2 * 60 * 1000;
 
+class CertificateNotices {
+	readonly dismissedScopes = new Set<string>();
+	readonly shownHosts = new Map<string, { session: URI; input: URI }>();
+}
+
 export class AgentHostSandboxNotification extends Disposable {
 	/** Retains dismissals across chat recreation for the lifetime of the window's notification service. */
 	private static readonly _dismissedSessions = new WeakMap<IChatInputNotificationService, ResourceSet>();
-	private static readonly _dismissedCertificateScopes = new WeakMap<IChatInputNotificationService, Set<string>>();
+	private static readonly _certificateNotices = new WeakMap<IChatInputNotificationService, CertificateNotices>();
 	private static readonly _instances = new WeakMap<IChatInputNotificationService, ResourceMap<AgentHostSandboxNotification>>();
 
 	/** Reuses the live chat's consent flow. Returns false when no live controller is available. */
@@ -103,10 +104,11 @@ export class AgentHostSandboxNotification extends Disposable {
 
 	private readonly _id: string;
 	private readonly _certificateId: string;
-	private readonly _mcpErrors = new Map<string, string>();
-	private readonly _showMcpOutputCommandId = `_chat.showFailedMcpOutput.${generateUuid()}`;
 	private readonly _dismissedSessions: ResourceSet;
-	private readonly _dismissedCertificateScopes: Set<string>;
+	private readonly _certificateNotices: CertificateNotices;
+	private readonly _certificateMuteListener = this._register(new DisposableStore());
+	private readonly _muteCertificateCommandId = `_chat.muteSandboxCertificate.${generateUuid()}`;
+	private _certificateMuteKey: string | undefined;
 	private _certificateScope: string | undefined;
 	private _certificateInputUri: URI | undefined;
 	private _certificateCanInstall = false;
@@ -156,11 +158,9 @@ export class AgentHostSandboxNotification extends Disposable {
 		@IProductService private readonly _productService: IProductService,
 		@IStorageService private readonly _storageService: IStorageService,
 		@IAgentHostSandboxRepairService repairService: IAgentHostSandboxRepairService,
-		@IAgentHostCustomizationService mcpCustomizations: IAgentHostCustomizationService,
 	) {
 		super();
 		this._repairCommands = repairService.createCommandRunner();
-		this._register(CommandsRegistry.registerCommand(this._showMcpOutputCommandId, (_accessor, serverId: string) => mcpCustomizations.showMcpServerLog(this._sessionResource, serverId)));
 		this._id = `agentHost.sandboxUnsupported.${_sessionResource.toString()}`;
 		this._certificateId = `agentHost.sandboxCertificate.${_sessionResource.toString()}`;
 		let dismissedSessions = AgentHostSandboxNotification._dismissedSessions.get(this._notificationService);
@@ -169,12 +169,15 @@ export class AgentHostSandboxNotification extends Disposable {
 			AgentHostSandboxNotification._dismissedSessions.set(this._notificationService, dismissedSessions);
 		}
 		this._dismissedSessions = dismissedSessions;
-		let dismissedCertificateScopes = AgentHostSandboxNotification._dismissedCertificateScopes.get(this._notificationService);
-		if (!dismissedCertificateScopes) {
-			dismissedCertificateScopes = new Set();
-			AgentHostSandboxNotification._dismissedCertificateScopes.set(this._notificationService, dismissedCertificateScopes);
+		let notices = AgentHostSandboxNotification._certificateNotices.get(this._notificationService);
+		if (!notices) {
+			notices = new CertificateNotices();
+			AgentHostSandboxNotification._certificateNotices.set(this._notificationService, notices);
 		}
-		this._dismissedCertificateScopes = dismissedCertificateScopes;
+		this._certificateNotices = notices;
+		this._register(CommandsRegistry.registerCommand(this._muteCertificateCommandId, (_accessor, authority: string) => {
+			this._storageService.store(this._certificateMuteStorageKey(authority), true, StorageScope.PROFILE, StorageTarget.MACHINE);
+		}));
 		let instances = AgentHostSandboxNotification._instances.get(this._notificationService);
 		if (!instances) {
 			instances = new ResourceMap();
@@ -206,7 +209,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		this._register(_subscription.onDidChange(state => this._update(state)));
 		this._register(this._chatWidgetService.onDidChangeFocusedSession(() => this._updateCertificate(this._subscription.value)));
 		this._register(this._chatWidgetService.onDidChangeWidgetVisibility(() => this._updateCertificate(this._subscription.value)));
-		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._update(this._subscription.value)));
+		this._register(this._chatEntitlementService.onDidChangeSentiment(() => this._updateCertificate(this._subscription.value)));
 		if (_subscription.onDidError) {
 			this._register(_subscription.onDidError(error => this._update(error)));
 		}
@@ -297,9 +300,18 @@ export class AgentHostSandboxNotification extends Disposable {
 		};
 	}
 
+	private _certificateMuteStorageKey(authority: string): string {
+		// The ambient authority is 'local' even when the editor is connected to a remote host.
+		const remote = authority === AMBIENT_AGENT_HOST_AUTHORITY ? this._environmentService.remoteAuthority : undefined;
+		const identity = JSON.stringify([authority, remote ?? null]);
+		return `chat.agentHost.sandboxCertificateNotification.muted.${encodeURIComponent(identity)}`;
+	}
+
 	/** Shows optional certificate guidance only in the focused chat, independently of dependency warnings. */
 	private _updateCertificate(state: SessionState | Error | undefined, force = false): void {
 		let scope: string | undefined;
+		let authority: string | undefined;
+		let muteKey: string | undefined;
 		let inputUri: URI | undefined;
 		let canInstall = false;
 		let canRefresh = false;
@@ -316,8 +328,20 @@ export class AgentHostSandboxNotification extends Disposable {
 			if (certificate && ((certificate.state === 'notInstalled' && certificate.canInstall) || (supportsRefresh && certificate.state === 'error')
 				|| this._certificateRefreshing || (this._certificateOperation !== undefined && certificate.state === 'installed')) && resolution
 				&& readAgentHostChatSandboxState(state, chat)?.enabled !== false) {
-				const key = JSON.stringify([resolution.connectionAuthority, certificate.scopeId]);
-				if (!this._dismissedCertificateScopes.has(key) || this._certificateBusy) {
+				authority = resolution.connectionAuthority;
+				const host = this._certificateMuteStorageKey(authority);
+				const key = JSON.stringify([host, certificate.scopeId, certificate.state]);
+				if (certificate.state === 'notInstalled' && !this._certificateOperation && !this._certificateRefreshing) {
+					muteKey = host;
+				}
+				const shown = this._certificateNotices.shownHosts.get(host);
+				const ownerWidget = shown && isEqual(shown.session, this._sessionResource) && !isEqual(shown.input, widget.input.inputUri)
+					? this._chatWidgetService.getWidgetByInputUri(shown.input)
+					: undefined;
+				const ownedElsewhere = !!shown && (!isEqual(shown.session, this._sessionResource)
+					|| (!!ownerWidget?.visible && isEqual(ownerWidget.viewModel?.sessionResource, shown.session)));
+				const suppressed = muteKey && (this._storageService.getBoolean(muteKey, StorageScope.PROFILE, false) || ownedElsewhere);
+				if (!suppressed && (!this._certificateNotices.dismissedScopes.has(key) || this._certificateBusy)) {
 					scope = key;
 					inputUri = widget.input.inputUri;
 					isRemote = !this._isLocalCertificateHost(resolution.connection);
@@ -326,6 +350,13 @@ export class AgentHostSandboxNotification extends Disposable {
 					canInstall = !isRemote && !!resolution.connection.installSandboxCertificate
 						&& resolution.connection.sandboxCertificateInstallationSupported?.get() === true;
 				}
+			}
+		}
+		if (muteKey !== this._certificateMuteKey) {
+			this._certificateMuteKey = muteKey;
+			this._certificateMuteListener.clear();
+			if (muteKey) {
+				this._certificateMuteListener.add(this._storageService.onDidChangeValue(StorageScope.PROFILE, muteKey, this._certificateMuteListener)(() => this._updateCertificate(this._subscription.value)));
 			}
 		}
 		if (!force && this._certificateScope === scope && isEqual(this._certificateInputUri, inputUri) && this._certificateCanInstall === canInstall
@@ -366,7 +397,20 @@ export class AgentHostSandboxNotification extends Disposable {
 							}, "Install the sandbox certificate authority (CA) so developer tools can connect securely through a proxy that adds credentials to outgoing requests without exposing them to agent tools. You can install it later from the Command Palette with Sandbox: Manage Trusted CA. {0}.", learnMore.value));
 		this._notificationService.setNotification({
 			id: this._certificateId,
-			placement: !hasError && !this._certificateOperation && !this._certificateRefreshing ? 'transcript' : undefined,
+			placement: muteKey ? 'transcript' : undefined,
+			mute: muteKey ? {
+				commandId: this._muteCertificateCommandId,
+				commandArgs: [authority],
+				tooltip: localize('agentHost.sandboxCertificateMute', "Don't Show Again"),
+			} : undefined,
+			onDidShow: muteKey ? () => {
+				if (inputUri) {
+					const current = this._certificateNotices.shownHosts.get(muteKey);
+					if (!current || isEqual(current.session, this._sessionResource)) {
+						this._certificateNotices.shownHosts.set(muteKey, { session: this._sessionResource, input: inputUri });
+					}
+				}
+			} : undefined,
 			inputUri,
 			severity: ChatInputNotificationSeverity.Info,
 			message: this._certificateRefreshing
@@ -397,7 +441,7 @@ export class AgentHostSandboxNotification extends Disposable {
 			...(this._certificateOperation || this._certificateRefreshing ? { progress: {} } : {}),
 			dismissible: true,
 			onDismiss: () => {
-				this._dismissedCertificateScopes.add(scope);
+				this._certificateNotices.dismissedScopes.add(scope);
 				this._updateCertificate(this._subscription.value);
 			},
 			autoDismissOnMessage: false,
@@ -626,45 +670,7 @@ export class AgentHostSandboxNotification extends Disposable {
 		}
 	}
 
-	private _updateMcpErrors(state: SessionState | Error | undefined): void {
-		if (!isLocalCopilotAgentHostSession(this._sessionResource)) {
-			return;
-		}
-		const active = new Set<string>();
-		if (state && !(state instanceof Error) && !this._chatEntitlementService.sentiment.hidden) {
-			for (const { server, plugin } of getPresentableMcpServerCustomizations(state.customizations ?? [])) {
-				if (server.state.kind !== McpServerStatus.Error || !isCustomizationEnabled(server) || (plugin && !isCustomizationEnabled(plugin))) {
-					continue;
-				}
-				const detail = server.state.error.message;
-				const id = `agentHost.mcpServerFailed.${JSON.stringify([this._sessionResource.toString(), server.id])}`;
-				active.add(id);
-				if (this._mcpErrors.get(id) === detail) {
-					continue;
-				}
-				this._mcpErrors.set(id, detail);
-				this._notificationService.setNotification({
-					id,
-					severity: ChatInputNotificationSeverity.Warning,
-					message: localize('agentHost.mcpServerFailed', "MCP server '{0}' failed", server.name),
-					description: detail,
-					actions: [{ kind: ChatInputNotificationActionKind.Command, label: localize('agentHost.showMcpOutput', "Show Output"), commandId: this._showMcpOutputCommandId, commandArgs: [scopedMcpServerId(this._sessionResource, server.id)], keepOpen: true }],
-					dismissible: true,
-					autoDismissOnMessage: false,
-					sessionResources: [this._sessionResource],
-				});
-			}
-		}
-		for (const id of this._mcpErrors.keys()) {
-			if (!active.has(id)) {
-				this._notificationService.deleteNotification(id);
-				this._mcpErrors.delete(id);
-			}
-		}
-	}
-
 	private _update(state: SessionState | Error | undefined, force = false): void {
-		this._updateMcpErrors(state);
 		this._updateCertificate(state);
 		if (this._dismissedSessions.has(this._sessionResource) || this._repairPhase) {
 			return;
@@ -1151,7 +1157,6 @@ export class AgentHostSandboxNotification extends Disposable {
 	}
 
 	override dispose(): void {
-		this._updateMcpErrors(undefined);
 		this._notificationService.deleteNotification(this._certificateId);
 		this._notificationService.deleteNotification(this._id);
 		super.dispose();

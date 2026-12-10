@@ -2603,7 +2603,7 @@ export class AgentService extends Disposable implements IAgentService {
 				}
 				await this._restoreSessionChat(session, chat, 'Message delivery', credentials);
 			},
-			startPrompt: (session, chat, prompt, delegation, credentials) => this._startSessionPrompt(session, chat, prompt, delegation, credentials),
+			startPrompt: (session, chat, prompt, delegation, credentials, model) => this._startSessionPrompt(session, chat, prompt, delegation, credentials, model),
 			getChatHarnesses: session => this._getServerToolChatHarnesses(session),
 			canCreateSessions: provider => this._canCreateServerToolSessions(provider),
 			createChat: (session, chat, options, credentials) => this.createChat(session, chat, (options?.title !== undefined || options?.model !== undefined || options?.workingDirectories !== undefined || options?.provider !== undefined)
@@ -3371,11 +3371,12 @@ export class AgentService extends Disposable implements IAgentService {
 	 * `ChatTurnStarted` and routing it through the same side-effects path a
 	 * client-initiated turn takes (which sends the message to the provider).
 	 */
-	private async _startSessionPrompt(session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource): Promise<void> {
+	private async _startSessionPrompt(session: URI, chat: URI, prompt: string, delegation?: IAgentMessageDelegationMeta, credentials?: IAgentHostCredentialSource, model?: Message['model']): Promise<void> {
 		// The calling agent authored this prompt, not the user.
 		const message: Message = {
 			text: prompt,
 			origin: { kind: MessageKind.Agent },
+			...(model ? { model } : {}),
 			...(delegation ? { _meta: toAgentMessageDelegationMeta(delegation) } : {}),
 		};
 		await this._startSessionMessage(chat, message, credentials);
@@ -7572,6 +7573,30 @@ export class AgentService extends Disposable implements IAgentService {
 			throw new Error(`Plugin marketplace refresh is unavailable for provider '${providerId}'.`);
 		}
 		return provider.refreshPluginMarketplaces(session, name, chat);
+	}
+
+	checkPluginUpdates(providerId: AgentProvider, session: URI, chat?: URI) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.checkPluginUpdates) {
+			throw new Error(`Plugin update checks are unavailable for provider '${providerId}'.`);
+		}
+		return provider.checkPluginUpdates(session, chat);
+	}
+
+	updatePlugins(providerId: AgentProvider, plugins?: readonly string[], session?: URI, chat?: URI) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.updatePlugins) {
+			throw new Error(`Plugin updates are unavailable for provider '${providerId}'.`);
+		}
+		return provider.updatePlugins(plugins, session, chat);
+	}
+
+	setPluginMarketplaceAutoUpdate(providerId: AgentProvider, name: string, enabled: boolean) {
+		const provider = this._providerService.getProvider(providerId);
+		if (!provider?.setPluginMarketplaceAutoUpdate) {
+			throw new Error(`Plugin marketplace auto-update is unavailable for provider '${providerId}'.`);
+		}
+		return provider.setPluginMarketplaceAutoUpdate(name, enabled);
 	}
 
 	searchCustomizationMarketplace(providerId: AgentProvider, session: URI, request: IAgentCustomizationMarketplaceSearchRequest): Promise<IAgentCustomizationMarketplaceSearchResult> {

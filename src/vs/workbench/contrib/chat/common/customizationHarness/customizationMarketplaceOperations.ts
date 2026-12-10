@@ -31,6 +31,10 @@ export interface ICustomizationMarketplace {
 	readonly workspaceProvided?: boolean;
 	/** Folder with the marketplace's downloaded content, in the client's URI space. */
 	readonly contentUri?: URI;
+	/** Whether installed plugins update automatically. Absent when the harness can't report it. */
+	readonly autoUpdate?: boolean;
+	/** Set when the admin determines {@link autoUpdate} through managed settings, so the user can't change it. */
+	readonly autoUpdateManaged?: boolean;
 }
 
 export interface ICustomizationMarketplaceRemoveResult {
@@ -95,6 +99,8 @@ export interface ICustomizationMarketplaceOperations {
 	 * plugin's content can't be read. Absent when the harness can't read uninstalled plugins.
 	 */
 	resolvePluginContents?(marketplaceId: string, plugin: string, token: CancellationToken): Promise<ICustomizationPluginContents | undefined>;
+	/** Turns automatic plugin updates from one marketplace on or off. Absent when the harness can't change it. */
+	setAutoUpdate?(marketplaceId: string, enabled: boolean): Promise<void>;
 }
 
 /**

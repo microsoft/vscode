@@ -4,7 +4,6 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as assert from 'assert';
-import 'mocha';
 import { ErrorCode, type InterfaceHandlers, type JsonRpcMessage } from '@vscode/hubrpc';
 import { markdownEditorHost, markdownEditorRenderer, type MarkdownEditorRenderer } from '../preview/markdownEditorProtocol';
 import { createMarkdownEditorRpcConnection, MarkdownEditorRpcTransport } from '../preview/markdownEditorRpc';
@@ -245,7 +244,7 @@ suite('Markdown editor RPC', () => {
 
 	test('rejects malformed parameters, unknown members, and failed handlers', async () => {
 		let comments = 0;
-		const openedLinks: { href: string; openToSide?: boolean }[] = [];
+		const openedLinks: { href: string; openToSide?: boolean; middleClick?: boolean }[] = [];
 		const { renderer } = pair({
 			addComment: () => { comments++; },
 			openLink: (message) => {
@@ -259,7 +258,11 @@ suite('Markdown editor RPC', () => {
 		await assert.rejects(renderer.channel.sendRequest('markdown.editor.host::missing', {}), { code: ErrorCode.methodNotFound });
 		await assert.rejects(renderer.get(markdownEditorHost).openLink({ href: 'fail' }), /Link resolution failed/);
 		await renderer.get(markdownEditorHost).openLink({ href: 'target', openToSide: true });
-		assert.deepStrictEqual(openedLinks, [{ href: 'target', openToSide: true }]);
+		await renderer.get(markdownEditorHost).openLink({ href: 'modal-target', middleClick: true });
+		assert.deepStrictEqual(openedLinks, [
+			{ href: 'target', openToSide: true },
+			{ href: 'modal-target', middleClick: true },
+		]);
 		assert.strictEqual(comments, 0);
 	});
 
