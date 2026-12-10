@@ -199,7 +199,7 @@ export class ThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		if (this.devTunnelAvailable || shown === 'devTunnel') {
+		if (this.devTunnelAvailable && this.sharing.offersDevTunnel() || shown === 'devTunnel') {
 			methods.push('devTunnel');
 		}
 		const itemsKey = `${methods.join(',')}:${availability}`;

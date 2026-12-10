@@ -133,14 +133,21 @@ export class SegmentedThisComputerSection extends Disposable {
 		if (availability !== 'unavailable' || shown === 'githubEnvironment') {
 			methods.push('githubEnvironment');
 		}
-		methods.push('devTunnel');
+		if (this.sharing.offersDevTunnel()) {
+			methods.push('devTunnel');
+		}
 		const itemsKey = `${methods.join(',')}:${availability}`;
+		// A focused option is recreated when the options change, e.g. when Dev Tunnel is no longer offered after switching away from it.
+		const hadFocus = itemsKey !== this.itemsKey && this.radio.optionElements.some(element => dom.isActiveElement(element));
 		if (itemsKey !== this.itemsKey) {
 			this.itemsKey = itemsKey;
 			this.methods = methods;
 			this.radio.setItems(methods.map(method => this.getItem(method, availability)));
 		}
 		this.radio.setActiveItem(methods.indexOf(shown));
+		if (hadFocus) {
+			this.radio.focusActiveItem();
+		}
 		const policyDisabled = availability === 'policyDisabled';
 		this.policy.hidden = !policyDisabled;
 		if (policyDisabled) {

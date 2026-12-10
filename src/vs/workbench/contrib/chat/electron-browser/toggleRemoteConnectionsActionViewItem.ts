@@ -256,11 +256,11 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 	/** Shows the name this computer is shared under above the connection methods, linked to rename it. */
 	private _getNameHeader(): Pick<IActionListOptions, 'headerIcon' | 'headerText' | 'headerAction'> {
 		const state = this._sharing.getState();
-		const usesGitHubEnvironment = this._sharing.usesGitHubEnvironment;
+		const nameMethod = this._sharing.nameMethod;
 		const name = this._sharing.name;
 		const headerText = name
 			? state.isSharing
-				? usesGitHubEnvironment
+				? nameMethod === 'githubEnvironment'
 					? localize('remoteConnections.registeredEnvironment', "Registered as GitHub environment: {0}", name)
 					: localize('remoteConnections.sharedTunnel', "Shared as Dev Tunnel: {0}", name)
 				: state.isConnecting
@@ -277,13 +277,13 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				label: name,
 				tooltip: localize('remoteConnections.rename', "Rename Remote Environment"),
 				enabled: this.isEnabled() && !state.isConnecting,
-				run: () => this._rename(usesGitHubEnvironment),
+				run: () => this._rename(nameMethod),
 			}) : undefined,
 		};
 	}
 
-	private async _rename(githubEnvironment: boolean): Promise<void> {
-		if (!this.isEnabled() || this._sharing.getState().isConnecting || githubEnvironment !== this._sharing.usesGitHubEnvironment) {
+	private async _rename(nameMethod: Exclude<RemoteConnectionsMethod, 'off'>): Promise<void> {
+		if (!this.isEnabled() || this._sharing.getState().isConnecting || nameMethod !== this._sharing.nameMethod) {
 			return;
 		}
 		this._dropdown.hide();
@@ -334,18 +334,20 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 				className: 'remote-connections-preview',
 			});
 		}
-		methods.push({
-			...toAction({
-				id: 'remoteConnections.devTunnel',
-				label: compact
-					? localize('remoteConnections.devTunnelMethod', "Dev Tunnel")
-					: localize('remoteConnections.devTunnel', "Dev Tunnels"),
-				checked: active === 'devTunnel',
-				run: () => this._selectConnectionMethod('devTunnel'),
-			}),
-			labelIcon: compact ? undefined : Codicon.radioTower,
-			...explain(getDevTunnelsDetail()),
-		});
+		if (this._sharing.offersDevTunnel()) {
+			methods.push({
+				...toAction({
+					id: 'remoteConnections.devTunnel',
+					label: compact
+						? localize('remoteConnections.devTunnelMethod', "Dev Tunnel")
+						: localize('remoteConnections.devTunnel', "Dev Tunnels"),
+					checked: active === 'devTunnel',
+					run: () => this._selectConnectionMethod('devTunnel'),
+				}),
+				labelIcon: compact ? undefined : Codicon.radioTower,
+				...explain(getDevTunnelsDetail()),
+			});
+		}
 		const management = this._options.getManagementAction?.();
 		if (management) {
 			// Uncategorized entries sort last, so the connection methods need their own category to stay first.
@@ -444,6 +446,10 @@ export class ToggleRemoteConnectionsActionViewItem extends BaseActionViewItem {
 
 	getState(): IRemoteTunnelAccessState {
 		return this._state.getState();
+	}
+
+	get isDevTunnelStateLoaded(): boolean {
+		return this._state.isDevTunnelStateLoaded;
 	}
 
 	private _getHoverContent(): IManagedHoverContent {

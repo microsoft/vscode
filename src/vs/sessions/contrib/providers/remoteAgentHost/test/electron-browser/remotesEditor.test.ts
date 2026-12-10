@@ -47,6 +47,7 @@ import { Menus } from '../../../../../../workbench/contrib/sessions/browser/menu
 import { RemotesEditorInput } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesEditorInput.js';
 import { ICustomizationRemote, IRemotesModel, IRemoteTroubleshootingInfo, RemoteKind, RemotesModel } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/browser/remotesModel.js';
 import { RemotesEditor } from '../../../../../../workbench/contrib/sessions/providers/remoteAgentHost/electron-browser/remotesEditor.js';
+import { RemoteConnectionsOfferDevTunnelSettingId } from '../../../../../../workbench/contrib/chat/electron-browser/remoteConnectionsSharing.js';
 import { RemoteTunnelCommandIds } from '../../../../../../workbench/contrib/remoteTunnel/electron-browser/remoteTunnel.contribution.js';
 import { ENVIRONMENT_PICKER_MANAGE_REMOTES_SETTING, ENVIRONMENT_PICKER_SETTING, REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING } from '../../../../../../workbench/contrib/sessions/common/chatConstants.js';
 import { AgentsWindowMenus } from '../../../../../browser/agentsWindowMenus.js';
@@ -871,6 +872,57 @@ suite('RemotesEditor', () => {
 			editorDisabled: [],
 		});
 	});
+
+	for (const describeMethods of [false, true]) {
+		test(`stops offering Dev Tunnels once they no longer share this computer and keeps focus on the options (described: ${describeMethods})`, async () => {
+			const { editor, container, input, instantiation, tunnel, telemetry, configuration } = createEditor({
+				[REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING]: describeMethods,
+				[GitHubEnvironmentsEnabledSettingId]: true,
+				[RemoteConnectionsOfferDevTunnelSettingId]: false,
+			});
+			// Assigned by the experiment rather than set by the user.
+			const inspect = configuration.inspect.bind(configuration);
+			configuration.inspect = <T>(key: string) => key === RemoteConnectionsOfferDevTunnelSettingId ? { ...inspect<T>(key), userValue: undefined, userLocalValue: undefined } : inspect<T>(key);
+			instantiation.stub(ICommandService, {
+				executeCommand: async () => {
+					tunnel.fireStatus({ type: 'disconnected' });
+					return undefined;
+				},
+			});
+			tunnel.fireStatus({ type: 'connected', info: { tunnelName: 'my-workstation', isAttached: false }, serviceInstallFailed: false });
+			await editor.setInput(input, undefined, {}, CancellationToken.None);
+			await timeout(0);
+			const options = () => [...container.querySelectorAll<HTMLElement>(describeMethods ? '.remotes-this-computer-options > .monaco-button' : '.remotes-segmented-this-computer .monaco-custom-radio > .monaco-button')];
+			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments (Preview)': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
+			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
+			const read = () => ({
+				options: options().map(method).join(', '),
+				selected: method(options().find(button => button.getAttribute('aria-checked') === 'true')),
+				focused: method(options().find(button => dom.isActiveElement(button))),
+				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
+			});
+			const sharing = read();
+			// Off shows as selected while it is applied, before Dev Tunnels stop sharing.
+			const devTunnelRemoved = new Promise<void>(resolve => {
+				const observer = new MutationObserver(() => {
+					if (!read().options.includes('devTunnel')) {
+						observer.disconnect();
+						resolve();
+					}
+				});
+				observer.observe(container, { childList: true, subtree: true });
+				store.add(toDisposable(() => observer.disconnect()));
+			});
+			const off = options()[0];
+			off.focus();
+			off.click();
+			await devTunnelRemoved;
+			assert.deepStrictEqual({ sharing, off: read() }, {
+				sharing: { options: 'off, githubEnvironment, devTunnel', selected: 'devTunnel', focused: undefined, triggered: false },
+				off: { options: 'off, githubEnvironment', selected: 'off', focused: 'off', triggered: true },
+			});
+		});
+	}
 
 	test('shows This Computer above Other environments', async () => {
 		const { editor, container, input } = createEditor();
