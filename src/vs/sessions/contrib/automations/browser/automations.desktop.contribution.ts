@@ -42,10 +42,13 @@ registerAction2(class ManageAutomationsAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor): Promise<void> {
+	override async run(accessor: ServicesAccessor, options?: { readonly replacingCardsView?: boolean }): Promise<void> {
 		const configurationService = accessor.get(IConfigurationService);
-		// Every arm opens Automations here, before the modal or the cards view is chosen.
-		logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, AUTOMATIONS_MODAL_SETTING);
+		// Every arm opens Automations here, before the modal or the cards view is chosen. The modal replacing the cards view
+		// when the setting turns on mid-session doesn't count, since only the treatment does that.
+		if (!options?.replacingCardsView) {
+			logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, AUTOMATIONS_MODAL_SETTING);
+		}
 		if (configurationService.getValue<boolean>(AUTOMATIONS_MODAL_SETTING) === true) {
 			if (configurationService.getValue<boolean>(CHAT_AUTOMATIONS_ENABLED_SETTING) !== true || configurationService.getValue<boolean>(ChatAIDisabledSettingId)) {
 				return;

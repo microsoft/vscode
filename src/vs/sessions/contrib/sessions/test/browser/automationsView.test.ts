@@ -8091,7 +8091,7 @@ suite('AutomationsCustomViewContribution — context key', () => {
 	});
 
 	/** The cards view's contribution and Manage Automations, with Automations on and the modal setting as given. */
-	function contributionServices(modal: boolean, { activeView, desiredView, aiDisabled = false, configured = true }: { activeView?: string; desiredView?: string; aiDisabled?: boolean; configured?: boolean } = {}) {
+	function contributionServices(modal: boolean, { activeView, aiDisabled = false, configured = true }: { activeView?: string; aiDisabled?: boolean; configured?: boolean } = {}) {
 		const calls: string[] = [];
 		const services = disposables.add(new TestInstantiationService());
 		const telemetryService = new TestExperimentTriggerTelemetryService();
@@ -8115,7 +8115,6 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		}());
 		services.stub(ICustomViewService, new class extends mock<ICustomViewService>() {
 			override readonly activeCustomView = constObservable<ICustomViewDescriptor | undefined>(activeView ? upcastPartial<ICustomViewDescriptor>({ id: activeView }) : undefined);
-			override readonly desiredCustomViewId = desiredView;
 			override registerCustomView() { return toDisposable(() => { }); }
 			override showCustomView() { }
 			override hideCustomView() { calls.push('hide'); }
@@ -8190,24 +8189,44 @@ suite('AutomationsCustomViewContribution — context key', () => {
 		}, { results: ['cards', 'cards', 'hide', 'modal'], requiresModal: true, singleton: true });
 	});
 
-	test('opening Automations and bringing it back at startup log the modal experiment trigger in every arm, unless the setting is the user\'s own', async () => {
+	test('opening Automations logs the modal experiment trigger in every arm, unless the setting is the user\'s own, and starting a window or switching to the modal doesn\'t', async () => {
 		const triggers = async (modal: boolean, configured: boolean, open: (services: TestInstantiationService) => unknown) => {
-			// The window closed with Automations open.
-			const fixture = contributionServices(modal, { desiredView: AUTOMATIONS_CUSTOM_VIEW_ID, configured });
+			const fixture = contributionServices(modal, { configured });
 			await open(fixture.services);
 			return fixture.triggers;
 		};
-		const restore = (services: TestInstantiationService) => disposables.add(services.createInstance(AutomationsCustomViewContribution));
+		const start = (services: TestInstantiationService) => disposables.add(services.createInstance(AutomationsCustomViewContribution));
 		const command = (services: TestInstantiationService) => services.invokeFunction(accessor => CommandsRegistry.getCommand('sessionsView.manageAutomations')!.handler(accessor));
+		// Only the treatment switches: the experiment turns the modal on while the cards view shows.
+		const switchToModal = async () => {
+			const { services, configurationService, triggers: logged } = contributionServices(false, { activeView: AUTOMATIONS_CUSTOM_VIEW_ID, configured: false });
+			services.stub(ICommandService, new class extends mock<ICommandService>() {
+				override async executeCommand<T>(id: string, ...args: unknown[]): Promise<T> {
+					return services.invokeFunction(accessor => CommandsRegistry.getCommand(id)!.handler(accessor, ...args)) as T;
+				}
+			}());
+			start(services);
+			await configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				affectsConfiguration: key => key === AUTOMATIONS_MODAL_SETTING,
+				affectedKeys: new Set([AUTOMATIONS_MODAL_SETTING]),
+				change: { keys: [AUTOMATIONS_MODAL_SETTING], overrides: [] },
+				source: ConfigurationTarget.DEFAULT,
+			});
+			await timeout(0);
+			return logged;
+		};
 		const result = {
-			restore: { cards: await triggers(false, false, restore), modal: await triggers(true, false, restore), configured: await triggers(true, true, restore) },
+			startup: { cards: await triggers(false, false, start), modal: await triggers(true, false, start), configured: await triggers(true, true, start) },
 			command: { cards: await triggers(false, false, command), modal: await triggers(true, false, command), configured: await triggers(true, true, command) },
+			switchToModal: await switchToModal(),
 		};
 		disposables.add(AutomationsEditorInput.getOrCreate());
 		const trigger = ['config.chat.automations.modal'];
 		assert.deepStrictEqual(result, {
-			restore: { cards: trigger, modal: trigger, configured: [] },
+			startup: { cards: [], modal: [], configured: [] },
 			command: { cards: trigger, modal: trigger, configured: [] },
+			switchToModal: [],
 		});
 	});
 });
