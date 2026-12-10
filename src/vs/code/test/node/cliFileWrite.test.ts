@@ -4,11 +4,13 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import { execFileSync } from 'child_process';
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from '../../../base/common/path.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../base/test/common/utils.js';
 import { IFileWriteOperations, invalidFileWriteArguments, nodeFileWriteOperations, readFileWriteArguments, validateFileWriteArguments, writeFileElevated } from '../../node/cliFileWrite.js';
+import { isWindows } from '../../../base/common/platform.js';
 
 suite('cliFileWrite', () => {
 
@@ -45,6 +47,13 @@ suite('cliFileWrite', () => {
 
 	function assertInvalidArguments(fn: () => unknown): void {
 		assert.throws(fn, error => (error as Error).message === invalidFileWriteArguments);
+	}
+
+	function isHidden(path: string): boolean {
+		const output = execFileSync('attrib', [path], { encoding: 'utf8' });
+		const index = output.toLowerCase().indexOf(path.toLowerCase());
+		const attributes = index >= 0 ? output.slice(0, index) : output;
+		return attributes.split(/\s+/).includes('H');
 	}
 
 	suite('readFileWriteArguments', () => {
@@ -188,7 +197,12 @@ suite('cliFileWrite', () => {
 			const readOnlyMode = 0o444;
 			const ops: IFileWriteOperations = {
 				...nodeFileWriteOperations,
-				chmod: (_path, mode) => chmodCalls.push(mode),
+				chmod: (path, mode) => {
+					if (path === 'target.txt') {
+						chmodCalls.push(mode);
+					}
+				},
+				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
 				stat: () => ({ mode: readOnlyMode, isFile: () => true }),
 				truncate: () => { },
@@ -203,7 +217,12 @@ suite('cliFileWrite', () => {
 			const chmodCalls: number[] = [];
 			const ops: IFileWriteOperations = {
 				...nodeFileWriteOperations,
-				chmod: (_path, mode) => chmodCalls.push(mode),
+				chmod: (path, mode) => {
+					if (path === 'target.txt') {
+						chmodCalls.push(mode);
+					}
+				},
+				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
 				stat: () => ({ mode: 0o644, isFile: () => true }),
 				truncate: () => { },
@@ -219,11 +238,12 @@ suite('cliFileWrite', () => {
 			let chmodCalls = 0;
 			const ops: IFileWriteOperations = {
 				...nodeFileWriteOperations,
-				chmod: () => {
-					if (++chmodCalls === 2) {
+				chmod: (path, mode) => {
+					if (path === 'target.txt' && ++chmodCalls === 2) {
 						throw new Error('simulated restore failure');
 					}
 				},
+				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
 				stat: () => ({ mode: 0o444, isFile: () => true }),
 				truncate: () => { },
@@ -237,11 +257,12 @@ suite('cliFileWrite', () => {
 			let chmodCalls = 0;
 			const ops: IFileWriteOperations = {
 				...nodeFileWriteOperations,
-				chmod: () => {
-					if (++chmodCalls === 2) {
+				chmod: (path, mode) => {
+					if (path === 'target.txt' && ++chmodCalls === 2) {
 						throw new Error('simulated restore failure');
 					}
 				},
+				copyFile: () => { },
 				readFile: () => Buffer.from('new contents'),
 				stat: () => ({ mode: 0o444, isFile: () => true }),
 				truncate: () => { },
@@ -249,6 +270,54 @@ suite('cliFileWrite', () => {
 			};
 
 			assert.throws(() => writeFileElevated({ source: 'source.txt', target: 'target.txt' }, { unlock: true }, ops), /simulated write failure.*simulated restore failure/);
+		});
+
+		// The two following tests exercise the Windows write strategy (backup
+		// + in-place write + rollback), which keeps hidden attributes (#931) and
+		// alternate data streams (#6363) intact.
+
+		test('preserves the target contents when the write fails on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			let writeAttempted = false;
+			const ops: IFileWriteOperations = {
+				...nodeFileWriteOperations,
+				writeFile: () => {
+					writeAttempted = true;
+					throw new Error('simulated write failure');
+				},
+			};
+
+			assert.throws(() => writeFileElevated({ source, target }, {}, ops), /simulated write failure/);
+			assert.ok(writeAttempted);
+			assert.strictEqual(readFileSync(target, 'utf8'), 'old contents');
+		});
+
+		// The write-on-Windows strategy runs on every platform in this suite
+		// (isWindows is only false for the non-Windows write path in the
+		// implementation); the hidden attribute and ADS tests require Windows.
+
+		(isWindows ? test : test.skip)('preserves the hidden attribute when writing on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			execFileSync('attrib', ['+H', target]);
+
+			writeFileElevated({ source, target });
+
+			assert.strictEqual(readFileSync(target, 'utf8'), 'new contents');
+			assert.ok(isHidden(target));
+			execFileSync('attrib', ['-H', target]);
+		});
+
+		(isWindows ? test : test.skip)('preserves alternate data streams when writing on Windows', () => {
+			const source = createFile('source.txt', 'new contents');
+			const target = createFile('target.txt', 'old contents');
+			writeFileSync(`${target}:stream`, 'stream contents');
+
+			writeFileElevated({ source, target });
+
+			assert.strictEqual(readFileSync(target, 'utf8'), 'new contents');
+			assert.strictEqual(readFileSync(`${target}:stream`, 'utf8'), 'stream contents');
 		});
 	});
 });
