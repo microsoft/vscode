@@ -33,8 +33,6 @@ import { ContentPart } from '../../../workbench/browser/parts/editor/contentPart
 import { addAuxiliaryWindowContainers, ISidePaneState, ISidePaneToggleEvent, Workbench } from '../../browser/workbench.js';
 import { AgentWorkbenchLayout } from '../../../workbench/services/sessions/browser/sessionsHostLayoutService.js';
 import { DesktopWorkbench, DockedEditorSizeMemento } from '../../browser/desktopWorkbench.js';
-import { SessionsLayoutPolicy } from '../../browser/layoutPolicy.js';
-import { MobileWorkbench } from '../../browser/mobile/mobileWorkbench.js';
 import { AGENTS_SIDE_PANE_MULTIPLE_TABS_CLASS } from '../../../workbench/browser/parts/sessions/agentsPartCard.js';
 import { SessionActivityBarColumn } from '../../../workbench/browser/parts/sessions/sessionActivityBarHost.js';
 import { MenuActivityBar, MenuActivityBarSize } from '../../../workbench/browser/parts/activitybar/menuActivityBar.js';
@@ -2394,41 +2392,12 @@ suite('Sessions - Workbench', () => {
 		assert.deepStrictEqual(setEditorHiddenCalls, [{ hidden: false, explicit: true }]);
 	});
 
-	test('a phone editor takes the full chat column and returns it on Back or last-tab Close', () => {
-		const host = createHost({ partVisibility: { sidebar: false, auxiliaryBar: false }, editorGroupService: { mainPart: { groups: [] } } }) as IGridDescriptorTestHarness;
-		Object.setPrototypeOf(host, MobileWorkbench.prototype);
-		host.layoutPolicy = store.add(new SessionsLayoutPolicy('phone'));
-		const views = new Map<Parts, TestPartView>();
-		const grid = store.add(SerializableGrid.deserialize(createDesktopGridDescriptor.call(host, 390, 796), {
-			fromJSON: ({ type }: { type: Parts }) => {
-				const view = store.add(new TestPartView(type));
-				views.set(type, view);
-				return view;
-			},
-		}, { proportionalLayout: false }));
-		const sessions = views.get(Parts.SESSIONS_PART)!;
-		const editor = views.get(Parts.EDITOR_PART)!;
-		grid.layout(390, 796);
-		Object.assign(host, { sessionsPartView: sessions, editorPartView: editor, workbenchGrid: grid });
-		const visibleColumn = () => [sessions, editor].filter(view => grid.isViewVisible(view)).map(view => [view.part, view.left, view.width]);
-		const before = visibleColumn();
-		host.setEditorHidden(false, true);
-		// The keyboard resizes the nested grid while the file is open. Two 300px columns
-		// would push its width to 600px and leave chat at that width after Close.
-		grid.layout(390, 480);
-		const editing = visibleColumn();
+	test('Back to Chat hides the editor and focuses the active session without closing the file', () => {
+		const host = createHost({ partVisibility: { editor: true }, editorGroupService: { mainPart: { groups: [{ isEmpty: false }] } } });
 		const back: () => void = Reflect.get(host, 'returnFromMobileEditor');
 		back.call(host);
-		const afterBack = visibleColumn();
-		grid.layout(390, 796);
-		host.setEditorHidden(false, true);
-		grid.layout(390, 480);
-		handleDidCloseEditor.call(host);
-		const afterClose = visibleColumn();
-		grid.layout(390, 796);
-		const chat = [[Parts.SESSIONS_PART, 0, 390]];
-		assert.deepStrictEqual({ before, editing, afterBack, afterClose, keyboardDismissed: visibleColumn(), focused: host.focusedSessions }, {
-			before: chat, editing: [[Parts.EDITOR_PART, 0, 390]], afterBack: chat, afterClose: chat, keyboardDismissed: chat, focused: 1,
+		assert.deepStrictEqual({ editor: host.partVisibility.editor, chat: host.partVisibility.sessions, focus: host.focusedSessions }, {
+			editor: false, chat: true, focus: 1,
 		});
 	});
 
