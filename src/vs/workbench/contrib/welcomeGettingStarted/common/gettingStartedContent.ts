@@ -14,6 +14,7 @@ import { NotebookSetting } from '../../notebook/common/notebookCommon.js';
 import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessibility/common/accessibility.js';
 import { URI } from '../../../../base/common/uri.js';
 import product from '../../../../platform/product/common/product.js';
+import { ILevelUpOpenOptions, LEVEL_UP_ENABLED_SETTING_ID, LevelUpOpenSource, OPEN_LEVEL_UP_COMMAND_ID } from '../../chat/common/levelUp/levelUpEntryPoints.js';
 
 interface IGettingStartedContentProvider {
 	(): string;
@@ -71,6 +72,7 @@ gettingStartedContentRegistry.registerProvider('vs/workbench/contrib/welcomeGett
 
 const setupIcon = registerIcon('getting-started-setup', Codicon.zap, localize('getting-started-setup-icon', "Icon used for the setup category of welcome page"));
 const beginnerIcon = registerIcon('getting-started-beginner', Codicon.lightbulb, localize('getting-started-beginner-icon', "Icon used for the beginner category of welcome page"));
+const copilotIcon = registerIcon('getting-started-copilot', Codicon.copilot, localize('getting-started-copilot-icon', "Icon used for the Copilot category of welcome page"));
 
 export type BuiltinGettingStartedStep = {
 	id: string;
@@ -94,7 +96,12 @@ export type BuiltinGettingStartedCategory = {
 	icon: ThemeIcon;
 	when?: string;
 	content:
-	| { type: 'steps'; steps: BuiltinGettingStartedStep[] };
+	| { type: 'steps'; steps: BuiltinGettingStartedStep[] }
+	/**
+	 * Runs the command with the `args` instead of showing steps, for a walkthrough that is its own editor. It stands out as new
+	 * until it's first opened. Its card shows the labels of the `levels` it goes through, from first to last.
+	 */
+	| { type: 'command'; command: string; args?: readonly unknown[]; levels?: readonly string[] };
 	walkthroughPageTitle: string;
 };
 
@@ -237,6 +244,8 @@ function createCopilotSetupStep(id: string, button: string, when: string, includ
 		},
 	};
 }
+
+const copilotTitle = localize('gettingStarted.copilotLevelUp.title', "Get More Out of Copilot");
 
 export const walkthroughs: GettingStartedWalkthroughContent = [
 	{
@@ -465,6 +474,26 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
 					media: { type: 'markdown', path: 'empty' }
 				}
 			]
+		}
+	},
+	{
+		id: 'CopilotLevelUp',
+		title: copilotTitle,
+		description: localize('gettingStarted.copilotLevelUp.description', "Techniques for working with agents"),
+		isFeatured: false,
+		icon: copilotIcon,
+		// Replaces the Copilot walkthrough when an experiment enables it
+		when: `chatIsEnabled && config.${LEVEL_UP_ENABLED_SETTING_ID}`,
+		walkthroughPageTitle: copilotTitle,
+		content: {
+			type: 'command',
+			command: OPEN_LEVEL_UP_COMMAND_ID,
+			args: [{ source: LevelUpOpenSource.Walkthrough } satisfies ILevelUpOpenOptions],
+			levels: [
+				localize('gettingStarted.copilotLevelUp.beginner', "Beginner"),
+				localize('gettingStarted.copilotLevelUp.intermediate', "Intermediate"),
+				localize('gettingStarted.copilotLevelUp.advanced', "Advanced"),
+			],
 		}
 	},
 	{

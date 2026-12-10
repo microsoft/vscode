@@ -878,6 +878,8 @@ export { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, getAgentHostSessionResource } from 
 
 export const OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openWorkspaceInAgentsWindow';
 export const OPEN_AGENTS_WINDOW_COMMAND_ID = 'workbench.action.openAgentsWindow';
+/** Points out the title bar button that opens the Agents window, then opens it. */
+export const SHOW_AGENTS_WINDOW_ENTRY_POINT_COMMAND_ID = 'workbench.action.chat.showAgentsWindowEntryPoint';
 /** Shows the Agents Launcher, a small floating composer that starts agent sessions in the background. */
 export const AGENTS_LAUNCHER_COMMAND_ID = 'workbench.action.agentsLauncher';
 /** The arguments of {@link AGENTS_LAUNCHER_COMMAND_ID}, an `IAgentsLauncherOptions`, for completion in `keybindings.json`. */
