@@ -26,6 +26,8 @@ import { MenuId } from '../../../platform/actions/common/actions.js';
 import { InputMode } from '../../common/inputMode.js';
 
 export interface IEditorConstructionOptions extends IEditorOptions {
+	/** Allow the device keyboard to correct words in a prose input. Defaults to false for code. */
+	nativeAutocorrect?: boolean;
 	/**
 	 * The initial editor dimension (to avoid measuring the container).
 	 */
@@ -46,6 +48,7 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 	public readonly onDidChangeFast: Event<ConfigurationChangedEvent> = this._onDidChangeFast.event;
 
 	public readonly isSimpleWidget: boolean;
+	public readonly nativeAutocorrect: boolean;
 	public readonly contextMenuId: MenuId;
 	public readonly editorViewBackgrounds: IEditorViewBackgrounds | undefined;
 	private readonly _containerObserver: ElementSizeObserver;
@@ -86,7 +89,9 @@ export class EditorConfiguration extends Disposable implements IEditorConfigurat
 		this._containerObserver = this._register(new ElementSizeObserver(container, options.dimension));
 		this._targetWindowId = getWindow(container).vscodeWindowId;
 
-		this._rawOptions = deepCloneAndMigrateOptions(options);
+		const { nativeAutocorrect = false, ...editorOptions } = options;
+		this.nativeAutocorrect = nativeAutocorrect;
+		this._rawOptions = deepCloneAndMigrateOptions(editorOptions);
 		this._validatedOptions = EditorOptionsUtil.validateOptions(this._rawOptions);
 		this.options = this._computeOptions();
 

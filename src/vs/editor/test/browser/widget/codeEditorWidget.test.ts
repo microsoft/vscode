@@ -32,6 +32,36 @@ suite('CodeEditorWidget', () => {
 
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
 
+	test('a native keyboard correction replaces the word in a prose input', () => {
+		const container = document.body.appendChild(document.createElement('div'));
+		disposables.add(toDisposable(() => container.remove()));
+		const editor = disposables.add(createCodeEditorServices(disposables).createInstance(CodeEditorWidget, container, {
+			nativeAutocorrect: true, editContext: false, accessibilitySupport: 'off',
+		}, { isSimpleWidget: true, contributions: [] }));
+		editor.setModel(disposables.add(createTextModel('Say helo')));
+		editor.setPosition(new Position(1, 9));
+		editor.render(true);
+		editor.focus();
+
+		const input = container.querySelector('textarea.inputarea');
+		assert.ok(input instanceof HTMLTextAreaElement);
+		assert.deepStrictEqual([input.getAttribute('autocorrect'), input.value], ['on', 'helo']);
+		input.value = 'hello ';
+		input.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText', data: 'hello ' }));
+		assert.strictEqual(editor.getValue(), 'Say hello ');
+	});
+
+	test('keyboard correction is opt-in for both editor input implementations', () => {
+		const instantiationService = createCodeEditorServices(disposables);
+		for (const nativeAutocorrect of [undefined, true]) {
+			const container = document.createElement('div');
+			const editor = disposables.add(instantiationService.createInstance(CodeEditorWidget, container, { nativeAutocorrect, editContext: true }, { contributions: [] }));
+			editor.setModel(disposables.add(createTextModel('')));
+			const selector = editor.getOption(EditorOption.effectiveEditContext) ? '.native-edit-context' : 'textarea.inputarea';
+			assert.strictEqual(container.querySelector(selector)?.getAttribute('autocorrect'), nativeAutocorrect ? 'on' : 'off');
+		}
+	});
+
 	suite('tabFocusMode', () => {
 		let originalTabFocusMode: boolean;
 		setup(() => {
