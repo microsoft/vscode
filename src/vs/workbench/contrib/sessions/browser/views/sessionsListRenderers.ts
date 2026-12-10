@@ -114,6 +114,7 @@ import { Menus } from '../menus.js';
 import { getSessionConversationStatusAriaLabel } from '../sessionConversationGroups.js';
 import { getChatCompletedStateIcon, getSessionCompletedStateIcon, ISessionAgentMergeConfiguration, ISessionAgentMergeService } from '../sessionAgentMerge.js';
 import { getSessionPullRequests } from '../../common/github/sessionGitHubReferences.js';
+import { getSessionPullRequestLabels, ISessionPullRequestLabel } from '../../common/sessionPullRequests.js';
 import { KeybindingLabel } from '../../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
 import { IPinnedCanvas, PinnedCanvasState } from '../pinnedCanvases.js';
 import { SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
@@ -334,6 +335,20 @@ function appendSessionMetaItem<T extends HTMLElement>(row: HTMLElement, item: T)
 	return DOM.append(row, item);
 }
 
+/** How many pull requests a session row names before summarizing the rest as a count. */
+const MAX_ROW_PULL_REQUEST_LABELS = 2;
+
+/** Renders a session's pull requests as `$(git-pull-request) !123, !456 +2`, with their titles in a hover. */
+function renderSessionPullRequestLabels(container: HTMLElement, pullRequests: readonly ISessionPullRequestLabel[], hoverService: IHoverService, store: DisposableStore): void {
+	appendSessionMetaIcon(container, Codicon.gitPullRequest);
+	const shown = pullRequests.slice(0, MAX_ROW_PULL_REQUEST_LABELS).map(pullRequest => pullRequest.label).join(', ');
+	const remaining = pullRequests.length - MAX_ROW_PULL_REQUEST_LABELS;
+	DOM.append(container, $('span.session-pull-requests-label', undefined, remaining > 0 ? localize('sessionPullRequestsMore', "{0} +{1}", shown, remaining) : shown));
+	// Titles are recorded by the agent, so they are shown as plain text.
+	const hoverContent = $('.session-pull-requests-hover', undefined, ...pullRequests.map(pullRequest => $('div', undefined, `${pullRequest.label} ${pullRequest.title}`)));
+	store.add(hoverService.setupDelayedHoverAtMouse(container, { content: hoverContent }));
+}
+
 export const INSET_ROW_GAP = 2;
 
 /**
@@ -376,6 +391,8 @@ export interface ISessionRowConfig {
 	readonly getComparisonAttemptLabel?: (session: ISession, chat?: IChat) => string | undefined;
 	readonly externalApplicationBadgeMode?: IObservable<ExternalSessionApplicationBadgeMode>;
 	readonly externalApplicationBadgeShowFrom?: IObservable<boolean>;
+	/** Whether the details row of a session names the pull requests it produced. */
+	readonly showPullRequests?: IObservable<boolean>;
 	readonly reportExternalApplicationBadgeModeExperimentTrigger?: () => void;
 	readonly reportExternalApplicationBadgeShowFromExperimentTrigger?: () => void;
 	readonly showMetadataWhileActive?: (session: ISession) => boolean;
@@ -2207,6 +2224,10 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 				if (!isQuickChat && !hideDetails && diffStats) {
 					renderDiffStats(appendSessionMetaItem(row, $('span.session-diff')), diffStats);
 				}
+				const pullRequests = !isQuickChat && !hideDetails && this.rowConfig.showPullRequests?.read(reader) ? getSessionPullRequestLabels(element, reader) : [];
+				if (pullRequests.length > 0) {
+					renderSessionPullRequestLabels(appendSessionMetaItem(row, $('span.session-pull-requests')), pullRequests, this.hoverService, reader.store);
+				}
 				if (triage) {
 					const label = appendSessionMetaItem(row, $('span.session-description', undefined, triage));
 					reader.store.add(this.hoverService.setupDelayedHoverAtMouse(label, { content: triage }));
@@ -2250,6 +2271,14 @@ export class SessionItemRenderer implements ITreeRenderer<SessionListItem, Fuzzy
 			if (!isQuickChat && !hideDetails && diffStats) {
 				appendSeparator();
 				renderDiffStats(DOM.append(template.detailsRow, $('span.session-diff')), diffStats);
+			}
+
+			if (!isQuickChat && !hideDetails && this.rowConfig.showPullRequests?.read(reader)) {
+				const pullRequests = getSessionPullRequestLabels(element, reader);
+				if (pullRequests.length > 0) {
+					appendSeparator();
+					renderSessionPullRequestLabels(DOM.append(template.detailsRow, $('span.session-pull-requests')), pullRequests, this.hoverService, reader.store);
+				}
 			}
 
 			if (statusMessage !== undefined) {
@@ -4084,6 +4113,14 @@ export class SessionsAccessibilityProvider {
 				: undefined;
 			if (labeledLocation) {
 				label = localize('sessionItemWorkspaceAria', "{0}, in {1}", label, labeledLocation);
+			}
+			if (this.rowConfig.showPullRequests?.read(reader) && (showMetadataWhileActive || (status !== SessionStatus.InProgress && status !== SessionStatus.NeedsInput)) && !element.isQuickChat?.read(reader)) {
+				const pullRequests = getSessionPullRequestLabels(element, reader);
+				if (pullRequests.length === 1) {
+					label = localize('sessionItemPullRequestAria', "{0}, pull request {1}", label, pullRequests[0].label);
+				} else if (pullRequests.length > 1) {
+					label = localize('sessionItemPullRequestsAria', "{0}, pull requests {1}", label, pullRequests.map(pullRequest => pullRequest.label).join(', '));
+				}
 			}
 			const searchHint = this.rowConfig.getSearchHint?.(element, labeledLocation ? [labeledLocation] : []);
 			if (searchHint) {
