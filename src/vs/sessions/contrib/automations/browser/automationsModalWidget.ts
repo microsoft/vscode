@@ -625,7 +625,9 @@ export class AutomationsModalWidget extends Disposable {
 				dom.append(row, dom.$('span.automations-modal-template-source')).textContent = localize('automations.modal.templateSource', "From {0}", template.source.label);
 			}
 			dom.append(row, renderIcon(Codicon.chevronRight)).setAttribute('aria-hidden', 'true');
-			row.setAttribute('aria-label', localize('automations.modal.templateRow', "{0}. {1}. {2}.", template.name, template.description, formatSchedule(template.schedule)));
+			row.setAttribute('aria-label', template.source
+				? localize('automations.modal.templateRowWithSource', "{0}. {1}. {2}. From {3}.", template.name, template.description, formatSchedule(template.schedule), template.source.label)
+				: localize('automations.modal.templateRow', "{0}. {1}. {2}.", template.name, template.description, formatSchedule(template.schedule)));
 			templateDisposables.add(this.hoverService.setupDelayedHover(row, { content: template.prompt }));
 			templateDisposables.add(dom.addDisposableListener(row, dom.EventType.CLICK, () => void this.execute(AutomationCommands.createManually.id, {
 				initialValues: {

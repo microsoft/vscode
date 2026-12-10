@@ -286,7 +286,7 @@ export function getAutomationEnablement(automation: IAutomationDescriptor, conte
 	return { activity, locked: true, state, reason: ended !== undefined ? localize('automations.modal.enablement.endedLocked', "{0} {1}", ended, reason) : reason };
 }
 
-export type AutomationSortColumn = 'name' | 'schedule' | 'target' | 'lastRun' | 'enabled';
+export type AutomationSortColumn = 'name' | 'schedule' | 'target' | 'lastRun';
 
 /**
  * Whether a failed session's automation can run again: `starting` waits for a request already sent, and the

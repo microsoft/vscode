@@ -16,6 +16,8 @@ import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { IChatModel, IChatRequestModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import { ContributionEnablementState } from '../../../../../workbench/contrib/chat/common/enablement.js';
+import { IAgentPlugin, IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 import { IMissionControlEnvironmentService } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
 import { IExtensionRemoteAgentHostsService } from '../../../../../platform/agentHost/common/extensionRemoteAgentHosts.js';
@@ -58,13 +60,14 @@ suite('Automations modal table', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 
 	/** The modal as it opens, on Session history. */
-	function openModal(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[], remoteAgentHostService: IRemoteAgentHostService = new TableRemoteService()) {
+	function openModal(applyCommand = false, initialAutomations?: readonly IAutomationDescriptor[], remoteAgentHostService: IRemoteAgentHostService = new TableRemoteService(), plugins: readonly IAgentPlugin[] = []) {
 		const container = dom.append(dom.getActiveDocument().body, dom.$('div'));
 		container.style.width = '1100px';
 		container.style.height = '560px';
 		store.add(toDisposable(() => container.remove()));
 		const services = workbenchInstantiationService(undefined, store);
 		const historyServices = setupModalHistoryServices(services, store);
+		services.stub(IAgentPluginService, upcastPartial<IAgentPluginService>({ plugins: constObservable(plugins) }));
 		const updates: { id: string; patch: IUpdateAutomationOptions; expected: IAutomationDescriptor }[] = [];
 		const automations = new class extends TableAutomationService {
 			override readonly historyState = observableValue<AutomationCatalogueState>(this, 'ready');
@@ -1196,6 +1199,25 @@ suite('Automations modal table', () => {
 		await timeout(0);
 		assert.deepStrictEqual({ name: editDialogs[0]?.initialValues?.name, existing: editDialogs[0]?.existing, prompt: !!editDialogs[0]?.initialValues?.prompt }, {
 			name: template.querySelector('.automations-modal-template-name')?.textContent, existing: undefined, prompt: true,
+		});
+	});
+
+	test('template accessible names include their source', () => {
+		const plugins = ['First', 'Second'].map(label => upcastPartial<IAgentPlugin>({
+			uri: URI.file(`/plugins/${label}`),
+			label,
+			enablement: constObservable(ContributionEnablementState.EnabledProfile),
+			automations: constObservable([{
+				uri: URI.file(`/plugins/${label}/review`),
+				blueprint: { version: 2, id: 'review', name: 'Review', description: 'Review changes', prompt: 'Review', schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 0 } },
+			}]),
+		}));
+		const { container, clickCategory, widget } = openModal(false, undefined, undefined, plugins);
+		clickCategory('templates');
+		const labels = [...container.querySelectorAll<HTMLElement>('.automations-modal-template')].filter(row => row.textContent?.includes('Review changes')).map(row => row.getAttribute('aria-label'));
+		assert.deepStrictEqual({ labels, accessibleView: labels.every(label => label && widget.getAccessibilityContent().includes(label)) }, {
+			labels: ['Review. Review changes. Manual. From First.', 'Review. Review changes. Manual. From Second.'],
+			accessibleView: true,
 		});
 	});
 
