@@ -109,10 +109,8 @@ export class ContinuableRemotesContribution extends Disposable implements IWorkb
 			connectionsChanged.read(reader);
 			availabilityChanged.read(reader);
 			const remotes = connectionsService.connections.filter(connection => !connection.isAmbient);
-			// Only remotes connected directly can be shared; GitHub environments are continued through their own sessions.
-			const authorities = remotes.some(remote => remote.address !== undefined && cloudSandboxEnvironmentId(remote.address) === undefined)
-				? getContinuableRemoteAuthorities(sharingService, reader)
-				: new Set<string>();
+			// Remotes shared as GitHub environments stay continuable while they are not connected.
+			const authorities = getContinuableRemoteAuthorities(sharingService, reader);
 			const providerIds = [...authorities].map(authority => `${REMOTE_AGENT_HOST_PROVIDER_PREFIX}${authority}`).sort();
 			const knownAuthorities = [...authorities, ...remotes.map(remote => remote.authority)];
 			const sessionTypes = chatSessionsService.getAllChatSessionContributions()

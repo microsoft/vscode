@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
-import { Event } from '../../../../../base/common/event.js';
+import { Emitter, Event } from '../../../../../base/common/event.js';
 import { MarshalledId } from '../../../../../base/common/marshallingIds.js';
 import { constObservable, observableValue } from '../../../../../base/common/observable.js';
 import { isWeb } from '../../../../../base/common/platform.js';
@@ -12,7 +12,7 @@ import { ThemeIcon } from '../../../../../base/common/themables.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionInfo, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { agentHostAuthority } from '../../../../../platform/agentHost/common/agentHostUri.js';
 import { IAgentHostService } from '../../../../../platform/agentHost/common/agentService.js';
 import { cloudSandboxTaskMobileUrl, cloudSandboxTaskResource, cloudSandboxTaskWebUrl, environmentSessionTaskWebUrl, ICloudSandboxApiService } from '../../../../../platform/agentHost/common/cloudSandboxAgentHost.js';
@@ -216,6 +216,38 @@ suite('Continue on', () => {
 				sessionTypes: ['remote-my-copilotcli', 'remote-my-host-copilotcli', 'remote-tunnel__tunnel-2-copilotcli'],
 			},
 		});
+	});
+
+	test('tracks the sessions of remotes that are shared as GitHub environments while no remote or only GitHub environments are connected', () => {
+		let connections: IAgentHostConnectionInfo[] = [];
+		const onDidChangeConnections = disposables.add(new Emitter<void>());
+		const instantiationService = disposables.add(new TestInstantiationService());
+		instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({
+			get connections() { return connections; },
+			onDidChangeConnections: onDidChangeConnections.event,
+		}));
+		instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({
+			getAllChatSessionContributions: () => ['remote-cloudsandbox__env-3-copilotcli', 'remote-tunnel__tunnel-2-copilotcli']
+				.map(type => upcastPartial<ResolvedChatSessionsExtensionPoint>({ type })),
+			onDidChangeAvailability: Event.None,
+		}));
+		instantiationService.stub(IRemoteGitHubEnvironmentSharingService, upcastPartial<IRemoteGitHubEnvironmentSharingService>({
+			shares: constObservable(new Map<string, IRemoteGitHubEnvironmentShare>([['tunnel:tunnel-2', { state: 'enabled', environmentId: 'env-3' }]])),
+			shareable: constObservable(new Set<string>()),
+		}));
+		const contextKeyService = new MockContextKeyService();
+		instantiationService.stub(IContextKeyService, contextKeyService);
+		disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
+		const continuable = () => ({
+			providerIds: contextKeyService.getContextKeyValue('sessions.continuableRemoteProviderIds'),
+			sessionTypes: contextKeyService.getContextKeyValue('sessions.continuableRemoteSessionTypes'),
+		});
+		const noRemotes = continuable();
+		connections = [{ authority: agentHostAuthority('cloudsandbox:env-3'), address: 'cloudsandbox:env-3', name: 'env-3', isAmbient: false, connection: undefined }];
+		onDidChangeConnections.fire();
+
+		const expected = { providerIds: ['agenthost-tunnel__tunnel-2'], sessionTypes: ['remote-tunnel__tunnel-2-copilotcli'] };
+		assert.deepStrictEqual({ noRemotes, gitHubEnvironment: continuable() }, { noRemotes: expected, gitHubEnvironment: expected });
 	});
 
 	test('targets the session that each menu passes, if it can be continued elsewhere', () => {
