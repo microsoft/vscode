@@ -169,7 +169,7 @@ import { IAgentHostOTelService } from '../common/otel/agentHostOTelService.js';
 import { AgentHostAuthenticationService, SESSION_CREDENTIAL_PRINCIPAL_KEY } from './agentHostAuthenticationService.js';
 import { updateAgentHostTelemetryLevelFromConfig } from './agentHostTelemetryService.js';
 import type { IAgentHostCopilotSkuClassification, IAgentHostCopilotSkuTelemetry } from './agentHostTelemetryReporter.js';
-import { AgentHostArtifactToolsConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostChatResourcesConfigKey, AgentHostCodexEnabledConfigKey, AgentHostEditTelemetryEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostSessionModelOptionsConfigKey, AgentHostShowExternalSessionsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
+import { AgentHostAcpEnabledConfigKey, AgentHostArtifactToolsConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostChatResourcesConfigKey, AgentHostCodexEnabledConfigKey, AgentHostEditTelemetryEnabledConfigKey, AgentHostExternalSessionsMode, AgentHostSessionModelOptionsConfigKey, AgentHostShowExternalSessionsConfigKey, platformRootSchema } from '../common/agentHostSchema.js';
 import { supersedeTitleGenerationStrategyForLegacyUpdate } from '../common/titleGenerationConfiguration.js';
 import { IAgentHostChangesetService, CHANGES_SUMMARY_METADATA_KEYS, getChatChangesSummaryMetadataKey, META_CHANGES_SUMMARY } from '../common/agentHostChangesetService.js';
 import { GIT_DB_METADATA_KEYS, IAgentHostGitStateService, META_GIT_DATA_STATE, META_GIT_STATE, META_GITHUB_DATA_STATE, META_GITHUB_STATE, META_SOURCE_CONTROL_STATE } from '../common/agentHostGitStateService.js';
@@ -3287,14 +3287,19 @@ export class AgentService extends Disposable implements IAgentService {
 
 	/**
 	 * Whether a registered agent is denied by managed settings or disabled by host configuration.
-	 * Codex stays registered after its mirrored `codexAgentEnabled` is turned off.
+	 * ACP and Codex providers may stay registered after their mirrored enablement is turned off.
 	 */
 	private _isAgentDisabledOnHost(provider: AgentProvider): boolean {
 		return this._managedSettingsService.policy.get().deniedHarnesses.has(harnessPolicyId(provider)) || this._isAgentDisabledInHostConfig(provider);
 	}
 
 	private _isAgentDisabledInHostConfig(provider: AgentProvider): boolean {
-		return provider === CODEX_AGENT_PROVIDER_ID && this._configurationService.getRootValue(platformRootSchema, AgentHostCodexEnabledConfigKey) === false;
+		return this._isAcpDisabledInHostConfig(provider)
+			|| (provider === CODEX_AGENT_PROVIDER_ID && this._configurationService.getRootValue(platformRootSchema, AgentHostCodexEnabledConfigKey) === false);
+	}
+
+	private _isAcpDisabledInHostConfig(provider: AgentProvider): boolean {
+		return harnessPolicyId(provider) === 'acp' && this._configurationService.getRootValue(platformRootSchema, AgentHostAcpEnabledConfigKey) !== true;
 	}
 
 	private async _assertHarnessCreationPolicy(provider: AgentProvider): Promise<void> {
@@ -3309,6 +3314,9 @@ export class AgentService extends Disposable implements IAgentService {
 		}
 		if (deniedHarnesses.has(harnessPolicyId(provider))) {
 			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.harnessPolicy.denied', "Your organization's managed settings do not allow new chats with '{0}'.", provider));
+		}
+		if (this._isAcpDisabledInHostConfig(provider)) {
+			throw new ProtocolError(AhpErrorCodes.PermissionDenied, localize('agentHost.acp.disabled', "ACP agents are disabled on this host."));
 		}
 	}
 

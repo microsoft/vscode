@@ -17,7 +17,7 @@ import type { IProductService } from '../../../product/common/productService.js'
 import type { IAgent, IAgentChatContext, IAgentChatMetadata, IAgentCreateChatResult, IAgentResolveChatConfigParams, IAgentSpawnChatEvent } from '../../common/agent.js';
 import { ChatMoveConfigKey } from '../../common/agentHostChatMove.js';
 import { ChatProvidersConfigKey } from '../../common/agentHostChatProviders.js';
-import { AgentHostCodexEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostAcpEnabledConfigKey, AgentHostCodexEnabledConfigKey } from '../../common/agentHostSchema.js';
 import type { ResolveSessionConfigResult } from '../../common/state/protocol/commands.js';
 import { JsonRpcErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
 import { ActionType } from '../../common/state/sessionActions.js';
@@ -122,7 +122,7 @@ suite('AgentService - chats with their own agent', () => {
 	test('creates the default ACP chat once with its enabled tools before the first real host turn', async () => {
 		const { service } = createService(true);
 		const { configurationService, customizationEnablementService, stateManager } = getTestAgentServiceComposition(service);
-		configurationService.updateRootConfig({ mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
+		configurationService.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: true, mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
 		const peers: FakeAcpAgentProcess[] = [];
 		const provider = disposables.add(new AcpAgent({ id: 'fixture', command: 'fixture' }, () => {
 			const peer = disposables.add(new FakeAcpAgentProcess());
