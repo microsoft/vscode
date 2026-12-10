@@ -76,12 +76,14 @@ The legacy `metadata.json` fallback holds a JSON **array** of these same entry o
 | `endpoint` | Discriminated union describing how to connect: `{ "type": "socket", "path": string }` for a Windows named pipe or Unix domain socket (used by the editor today), or `{ "type": "tcp", "host": string, "port": number }` for a TCP listener (used by the standalone CLI). |
 | `quality` | Optional. Product quality of a standalone CLI endpoint. Not part of entry identity. |
 | `tunnelName` | Optional. Tunnel name associated with a standalone CLI endpoint. Not part of entry identity. |
+| `bootId` | Optional. Identifier of the machine boot that owns `pid` (on Linux, the contents of `/proc/sys/kernel/random/boot_id`; omitted where the OS has none). Together with `hostname` it lets a reader tell whose PID namespace `pid` belongs to when the registry is shared between machines. Not part of entry identity. |
+| `hostname` | Optional. Host name of the machine that owns `pid`. Compared case-insensitively. Not part of entry identity. |
 
 Readers must treat every entry and field as untrusted input:
 
 - structurally validate every entry, dropping malformed ones individually rather than failing the whole read;
 - ignore entries with an unsupported `schemaVersion`;
-- ignore entries whose PID is confirmed dead, when a PID liveness check is possible;
+- ignore entries whose PID is confirmed dead, when a PID liveness check is possible and the PID was issued by this machine (see [Shared user-data directories](#shared-user-data-directories));
 - deduplicate entries by `(type, pid, instanceId)`;
 - never reconstruct `endpoint` values — always use the published address as-is;
 - perform the normal AHP `initialize` negotiation after connecting, regardless of the advertised `protocolVersion`.
@@ -155,9 +157,14 @@ Readers never write under coordination. Each reader:
 
 1. Enumerates `entries/*.json`, plus the legacy `metadata.json` array if present.
 2. Parses and structurally validates every entry independently, ignoring malformed files, unsupported schema versions, temporary files, and any other unrecognized names — a bad file logs a warning but never hides valid entries. A valid entry must also live under its own canonical `<identity>.json` name; an object stored under any other name is warned and ignored, so a misnamed copy can never shadow or delete the real entry.
-3. Drops entries whose PID is confirmed dead. A dead entry's own file is best-effort removed by exact path; this is race-safe because any replacement owner would use a different `instanceId` and therefore a different filename.
-4. Deduplicates by `(type, pid, instanceId)`, letting new entry files win over legacy `metadata.json` collisions.
-5. Returns a deterministic ordering.
+3. Classifies each entry's origin from `bootId` and `hostname`. With no `bootId` on either side (older writers, non-Linux) the entry is treated as local. A matching `bootId` is local. A different `bootId` with the same `hostname` is a previous boot of this machine and is dropped as dead. A different `bootId` with a different or missing `hostname` belongs to **another machine** and is skipped without being deleted.
+4. Drops local entries whose PID is confirmed dead. A dead entry's own file is best-effort removed by exact path; this is race-safe because any replacement owner would use a different `instanceId` and therefore a different filename.
+5. Deduplicates by `(type, pid, instanceId)`, letting new entry files win over legacy `metadata.json` collisions.
+6. Returns a deterministic ordering.
+
+### Shared user-data directories
+
+A user data directory can be visible to several machines, for example a `$HOME` on NFS used by a pool of SSH hosts. PIDs are meaningful only on the machine that issued them, so a PID check on another machine wrongly reports a live host as dead and, because readers prune dead entries, deletes its entry. The next client then starts a second agent host instead of reusing the first. The `bootId` and `hostname` properties exist so that readers neither trust nor delete entries they cannot judge. A reader that predates these properties still applies the plain PID rule and can prune entries published by a newer writer on another machine; every machine sharing the directory needs a build that understands them.
 
 ## Security and lifecycle
 

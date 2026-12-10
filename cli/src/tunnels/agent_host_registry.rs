@@ -10,7 +10,8 @@
 //! named from its `(type, pid, instanceId)` identity, written atomically via a
 //! temp-file + rename, so publishers never need a lock. Readers enumerate
 //! `entries/`, merge a read-only legacy `metadata.json` array from older builds,
-//! prune dead PIDs, and dedupe by identity. The protocol is documented in
+//! prune dead PIDs (but never entries of another machine sharing the registry,
+//! e.g. over NFS: see `classify_entry_origin`), and dedupe by identity. The protocol is documented in
 //! `src/vs/platform/agentHost/LOCAL_ENDPOINT.md` and MUST stay in lock-step with
 //! the TypeScript implementation under `src/vs/platform/agentHost/`.
 //!
@@ -31,7 +32,7 @@ use uuid::Uuid;
 
 use crate::async_pipe::get_socket_rw_stream;
 use crate::log;
-use crate::util::machine::process_exists;
+use crate::util::machine::{local_boot_id, local_hostname, process_exists};
 
 /// Schema version for the shared registry. See module docs: version 1 was
 /// the editor-only, socket-path-only shape; version 2 generalizes the
@@ -95,6 +96,15 @@ pub struct AgentHostEndpointMetadata {
 	pub quality: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub tunnel_name: Option<String>,
+	/// Identifier of the machine boot that owns `pid`, when the OS provides
+	/// one. Lets readers sharing this registry over a network file system
+	/// tell whose PIDs they are looking at. See [`classify_entry_origin`].
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub boot_id: Option<String>,
+	/// Host name of the machine that owns `pid`. Distinguishes a previous
+	/// boot of this machine from another machine. Not part of entry identity.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub hostname: Option<String>,
 }
 
 /// The subset of [`AgentHostEndpointMetadata`] that identifies a unique
@@ -131,6 +141,8 @@ impl AgentHostEndpointMetadata {
 			endpoint: AgentHostEndpointAddress::Tcp { host, port },
 			quality,
 			tunnel_name,
+			boot_id: local_boot_id().map(str::to_owned),
+			hostname: local_hostname().map(str::to_owned),
 		}
 	}
 
@@ -280,26 +292,96 @@ fn dedupe_entries(entries: Vec<AgentHostEndpointMetadata>) -> Vec<AgentHostEndpo
 	result
 }
 
-/// Drops entries whose PID is confirmed dead. Entries are only ever pruned
-/// here (i.e. when death is certain via a PID liveness check); a live PID is
-/// always kept.
+/// Whose PID namespace an entry's `pid` belongs to, relative to this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryOrigin {
+	/// The PID was issued on this machine in this boot (or the entry carries no
+	/// origin information, as written by older builds): a PID check is valid.
+	Local,
+	/// Written by an earlier boot of this machine: its process cannot exist.
+	PreviousBoot,
+	/// Written by a different machine sharing this registry (e.g. `$HOME` on a
+	/// network file system). Its PID means nothing here, so the entry must be
+	/// neither trusted nor deleted.
+	Foreign,
+}
+
+/// Decides whose PID namespace an entry belongs to. Without a boot id on
+/// either side this falls back to the pre-existing behaviour (treat as local).
+fn classify_entry_origin(
+	entry_boot_id: Option<&str>,
+	entry_hostname: Option<&str>,
+	local_boot_id: Option<&str>,
+	local_hostname: Option<&str>,
+) -> EntryOrigin {
+	let (Some(entry_boot), Some(local_boot)) = (entry_boot_id, local_boot_id) else {
+		return EntryOrigin::Local;
+	};
+	if entry_boot == local_boot {
+		return EntryOrigin::Local;
+	}
+	match (entry_hostname, local_hostname) {
+		(Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => EntryOrigin::PreviousBoot,
+		_ => EntryOrigin::Foreign,
+	}
+}
+
+/// What to do with an entry when reading the registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryDisposition {
+	Live,
+	Dead,
+	Foreign,
+}
+
+fn entry_disposition(
+	entry: &AgentHostEndpointMetadata,
+	local_boot_id: Option<&str>,
+	local_hostname: Option<&str>,
+	pid_exists: impl FnOnce(u32) -> bool,
+) -> EntryDisposition {
+	match classify_entry_origin(
+		entry.boot_id.as_deref(),
+		entry.hostname.as_deref(),
+		local_boot_id,
+		local_hostname,
+	) {
+		EntryOrigin::Foreign => EntryDisposition::Foreign,
+		EntryOrigin::PreviousBoot => EntryDisposition::Dead,
+		EntryOrigin::Local if pid_exists(entry.pid) => EntryDisposition::Live,
+		EntryOrigin::Local => EntryDisposition::Dead,
+	}
+}
+
+fn local_entry_disposition(entry: &AgentHostEndpointMetadata) -> EntryDisposition {
+	entry_disposition(entry, local_boot_id(), local_hostname(), process_exists)
+}
+
+fn log_pruned_entry(log: &log::Logger, e: &AgentHostEndpointMetadata) {
+	info!(
+		log,
+		"Pruning stale local endpoint registry entry: {:?} PID {} (instance {}) is no longer running",
+		e.server_type,
+		e.pid,
+		e.instance_id
+	);
+}
+
+/// Drops entries whose PID is confirmed dead, and entries owned by another
+/// machine (which this host cannot judge). Entries are only ever pruned here
+/// when death is certain via a PID liveness check on the machine that issued
+/// the PID; a live PID is always kept.
 fn prune_dead_entries(
 	log: &log::Logger,
 	entries: Vec<AgentHostEndpointMetadata>,
 ) -> Vec<AgentHostEndpointMetadata> {
 	entries
 		.into_iter()
-		.filter(|e| {
-			if process_exists(e.pid) {
-				true
-			} else {
-				info!(
-					log,
-					"Pruning stale local endpoint registry entry: {:?} PID {} (instance {}) is no longer running",
-					e.server_type,
-					e.pid,
-					e.instance_id
-				);
+		.filter(|e| match local_entry_disposition(e) {
+			EntryDisposition::Live => true,
+			EntryDisposition::Foreign => false,
+			EntryDisposition::Dead => {
+				log_pruned_entry(log, e);
 				false
 			}
 		})
@@ -360,6 +442,8 @@ fn prepare_owner_only_directory(dir: &Path) -> io::Result<()> {
 /// Reads and validates every PID-live entry in the registry without taking a
 /// lock, merging a read-only legacy `metadata.json` array left by older builds.
 /// Confirmed-dead entries are pruned (and their own files best-effort removed);
+/// entries published by another machine sharing the registry are skipped and
+/// left on disk;
 /// the rest are deduped by identity — a live entry file winning over a colliding
 /// legacy entry — and returned in a deterministic order (standalone before
 /// editor, then by `instanceId`). [`list_live_endpoints`] additionally verifies
@@ -373,17 +457,14 @@ pub fn read_registry(
 	let mut live = prune_dead_entries(log, legacy);
 
 	for (entry, path) in read_entry_files(log, &entries_directory(user_data_path))? {
-		if process_exists(entry.pid) {
-			live.push(entry);
-		} else {
-			info!(
-				log,
-				"Pruning stale local endpoint registry entry: {:?} PID {} (instance {}) is no longer running",
-				entry.server_type,
-				entry.pid,
-				entry.instance_id
-			);
-			let _ = fs::remove_file(&path);
+		match local_entry_disposition(&entry) {
+			EntryDisposition::Live => live.push(entry),
+			// Owned by another machine sharing this registry: leave the file.
+			EntryDisposition::Foreign => {}
+			EntryDisposition::Dead => {
+				log_pruned_entry(log, &entry);
+				let _ = fs::remove_file(&path);
+			}
 		}
 	}
 
@@ -872,6 +953,8 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		};
 		publish_agent_host_endpoint(&log, dir.path(), &editor).unwrap();
 
@@ -1126,6 +1209,87 @@ mod tests {
 	}
 
 	#[test]
+	fn classify_entry_origin_covers_all_cases() {
+		use EntryOrigin::*;
+		type Case = (
+			Option<&'static str>, // entry boot id
+			Option<&'static str>, // entry hostname
+			Option<&'static str>, // local boot id
+			Option<&'static str>, // local hostname
+			EntryOrigin,
+		);
+		let cases: [Case; 7] = [
+			// No boot id on either side: legacy PID rule.
+			(None, Some("a"), Some("b1"), Some("a"), Local),
+			(Some("b1"), Some("a"), None, Some("a"), Local),
+			// Same boot.
+			(Some("b1"), Some("a"), Some("b1"), Some("z"), Local),
+			// Different boot, same machine (case-insensitive): it rebooted.
+			(
+				Some("b1"),
+				Some("Host-A"),
+				Some("b2"),
+				Some("host-a"),
+				PreviousBoot,
+			),
+			// Different boot, different or unknown machine: not ours to judge.
+			(Some("b1"), Some("a"), Some("b2"), Some("b"), Foreign),
+			(Some("b1"), None, Some("b2"), Some("b"), Foreign),
+			(Some("b1"), Some("a"), Some("b2"), None, Foreign),
+		];
+		for (entry_boot, entry_host, local_boot, local_host, expected) in cases {
+			assert_eq!(
+				classify_entry_origin(entry_boot, entry_host, local_boot, local_host),
+				expected,
+				"{entry_boot:?} {entry_host:?} vs {local_boot:?} {local_host:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn entry_disposition_applies_pid_rule_only_to_local_entries() {
+		let mut entry = standalone(4242, "x", 1);
+		entry.boot_id = Some("boot-a".to_string());
+		entry.hostname = Some("host-a".to_string());
+
+		let disp = |boot: &str, host: &str, alive: bool| {
+			entry_disposition(&entry, Some(boot), Some(host), |_| alive)
+		};
+		assert_eq!(disp("boot-a", "host-a", true), EntryDisposition::Live);
+		assert_eq!(disp("boot-a", "host-a", false), EntryDisposition::Dead);
+		assert_eq!(disp("boot-b", "host-a", true), EntryDisposition::Dead);
+		// Another machine: its PID must not even be consulted.
+		let foreign = entry_disposition(&entry, Some("boot-b"), Some("host-b"), |_| {
+			panic!("PID of a foreign entry must not be checked")
+		});
+		assert_eq!(foreign, EntryDisposition::Foreign);
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn read_registry_keeps_entries_published_by_another_machine() {
+		let dir = tempfile::tempdir().unwrap();
+		let log = log::Logger::test();
+		// A live PID here, but the entry claims another machine and boot.
+		let mut foreign = standalone(std::process::id(), "foreign", 100);
+		foreign.boot_id = Some("not-this-boot".to_string());
+		foreign.hostname = Some("some-other-host".to_string());
+		publish_agent_host_endpoint(&log, dir.path(), &foreign).unwrap();
+		let path = entry_path(dir.path(), &foreign.identity());
+
+		assert!(read_registry(&log, dir.path()).unwrap().is_empty());
+		assert!(path.exists(), "foreign entry must not be deleted");
+
+		// An entry from this machine and boot with a dead PID is still pruned.
+		let dead = standalone(u32::MAX - 1, "dead", 200);
+		publish_agent_host_endpoint(&log, dir.path(), &dead).unwrap();
+		let dead_path = entry_path(dir.path(), &dead.identity());
+		assert!(read_registry(&log, dir.path()).unwrap().is_empty());
+		assert!(!dead_path.exists());
+		assert!(path.exists());
+	}
+
+	#[test]
 	fn publish_then_read_round_trips() {
 		let dir = tempfile::tempdir().unwrap();
 		let log = log::Logger::test();
@@ -1153,6 +1317,8 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		};
 		publish_agent_host_endpoint(&log, dir.path(), &editor).unwrap();
 
@@ -1482,6 +1648,8 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		}
 	}
 

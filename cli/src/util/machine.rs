@@ -6,6 +6,7 @@
 use std::{
 	ffi::OsString,
 	path::{Path, PathBuf},
+	sync::OnceLock,
 	time::Duration,
 };
 use sysinfo::{Pid, PidExt, ProcessExt, ProcessRefreshKind, System, SystemExt};
@@ -31,6 +32,37 @@ pub fn process_at_path_exists(pid: u32, name: &Path) -> bool {
 pub fn process_exists(pid: u32) -> bool {
 	let mut sys = System::new();
 	sys.refresh_process_specifics(Pid::from_u32(pid), ProcessRefreshKind::new())
+}
+
+/// Returns an identifier of the current boot of this machine, where the OS
+/// exposes one. A PID is meaningful only together with the machine and boot
+/// that issued it, so files shared between machines (e.g. a `$HOME` mounted
+/// over NFS) use this to tell whose PIDs they hold. Only Linux provides it
+/// (`/proc/sys/kernel/random/boot_id`); elsewhere this is `None`.
+pub fn local_boot_id() -> Option<&'static str> {
+	static BOOT_ID: OnceLock<Option<String>> = OnceLock::new();
+	BOOT_ID
+		.get_or_init(|| {
+			#[cfg(target_os = "linux")]
+			{
+				let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+				let id = id.trim();
+				(!id.is_empty()).then(|| id.to_string())
+			}
+			#[cfg(not(target_os = "linux"))]
+			{
+				None
+			}
+		})
+		.as_deref()
+}
+
+/// Returns the host name of this machine, if it can be determined.
+pub fn local_hostname() -> Option<&'static str> {
+	static HOSTNAME: OnceLock<Option<String>> = OnceLock::new();
+	HOSTNAME
+		.get_or_init(|| System::new().host_name().filter(|name| !name.is_empty()))
+		.as_deref()
 }
 
 pub fn kill_pid(pid: u32) -> bool {

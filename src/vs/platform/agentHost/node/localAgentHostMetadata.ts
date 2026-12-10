@@ -14,6 +14,7 @@ import {
 	AgentHostServerType,
 	IAgentHostEndpointIdentity,
 	IAgentHostEndpointMetadata,
+	classifyAgentHostEndpointOrigin,
 	dedupeAgentHostEndpointMetadata,
 	getAgentHostEndpointIdentityHashInput,
 	parseAgentHostEndpointMetadataEntry,
@@ -100,7 +101,14 @@ export async function publishLocalAgentHostEndpointMetadata(userDataPath: string
 	await prepareLocalAgentHostEndpointMetadataDirectory(userDataPath);
 	const entriesDirectory = getEntriesDirectory(userDataPath);
 	const entryPath = join(entriesDirectory, getAgentHostEndpointEntryFileName(metadata));
-	await writeEntryFileAtomicAsync(entriesDirectory, entryPath, metadata, logService);
+	// Record whose PID namespace `pid` belongs to so readers on other machines
+	// sharing this registry (e.g. over NFS) do not mistake it for a dead process.
+	const stamped: IAgentHostEndpointMetadata = {
+		...metadata,
+		bootId: metadata.bootId ?? await getLocalBootId(),
+		hostname: metadata.hostname ?? os.hostname(),
+	};
+	await writeEntryFileAtomicAsync(entriesDirectory, entryPath, stamped, logService);
 }
 
 /**
@@ -130,33 +138,58 @@ export function cleanupLocalAgentHostEndpointSocketSync(endpointPath: string): v
  * Reads and validates every live entry in the registry without taking a lock,
  * merging a read-only legacy `metadata.json` array left by older builds.
  * Confirmed-dead entries are pruned (and their own files best-effort removed);
+ * entries published by another machine sharing the registry (see
+ * {@link classifyAgentHostEndpointOrigin}) are skipped and left on disk;
  * the rest are deduped by identity — a live entry file winning over a colliding
  * legacy entry — and returned newest-published first, then by server type and instance ID.
  */
 export async function readLocalAgentHostEndpointRegistry(userDataPath: string, logService?: ILogService): Promise<IAgentHostEndpointMetadata[]> {
 	const entryFiles = await readEntryFilesAsync(getEntriesDirectory(userDataPath), logService);
 	const legacy = await readLegacyRegistryAsync(getLegacyMetadataPath(userDataPath), logService);
+	const localBootId = await getLocalBootId();
+	const localHostname = os.hostname();
+	const isLive = (entry: IAgentHostEndpointMetadata): boolean | undefined => {
+		switch (classifyAgentHostEndpointOrigin(entry, localBootId, localHostname)) {
+			case 'foreign': return undefined;
+			case 'previous-boot': return false;
+			default: return isPidAlive(entry.pid);
+		}
+	};
 
 	const live: IAgentHostEndpointMetadata[] = [];
 	const publishTimes = new Map<IAgentHostEndpointMetadata, number>();
 	// Legacy entries first so a live entry file wins the dedupe on collision.
 	for (const { entry, mtimeMs } of legacy) {
-		if (isPidAlive(entry.pid)) {
+		if (isLive(entry)) {
 			live.push(entry);
 			publishTimes.set(entry, mtimeMs);
 		}
 	}
 	for (const { entry, path, mtimeMs } of entryFiles) {
-		if (isPidAlive(entry.pid)) {
+		const alive = isLive(entry);
+		if (alive) {
 			live.push(entry);
 			publishTimes.set(entry, mtimeMs);
-		} else {
+		} else if (alive === false) {
 			logService?.info(`[AgentHost] Pruning stale local endpoint registry entry: ${entry.type} PID ${entry.pid} (instance ${entry.instanceId}) is no longer running`);
 			await fs.promises.rm(path, { force: true }).catch(() => { /* best effort */ });
 		}
 	}
 
 	return sortForDeterministicOrder(dedupeAgentHostEndpointMetadata(live), publishTimes);
+}
+
+let cachedLocalBootId: Promise<string | undefined> | undefined;
+
+/**
+ * The identifier of the current boot of this machine, or `undefined` where the
+ * OS does not provide one (anything but Linux). Matches the Rust CLI's
+ * `local_boot_id`, which reads the same file.
+ */
+function getLocalBootId(): Promise<string | undefined> {
+	return cachedLocalBootId ??= process.platform === 'linux'
+		? fs.promises.readFile('/proc/sys/kernel/random/boot_id', 'utf8').then(id => id.trim() || undefined, () => undefined)
+		: Promise.resolve(undefined);
 }
 
 /** Returns a live endpoint using the same location preference as remote clients. */

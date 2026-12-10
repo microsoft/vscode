@@ -57,6 +57,16 @@ export interface IAgentHostEndpointMetadata {
 	readonly endpoint: AgentHostEndpointAddress;
 	readonly quality?: string;
 	readonly tunnelName?: string;
+	/**
+	 * Identifier of the machine boot that owns {@link pid} (Linux:
+	 * `/proc/sys/kernel/random/boot_id`). Registries on a shared file system
+	 * (e.g. an NFS `$HOME`) are read by several machines whose PIDs are
+	 * unrelated; this lets a reader recognise entries it cannot judge.
+	 * Absent on platforms without a boot id and in entries written by older builds.
+	 */
+	readonly bootId?: string;
+	/** Host name of the machine that owns {@link pid}. Not part of the entry identity. */
+	readonly hostname?: string;
 }
 
 /**
@@ -86,6 +96,8 @@ const entryValidator = vObj({
 	endpoint: endpointAddressValidator,
 	quality: vOptionalProp(vString()),
 	tunnelName: vOptionalProp(vString()),
+	bootId: vOptionalProp(vString()),
+	hostname: vOptionalProp(vString()),
 });
 
 /**
@@ -121,7 +133,30 @@ export function parseAgentHostEndpointMetadataEntry(raw: unknown): IAgentHostEnd
 		endpoint: content.endpoint,
 		quality: content.quality,
 		tunnelName: content.tunnelName,
+		bootId: content.bootId,
+		hostname: content.hostname,
 	};
+}
+
+/**
+ * Whose PID namespace an entry's `pid` belongs to, relative to the reading process:
+ * - `local`: issued on this machine in this boot, or the entry carries no origin
+ *   information (older builds / no boot id): a PID liveness check is valid.
+ * - `previous-boot`: written by an earlier boot of this machine; the process cannot exist.
+ * - `foreign`: written by another machine sharing the registry (e.g. an NFS
+ *   `$HOME`). Its PID means nothing here, so the entry must be neither trusted
+ *   nor deleted. Mirrors `classify_entry_origin` in the Rust CLI.
+ */
+export type AgentHostEndpointOrigin = 'local' | 'previous-boot' | 'foreign';
+
+export function classifyAgentHostEndpointOrigin(entry: Pick<IAgentHostEndpointMetadata, 'bootId' | 'hostname'>, localBootId: string | undefined, localHostname: string | undefined): AgentHostEndpointOrigin {
+	if (!entry.bootId || !localBootId || entry.bootId === localBootId) {
+		return 'local';
+	}
+	if (entry.hostname && localHostname && entry.hostname.toLowerCase() === localHostname.toLowerCase()) {
+		return 'previous-boot';
+	}
+	return 'foreign';
 }
 
 /**

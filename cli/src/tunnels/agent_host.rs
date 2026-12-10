@@ -3563,6 +3563,8 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		};
 		agent_host_registry::publish_agent_host_endpoint(
 			&log::Logger::test(),
@@ -3672,6 +3674,8 @@ mod tests {
 			},
 			quality: Some("stable".to_string()),
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		}
 	}
 
@@ -3695,6 +3699,8 @@ mod tests {
 			},
 			quality: Some("stable".to_string()),
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		}
 	}
 
@@ -3732,6 +3738,8 @@ mod tests {
 			},
 			quality: None,
 			tunnel_name: None,
+			boot_id: None,
+			hostname: None,
 		};
 		let gw: AgentHostGatewayEndpoint = (&entry).into();
 		assert_eq!(gw.endpoint_kind, "socket");
