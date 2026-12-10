@@ -995,6 +995,8 @@ export interface IAgentHostDevTunnelSharingHandler {
 	 * {@link share} can succeed. Resolves once the request is shown, without waiting for the user.
 	 */
 	requestSignIn(accountId: string): Promise<void>;
+	/** Whether this window still asks its user to sign in after {@link requestSignIn}, or runs that sign-in. */
+	isRequestingSignIn(): boolean;
 }
 
 /**

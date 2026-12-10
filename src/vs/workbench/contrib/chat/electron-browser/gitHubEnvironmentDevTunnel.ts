@@ -64,6 +64,7 @@ export class GitHubEnvironmentDevTunnelContribution extends Disposable implement
 			share: accountId => this._share(accountId),
 			stop: () => this._remoteTunnelService.stopSecondaryTunnel(),
 			requestSignIn: accountId => this._requestSignIn(accountId),
+			isRequestingSignIn: () => this._signInRequested,
 		}));
 		this._register(this._remoteTunnelService.onDidChangeMode(mode => {
 			this._hasReceivedMode = true;
