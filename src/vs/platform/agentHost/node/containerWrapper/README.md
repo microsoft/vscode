@@ -9,7 +9,7 @@ The folder is self-contained: it uses only Node.js built-in modules, so it can m
 `containerWrapper.sh` is the executable to pass as the Docker path, e.g. `devcontainer up --docker-path <folder>/containerWrapper.sh`. `containerWrapperLaunch.ts` exports its name and the environment variable of the runtime for tools that launch it. It runs `containerWrapperMain.js` with:
 
 - `VSCODE_CONTAINER_WRAPPER_NODE`: the Node.js runtime, e.g. VS Code's executable, which the script runs with `ELECTRON_RUN_AS_NODE=1`. Without it, `node` on the `PATH`.
-- `VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH`: Apple's `container` CLI. Without it, `container` on the `PATH` or in `/usr/local/bin`.
+- `VSCODE_CONTAINER_WRAPPER_CONTAINER_PATH`: Apple's `container` CLI. Without it, `container` on the `PATH` or in `/usr/local/bin`. VS Code finds the CLI the same way and passes the one it found, so that it starts Apple's services and runs all commands with the same CLI.
 
 Apple's services must run (`container system start`), and Apple's `container` needs macOS 26 on Apple silicon.
 
@@ -25,7 +25,7 @@ Apple's services must run (`container system start`), and Apple's `container` ne
 
 ## Limits
 
-Docker Compose, `--privileged` (approximated with all capabilities), `--security-opt`, devices, GPUs and host networking are not supported. A volume can't be mounted by two running containers at once: each container is a VM, and a volume is a disk image.
+Docker Compose, `--privileged` (approximated with all capabilities), devices, GPUs and host networking are not supported. Options that would restrict a container or build in a way that Apple's CLI can't, like a seccomp or AppArmor profile, `no-new-privileges`, another runtime or a build's `--network none`, fail rather than letting it run without the restriction; `--security-opt` values that only turn off one of Docker's defaults, like `seccomp=unconfined`, are left out with a warning. A volume can't be mounted by two running containers at once: each container is a VM, and a volume is a disk image.
 
 ## Keeping up with the Dev Containers CLI
 

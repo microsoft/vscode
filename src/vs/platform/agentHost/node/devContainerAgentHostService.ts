@@ -40,6 +40,7 @@ import { devContainerEnvironmentScheme, IDevContainerEnvironmentSource } from '.
 import { DevContainerSample, IDevContainerRepository, devContainerSampleUri, devContainerSamples, getDevContainerSampleFolder } from '../common/devContainerSamples.js';
 import { IRelayMessage } from '../common/relayTransport.js';
 import { getAppNodeModulesUri } from './appNodeModules.js';
+import { findContainerExecutable } from './containerWrapper/appleContainerCli.js';
 import { composeProjectLabel, composeServiceLabel, getDevContainerComposeProjectName } from './devContainerCompose.js';
 import { canEngineShareVolumes, getContainerWrapperEnvironment, getContainerWrapperPath, getWslcErrorCode, isWslcExecutable, toWslcCommand } from './devContainerEngine.js';
 import { hasDevContainerEnvironmentVolume, IPreparedDevContainerEnvironment, prepareDevContainerEnvironment, readDevContainerEnvironmentTestConfiguration, removeDevContainerEnvironment } from './devContainerEnvironments.js';
@@ -230,6 +231,13 @@ interface IDevContainerMount {
 
 export interface IDevContainerShellExec extends IDisposable {
 	readonly exec: ISshExec;
+}
+
+/** The Docker CLI that the Dev Containers CLI runs for a connection. */
+export interface IDevContainerDockerCli {
+	readonly path: string;
+	/** Apple's `container` CLI, which the Docker CLI wrapper at {@link path} runs. */
+	readonly containerExecutable?: string;
 }
 
 const devContainerUpResultValidator = vObj({
@@ -1236,13 +1244,13 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	/** Starts one container shell for all startup commands; each separate Dev Container CLI exec takes seconds to start. */
 	protected async _startShell(connectionId: string, workspaceFolder: string | readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv): Promise<IDevContainerShellExec> {
 		const environment = environmentOverride ?? await this._resolveDevContainerEnvironment();
-		const dockerPath = await this._getDevContainerDockerPath(connectionId);
+		const dockerCli = await this._getDevContainerDockerCli(connectionId);
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
 		const args = getDevContainerShellArgs(workspaceFolder);
 		this._reportOutput(connectionId, `$ devcontainer ${args.map(arg => JSON.stringify(arg)).join(' ')}\n`);
-		const shell = new DevContainerShell(this._spawnDevContainer(args, environment, dockerPath), token, text => this._reportOutput(connectionId, text));
+		const shell = new DevContainerShell(this._spawnDevContainer(args, environment, dockerCli), token, text => this._reportOutput(connectionId, text));
 		return { exec: toDevContainerExec(command => shell.run(command)), dispose: () => shell.dispose() };
 	}
 
@@ -1299,15 +1307,15 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const [environment, nativeRequire, dockerPath] = await Promise.all([
+		const [environment, nativeRequire, dockerCli] = await Promise.all([
 			environmentOverride ?? this._resolveDevContainerEnvironment(),
 			this._getNativeRequire(),
-			this._getDevContainerDockerPath(connectionId),
+			this._getDevContainerDockerCli(connectionId),
 		]);
 		if (token.isCancellationRequested) {
 			throw new CancellationError();
 		}
-		const child = this._spawnDevContainer(getDevContainerExecArgs(workspaceFolder, command), environment, dockerPath);
+		const child = this._spawnDevContainer(getDevContainerExecArgs(workspaceFolder, command), environment, dockerCli);
 		const cancellationListener = token.onCancellationRequested(() => {
 			if (!child.killed) {
 				child.kill();
@@ -1366,14 +1374,14 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	protected async _runDevContainer(connectionId: string, args: readonly string[], token: CancellationToken, environmentOverride?: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; code: number }> {
 		const environment = environmentOverride ?? await this._resolveDevContainerEnvironment();
-		const dockerPath = await this._getDevContainerDockerPath(connectionId);
+		const dockerCli = await this._getDevContainerDockerCli(connectionId);
 		return new Promise((resolve, reject) => {
 			if (token.isCancellationRequested) {
 				reject(new CancellationError());
 				return;
 			}
 			this._reportOutput(connectionId, `$ devcontainer ${args.map(arg => JSON.stringify(arg)).join(' ')}\n`);
-			const child = this._spawnDevContainer(args, environment, dockerPath);
+			const child = this._spawnDevContainer(args, environment, dockerCli);
 			let stdout = '';
 			let stderr = '';
 			let settled = false;
@@ -1912,7 +1920,7 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return command.transformResult(await this._runLocalCommand(executable, command.args, environment, token, cwd));
 		}
 		if (engine === 'appleContainer') {
-			return this._runLocalCommand(executable, args, getContainerWrapperEnvironment(environment), token, cwd);
+			return this._runLocalCommand(executable, args, getContainerWrapperEnvironment(environment, await this._resolveEngineExecutable(engine) ?? 'container'), token, cwd);
 		}
 		return this._runLocalCommand(executable, args, environment, token, cwd);
 	}
@@ -1954,8 +1962,10 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 			return this._resolveDockerExecutable();
 		}
 		if (engine === 'appleContainer') {
+			// Found as the wrapper finds it, also at the path of its environment variable, and passed to the wrapper, see
+			// `getContainerWrapperEnvironment`, so the services start and all commands run with the same CLI.
 			this._appleContainerExecutable ??= process.platform === 'darwin'
-				? this._resolveShellEnvironment().then(environment => findExecutable('container', undefined, undefined, environment))
+				? this._resolveShellEnvironment().then(environment => findContainerExecutable(environment))
 				: Promise.resolve(undefined);
 			return this._appleContainerExecutable;
 		}
@@ -2004,21 +2014,26 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 	}
 
 	/** The Docker CLI that the Dev Containers CLI runs for a connection, see {@link _spawnDevContainer}. */
-	protected async _getDevContainerDockerPath(connectionId: string): Promise<string> {
+	protected async _getDevContainerDockerCli(connectionId: string): Promise<IDevContainerDockerCli> {
 		const engine = this._getConnectionEngine(connectionId);
-		return engine === 'docker' ? this._getDockerPath() : this._getEngineExecutable(engine);
+		if (engine === 'docker') {
+			return { path: this._getDockerPath() };
+		}
+		const path = await this._getEngineExecutable(engine);
+		return engine === 'appleContainer' ? { path, containerExecutable: await this._resolveEngineExecutable(engine) } : { path };
 	}
 
 	protected _spawnDevContainer(
 		args: readonly string[],
 		environment: NodeJS.ProcessEnv,
-		dockerPath = this._getDockerPath(),
+		dockerCli: IDevContainerDockerCli = { path: this._getDockerPath() },
 	): ChildProcessWithoutNullStreams {
-		const dockerArgs = dockerPath !== 'docker' ? ['--docker-path', dockerPath] : [];
+		const dockerArgs = dockerCli.path !== 'docker' ? ['--docker-path', dockerCli.path] : [];
 		const spawnEnvironment = this._getDevContainerSpawnEnvironment(environment);
 		return spawn(process.execPath, [getDevContainerCliPath(), args[0], ...dockerArgs, ...args.slice(1)], {
 			stdio: ['pipe', 'pipe', 'pipe'],
-			env: dockerPath === getContainerWrapperPath() ? getContainerWrapperEnvironment(spawnEnvironment) : spawnEnvironment,
+			// The wrapper runs the Apple CLI that the host found, see `_resolveEngineExecutable`.
+			env: dockerCli.containerExecutable ? getContainerWrapperEnvironment(spawnEnvironment, dockerCli.containerExecutable) : spawnEnvironment,
 		});
 	}
 
