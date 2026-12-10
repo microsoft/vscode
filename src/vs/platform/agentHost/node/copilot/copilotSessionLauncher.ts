@@ -576,13 +576,13 @@ function getNativeAgentSelection(plan: CopilotSessionLaunchPlan): AgentCustomiza
 export type CopilotChatSurface = Pick<ICopilotSessionLaunchBase, 'hasScopedEditSurface' | 'isInlineChatSurface'>;
 
 /**
- * The trust a created SDK session grants its working directory, forwarding
+ * The trust an SDK session grants its working directory, forwarding
  * VS Code's Workspace Trust to the Copilot runtime so it loads the folder's
  * repository configuration (such as `enabledPlugins`): `'session'` when the
  * folder is trusted, otherwise `undefined` (no grant). Never `'user'`, which
  * persists into the runtime's own configuration where VS Code cannot revoke
  * it. Workspace-less (scratch) and non-`file` working directories get no
- * grant. The SDK accepts the grant on create only, never on resume.
+ * grant.
  */
 export function getCopilotWorkingDirectoryTrust(plan: Pick<CopilotSessionLaunchPlan, 'workingDirectory' | 'workspaceless' | 'worktreeRepository'>, trust: IAgentHostWorkspaceTrust | undefined): 'session' | undefined {
 	const workingDirectory = plan.workingDirectory;
@@ -1477,6 +1477,22 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 	private async _finalizeSession(raw: CopilotSessionWrapper['session'], sandboxConfig: (session: CopilotSessionWrapper['session']) => Promise<void>, plan: CopilotSessionLaunchPlan, modelId: string | undefined, config: ICopilotSessionConfig, runtime: ICopilotSessionRuntime, customAgentHooksEnabled: boolean, hooksEnabled: boolean, trustWorkingDirectory?: NonNullable<CreateSessionOptions['filesystem']>['trustWorkingDirectory'], resumeAutoTier?: string | null): Promise<CopilotSessionWrapper> {
 		plan.stageRecorder?.mark('finalize');
 		try {
+			if (plan.kind === 'resume' && config.workingDirectory && !plan.virtualSessionFs) {
+				const workspaceTrust = this._configurationService.getRootValue(platformRootSchema, AgentHostWorkspaceTrustConfigKey);
+				if (getCopilotWorkingDirectoryTrust(plan, workspaceTrust)) {
+					// Resume has no trust option; apply session trust before restoring canvases.
+					try {
+						const { success } = await raw.rpc.permissions.folderTrust.addSessionTrusted({ path: config.workingDirectory });
+						if (success) {
+							trustWorkingDirectory = 'session';
+						} else {
+							this._logService.warn(`[Copilot:${plan.sessionId}] Runtime declined session folder trust on resume`);
+						}
+					} catch (error) {
+						this._logService.warn(`[Copilot:${plan.sessionId}] Failed to apply session folder trust on resume`, error);
+					}
+				}
+			}
 			if (plan.kind === 'resume' && plan.accountContext) {
 				// TODO: Remove once the SDK takes the Microsoft account when opening a session: github/copilot-agent-runtime#40998. The runtime keeps the sign-in only with the open session, so a reopened one has none. Its history is kept if this fails.
 				await this._signIn(raw, plan.client, plan.accountContext, runtime, modelId, resumeAutoTier);

@@ -172,7 +172,7 @@ Copilot's native SDK sessions expose the bundled `customize-cloud-agent` and `gi
 
 The project-extension canvas scenario in `../providerIntegration/copilotMockLlm.integrationTest.ts` waits for a nonempty canvas reference list on the target chat. Extension startup can publish an initial empty registry before the model opens its canvas; that notification is not proof of an open canvas. The scenario also asserts the successful open result, canvas URL, and extension-started turn.
 
-Project extensions in trusted workspaces can start without a separate launch prompt. The synthetic-provider canvas tests verify that this does not grant access to sensitive environment variables: approval is still required whether the canvas is opened from the UI or by the model.
+Project extensions in trusted workspaces can start without a separate launch prompt. When resuming, the Agent Host reapplies current workspace trust for that runtime session before reopening canvases. The synthetic-provider canvas tests verify that this does not grant access to sensitive environment variables: approval is still required whether the canvas is opened from the UI or by the model, and retry preserves an existing denial.
 
 Workspace lifecycle tests enable each provider's multi-root capability only for their scenario and restore the previous root configuration afterward. They distinguish the session's aggregate folders, a peer's selected subset, and the actual directory used by its tools. Delegation tests verify that the invoking provider finishes its response, the child finishes its local command, and session disposal removes owned additional worktrees.
 
