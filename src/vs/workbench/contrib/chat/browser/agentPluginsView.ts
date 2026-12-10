@@ -54,7 +54,7 @@ import { isContributionEnabled } from '../common/enablement.js';
 import { IPluginInstallService } from '../common/plugins/pluginInstallService.js';
 import { hasSourceChanged, IMarketplacePlugin, IPluginMarketplaceService, isPluginSourceSupported } from '../common/plugins/pluginMarketplaceService.js';
 import { AgentPluginEditorInput } from './agentPluginEditor/agentPluginEditorInput.js';
-import { AgentPluginItemKind, findInstalledPlugin, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from './agentPluginEditor/agentPluginItems.js';
+import { AgentPluginItemKind, findInstalledMarketplacePlugin, IAgentPluginItem, IInstalledPluginItem, IMarketplacePluginItem } from './agentPluginEditor/agentPluginItems.js';
 import { getInstalledPluginContextMenuActions, InstallPluginAction, OpenPluginReadmeAction } from './agentPluginActions.js';
 import { HasInstalledAgentPluginsContext, InstalledAgentPluginsViewId, RefreshAgentPluginMarketplacesCommandId } from './chat.js';
 import { CustomizationMarketplaceWelcome } from './aiCustomization/customizationMarketplaceWelcome.js';
@@ -483,19 +483,10 @@ export class AgentPluginsListView extends AbstractExtensionsListView<IAgentPlugi
 
 			// Filter out marketplace items that are already installed
 			const installedPlugins = allInstalled.map(i => i.plugin);
-			const filteredMarketplace = marketplace.filter(m => {
-				const expectedUri = this.pluginInstallService.getPluginInstallUri({
-					name: m.name,
-					description: m.description,
-					version: m.version ?? '',
-					source: m.source,
-					sourceDescriptor: m.sourceDescriptor,
-					marketplace: m.marketplace,
-					marketplaceReference: m.marketplaceReference,
-					marketplaceType: m.marketplaceType,
-				});
-				return !findInstalledPlugin(installedPlugins, expectedUri, m);
-			});
+			const filteredMarketplace = marketplace.filter(m => !findInstalledMarketplacePlugin(installedPlugins, m, plugin => this.pluginInstallService.getPluginInstallUri({
+				...plugin,
+				version: plugin.version ?? '',
+			})));
 
 			items = [...installed, ...filteredMarketplace];
 		}
