@@ -8,6 +8,36 @@ import { openFixture } from './utils.js';
 
 test.describe('Image Carousel', () => {
 
+	test('the mobile viewer keeps forward and backward Tab on the current slide and closes on browser Back', async ({ page }) => {
+		await openFixture(page, 'sessions/mobile/mobileImageViewer/Media/Dark', 'button:has-text("Open media")');
+		const opener = page.getByRole('button', { name: 'Open media' });
+		await opener.click();
+		const viewer = page.getByRole('dialog', { name: 'Media' });
+		const back = viewer.getByRole('button', { name: 'Back' });
+		await expect(back).toBeFocused();
+		for (const key of ['Tab', 'Shift+Tab']) {
+			await page.keyboard.press(key);
+			await expect(back).toBeFocused();
+		}
+
+		await page.keyboard.press('ArrowRight');
+		await expect(viewer.getByRole('group', { name: 'Video' })).toBeInViewport({ ratio: 0.99 });
+		const video = viewer.locator('video');
+		await expect.poll(() => video.evaluate(element => element instanceof HTMLVideoElement && element.readyState >= element.HAVE_METADATA)).toBe(true);
+		for (const key of ['Tab', 'Shift+Tab']) {
+			await page.keyboard.press(key);
+			await expect(video).toBeFocused();
+			// Native playback controls are separate Tab stops but report their video as the document's focused element.
+			for (let i = 0; i < 20 && await video.evaluate(element => element === element.ownerDocument.activeElement); i++) {
+				await page.keyboard.press(key);
+			}
+			await expect(back).toBeFocused();
+		}
+		await page.evaluate(() => history.back());
+		await expect(viewer).toHaveCount(0);
+		await expect(opener).toBeFocused();
+	});
+
 	test('clicking next arrow advances to the next image', async ({ page }) => {
 		await openFixture(page, 'imageCarousel/imageCarousel/SingleSection/Dark');
 
