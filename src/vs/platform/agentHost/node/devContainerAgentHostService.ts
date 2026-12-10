@@ -1955,24 +1955,36 @@ export abstract class DevContainerAgentHostService extends Disposable implements
 
 	/**
 	 * Resolves an engine's CLI from the shell environment. Only Windows hosts resolve WSLc, a Windows CLI that hosts in WSL
-	 * could not pass their Linux paths to, and only macOS hosts resolve Apple's `container` CLI.
+	 * could not pass their Linux paths to, and only macOS hosts resolve Apple's `container` CLI. A missing Apple CLI is
+	 * looked up again next time, so that installing it, e.g. with the Install Apple Container command, needs no restart.
 	 */
 	protected _resolveEngineExecutable(engine: DevContainerEngine): Promise<string | undefined> {
 		if (engine === 'docker') {
 			return this._resolveDockerExecutable();
 		}
 		if (engine === 'appleContainer') {
-			// Found as the wrapper finds it, also at the path of its environment variable, and passed to the wrapper, see
-			// `getContainerWrapperEnvironment`, so the services start and all commands run with the same CLI.
-			this._appleContainerExecutable ??= process.platform === 'darwin'
-				? this._resolveShellEnvironment().then(environment => findContainerExecutable(environment))
-				: Promise.resolve(undefined);
+			if (process.platform !== 'darwin') {
+				return Promise.resolve(undefined);
+			}
+			this._appleContainerExecutable ??= this._lookUpAppleContainerExecutable();
 			return this._appleContainerExecutable;
 		}
 		this._wslcExecutable ??= process.platform === 'win32'
 			? this._resolveShellEnvironment().then(environment => findExecutable('wslc', undefined, undefined, environment))
 			: Promise.resolve(undefined);
 		return this._wslcExecutable;
+	}
+
+	/**
+	 * Found as the wrapper finds it, also at the path of its environment variable, and passed to the wrapper, see
+	 * `getContainerWrapperEnvironment`, so the services start and all commands run with the same CLI.
+	 */
+	private async _lookUpAppleContainerExecutable(): Promise<string | undefined> {
+		const executable = await findContainerExecutable(await this._resolveShellEnvironment());
+		if (!executable) {
+			this._appleContainerExecutable = undefined;
+		}
+		return executable;
 	}
 
 	/**
