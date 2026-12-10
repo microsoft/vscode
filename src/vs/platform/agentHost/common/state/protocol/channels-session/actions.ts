@@ -8,7 +8,7 @@
 
 import { ActionType } from '../common/actions.js';
 import type { ErrorInfo, URI } from '../common/state.js';
-import type { ToolDefinition, SessionActiveClient, SessionInputRequest, Customization, CustomizationEnablement, McpServerState } from './state.js';
+import type { ToolDefinition, SessionActiveClient, SessionInputRequest, SessionConfigSchema, Customization, CustomizationEnablement, McpServerState } from './state.js';
 import type { Changeset } from '../channels-changeset/state.js';
 import type { ChatSummary } from '../channels-chat/state.js';
 
@@ -615,6 +615,15 @@ export interface SessionConfigChangedAction {
 	config: Record<string, unknown>;
 	/** When `true`, replaces all config values instead of merging */
 	replace?: boolean;
+	/**
+	 * Host-authored replacement schema, valid only with `replace: true`.
+	 * Its values and schema take effect at the same sequence number. Clients
+	 * MUST NOT send this field; hosts MUST reject writes containing it.
+	 * Consumers MUST ignore the field on client-originated envelopes,
+	 * including writes echoed by hosts that predate this field.
+	 * An absent field preserves the current schema, including inheritance.
+	 */
+	schema?: SessionConfigSchema;
 }
 
 /**

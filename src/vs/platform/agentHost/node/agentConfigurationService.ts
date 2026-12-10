@@ -31,7 +31,7 @@ import { ActionType, type ActionOrigin } from '../common/state/sessionActions.js
 import type { ChatConfigChangedAction, SessionConfigChangedAction } from '../common/state/protocol/actions.js';
 import type { SessionConfigSchema } from '../common/state/protocol/commands.js';
 import { ChatOriginKind, isAhpChatChannel, parseSubagentSessionUri, readSessionWorkspaceless, ROOT_STATE_URI, type SessionConfigState, type URI as ProtocolURI } from '../common/state/sessionState.js';
-import { applyChatConfigLayers, chatConfigRevisionKey, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults } from '../common/sessionConfigProperties.js';
+import { applyChatConfigLayers, filterChatConfigValues, getCompleteChatConfigValues, getEffectiveChatConfig, isChatConfigProperty, splitChatConfigPatch, withChatSchemaDefaults } from '../common/sessionConfigProperties.js';
 import { inheritedChatFolders } from './agentChatContext.js';
 import { getSessionSummarySources } from './agentHostChatsInUse.js';
 import { AgentHostStateManager } from './agentHostStateManager.js';
@@ -476,6 +476,10 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 				}
 				this._onDidRootConfigChange.fire();
 			} else if (envelope.action.type === ActionType.SessionConfigChanged) {
+				// A catalog replacement is a provider report, not a write of every setting in the snapshot.
+				if (envelope.action.schema) {
+					return;
+				}
 				const clearedDefaultChatKeys = this._clearDefaultChatOwnValues(envelope.channel, envelope.action.replace ? [...new Set([...Object.keys(envelope.action.config), ...(this._reducedChanges.get(envelope.channel) ?? [])])] : Object.keys(envelope.action.config));
 				const sandboxConfigChanged = Object.hasOwn(envelope.action.config, SessionConfigKey.SandboxEnabled);
 				if (sandboxConfigChanged && !this._sandboxRollbackActions.has(envelope.action)) {
@@ -642,15 +646,13 @@ export class AgentConfigurationService extends Disposable implements IAgentConfi
 		}
 		const values = filterChatConfigValues(next.schema, next.values);
 		if (session.defaultChat === target.chat) {
-			this._stateManager.setSessionConfig(target.session, next);
+			// The default chat inherits its schema from the session; its channel carries its own values only.
+			this._stateManager.dispatchServerAction(target.session, { type: ActionType.SessionConfigChanged, schema: next.schema, config: next.values, replace: true });
+			this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, config: values, replace: true });
 		} else {
-			this._stateManager.setNegotiatedChatConfig(target.chat, { schema: next.schema, values });
+			this._stateManager.setChatOwnConfigSchema(target.chat, next.schema);
+			this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, schema: next.schema, config: values, replace: true });
 		}
-		this._stateManager.dispatchServerAction(target.chat, { type: ActionType.ChatConfigChanged, config: values, replace: true });
-		this._stateManager.dispatchServerAction(target.session, {
-			type: ActionType.SessionMetaChanged,
-			_meta: { ...session._meta, [chatConfigRevisionKey]: { chat: target.chat, revision: generateUuid() } },
-		});
 	}
 
 	private _updateChatConfig(target: IAgentChatConfigurationTarget, patch: Record<string, unknown>, isSandboxRollback: boolean): void {

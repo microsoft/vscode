@@ -224,6 +224,13 @@ abstract class BaseAgentSubscription<T> extends Disposable implements IAgentSubs
 			return;
 		}
 
+		// An older host may echo unknown fields in a client's value write. Only a server-originated
+		// replacement is authoritative for the schema, including when buffered for snapshot replay.
+		if (envelope.origin && (envelope.action.type === ActionType.ChatConfigChanged || envelope.action.type === ActionType.SessionConfigChanged) && envelope.action.schema !== undefined) {
+			const { schema: _schema, ...action } = envelope.action;
+			envelope = { ...envelope, action };
+		}
+
 		// Buffer actions that arrive before the snapshot has been applied.
 		// They're replayed in _onSnapshotApplied().
 		if (this._confirmedState === undefined || this._awaitingSnapshotRefresh) {

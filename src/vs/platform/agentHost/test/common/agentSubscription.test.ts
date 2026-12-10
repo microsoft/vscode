@@ -731,6 +731,16 @@ suite('ChatStateSubscription', () => {
 		};
 	}
 
+	test('value writes echoed by older hosts cannot replace a chat schema', () => {
+		const sub = createSub();
+		sub.handleSnapshot(makeChatState(chatUri), 0);
+		const action = { type: ActionType.ChatConfigChanged as const, replace: true, config: { mode: 'read' }, schema: { type: 'object' as const, properties: {} } };
+		sub.receiveEnvelope(makeEnvelope(action, 1, { clientId: 'other', clientSeq: 1 }));
+		assert.deepStrictEqual(sub.verifiedValue?.config, { values: action.config });
+		sub.receiveEnvelope(makeEnvelope(action, 2));
+		assert.deepStrictEqual(sub.verifiedValue?.config, { values: action.config, schema: action.schema });
+	});
+
 	test('normalizes legacy live errors to durable response parts', () => {
 		const error: ErrorInfo = { errorType: 'LegacyError', message: 'legacy failure' };
 		const envelope = normalizeLegacyActionEnvelope({

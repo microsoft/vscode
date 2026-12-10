@@ -8430,7 +8430,9 @@ suite('AgentService (node dispatcher)', () => {
 			// Writes that keep the chat's approvals keep the mode reported for them.
 			state.addChat(session, peer, peer, { config: { values: { autoApprove: 'assisted', effectiveApprovalMode: 'assisted' } } });
 			state.addChat(session, subagent, peer, { origin: { kind: ChatOriginKind.Tool, chat: peer, toolCallId: 'tc' } });
-			const attempts: [string, ChatConfigChangedAction][] = [
+			const attempts: [string, ChatConfigChangedAction | SessionAction][] = [
+				[session, { type: ActionType.SessionConfigChanged, schema: { type: 'object', properties: {} }, replace: true, config: {} }],
+				[peer, { type: ActionType.ChatConfigChanged, schema: { type: 'object', properties: {} }, replace: true, config: {} }],
 				[peer, { type: ActionType.ChatConfigChanged, config: { autoApprove: 'assisted' } }],
 				[peer, { type: ActionType.ChatConfigChanged, config: { isolation: 'worktree' } }],
 				[peer, { type: ActionType.ChatConfigChanged, config: { effectiveApprovalMode: 'autoApprove' } }],
@@ -8446,6 +8448,8 @@ suite('AgentService (node dispatcher)', () => {
 			}
 			assert.deepStrictEqual({ results, peer: state.getChatConfig(peer), subagent: state.getChatConfig(subagent), session: state.getSessionState(session)?.config?.values }, {
 				results: [
+					'Configuration schemas are host-owned.',
+					'Configuration schemas are host-owned.',
 					'applied',
 					'Session configuration \'isolation\' cannot be set for a chat.',
 					'Chat config \'effectiveApprovalMode\' is host-owned and cannot be set by a client.',

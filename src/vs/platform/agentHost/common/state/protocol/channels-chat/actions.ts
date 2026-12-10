@@ -908,6 +908,15 @@ export interface ChatConfigChangedAction {
 	config: Record<string, unknown>;
 	/** When `true`, replaces the chat's config values instead of merging */
 	replace?: boolean;
+	/**
+	 * Host-authored replacement schema, valid only with `replace: true`.
+	 * Its values and schema take effect at the same sequence number. Clients
+	 * MUST NOT send this field; hosts MUST reject writes containing it.
+	 * Consumers MUST ignore the field on client-originated envelopes,
+	 * including writes echoed by hosts that predate this field.
+	 * An absent field preserves the current schema, including inheritance.
+	 */
+	schema?: SessionConfigSchema;
 }
 
 /**

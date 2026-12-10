@@ -19850,6 +19850,36 @@ suite('LocalAgentHostSessionsProvider', () => {
 		assert.deepStrictEqual({ failed, restored: restored?.id }, { failed: undefined, restored: 'autoApprove' });
 	}));
 
+	test('negotiated default and sibling modes survive draft resolution and only write to their addressed chat', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
+		const id = 'bound-modes';
+		const { provider, peer, peerSummary, state, sessionUri, show } = perChatSession(id, true);
+		const agents = (agentHost.rootState.value as RootState).agents;
+		agentHost.setRootState({ agents, config: { schema: { type: 'object', properties: { [ChatProvidersConfigKey.Enabled]: { type: 'boolean', title: 'Multiple Chat Providers' } } }, values: { [ChatProvidersConfigKey.Enabled]: true } } });
+		const catalog = (second: string): SessionConfigState => ({
+			schema: { type: 'object', properties: { workflow: { type: 'string', title: 'Mode', enum: ['read', second], chatMutable: true, sessionMutable: true } } },
+			values: { workflow: 'read' },
+		});
+		agentHost.setSessionState(id, 'copilotcli', { ...state(), config: catalog('write') });
+		agentHost.setChatState(peer, { ...peerSummary, turns: [], config: catalog('review') });
+		agentHost.resolveSessionConfigResult = { schema: { type: 'object', properties: {} }, values: {} };
+		await timeout(0);
+		const session = provider.getSessions().find(s => s.title.get() === id)!;
+		const main = session.mainChat.get().resource;
+		const sibling = session.resource.with({ fragment: peer });
+		show(session, main, sibling);
+		await waitForSessionConfig(provider, session, config => !!config?.schema.properties.workflow);
+		agentHost.dispatchedActions.length = 0;
+		await provider.setSessionConfigValue(session.sessionId, main, 'workflow', 'write');
+		await timeout(0);
+		assert.deepStrictEqual(provider.getSessionConfig(session.sessionId, main)?.schema.properties.workflow.enum, ['read', 'write']);
+		await provider.setSessionConfigValue(session.sessionId, main, 'workflow', 'read');
+		await provider.setSessionConfigValue(session.sessionId, sibling, 'workflow', 'review');
+		await assert.rejects(provider.setSessionConfigValue(session.sessionId, main, 'workflow', 'review'), /does not offer/);
+		assert.deepStrictEqual(agentHost.dispatchedActions.flatMap(({ channel, action }) => action.type === ActionType.ChatConfigChanged || action.type === ActionType.SessionConfigChanged ? [[channel, action.config.workflow]] : []), [
+			[sessionUri, 'write'], [sessionUri, 'read'], [peer, 'review'],
+		]);
+	}));
+
 	test('a chat backed by another agent renders and writes its config against its own schema from its state', () => runWithFakedTimers<void>({ useFakeTimers: true }, async () => {
 		const { provider, peer, peerSummary, state, show } = perChatSession('own-schema', true, { withoutChatState: true });
 		const otherPeerSummary: ChatSummary = { ...peerSummary, provider: 'otheragent' };

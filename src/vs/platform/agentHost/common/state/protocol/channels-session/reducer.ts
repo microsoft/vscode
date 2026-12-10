@@ -267,6 +267,9 @@ export function sessionReducer(state: SessionState, action: SessionAction, log?:
 		}
 
 		case ActionType.SessionConfigChanged:
+			if (action.replace && action.schema) {
+				return { ...state, config: { schema: action.schema, values: { ...action.config } } };
+			}
 			if (!state.config) {
 				return state;
 			}

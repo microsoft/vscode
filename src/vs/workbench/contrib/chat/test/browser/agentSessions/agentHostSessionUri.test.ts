@@ -203,6 +203,25 @@ suite('Agent Host committed configuration identity', () => {
 		});
 	});
 
+	test('editor writes use the addressed same-agent catalog and do not leak peer-only controls to the session', () => {
+		const backend = URI.parse('copilotcli:/catalog');
+		const main = buildDefaultChatUri(backend);
+		const peer = buildChatUri(backend, 'peer');
+		const writes: { channel: string; action: StateAction }[] = [];
+		const connection = {
+			rootState: { value: undefined, verifiedValue: undefined, onDidChange: Event.None, onWillApplyAction: Event.None, onDidApplyAction: Event.None },
+			dispatch: (channel: string, action: StateAction) => writes.push({ channel, action }),
+		};
+		const catalog = (other: string) => ({
+			schema: { type: 'object' as const, properties: { mode: { type: 'string' as const, title: 'Mode', enum: ['read', other], sessionMutable: true, chatMutable: true } } },
+			values: { mode: 'read' },
+		});
+		const state: SessionState = { provider: 'copilotcli', title: '', status: SessionStatus.Idle, lifecycle: SessionLifecycle.Ready, activeClients: [], defaultChat: main, chats: [], config: catalog('write') };
+		dispatchAgentHostConfigChange(connection, backend, peer, state, { mode: 'review' }, catalog('review'));
+		assert.throws(() => dispatchAgentHostConfigChange(connection, backend, main, state, { mode: 'review' }, state.config), /does not offer/);
+		assert.deepStrictEqual(writes, [{ channel: peer, action: { type: ActionType.ChatConfigChanged, config: { mode: 'review' } } }]);
+	});
+
 	test('a change from the default chat writes what the session may set to the session on a host that applies it to the default chat (chats with their own agents on), and to the default chat otherwise', () => {
 		const backendSession = URI.parse('copilotcli:/main');
 		const main = buildDefaultChatUri(backendSession);

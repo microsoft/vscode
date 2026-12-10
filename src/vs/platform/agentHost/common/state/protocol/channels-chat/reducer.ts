@@ -956,6 +956,9 @@ export function chatReducer(state: ChatState, action: ChatAction, log?: (msg: st
 		// ── Config ────────────────────────────────────────────────────────────
 
 		case ActionType.ChatConfigChanged:
+			if (action.replace && action.schema) {
+				return { ...state, config: { schema: action.schema, values: { ...action.config } } };
+			}
 			return {
 				...state,
 				config: {

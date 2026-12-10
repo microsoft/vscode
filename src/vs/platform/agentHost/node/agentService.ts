@@ -14975,6 +14975,10 @@ export class AgentService extends Disposable implements IAgentService {
 				return;
 			}
 		}
+		if ((action.type === ActionType.SessionConfigChanged || action.type === ActionType.ChatConfigChanged) && Object.hasOwn(action, 'schema')) {
+			this._stateManager.rejectClientAction(channel, action, origin, 'Configuration schemas are host-owned.');
+			return;
+		}
 		// Client replacements must neither overwrite nor drop host-owned authorization state or runtime reports.
 		if (action.type === ActionType.SessionConfigChanged) {
 			const configAction = action as SessionConfigChangedAction;
