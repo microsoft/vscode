@@ -478,6 +478,8 @@ suite('Agent host _meta readers', () => {
 				// The request behind a card is read whole, without what a request does not have, or not at all.
 				cardRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, other: 1 } } } })?.card?.request,
 				cardBadRequest: read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, questions: [{ ...request.questions[0], instructions: [{ kind: 'other' }] }] } } } })?.card,
+				// A question that has the router's guidance, its routes or its routes as options is no request without them.
+				cardRequestsWithoutWhatTheyHave: [{ guidance: '' }, { routesText: undefined }, { routes: [] }].map(missing => read({ 'vscode.chat.modelRouterDecision': { ...decision, card: { title: 'Sent to Opus', reason: 'It matched.', request: { ...request, ...missing } } } })?.card?.request),
 			}, {
 				keys: ['kind', 'vscode.chat.modelRouterDecision'],
 				roundTrip: decision,
@@ -492,6 +494,7 @@ suite('Agent host _meta readers', () => {
 				cardWithoutReason: undefined,
 				cardRequest: { ...request, answered: true },
 				cardBadRequest: { title: 'Sent to Opus', reason: 'It matched.', routes: [], matchDecided: true },
+				cardRequestsWithoutWhatTheyHave: [undefined, undefined, undefined],
 			});
 		});
 	});

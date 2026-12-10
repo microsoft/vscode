@@ -387,6 +387,11 @@ function readModelRouterDecisionRequest(value: unknown): Pick<IAgentModelRouterD
 		}
 		readRoutes.push({ id, description });
 	}
+	// A question that has the router's guidance or its routes in it is no request without them.
+	const has = (include: AgentModelRouterDecisionInclude) => readQuestions.some(question => question.instructions.some(piece => piece.kind === include));
+	if ((has('guidance') && !guidance) || (has('routes') && !routesText) || (readQuestions.some(question => question.routesAreOptions) && !readRoutes.length)) {
+		return {};
+	}
 	return {
 		request: {
 			model, durationMs, answered: answered !== false, input, inputKind,
