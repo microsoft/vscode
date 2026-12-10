@@ -8858,7 +8858,7 @@ suite('CopilotAgent', () => {
 		]);
 	});
 
-	test('attributes forwarded response.success telemetry to owning session and executing chat across main, peer, subagent, compaction, fallback, and reassignment', async () => {
+	test('attributes forwarded response telemetry to owning session and executing chat across main, peer, subagent, compaction, fallback, and reassignment', async () => {
 		let nextResponse = new DeferredPromise<void>();
 		const telemetryService = new class extends RecordingTelemetryService {
 			override publicLog(eventName?: string, data?: unknown): void {
@@ -9051,8 +9051,9 @@ suite('CopilotAgent', () => {
 		// 11. Unknown session omits both
 		await emitAndAwait(response('sdk-unknown', 'response.success', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-unknown'));
 
-		// 12. response.error does not emit agentSessionId / chatSessionId
+		// 12. response.error receives the same host-resolved session and chat IDs (direct gets both; unmapped subagent gets owner only)
 		await emitAndAwait(response('sdk-main', 'response.error', { requestKind: 'conversation-agent', initiatorType: 'user' }, 'call-err'));
+		await emitAndAwait(response('sdk-main', 'response.error', { requestKind: 'conversation-subagent', initiatorType: 'agent' }, 'call-err-subagent'));
 
 		assert.deepStrictEqual(
 			telemetryService.events
@@ -9089,7 +9090,8 @@ suite('CopilotAgent', () => {
 				{ eventName: 'copilotSdk/response.success', call: undefined, turnId: undefined, outcome: 'noActiveTurn', agentSessionId: 'owner-session-1', chatSessionId: undefined },
 				{ eventName: 'copilotSdk/response.success', call: 'call-other', turnId: 'other-turn', outcome: 'mappingAvailable', agentSessionId: 'owner-session-2', chatSessionId: otherHash },
 				{ eventName: 'copilotSdk/response.success', call: 'call-unknown', turnId: undefined, outcome: 'sessionNotFound', agentSessionId: undefined, chatSessionId: undefined },
-				{ eventName: 'copilotSdk/response.error', call: 'call-err', turnId: undefined, outcome: 'waitExpired', agentSessionId: undefined, chatSessionId: undefined },
+				{ eventName: 'copilotSdk/response.error', call: 'call-err', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: mainHash },
+				{ eventName: 'copilotSdk/response.error', call: 'call-err-subagent', turnId: undefined, outcome: 'waitExpired', agentSessionId: 'owner-session-1', chatSessionId: undefined },
 			],
 		);
 	});

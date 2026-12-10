@@ -667,7 +667,7 @@ suite('CopilotGitHubTelemetryForwarder', () => {
 		}
 	});
 
-	test('attaches host-resolved session and chat IDs only to standard response.success and strips spoofed values', () => {
+	test('attaches host-resolved session and chat IDs to standard response events and strips spoofed values', () => {
 		const telemetryService = new TestTelemetryService();
 		const forwarder = new CopilotGitHubTelemetryForwarder(telemetryService);
 		const spoofed = { agentSessionId: 'spoofed-owner', chatSessionId: 'spoofed-chat' };
@@ -700,6 +700,10 @@ suite('CopilotGitHubTelemetryForwarder', () => {
 			sessionId: 'sdk-session', restricted: true,
 			event: { kind: 'response.success', properties: spoofed, metrics: {} },
 		}, 'host-turn', { ahCorrelationOutcome: 'mappingAvailable', agentSessionId: 'owner-1', chatSessionId: 'chat-hash-1' });
+		forwarder.forward({
+			sessionId: 'sdk-session', restricted: true,
+			event: { kind: 'response.error', properties: spoofed, metrics: {} },
+		}, 'host-turn', { ahCorrelationOutcome: 'mappingAvailable', agentSessionId: 'owner-1', chatSessionId: 'chat-hash-1' });
 
 		assert.deepStrictEqual(telemetryService.events.map(({ eventName, data }) => ({
 			eventName,
@@ -712,7 +716,7 @@ suite('CopilotGitHubTelemetryForwarder', () => {
 			{ eventName: 'copilotSdk/response.success', hasOwner: true, agentSessionId: 'owner-1', hasChat: false, chatSessionId: undefined },
 			{ eventName: 'copilotSdk/response.success', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
 			{ eventName: 'copilotSdk/response.success', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
-			{ eventName: 'copilotSdk/response.error', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
+			{ eventName: 'copilotSdk/response.error', hasOwner: true, agentSessionId: 'owner-1', hasChat: true, chatSessionId: 'chat-hash-1' },
 			{ eventName: 'copilotSdk/tool_call_executed', hasOwner: false, agentSessionId: undefined, hasChat: false, chatSessionId: undefined },
 		]);
 	});
