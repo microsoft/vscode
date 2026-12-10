@@ -6048,6 +6048,56 @@ suite('LocalAgentHostSessionsProvider', () => {
 		});
 	}
 
+	test('first send keeps a remembered agent while its enabled container is loading', async () => {
+		const ask: AgentCustomization = { type: CustomizationType.Agent, id: 'ask', uri: 'copilot-builtin:/agents/ask.agent.md', name: 'Ask' };
+		const storageService = disposables.add(new InMemoryStorageService());
+		storageService.store(agentHostAgentPickerStorageKey('agent-host-copilotcli'), ask.uri, StorageScope.PROFILE, StorageTarget.MACHINE);
+		const sent: (string | undefined)[] = [];
+		const provider = createProvider(disposables, agentHost, undefined, {
+			storageService,
+			openSession: true,
+			sendRequest: async (resource, _message, options) => {
+				sent.push(options?.modeInfo?.modeInstructions?.uri?.toString());
+				agentHost.addSession(createSession(AgentSession.id(resource), { summary: 'Loaded Remembered Agent' }));
+				return { kind: 'sent', data: {} as ChatSendResult extends { kind: 'sent'; data: infer D } ? D : never };
+			},
+		});
+		const publish = (resource: URI, loaded: boolean) => agentHost.setSessionState(AgentSession.id(resource), 'copilotcli', {
+			provider: 'copilotcli', title: '', status: ProtocolSessionStatus.Idle, lifecycle: SessionLifecycle.Ready,
+			activeClients: [], chats: [], defaultChat: buildDefaultChatUri(resource),
+			customizations: [{
+				type: CustomizationType.Plugin, id: 'builtin', uri: 'copilot-builtin:/agents', name: 'Built-in',
+				load: { kind: loaded ? CustomizationLoadStatus.Loaded : CustomizationLoadStatus.Loading },
+				...(loaded ? { children: [ask] } : {}),
+			}],
+		});
+		agentHost.onCreateSession = resource => publish(resource, false);
+		const session = provider.createNewSession(URI.file('/workspace'), provider.sessionTypes[0].id);
+		await waitForSessionConfig(provider, session, config => config?.values.isolation === 'worktree');
+		await timeout(0);
+		const pendingWhileLoading = provider.isRestoringAgent(session.sessionId);
+		const chat = await provider.createNewChat(session.sessionId);
+		const sending = provider.sendRequest(session.sessionId, chat.resource, { query: 'hello' });
+		await timeout(0);
+		const sentWhileLoading = [...sent];
+		const backendUri = agentHost.createdSessionUris.at(-1);
+		assert.ok(backendUri);
+		publish(backendUri, true);
+		const committed = await sending;
+
+		assert.deepStrictEqual({
+			pendingWhileLoading,
+			sentWhileLoading,
+			sent,
+			selected: committed.mode.get()?.id,
+		}, {
+			pendingWhileLoading: true,
+			sentWhileLoading: [],
+			sent: [ask.uri],
+			selected: ask.uri,
+		});
+	});
+
 	for (const clearSelection of [false, true]) {
 		test(`draft agent first send waits for its published identity${clearSelection ? ' without restoring a cleared selection' : ''}`, async () => {
 			const client: AgentCustomization = { type: CustomizationType.Agent, id: 'client', uri: 'client-agent:/reviewer', name: 'Reviewer' };
@@ -9652,7 +9702,7 @@ suite('LocalAgentHostSessionsProvider', () => {
 				pendingBeforeSend: true,
 				pendingAfterSend: false,
 				sendCalls: 1,
-				sentAgent: undefined,
+				sentAgent: ask.uri,
 				title: 'Agent Restore Fallback',
 			});
 		});

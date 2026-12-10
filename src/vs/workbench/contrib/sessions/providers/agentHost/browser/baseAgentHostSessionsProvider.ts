@@ -8353,8 +8353,15 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		const { agents, toPickerUri } = getAgentHostAgentPickerState(draft.sessionId, this);
 		const agent = resolveAgentHostAgent(agents, undefined, toPickerUri(uri));
-		// An empty client catalog alone does not rule out host-provided agents.
-		if (agent || this._lastSessionStates.has(draft.sessionId)) {
+		const state = this._lastSessionStates.get(draft.sessionId);
+		const hasLoadingAgentCatalog = state?.customizations?.some(customization => {
+			if (customization.type === CustomizationType.Plugin) {
+				return isCustomizationEnabled(customization)
+					&& (customization.load?.kind === CustomizationLoadStatus.Loading || (!customization.load && customization.children === undefined));
+			}
+			return customization.type === CustomizationType.Directory && customization.enabled && customization.children === undefined;
+		});
+		if (agent || (state && !hasLoadingAgentCatalog)) {
 			this.setAgent(draft.sessionId, agent && { uri: agent.uri, name: agent.name });
 		}
 	}
@@ -10215,13 +10222,11 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		}
 		await newSession.waitForConfigurationReady(() => this._refreshNewSessionConfig(newSession, { strict: true }));
 		await newSession.waitForEagerCreate();
-		if (!newSession.hasBackendSession && newSession.pendingAgentRestore.get()) {
-			// Without a backend subscription, this draft cannot publish the host catalog needed to
-			// resolve the remembered agent. Clear the pending selection and let the first-message
-			// path retry session creation.
-			this.setAgent(newSession.sessionId, undefined);
+		const hasBackendSession = newSession.hasBackendSession;
+		const pendingAgentUri = newSession.pendingAgentRestore.get();
+		if (hasBackendSession) {
+			await newSession.waitForAgentRestore();
 		}
-		await newSession.waitForAgentRestore();
 		if (this._getNewSession(newSession.sessionId) !== newSession) {
 			throw new Error('Session was disposed before its configuration could be applied.');
 		}
@@ -10250,7 +10255,10 @@ export abstract class BaseAgentHostSessionsProvider extends Disposable implement
 		this._reconcileNewSessionAgent(newSession);
 		const selectedModelId = this._resolveSendModelId(chatId, newSession.getSelectedModelId());
 		const selectedModelConfiguration = newSession.modelConfiguration.getModelConfigurationForRequest(selectedModelId);
-		const selectedAgent = newSession.getSelectedAgent();
+		const fallbackAgentUri = !hasBackendSession && pendingAgentUri
+			? getAgentHostAgentPickerState(newSession.sessionId, this).toPickerUri(pendingAgentUri)
+			: undefined;
+		const selectedAgent = newSession.getSelectedAgent() ?? (fallbackAgentUri ? { uri: fallbackAgentUri, name: '' } : undefined);
 		if (selectedAgent) {
 			const source = newSession.getClientAgentSourceUri(URI.parse((newSession.getSelectedAgentSource() ?? selectedAgent).uri));
 			if (this.getCustomizations(newSession.sessionId).some(customization =>
