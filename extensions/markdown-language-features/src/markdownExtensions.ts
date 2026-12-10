@@ -23,12 +23,25 @@ function* resolveExtensionResources(extension: vscode.Extension<any>, resourcePa
 	}
 }
 
-import { codeBlockEditorInsertAction, codeBlockEditorPresentation, type CodeBlockEditorProviderDefinition, type ResolvedCodeBlockEditor } from './preview/markdownEditorProtocol';
+import { codeBlockEditorPresentation, type CodeBlockEditorProviderDefinition, type ResolvedCodeBlockEditor } from './preview/markdownEditorProtocol';
 
 export function codeBlockEditorPresentationEqual(a: ResolvedCodeBlockEditor['presentation'], b: ResolvedCodeBlockEditor['presentation']): boolean {
 	return a?.resizable === b?.resizable && a?.fullWidth === b?.fullWidth
 		&& a?.fullView === b?.fullView && a?.minHeight === b?.minHeight
 		&& a?.maxAutomaticHeight === b?.maxAutomaticHeight;
+}
+
+export function codeBlockEditorInsertActionsEqual(
+	a: CodeBlockEditorProviderDefinition['insertActions'],
+	b: CodeBlockEditorProviderDefinition['insertActions'],
+): boolean {
+	if (a === b) {
+		return true;
+	}
+	if (!a || !b || a.length !== b.length) {
+		return false;
+	}
+	return a.every((action, index) => action.label === b[index].label && action.content === b[index].content);
 }
 
 export interface MarkdownPreviewScript {
@@ -63,7 +76,7 @@ export interface MarkdownCodeBlockEditorProvider {
 	readonly initialHeight?: number;
 	readonly presentation?: ResolvedCodeBlockEditor['presentation'];
 	readonly sandbox?: MarkdownCodeBlockEditorSandbox;
-	readonly insertAction?: CodeBlockEditorProviderDefinition['insertAction'];
+	readonly insertActions?: CodeBlockEditorProviderDefinition['insertActions'];
 }
 
 export interface MarkdownContributions {
@@ -118,8 +131,7 @@ export namespace MarkdownContributions {
 				&& x.initialHeight === y.initialHeight
 				&& codeBlockEditorPresentationEqual(x.presentation, y.presentation)
 				&& sandboxEqual(x.sandbox, y.sandbox)
-				&& x.insertAction?.label === y.insertAction?.label
-				&& x.insertAction?.content === y.insertAction?.content);
+				&& codeBlockEditorInsertActionsEqual(x.insertActions, y.insertActions));
 	}
 
 	export function fromExtension(extension: vscode.Extension<any>): MarkdownContributions {
@@ -190,6 +202,7 @@ export namespace MarkdownContributions {
 			const provider = value as Record<string, unknown>;
 			const selector = readCodeBlockEditorSelector(provider.selector);
 			const source = readCodeBlockEditorSource(provider.source, extension);
+			const insertActions = readCodeBlockEditorInsertActions(provider);
 			if (
 				typeof provider.id !== 'string'
 				|| !selector
@@ -198,7 +211,7 @@ export namespace MarkdownContributions {
 				|| (provider.contentType !== undefined && provider.contentType !== 'text' && provider.contentType !== 'json')
 				|| (provider.initialHeight !== undefined && !isPositiveNumber(provider.initialHeight))
 				|| (provider.presentation !== undefined && !codeBlockEditorPresentation.safeParse(provider.presentation).success)
-				|| (provider.insertAction !== undefined && !codeBlockEditorInsertAction.safeParse(provider.insertAction).success)
+				|| !insertActions.valid
 			) {
 				continue;
 			}
@@ -214,7 +227,7 @@ export namespace MarkdownContributions {
 				initialHeight: provider.initialHeight as number | undefined,
 				presentation: provider.presentation === undefined ? undefined : codeBlockEditorPresentation.parse(provider.presentation),
 				sandbox: readSandbox(provider.sandbox),
-				insertAction: provider.insertAction === undefined ? undefined : codeBlockEditorInsertAction.parse(provider.insertAction),
+				insertActions: insertActions.value,
 			};
 		}
 	}
@@ -296,6 +309,69 @@ export namespace MarkdownContributions {
 			pointerLock: sandbox.pointerLock === true,
 			clipboardWrite: sandbox.clipboardWrite === true,
 		};
+	}
+
+	function readCodeBlockEditorInsertActions(
+		provider: Record<string, unknown>,
+	): { readonly valid: true; readonly value: CodeBlockEditorProviderDefinition['insertActions'] } | { readonly valid: false } {
+		if (provider.insertActions !== undefined) {
+			if (!Array.isArray(provider.insertActions)) {
+				return { valid: false };
+			}
+			const parsed: Array<{ readonly label?: string; readonly content?: string }> = [];
+			for (const entry of provider.insertActions) {
+				const action = parseCodeBlockEditorInsertAction(entry, true);
+				if (!action) {
+					return { valid: false };
+				}
+				parsed.push(action);
+			}
+			return { valid: true, value: parsed };
+		}
+		// Temporary backwards-compatibility fallback for singular `insertAction`.
+		if (provider.insertAction !== undefined) {
+			const action = parseCodeBlockEditorInsertAction(provider.insertAction, false);
+			if (!action) {
+				return { valid: false };
+			}
+			return { valid: true, value: [action] };
+		}
+		return { valid: true, value: undefined };
+	}
+
+	function parseCodeBlockEditorInsertAction(
+		value: unknown,
+		requireLabel: boolean,
+	): { readonly label?: string; readonly content?: string } | undefined {
+		if (!value || typeof value !== 'object' || Array.isArray(value)) {
+			return undefined;
+		}
+		const candidate = value as Record<string, unknown>;
+		for (const key of Object.keys(candidate)) {
+			if (key !== 'label' && key !== 'content') {
+				return undefined;
+			}
+		}
+		let label: string | undefined;
+		if (candidate.label !== undefined) {
+			if (typeof candidate.label !== 'string' || candidate.label.length === 0) {
+				return undefined;
+			}
+			label = candidate.label;
+		} else if (requireLabel) {
+			return undefined;
+		}
+		let content: string | undefined;
+		if (candidate.content !== undefined) {
+			if (typeof candidate.content === 'string') {
+				content = candidate.content;
+			} else if (Array.isArray(candidate.content) && candidate.content.every((line): line is string => typeof line === 'string')) {
+				content = candidate.content.join('\n');
+			} else {
+				return undefined;
+			}
+		}
+		return { label, content };
 	}
 
 	function isPositiveNumber(value: unknown): value is number {

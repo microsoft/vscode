@@ -16,6 +16,7 @@ import { encodeWebviewInitialState } from './webviewInitialState';
 import type { ILogger } from '../logging';
 import type { ResolvedDocumentLinkTarget } from '../client/protocol';
 import {
+	codeBlockEditorInsertActionsEqual,
 	codeBlockEditorPresentationEqual,
 	type MarkdownCodeBlockEditorProvider,
 	type MarkdownCodeBlockEditorSandbox,
@@ -993,7 +994,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 					id: provider.id,
 					selector: provider.selector,
 					source: { kind: 'exportApi' },
-					insertAction: provider.insertAction,
+					insertActions: provider.insertActions,
 				});
 				continue;
 			}
@@ -1014,7 +1015,7 @@ export class MarkdownEditorProvider extends Disposable implements vscode.CustomT
 							sandbox: provider.sandbox,
 						},
 					},
-					insertAction: provider.insertAction,
+					insertActions: provider.insertActions,
 				});
 			} catch (error) {
 				this.#logger.trace('Markdown code block editor', `Failed to load ${provider.id} from ${provider.source.resource.toString()}`, error);
@@ -1455,8 +1456,7 @@ function codeBlockEditorDefinitionsEqual(
 			&& editor.selector.language === other.selector.language
 			&& editor.selector.languagePrefix === other.selector.languagePrefix
 			&& editor.source.kind === other.source.kind
-			&& editor.insertAction?.label === other.insertAction?.label
-			&& editor.insertAction?.content === other.insertAction?.content
+			&& codeBlockEditorInsertActionsEqual(editor.insertActions, other.insertActions)
 			&& (editor.source.kind !== 'static'
 				|| (other.source.kind === 'static' && resolvedCodeBlockEditorsEqual(editor.source.descriptor, other.source.descriptor)));
 	});

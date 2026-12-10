@@ -864,19 +864,13 @@ class Editor extends Disposable {
 				continue;
 			}
 			seen.add(language);
-			const content = provider.insertAction?.content;
-			const label = provider.insertAction?.label ?? formatCodeBlockEditorLabel(language);
-			if (content !== undefined) {
+			const entries = provider.insertActions ?? [{}];
+			for (const entry of entries) {
+				const label = entry.label ?? formatCodeBlockEditorLabel(language);
 				// Place the caret on a new line after the closing fence so the embedded editor renders immediately.
-				const text = `\`\`\`${language}\n${content}\n\`\`\`\n`;
-				actions.push({
-					id: language === 'drawio' ? 'drawio' : 'contributed',
-					label,
-					text,
-					cursorOffset: text.length,
-				});
-			} else {
-				const text = `\`\`\`${language}\n\n\`\`\`\n`;
+				const text = entry.content !== undefined
+					? `\`\`\`${language}\n${entry.content}\n\`\`\`\n`
+					: `\`\`\`${language}\n\n\`\`\`\n`;
 				actions.push({
 					id: language === 'drawio' ? 'drawio' : 'contributed',
 					label,

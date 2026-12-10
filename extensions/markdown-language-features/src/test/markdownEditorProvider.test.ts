@@ -332,6 +332,49 @@ suite('Markdown code block editor API versioning', () => {
 		assert.strictEqual(MarkdownContributions.equal(contributions(400), contributions(400)), true);
 		assert.strictEqual(MarkdownContributions.equal(contributions(400), contributions(300)), false);
 	});
+
+	test('reads insertActions arrays, joins line arrays, allows empty opt-out, and supports temporary singular insertAction fallback', () => {
+		const source = { kind: 'exportApi', apiVersion: 1 };
+		const fromExtra = (extra: Record<string, unknown>) => MarkdownContributions.fromExtension(contributingExtension(source, undefined, undefined, extra));
+
+		assert.strictEqual(fromExtra({}).codeBlockEditorProviders[0]?.insertActions, undefined);
+		assert.deepStrictEqual(fromExtra({ insertActions: [] }).codeBlockEditorProviders[0]?.insertActions, []);
+		assert.deepStrictEqual(fromExtra({
+			insertActions: [
+				{ label: 'Flowchart', content: ['line 1', 'line 2'] },
+				{ label: 'Blank' },
+			],
+		}).codeBlockEditorProviders[0]?.insertActions, [
+			{ label: 'Flowchart', content: 'line 1\nline 2' },
+			{ label: 'Blank', content: undefined },
+		]);
+
+		// Temporary backwards-compatibility fallback for singular `insertAction`.
+		assert.deepStrictEqual(fromExtra({
+			insertAction: { label: 'Draw.io', content: '<mxfile/>' },
+		}).codeBlockEditorProviders[0]?.insertActions, [
+			{ label: 'Draw.io', content: '<mxfile/>' },
+		]);
+
+		// Invalid insertActions or insertAction entries reject the provider.
+		for (const invalid of [
+			{ insertActions: 'not-an-array' },
+			{ insertActions: [{ content: 'missing-label' }] },
+			{ insertActions: [{ label: '' }] },
+			{ insertActions: [{ label: 'Bad', content: [123] }] },
+			{ insertAction: { label: '' } },
+		]) {
+			assert.strictEqual(fromExtra(invalid).codeBlockEditorProviders.length, 0);
+		}
+
+		assert.strictEqual(
+			MarkdownContributions.equal(
+				fromExtra({ insertActions: [{ label: 'A', content: 'x' }] }),
+				fromExtra({ insertActions: [{ label: 'A', content: 'y' }] }),
+			),
+			false,
+		);
+	});
 });
 
 suite('Markdown editor zoom', () => {
@@ -358,7 +401,7 @@ function readCodeBlockEditorProviders(source: unknown, runtimeKey?: string, pres
 	return MarkdownContributions.fromExtension(contributingExtension(source, runtimeKey, presentation)).codeBlockEditorProviders;
 }
 
-function contributingExtension(source: unknown, runtimeKey?: string, presentation?: unknown): vscode.Extension<unknown> {
+function contributingExtension(source: unknown, runtimeKey?: string, presentation?: unknown, extra?: Record<string, unknown>): vscode.Extension<unknown> {
 	return {
 		id: 'test.markdown-code-block-editor',
 		extensionUri: vscode.Uri.file('/test/markdown-code-block-editor'),
@@ -371,6 +414,7 @@ function contributingExtension(source: unknown, runtimeKey?: string, presentatio
 					source,
 					runtimeKey,
 					presentation,
+					...extra,
 				}],
 			},
 		},

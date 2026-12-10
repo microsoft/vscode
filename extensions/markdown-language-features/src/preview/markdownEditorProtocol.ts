@@ -115,6 +115,7 @@ export const codeBlockEditorInsertAction = z.object({
 	label: z.optional(z.string().check(z.minLength(1))),
 	content: z.optional(z.string()),
 });
+export const codeBlockEditorInsertActions = z.readonly(z.array(codeBlockEditorInsertAction));
 
 const codeBlockEditorProvider = z.object({
 	id: z.string(),
@@ -126,7 +127,7 @@ const codeBlockEditorProvider = z.object({
 		z.object({ kind: z.literal('static'), descriptor: resolvedCodeBlockEditor }),
 		z.object({ kind: z.literal('exportApi') }),
 	]),
-	insertAction: z.optional(codeBlockEditorInsertAction),
+	insertActions: z.optional(codeBlockEditorInsertActions),
 });
 const highlightResult = z.object({
 	tokens: z.readonly(z.array(z.object({ length: offset, foreground: offset, fontStyle: offset }))),

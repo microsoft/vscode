@@ -201,13 +201,23 @@
 										"clipboardWrite": { "type": "boolean", "default": false }
 									}
 								},
-								"insertAction": {
-									"type": "object",
-									"additionalProperties": false,
-									"description": "Optional entry contributed to the rich Markdown editor's + gutter insert menu under Blocks",
-									"properties": {
-										"label": { "type": "string", "minLength": 1, "description": "Display label in the insert menu" },
-										"content": { "type": "string", "description": "Initial content placed inside the fenced code block. When provided, the caret is placed on a new line after the closing fence so the block renders immediately." }
+								"insertActions": {
+									"type": "array",
+									"description": "Entries contributed to the rich Markdown editor's + gutter insert menu under Blocks. Omit to use a default entry for the language, or pass an empty array to opt out.",
+									"items": {
+										"type": "object",
+										"additionalProperties": false,
+										"required": ["label"],
+										"properties": {
+											"label": { "type": "string", "minLength": 1, "description": "Display label in the insert menu" },
+											"content": {
+												"oneOf": [
+													{ "type": "string" },
+													{ "type": "array", "items": { "type": "string" } }
+												],
+												"description": "Initial content placed inside the fenced code block (a string or array of lines joined with newlines). The caret is placed on a new line after the closing fence so the block renders immediately."
+											}
+										}
 									}
 								}
 							}
