@@ -8762,15 +8762,34 @@ export class CopilotAgentSession extends Disposable {
 		return { sdkAttachment: { type, path, displayName }, readonlySnapshotPath };
 	}
 
+	private async _isWithinSessionAttachmentDirectory(uri: URI): Promise<boolean> {
+		if (uri.scheme !== Schemas.file) {
+			return false;
+		}
+		const match = await firstParallel(
+			this._sandbox.getSessionAttachmentDirectories().map(async attachmentDirectory => {
+				try {
+					return await isPathWithinDirectory(uri.fsPath, attachmentDirectory, this._realpath);
+				} catch (error) {
+					this._logService.warn(`[Copilot:${this.sessionId}] Could not verify host snapshot containment: ${uri.toString()}`, error);
+					return false;
+				}
+			}),
+			isMatch => isMatch,
+			false,
+		);
+		return match === true;
+	}
+
 	/**
-	 * Reads a verified host-created snapshot under this chat's session attachments directory and
-	 * returns it as an inline SDK `blob` attachment when the effective sandbox policy blocks
-	 * reading the snapshot path. Returns `undefined` to keep the normal file path when the
-	 * snapshot path is readable, outside session attachment storage, unreadable on disk, or
-	 * outside inline size/MIME limits.
+	 * Reads a verified host-created snapshot canonically contained under this chat's session
+	 * attachments directory and returns it as an inline SDK `blob` attachment when the effective
+	 * sandbox policy blocks reading the snapshot path. Returns `undefined` to keep the normal file
+	 * path when the snapshot path is readable, outside canonical session attachment storage,
+	 * unreadable on disk, or outside inline size/MIME limits.
 	 */
 	private async _tryInlineHostSnapshot(attachment: MessageResourceAttachment, uri: URI, displayName: string): Promise<CopilotSdkAttachment | undefined> {
-		if (attachment.displayKind === 'directory' || !this._sandbox.isSessionAttachmentUri(uri) || !this._sandbox.isPathUnreadable(uri)) {
+		if (attachment.displayKind === 'directory' || !this._sandbox.isPathUnreadable(uri) || !(await this._isWithinSessionAttachmentDirectory(uri))) {
 			return undefined;
 		}
 		const metaContentType = normalizeAttachmentMimeType(readHostSnapshotAttachmentMeta(attachment)?.contentType);

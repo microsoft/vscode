@@ -9,7 +9,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
-import { extUriBiasedIgnorePathCase, normalizePath } from '../../../../base/common/resources.js';
+import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { localize } from '../../../../nls.js';
 import { IEnvironmentService, INativeEnvironmentService } from '../../../environment/common/environment.js';
@@ -462,12 +462,9 @@ export class CopilotSessionSandbox extends Disposable {
 		return { blocked, containsWritable };
 	}
 
-	/** Whether `uri` is inside one of this chat's session attachment directories. */
-	isSessionAttachmentUri(uri: URI): boolean {
-		const normalized = normalizePath(uri);
-		return this._getSessionDataDirectories().some(dir =>
-			extUriBiasedIgnorePathCase.isEqualOrParent(normalized, normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)))
-		);
+	/** The session attachment directories belonging to this chat. */
+	getSessionAttachmentDirectories(): URI[] {
+		return this._getSessionDataDirectories().map(dir => normalizePath(URI.joinPath(dir, SESSION_ATTACHMENTS_DIRNAME)));
 	}
 
 	/**
