@@ -1666,6 +1666,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const securityReviewSecretDetectionEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.SecurityReviewSecretDetection) === true;
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
+		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
@@ -1701,6 +1702,10 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			CODE_REVIEW_PLUGIN: codeReviewAgentEnabled,
 			HYDRAFUSION_PLAN_V2: true,
 			HYDRAFUSION_STICKY_ROOT: true,
+			// Sends recent user messages to CAPI so HydraFusion scores short follow-ups in context. The runtime
+			// skips its own ExP fetch when VS Code supplies assignments, so this is always explicit and only the
+			// VS Code setting (and its experiment) can turn it on.
+			HYDRAFUSION_HISTORY_SCORING: hydraFusionHistoryScoringEnabled,
 		};
 		const enableCustomTerminalTool = plan.workspace?.kind !== 'virtual' && process.platform !== 'win32' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.EnableCustomTerminalTool) === true;
 		let shellToolsPromise: ReturnType<typeof createShellTools> | Promise<[]> = Promise.resolve([]);
