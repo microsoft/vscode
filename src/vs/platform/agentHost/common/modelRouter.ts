@@ -1493,6 +1493,7 @@ export function summarizeModelRouterRoutes(router: IModelRouter, routes: readonl
 		return {
 			...(route.name ? { name: route.name } : {}),
 			model: model.name,
+			modelId: model.id,
 			...(route.when ? { when: route.when } : {}),
 			...(effort ? { effort } : choosesEffort && supportedEfforts.length ? { effort: 'auto' } : {}),
 			...(contextTokens ? { contextTokens } : {}),
