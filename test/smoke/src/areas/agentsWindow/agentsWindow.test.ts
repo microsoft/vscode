@@ -293,8 +293,23 @@ function execAppleContainer(cli: string, args: readonly string[], timeout: numbe
 	});
 }
 
+/**
+ * Whether this Mac can run virtual machines, which Apple's containers are. A macOS VM without nested virtualization, like
+ * a CI agent, can install and start Apple's container CLI, but not run its containers.
+ */
+function hasHypervisorSupport(): boolean {
+	try {
+		return cp.execFileSync('/usr/sbin/sysctl', ['-n', 'kern.hv_support'], { encoding: 'utf8' }).trim() === '1';
+	} catch {
+		return false;
+	}
+}
+
 /** Checks that Apple's container CLI is installed and its services run, starting them like a Dev Container connection. */
 async function probeAppleContainer(logger: Logger, label: string): Promise<{ readonly available: boolean; readonly reason?: string }> {
+	if (!hasHypervisorSupport()) {
+		return { available: false, reason: 'this Mac cannot run virtual machines (kern.hv_support is not 1), e.g. a VM without nested virtualization' };
+	}
 	const cli = findAppleContainerCli();
 	if (!cli) {
 		return { available: false, reason: 'Apple\'s container CLI is not on the PATH or in /usr/local/bin' };
