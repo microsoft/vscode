@@ -101,9 +101,9 @@ export class ClaudeSdkMessageRouter extends Disposable {
 		}
 	}
 
-	/** Whether `toolUseId` is a client tool call whose `tool_result` has not arrived yet. */
-	isPendingClientToolCall(toolUseId: string): boolean {
-		return this._mapperState.lookupToolCall(toolUseId)?.isClientTool ?? false;
+	/** Record a workbench result for a client tool call that is awaiting its `tool_result`; `false` if not applicable or already accepted. */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return this._mapperState.toolCalls.acceptClientResult(toolUseId);
 	}
 
 	private _getEditChatUri(parentToolUseId: string | null): string {

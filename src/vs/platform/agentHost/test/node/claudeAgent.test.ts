@@ -6738,6 +6738,7 @@ suite('ClaudeAgent', () => {
 		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
 		let handlerResult: CallToolResult | undefined;
 		let bufferedSdkToolResult: boolean | undefined;
+		let duplicateAccepted: boolean | undefined;
 		sdk.queryAdvance = async idx => {
 			if (idx !== 6) {
 				return;
@@ -6749,6 +6750,8 @@ suite('ClaudeAgent', () => {
 			const session = agent.getSessionForTesting(created.session)!;
 			bufferedSdkToolResult = session.pendingClientToolCalls.hasBufferedResult('tu_read');
 			handlerResult = await sdk.toolHandlers.get('echo')!({}, { _meta: { 'claudecode/toolUseId': 'tu_client' } });
+			// A duplicate delivery before the SDK's `tool_result` must not be buffered again.
+			duplicateAccepted = session.completeClientToolCall('tu_client', result);
 		};
 		sdk.nextQueryMessages = [
 			makeSystemInitMessage(sessionId),
@@ -6763,9 +6766,53 @@ suite('ClaudeAgent', () => {
 
 		await agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat));
 
-		assert.deepStrictEqual({ handlerResult, bufferedSdkToolResult }, {
+		assert.deepStrictEqual({ handlerResult, bufferedSdkToolResult, duplicateAccepted }, {
 			handlerResult: { content: [{ type: 'text', text: 'hello' }] },
 			bufferedSdkToolResult: false,
+			duplicateAccepted: false,
+		});
+	});
+
+	test('aborting a turn drops an unconsumed early client tool result and rejects late ones', async () => {
+		const { agent, sdk } = createTestContext(disposables);
+		await agent.authenticate(GITHUB_COPILOT_PROTECTED_RESOURCE.resource, 'tok');
+		const created = await createSession(agent, { workingDirectories: [URI.file('/work')] });
+		const sessionId = created.sdkSessionId;
+		const chat = defaultChatUri(created.session);
+		getOrCreateActiveClient(agent, chat, 'c1').tools = [{ name: 'echo', inputSchema: { type: 'object' } }];
+		const result: ToolCallResult = { success: true, pastTenseMessage: 'ok', content: [{ type: ToolResultContentType.Text, text: 'hello' }] };
+		const observed: { bufferedBeforeAbort?: boolean; bufferedAfterAbort?: boolean; lateAccepted?: boolean } = {};
+		sdk.queryAdvance = async idx => {
+			if (idx !== 6) {
+				return;
+			}
+			const session = agent.getSessionForTesting(created.session)!;
+			session.completeClientToolCall('tu_client', result);
+			observed.bufferedBeforeAbort = session.pendingClientToolCalls.hasBufferedResult('tu_client');
+			await agent.chats.abort(chat, chatContext(chat));
+			observed.bufferedAfterAbort = session.pendingClientToolCalls.hasBufferedResult('tu_client');
+			observed.lateAccepted = session.completeClientToolCall('tu_late', result);
+		};
+		sdk.nextQueryMessages = [
+			makeSystemInitMessage(sessionId),
+			makeStreamEvent(sessionId, makeMessageStart()),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(0, 'tu_client', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(0)),
+			makeStreamEvent(sessionId, makeContentBlockStartToolUse(1, 'tu_late', 'mcp__client__echo')),
+			makeStreamEvent(sessionId, makeContentBlockStop(1)),
+			makeStreamEvent(sessionId, makeMessageStop()),
+			makeResultSuccess(sessionId),
+		];
+
+		await assert.rejects(
+			agent.chats.sendMessage(chat, 'go', undefined, undefined, 'turn-1', undefined, undefined, chatContext(chat)),
+			isCancellationError,
+		);
+
+		assert.deepStrictEqual(observed, {
+			bufferedBeforeAbort: true,
+			bufferedAfterAbort: false,
+			lateAccepted: false,
 		});
 	});
 

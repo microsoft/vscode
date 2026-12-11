@@ -296,9 +296,13 @@ export class ClaudeSdkPipeline extends Disposable {
 	 */
 	get hasActiveTurn(): boolean { return !this._queue.isEmpty; }
 
-	/** Whether `toolUseId` is a client tool call whose `tool_result` has not arrived yet. */
-	isPendingClientToolCall(toolUseId: string): boolean {
-		return this._router.isPendingClientToolCall(toolUseId);
+	/**
+	 * Record a workbench result for a client tool call of the running turn.
+	 * Returns `false` when the turn was aborted or crashed, or when the call
+	 * is unknown or its result was already accepted.
+	 */
+	acceptClientToolResult(toolUseId: string): boolean {
+		return !this._needsRebind && !this.isAborted && this._router.acceptClientToolResult(toolUseId);
 	}
 
 	/**
