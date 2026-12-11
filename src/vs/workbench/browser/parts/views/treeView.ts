@@ -1096,7 +1096,7 @@ abstract class AbstractTreeView extends Disposable implements ITreeView {
 				this.elementsToRefresh = [];
 			}
 			// Checkbox states of the loaded items below the refreshed elements, to find the items the refresh checks
-			const checkedBefore = this.isVisible && this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders') ? getCheckboxStates(elements) : undefined;
+			const checkedBefore = this.isVisible && this.configurationService.getValue<boolean>('workbench.tree.autoCollapseCheckedFolders') ? getCheckboxStates(this.tree, elements) : undefined;
 			for (const element of elements) {
 				element.children = undefined; // reset children
 			}
@@ -2213,19 +2213,24 @@ export class CustomTreeViewDragAndDrop implements ITreeDragAndDrop<ITreeItem> {
 }
 
 /**
- * The checkbox states, by handle, of the loaded items below the given elements.
+ * The checkbox states, by handle, of the items the tree has loaded below the given elements. Reads the tree's nodes
+ * rather than `ITreeItem.children`, which a refresh of an element from the extension host has already cleared.
  */
-function getCheckboxStates(elements: readonly ITreeItem[]): Map<string, boolean> {
+function getCheckboxStates(tree: Tree, elements: readonly ITreeItem[]): Map<string, boolean> {
 	const states = new Map<string, boolean>();
-	const visit = (item: ITreeItem) => {
-		for (const child of item.children ?? []) {
-			if (child.checkbox) {
-				states.set(child.handle, child.checkbox.isChecked);
+	const visit = (node: ITreeNode<ITreeItem, FuzzyScore>) => {
+		for (const child of node.children) {
+			if (child.element.checkbox) {
+				states.set(child.element.handle, child.element.checkbox.isChecked);
 			}
 			visit(child);
 		}
 	};
-	elements.forEach(visit);
+	for (const element of elements) {
+		if (tree.hasNode(element)) {
+			visit(tree.getNode(element));
+		}
+	}
 	return states;
 }
 

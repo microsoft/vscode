@@ -406,4 +406,22 @@ suite('TreeView auto-collapse of checked folders', function () {
 
 		assert.deepStrictEqual(tree.rows(), ['A', 'B', 'b1']);
 	});
+
+	test('checking an item in a refresh of its folder from the extension host collapses the folder', async () => {
+		const tree = await createTree([
+			['A', undefined, [
+				['a1', true],
+				['a2', false]
+			]],
+			['C', false]
+		]);
+		tree.replace('a2', true);
+		// MainThreadTreeViews updates the refreshed item in place before the refresh, which clears its children
+		const folder = tree.items.get('A')!;
+		folder.children = undefined;
+		await tree.treeView.refresh([folder]);
+		await timeout(0);
+
+		assert.deepStrictEqual(tree.rows(), ['A', 'C']);
+	});
 });
