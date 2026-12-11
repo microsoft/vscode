@@ -13,40 +13,62 @@ import { URI } from '../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../base/test/common/mock.js';
 import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { ArtifactRecord, getArtifactActionAvailability, IArtifactDetailsModel, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
+import { ArtifactRecord, IArtifactDetailsModel, getArtifactActionAvailability, isArtifactRunSettled } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import { ArtifactIntegrationRegistry } from '../../../artifactIntegrations/common/artifactIntegrationRegistry.js';
 import { ArtifactIntegrationService } from '../../../artifactIntegrations/common/artifactIntegrationService.js';
-import { ArtifactPromptOutcome, ArtifactPromptRequest, ArtifactPromptState, IArtifactIntegrationStorage, IArtifactRuntime } from '../../../artifactIntegrations/common/artifactRuntime.js';
-import { GitHubCredentialInvalidation, IGitHubCredentials } from '../../../github/common/githubCredentialService.js';
+import { ArtifactAutomationNotice, ArtifactPromptOutcome, ArtifactPromptRequest, ArtifactPromptState, IArtifactIntegrationStorage, IArtifactRuntime } from '../../../artifactIntegrations/common/artifactRuntime.js';
+import { RepositoryRef } from '../../../github/common/client/types.js';
 import { IActionsClient, WorkflowJob, WorkflowRun } from '../../../github/common/core/actions.js';
 import { IPullRequestsClient } from '../../../github/common/core/pullRequests.js';
 import { IReviewsClient } from '../../../github/common/core/reviews.js';
-import { RepositoryRef } from '../../../github/common/client/types.js';
+import { GitHubCredentialInvalidation, IGitHubCredentials } from '../../../github/common/githubCredentialService.js';
+import { PullRequestMutationApi } from '../../../github/common/githubPullRequestMutationService.js';
+import { PullRequestMergeQueueRemoval, PullRequestSnapshot } from '../../../github/common/githubPullRequestService.js';
 import { IGitHubClient } from '../../../github/common/githubService.js';
 import { GitHubRequestError } from '../../../github/common/githubTransport.js';
-import { PullRequestMutationApi } from '../../../github/common/githubPullRequestMutationService.js';
 import { IPullRequestResources } from '../../../github/common/pullRequestResourceService.js';
 import { NullLogService } from '../../../log/common/log.js';
-import { IAgentHostGitService } from '../../common/agentHostGitService.js';
+import { NullTelemetryService } from '../../../telemetry/common/telemetryUtils.js';
 import { AgentHostConfigKey } from '../../common/agentHostCustomizationConfig.js';
+import { IAgentHostGitStateService } from '../../common/agentHostGitStateService.js';
 import { AgentHostGitHubArtifactIgnoredChecksConfigKey, platformSessionSchema } from '../../common/agentHostSchema.js';
 import { arePullRequestArtifactChecksReady, gitHubPullRequestArtifactIntegrationId, gitHubPullRequestArtifactWorkspaceSettingsKey } from '../../common/githubPullRequestArtifact.js';
-import { AuthRequiredParams, AuthRequiredReason, NotificationType } from '../../common/state/sessionActions.js';
-import { buildChatUri, buildDefaultChatUri, SessionStatus } from '../../common/state/sessionState.js';
+import { ActionType, AuthRequiredParams, AuthRequiredReason, NotificationType } from '../../common/state/sessionActions.js';
+import { AhpErrorCodes, ProtocolError } from '../../common/state/sessionProtocol.js';
+import { MessageKind, SessionStatus, buildChatUri, buildDefaultChatUri } from '../../common/state/sessionState.js';
 import { AgentConfigurationService } from '../../node/agentConfigurationService.js';
+import { AgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
 import { AgentHostGitHubEndpointService } from '../../node/agentHostGitHubEndpointService.js';
+import { AgentHostGitHubService } from '../../node/agentHostGitHubService.js';
 import { AgentHostStateManager } from '../../node/agentHostStateManager.js';
 import { AgentHostArtifactEventService } from '../../node/artifactIntegrations/agentHostArtifactRuntime.js';
-import { getPullRequestGroupPresentation, GitHubPullRequestArtifactIntegration } from '../../node/artifactIntegrations/githubPullRequestArtifactIntegration.js';
+import { GitHubPullRequestArtifactIntegration, getPullRequestGroupPresentation } from '../../node/artifactIntegrations/githubPullRequestArtifactIntegration.js';
 import { createPullRequestArtifactSnapshot } from '../common/githubPullRequestArtifactTestUtils.js';
 import { createTestGitHubService } from './testGitHubService.js';
+import { TestAgentHostGitService } from '../common/testAgentHostGitService.js';
 
-async function fixture(store: DisposableStore, initial = createPullRequestArtifactSnapshot(), options: { credentialError?: GitHubRequestError; enterpriseUri?: string; storage?: IArtifactIntegrationStorage } = {}) {
+/** Records the log lines of pull request artifacts and their runs, with generated IDs replaced so that tests can compare them. */
+class PullRequestLogService extends NullLogService {
+	readonly lines: string[] = [];
+	override info(message: string): void {
+		this.record(message);
+	}
+	override warn(message: string): void {
+		this.record(message);
+	}
+	private record(message: string): void {
+		if (message.startsWith('[GitHubPullRequestArtifact]') || message.startsWith('[ArtifactIntegrations]')) {
+			this.lines.push(message.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<id>'));
+		}
+	}
+}
+
+async function fixture(store: DisposableStore, initial = createPullRequestArtifactSnapshot(), options: { credentialError?: GitHubRequestError; acquireError?: 'match' | 'createResource'; missingSponsor?: boolean; enterpriseUri?: string; storage?: IArtifactIntegrationStorage } = {}) {
 	const session = 'copilot:/pull-request-artifact';
 	const chat = buildDefaultChatUri(session);
 	const directory = URI.file('/workspace').toString();
 	const artifact: ArtifactRecord = { id: 'pr', label: 'PR', resource: `${options.enterpriseUri ?? 'https://github.com'}/octo/repo/pull/42`, isArtifact: true, origin: { chat } };
-	const logService = store.add(new NullLogService());
+	const logService = store.add(new PullRequestLogService());
 	const stateManager = store.add(new AgentHostStateManager(logService));
 	stateManager.createSession({ resource: session, defaultChat: chat, provider: 'copilot', title: 'Artifacts', status: SessionStatus.Idle, createdAt: '2026-01-01', modifiedAt: '2026-01-01', workingDirectories: [directory] });
 	stateManager.setSessionConfig(session, { schema: platformSessionSchema.toProtocol(), values: {} });
@@ -83,7 +105,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 	const mutations: string[] = [];
 	const prompts: ArtifactPromptRequest[] = [];
 	const checkoutRequests: string[] = [];
-	const git = new class extends mock<IAgentHostGitService>() {
+	const git = new class extends TestAgentHostGitService {
 		override async getRepositoryRoot(root: URI): Promise<URI> {
 			checkoutRequests.push(root.toString());
 			await checkoutHook?.();
@@ -100,7 +122,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 			if (credentialError) {
 				throw credentialError;
 			}
-			return { account: { host: URI.parse(endpoint.getApiBaseUri()).authority, accountId }, token: 'test-token', generation: 1, signal: new AbortController().signal };
+			return { account: { host: URI.parse(endpoint.getApiBaseUri()).authority, accountId }, token: 'test-token', generation: 1, cancellationToken: CancellationToken.None };
 		}
 	}();
 	const client = new class extends mock<IGitHubClient>() {
@@ -138,7 +160,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 			}
 		}();
 	}();
-	const github = createTestGitHubService(client, Event.map(invalidated.event, () => undefined), {
+	const github = createTestGitHubService(client, Event.map(Event.filter(invalidated.event, event => event.reason !== 'reauthorization'), () => undefined), {
 		actions: new class extends mock<IActionsClient>() {
 			override async getRun(_repository: RepositoryRef, runId: number) {
 				return upcastPartial<WorkflowRun>({ id: runId, status: workflowStatus });
@@ -173,13 +195,35 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 			}
 		}(),
 	});
-	const integration = new GitHubPullRequestArtifactIntegration(github, git, stateManager, configuration, events, logService, endpoint);
+	let acquireError = options.acquireError;
+	let acquisitions = 0;
+	const acquire = github.acquireRepositoryClient;
+	github.acquireRepositoryClient = (...args) => {
+		if (acquireError && ++acquisitions >= (acquireError === 'match' ? 1 : 2)) {
+			throw new ProtocolError(AhpErrorCodes.AuthRequired, 'GitHub repository authentication is required', { resources: [endpoint.getRepoResource()] });
+		}
+		return acquire(...args);
+	};
+	const principal = { apiOrigin: endpoint.getApiBaseUri(), userId: '1' };
+	const authentication = options.missingSponsor ? store.add(new AgentHostAuthenticationService(logService)) : undefined;
+	if (authentication) {
+		authentication.restoreSessionCredentialPrincipal(session, principal, chat);
+		const isolatedGithub = store.add(new AgentHostGitHubService({}, authentication, endpoint, logService, NullTelemetryService));
+		github.captureSessionCredentialSource = (...args) => isolatedGithub.captureSessionCredentialSource(...args);
+	}
+	const gitRefreshes = store.add(new Emitter<string>());
+	const gitState = new class extends mock<IAgentHostGitStateService>() {
+		override readonly onDidRefreshSessionGitState = gitRefreshes.event;
+	};
+	const integration = new GitHubPullRequestArtifactIntegration(github, git, stateManager, configuration, events, logService, endpoint, gitState);
 	const registry = store.add(new ArtifactIntegrationRegistry());
 	store.add(registry.register(integration, 'test'));
 	let stored: string | undefined;
+	const notices: ArtifactAutomationNotice[] = [];
 	const runtime: IArtifactRuntime = {
 		authority: { id: 'test', targetHost: 'self', location: 'host' },
 		available: constObservable(true),
+		postNotice: async notice => { notices.push(notice); },
 		isOwner: () => !store.isDisposed,
 		acquireSession: async () => ({ object: constObservable({ availability: { kind: 'available' as const }, archived: false, artifacts: [artifact] }), dispose: () => { } }),
 		authorize: async () => ({ kind: 'allowed' }),
@@ -214,7 +258,7 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 	await timeout(100);
 	let request = 0;
 	return {
-		model, service, runtime, integration, snapshot, artifact, session, chat, directory, configuration, mutations, prompts, stateManager, authenticationRequests, endpoint, checkoutRequests, logService, storage,
+		model, service, runtime, integration, snapshot, artifact, session, chat, directory, configuration, mutations, prompts, notices, stateManager, authenticationRequests, endpoint, checkoutRequests, logService, storage,
 		setCheckout: (value: { branch?: string; commit?: string; dirty?: boolean; remote?: string; directory?: string }) => {
 			if (value.directory) {
 				branches.set(value.directory, value.branch ?? branch);
@@ -224,10 +268,19 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 			commit = value.commit ?? commit;
 			dirty = value.dirty ?? dirty;
 			remote = value.remote ?? remote;
+			// A checkout that changed is announced by the Git state refresh that observed it.
+			gitRefreshes.fire(session);
 			configuration.updateSessionConfig(session, { checkoutRevision: ++request });
 		},
+		refreshGitState: () => gitRefreshes.fire(session),
 		setAccount: (id: string) => { accountId = id; invalidated.fire({ reason: 'account' }); },
-		reauthenticate: () => { credentialError = undefined; invalidated.fire({ reason: 'replacement' }); },
+		reauthenticate: () => {
+			credentialError = undefined;
+			acquireError = undefined;
+			invalidated.fire({ reason: 'replacement' });
+		},
+		/** Same-token reauthorization: the credential and repository client are kept. */
+		reauthorize: () => invalidated.fire({ reason: 'reauthorization' }),
 		onRefresh: (hook: () => void | Promise<void>) => { refreshHook = hook; },
 		onMutation: (hook: () => void | Promise<void>) => { mutationHook = hook; },
 		onPrepareMerge: (hook: () => Promise<void>) => { prepareMergeHook = hook; },
@@ -245,6 +298,18 @@ async function fixture(store: DisposableStore, initial = createPullRequestArtifa
 			await completePrompt(kind);
 			await timeout(100);
 		},
+	};
+}
+
+/** A pull request whose base branch requires a merge queue, at `headSha`, which last left the queue with `removal`. */
+function removedFromQueue(removal: PullRequestMergeQueueRemoval | undefined, headSha = 'head'): PullRequestSnapshot {
+	const base = createPullRequestArtifactSnapshot();
+	return {
+		...base,
+		core: { ...base.core, value: { ...base.core.value!, headSha } },
+		checks: { ...base.checks, headSha, value: { ...base.checks.value!, headSha } },
+		reviewThreads: { ...base.reviewThreads, headSha },
+		mergeability: { ...base.mergeability, headSha, value: { ...base.mergeability.value!, headSha, mergeQueueRequired: true, ...removal ? { mergeQueueRemoval: removal } : {} } },
 	};
 }
 
@@ -418,7 +483,7 @@ suite('GitHub pull request artifact integration', () => {
 	}));
 
 	for (const fragment of ['core', 'checks', 'reviewThreads', 'mergeability'] as const) {
-		test(`requests repository authorization for a SAML refusal in ${fragment}`, () => run(async store => {
+		test(`offers single sign-on authorization without challenging repository credentials for a SAML refusal in ${fragment}`, () => run(async store => {
 			const base = createPullRequestArtifactSnapshot();
 			const refused = {
 				...base,
@@ -449,7 +514,7 @@ suite('GitHub pull request artifact integration', () => {
 				recovery,
 				prompts: f.prompts, mutations: f.mutations,
 			}, {
-				requests: [{ resource: f.endpoint.getRepoResource(), reason: AuthRequiredReason.Required }],
+				requests: [],
 				availability: { kind: 'authenticationRequired', reason: message },
 				loadingAvailability: { kind: 'authenticationRequired', reason: message },
 				details: { kind: 'authenticationRequired', reason: message },
@@ -460,7 +525,7 @@ suite('GitHub pull request artifact integration', () => {
 			f.snapshot.set(base, undefined);
 			const recovered = f.model.snapshot.get().contributions[0].view.availability;
 			f.snapshot.set(refused, undefined);
-			assert.deepStrictEqual({ recovered, requests: f.authenticationRequests.length }, { recovered: { kind: 'available' }, requests: 2 });
+			assert.deepStrictEqual({ recovered, requests: f.authenticationRequests.length }, { recovered: { kind: 'available' }, requests: 0 });
 		}));
 	}
 
@@ -477,10 +542,16 @@ suite('GitHub pull request artifact integration', () => {
 				await f.invoke('markReady');
 			}
 
-			assert.deepStrictEqual(f.model.snapshot.get().contributions[0].view.availability, {
-				kind: 'authenticationRequired',
-				reason: 'Authorize your GitHub account for octo\'s single sign-on to see the state of this pull request.',
-				authorizationUrl: ssoAuthorizationUrl,
+			assert.deepStrictEqual({
+				availability: f.model.snapshot.get().contributions[0].view.availability,
+				requests: f.authenticationRequests,
+			}, {
+				availability: {
+					kind: 'authenticationRequired',
+					reason: 'Authorize your GitHub account for octo\'s single sign-on to see the state of this pull request.',
+					authorizationUrl: ssoAuthorizationUrl,
+				},
+				requests: [],
 			});
 		}));
 	}
@@ -510,6 +581,42 @@ suite('GitHub pull request artifact integration', () => {
 		});
 	}));
 
+	for (const stage of ['match', 'createResource'] as const) {
+		test(`offers repository sign-in when the session source is unavailable during ${stage}`, () => run(async store => {
+			const f = await fixture(store, undefined, { acquireError: stage });
+			const before = f.model.snapshot.get().contributions[0].view.availability;
+			const recovery = await f.model.requestAuthentication(gitHubPullRequestArtifactIntegrationId);
+			f.reauthenticate();
+			await waitForState(f.model.snapshot, snapshot => snapshot.contributions[0]?.view.availability.kind === 'available');
+			assert.deepStrictEqual({
+				before,
+				recovery,
+				requests: f.authenticationRequests,
+				after: f.model.snapshot.get().contributions[0].view.availability,
+			}, {
+				before: { kind: 'authenticationRequired', reason: 'Sign in to GitHub to see the state of this pull request.' },
+				recovery: { resource: f.endpoint.getRepoResource().resource, authorizationServers: f.endpoint.getRepoResource().authorization_servers, scopes: f.endpoint.getRepoResource().scopes_supported },
+				requests: [],
+				after: { kind: 'available' },
+			});
+		}));
+	}
+
+	test('a client-mode session without a sponsor asks to resume or reconnect instead of offering repository sign-in', () => run(async store => {
+		const f = await fixture(store, undefined, { missingSponsor: true });
+		const before = f.model.snapshot.get().contributions[0].view.availability;
+		const authentication = f.model.snapshot.get().contributions[0].authentication;
+		assert.deepStrictEqual({
+			before,
+			authentication,
+			requests: f.authenticationRequests,
+		}, {
+			before: { kind: 'error', reason: 'Resume this session or reconnect its client to restore access to this pull request.' },
+			authentication: undefined,
+			requests: [],
+		});
+	}));
+
 	test('requests the configured enterprise repository resource rather than github.com', () => run(async store => {
 		const f = await fixture(store, undefined, {
 			enterpriseUri: 'https://tenant.ghe.com',
@@ -534,7 +641,7 @@ suite('GitHub pull request artifact integration', () => {
 		f.snapshot.set({
 			...base,
 			checks: { ...base.checks, value: { ...base.checks.value!, checks: [{ id: 'ci', name: 'CI', type: 'checkRun', status: 'COMPLETED', conclusion: 'FAILURE' }] } },
-			mergeability: { ...base.mergeability, status: 'error', complete: false, error: { kind: 'authorization', message: 'Resource protected by organization SAML enforcement.' } },
+			mergeability: { ...base.mergeability, status: 'error', complete: false, error: { kind: 'authorization', message: 'Repository access denied' } },
 		}, undefined);
 		await timeout(100);
 		const blockedPrompts = f.prompts.length;
@@ -554,7 +661,7 @@ suite('GitHub pull request artifact integration', () => {
 			const base = createPullRequestArtifactSnapshot();
 			const draft = { ...base, core: { ...base.core, value: { ...base.core.value!, draft: true } } };
 			const f = await fixture(store, draft);
-			const fail = () => { throw new GitHubRequestError('Resource protected by organization SAML enforcement.', 'authorization', 403); };
+			const fail = () => { throw new GitHubRequestError('Repository access denied', 'authorization', 403); };
 			if (phase === 'refresh') {
 				f.onRefresh(fail);
 			} else if (phase === 'dispatchRefresh') {
@@ -578,7 +685,7 @@ suite('GitHub pull request artifact integration', () => {
 				refused, requests: f.authenticationRequests.length, mutations: f.mutations,
 				runs: f.service.ledger.state.get().runs.length,
 			}, {
-				refused: { kind: 'authenticationRequired', reason: 'Authorize your GitHub account for octo\'s single sign-on to see the state of this pull request.' },
+				refused: { kind: 'authenticationRequired', reason: 'Sign in to GitHub to see the state of this pull request.' },
 				requests: 1, mutations: [], runs: 1,
 			});
 		}));
@@ -613,6 +720,34 @@ suite('GitHub pull request artifact integration', () => {
 		assert.deepStrictEqual(f.authenticationRequests, []);
 	}));
 
+	test('revalidates an action refusal after same-token reauthorization without replaying the action', () => run(async store => {
+		const base = createPullRequestArtifactSnapshot();
+		const f = await fixture(store, { ...base, core: { ...base.core, value: { ...base.core.value!, draft: true } } });
+		f.onMutation(() => { throw new GitHubRequestError('Repository access denied', 'authorization', 403); });
+		await f.invoke('markReady');
+		const refused = f.model.snapshot.get().contributions[0].view.availability.kind;
+		let revalidations = 0;
+		f.onMutation(() => { });
+		f.onRefresh(() => { revalidations++; f.snapshot.set({ ...f.snapshot.get() }, undefined); });
+		f.reauthorize();
+		await waitForState(f.model.snapshot, snapshot => snapshot.contributions[0]?.view.availability.kind === 'available');
+		assert.deepStrictEqual({ refused, revalidated: revalidations > 0, requests: f.authenticationRequests.length, mutations: f.mutations },
+			{ refused: 'authenticationRequired', revalidated: true, requests: 1, mutations: [] });
+	}));
+
+	test('clears sign-in once the pull request loads again even while another fragment keeps failing', () => run(async store => {
+		const base = createPullRequestArtifactSnapshot();
+		const f = await fixture(store, { ...base, core: { ...base.core, status: 'error', complete: false, error: { kind: 'authentication', message: 'Bad credentials' } } });
+		const availability = () => f.model.snapshot.get().contributions[0].view.availability;
+		const refused = availability();
+		f.snapshot.set({ ...base, checks: { ...base.checks, status: 'loading', complete: false } }, undefined);
+		const loading = availability();
+		f.snapshot.set({ ...base, checks: { ...base.checks, status: 'error', complete: false, error: { kind: 'overloaded', message: 'GitHub request capacity exceeded' } } }, undefined);
+		const settled = availability();
+		const signIn = { kind: 'authenticationRequired', reason: 'Sign in to GitHub to see the state of this pull request.' };
+		assert.deepStrictEqual({ refused, loading, settled, requests: f.authenticationRequests.length }, { refused: signIn, loading: signIn, settled: { kind: 'available' }, requests: 1 });
+	}));
+
 	test('keeps CI visible for open/draft PRs and comments only when qualifying threads remain', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
 		const f = await fixture(store, {
@@ -631,6 +766,36 @@ suite('GitHub pull request artifact integration', () => {
 		f.snapshot.set({ ...f.snapshot.get(), reviewThreads: { status: 'ready', complete: true, value: [] } }, undefined);
 		assert.deepStrictEqual({ open, draft, merged, resolved: sections() }, {
 			open: [['checks', '1/1'], ['comments', '1']], draft: [['checks', '1/1'], ['comments', '1']], merged: [['comments', '1']], resolved: [],
+		});
+	}));
+
+	test('shows approvals of the latest commit, or change requests instead, as the reviews section', () => run(async store => {
+		const base = createPullRequestArtifactSnapshot();
+		const review = (id: string, login: string, association: string, state: string, commitId = 'head', submittedAt = `2026-01-01T00:0${id}:00Z`) => ({ id, author: { login, association }, state, commitId, submittedAt });
+		const approvals = [
+			review('1', 'alice', 'MEMBER', 'APPROVED'),
+			review('2', 'bob', 'COLLABORATOR', 'APPROVED', 'old'),
+			review('3', 'outsider', 'NONE', 'APPROVED'),
+			review('4', 'owner', 'OWNER', 'CHANGES_REQUESTED', 'old'),
+			review('5', 'owner', 'OWNER', 'APPROVED'),
+			review('6', 'alice', 'MEMBER', 'COMMENTED'),
+		];
+		const f = await fixture(store, { ...base, submittedReviews: { status: 'ready', complete: true, value: approvals } });
+		const sections = () => f.model.snapshot.get().contributions[0].view.sections.filter(section => section.id === 'reviews').map(section => [section.icon, section.label, section.detailsId, section.description]);
+		const approved = sections();
+		const changeRequest = review('7', 'carol', 'MEMBER', 'CHANGES_REQUESTED', 'old');
+		f.snapshot.set({ ...f.snapshot.get(), submittedReviews: { status: 'ready', complete: true, value: [...approvals, changeRequest] } }, undefined);
+		const changesRequested = sections();
+		f.snapshot.set({ ...f.snapshot.get(), submittedReviews: { status: 'ready', complete: true, value: [...approvals, changeRequest, review('8', 'carol', 'MEMBER', 'DISMISSED', 'old')] } }, undefined);
+		const dismissed = sections();
+		f.snapshot.set({ ...f.snapshot.get(), core: { ...base.core, value: { ...base.core.value!, headSha: 'pushed' } } }, undefined);
+		const pushed = sections();
+		f.snapshot.set({ ...f.snapshot.get(), core: { ...base.core, value: { ...base.core.value!, state: 'merged' } } }, undefined);
+		assert.deepStrictEqual({ approved, changesRequested, dismissed, pushed, merged: sections() }, {
+			approved: [[{ id: 'check', colorId: 'charts.green' }, '2', 'main', '2 approvals of the latest commit, by alice, owner.']],
+			changesRequested: [[{ id: 'request-changes', colorId: 'errorForeground' }, '1', 'main', 'Changes requested by carol.']],
+			dismissed: [[{ id: 'check', colorId: 'charts.green' }, '2', 'main', '2 approvals of the latest commit, by alice, owner.']],
+			pushed: [], merged: [],
 		});
 	}));
 
@@ -667,7 +832,7 @@ suite('GitHub pull request artifact integration', () => {
 		}
 		const registered = [
 			['fixCI', 'Fix Checks'], ['addressReviews', 'Address Comments'],
-			['resolveConflicts', 'Resolve Conflicts / Update Branch'], ['markReady', 'Mark Ready'], ['merge', 'Merge'],
+			['resolveConflicts', 'Resolve Conflicts / Update Branch'], ['markReady', 'Mark Ready'], ['merge', 'Merge'], ['enqueue', 'Add to Merge Queue'],
 		];
 		assert.deepStrictEqual(states, [
 			{ actions: [['fixCI', true], ['addressReviews', true], ['resolveConflicts', true], ['markReady', true]], details: [['resolveConflicts', 'markReady'], ['fixCI'], ['addressReviews']], registered },
@@ -722,6 +887,28 @@ suite('GitHub pull request artifact integration', () => {
 		}));
 	}
 
+	test('probes the checkout once for unchanged inputs and again after a Git state refresh or a turn end', () => run(async store => {
+		const open = itemActionSnapshot();
+		const f = await fixture(store, open);
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'ifUnchanged' });
+		await timeout(100);
+		const initial = f.checkoutRequests.length;
+
+		for (let i = 0; i < 10; i++) {
+			f.snapshot.set({ ...open }, undefined);
+			await timeout(60);
+		}
+		const afterEvents = f.checkoutRequests.length - initial;
+		f.refreshGitState();
+		await timeout(100);
+		const afterGitRefresh = f.checkoutRequests.length - initial;
+		f.stateManager.dispatchServerAction(f.chat, { type: ActionType.ChatTurnStarted, turnId: 'turn', startedAt: new Date().toISOString(), message: { text: 'Fix it', origin: { kind: MessageKind.User } } });
+		f.stateManager.dispatchServerAction(f.chat, { type: ActionType.ChatTurnComplete, turnId: 'turn', duration: 1 });
+		await timeout(100);
+
+		assert.deepStrictEqual({ afterEvents, afterGitRefresh, afterTurnEnd: f.checkoutRequests.length - initial }, { afterEvents: 0, afterGitRefresh: 1, afterTurnEnd: 2 });
+	}));
+
 	test('does not publish an in-flight checkout after the pull request closes', () => run(async store => {
 		const open = itemActionSnapshot();
 		const closed = { ...open, core: { ...open.core, value: { ...open.core.value!, state: 'closed' as const } } };
@@ -751,6 +938,33 @@ suite('GitHub pull request artifact integration', () => {
 		});
 	}));
 
+	test('probes the checkout again when the pull request reopens after closing during a probe', () => run(async store => {
+		const open = itemActionSnapshot();
+		const closed = { ...open, core: { ...open.core, value: { ...open.core.value!, state: 'closed' as const } } };
+		const f = await fixture(store, open);
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'ifUnchanged' });
+		await timeout(100);
+		const initial = f.checkoutRequests.length;
+		const entered = new DeferredPromise<void>();
+		const resume = new DeferredPromise<void>();
+		f.onCheckout(async () => {
+			await entered.complete();
+			await resume.p;
+		});
+		f.refreshGitState();
+		await entered.p;
+		f.snapshot.set(closed, undefined);
+		// The close is observed while the probe is pending.
+		await timeout(100);
+		await resume.complete();
+		await timeout(0);
+		f.onCheckout(undefined);
+		f.snapshot.set(open, undefined);
+		await timeout(100);
+
+		assert.strictEqual(f.checkoutRequests.length - initial, 2);
+	}));
+
 	test('keeps an applicable merge action visible when permissions prevent execution', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
 		const f = await fixture(store, {
@@ -760,6 +974,218 @@ suite('GitHub pull request artifact integration', () => {
 			id: 'merge', enabled: false,
 			disabledReason: 'GitHub has not confirmed that this pull request can be merged, or it is already queued for merging.',
 		}]);
+	}));
+
+	test('shows why a pull request left the merge queue and lets Fix Checks repair the checks that failed only there', () => run(async store => {
+		const failed = { id: '2', name: 'Windows / Electron-Unit', type: 'checkRun' as const, status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/octo/repo/actions/runs/9/job/2' };
+		const f = await fixture(store, removedFromQueue({ id: 'R1', reason: 'failed_checks', removedAt: '2026-11-17T07:09:23Z', mergeGroupSha: 'group-sha', failedChecks: [failed] }));
+		const queue = store.add(await f.model.acquireDetails(gitHubPullRequestArtifactIntegrationId, 'mergeQueue'));
+		const view = f.model.snapshot.get().contributions[0].view;
+		const presented = {
+			main: view.main?.description,
+			sections: view.sections.map(section => [section.id, section.icon.id, section.label, section.detailsId]),
+			lists: view.lists?.map(list => list.id),
+			actions: view.stateActions.map(action => [action.id, action.enabled]),
+			queue: [queue.details.get().title, queue.details.get().items.map(item => [item.label, item.resource]), queue.details.get().links],
+		};
+		await f.invoke('fixCI');
+		const prompt = f.prompts[0];
+		await f.finishPrompt();
+		assert.deepStrictEqual({
+			presented,
+			prompt: prompt.prompt.text.includes('failed on its merge group commit group-sha') && prompt.prompt.text.includes(JSON.stringify(failed)),
+			promptDetails: prompt.presentation?.details.map(details => [details.title, details.items.map(item => item.label)]),
+		}, {
+			presented: {
+				main: 'Removed from merge queue: Example change',
+				sections: [['mergeQueue', 'error-compact', 'Removed: checks failed', 'mergeQueue'], ['checks', 'pass-filled-compact', '1/1', 'checks']],
+				lists: ['checks', 'comments', 'mergeQueue'],
+				actions: [['fixCI', true], ['enqueue', true]],
+				queue: ['Merge Queue (1 failed)', [['Windows / Electron-Unit', failed.detailsUrl]], [{ kind: 'action', actionId: 'fixCI' }, { kind: 'automation', optionId: 'fixCI' }]],
+			},
+			prompt: true,
+			promptDetails: [['Failing Merge Queue Checks (1)', ['Windows / Electron-Unit']]],
+		});
+	}));
+
+	for (const reason of ['failed_checks', 'merge_conflict', 'manual', 'timed_out'] as const) {
+		test(`automatic merging re-adds a pull request removed from the merge queue (${reason}) only when allowed`, () => run(async store => {
+			const removal = (id: string) => ({ id, reason, removedAt: '2026-11-17T07:09:23Z', ...reason === 'manual' ? { removedBy: 'octocat' } : {} });
+			const f = await fixture(store, removedFromQueue(removal('R1')));
+			await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
+			await timeout(1_000);
+			await f.service.whenIdle();
+			const sameCommit = [...f.mutations];
+			// The merge queue removes the same commit again.
+			f.snapshot.set(removedFromQueue(removal('R2')), undefined);
+			await timeout(1_000);
+			await f.service.whenIdle();
+			const again = [...f.mutations];
+			// A new commit is a new candidate for the queue.
+			f.snapshot.set(removedFromQueue(undefined, 'head-2'), undefined);
+			await timeout(1_000);
+			await f.service.whenIdle();
+			assert.deepStrictEqual({ sameCommit, again, newCommit: f.mutations }, reason === 'timed_out'
+				? { sameCommit: ['queue'], again: ['queue'], newCommit: ['queue', 'queue'] }
+				: { sameCommit: [], again: [], newCommit: ['queue'] });
+		}));
+	}
+
+	test('automatic merging does not re-add a pull request whose removal changes while the run prepares', () => run(async store => {
+		const timedOut = { id: 'R1', reason: 'timed_out', removedAt: '2026-11-17T07:09:23Z' };
+		const f = await fixture(store, removedFromQueue(timedOut));
+		// A person removes the same commit again after the run was scheduled for the timeout.
+		f.onPrepareMerge(async () => {
+			f.snapshot.set(removedFromQueue({ id: 'R2', reason: 'manual', removedAt: '2026-11-17T07:19:23Z', removedBy: 'octocat' }), undefined);
+		});
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
+		await timeout(1_000);
+		await f.service.whenIdle();
+		assert.deepStrictEqual({
+			mutations: f.mutations,
+			runs: f.service.ledger.state.get().runs.map(run => [run.actionId, run.state]),
+		}, { mutations: [], runs: [['merge', 'skipped']] });
+	}));
+
+	test('automation reconciles an uncertain manual Add to Merge Queue once GitHub confirms the merge', () => run(async store => {
+		const queueRequired = removedFromQueue(undefined);
+		const f = await fixture(store, queueRequired);
+		f.onMerge(async () => { throw new GitHubRequestError('GitHub unavailable', 'network'); });
+		const uncertain = await f.invoke('enqueue');
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
+		f.snapshot.set({ ...queueRequired, core: { ...queueRequired.core, value: { ...queueRequired.core.value!, state: 'merged' } } }, undefined);
+		await timeout(31_000);
+		await f.service.whenIdle();
+		assert.deepStrictEqual({
+			uncertain: [uncertain.state, !!uncertain.indeterminate],
+			runs: f.service.ledger.state.get().runs.map(run => [run.actionId, run.state, !!run.indeterminate]),
+			mutations: f.mutations,
+		}, { uncertain: ['interrupted', true], runs: [['enqueue', 'completed', false]], mutations: [] });
+	}));
+
+	test('posts one notice when a pull request it saw in the merge queue leaves it without merging', () => run(async store => {
+		const queued = removedFromQueue(undefined);
+		const inQueue = { ...queued, mergeability: { ...queued.mergeability, complete: false, value: { ...queued.mergeability.value!, mergeable: 'UNKNOWN' as const, mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS' as const } } };
+		const removed = removedFromQueue({ id: 'R1', reason: 'manual', removedAt: '2026-11-17T07:09:23Z', removedBy: 'octocat' });
+		// A pull request that already left the queue when it was recorded posts nothing.
+		const f = await fixture(store, removed);
+		await timeout(100);
+		const recorded = f.notices.length;
+		f.snapshot.set(inQueue, undefined);
+		await timeout(100);
+		f.snapshot.set(removed, undefined);
+		await timeout(100);
+		f.snapshot.set({ ...removed }, undefined);
+		f.snapshot.set(inQueue, undefined);
+		await timeout(100);
+		f.snapshot.set({ ...queued, core: { ...queued.core, value: { ...queued.core.value!, state: 'merged' } } }, undefined);
+		await timeout(100);
+		assert.deepStrictEqual({ recorded, notices: f.notices.map(notice => [notice.kind, notice.content, notice.artifact.origin?.chat]) }, {
+			recorded: 0,
+			notices: [['status', '\\#42: octocat removed it from the merge queue. It is not added to the queue again automatically until it changes.', f.chat]],
+		});
+	}));
+
+	test('logs how automatic merging adds a pull request to its merge queue, and why it does not add it again after a removal', () => run(async store => {
+		const ready = removedFromQueue(undefined);
+		const f = await fixture(store, ready);
+		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
+		await timeout(1_000);
+		await f.service.whenIdle();
+		f.snapshot.set({ ...ready, mergeability: { ...ready.mergeability, complete: false, value: { ...ready.mergeability.value!, mergeable: 'UNKNOWN', mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS', mergeQueuePosition: 2 } } }, undefined);
+		await timeout(1_000);
+		const removed = removedFromQueue({ id: 'R1', reason: 'manual', removedAt: '2026-11-17T07:09:23Z', removedBy: 'octocat' });
+		f.snapshot.set(removed, undefined);
+		await timeout(1_000);
+		await f.service.whenIdle();
+		// GitHub keeps refusing the checks, which never loaded.
+		const failing = { ...removed, checks: { status: 'error' as const, complete: false, error: { kind: 'server' as const, statusCode: 502, message: 'Bad gateway' } } };
+		f.snapshot.set(failing, undefined);
+		await timeout(1_000);
+		// Each poll makes the fragments stale while they are read again and, like the pull request resource, clears an error
+		// until the read fails again. Neither may log the same state and decisions again.
+		f.onRefresh(async () => {
+			f.snapshot.set({ ...failing, core: { ...failing.core, status: 'stale' }, mergeability: { ...failing.mergeability, status: 'loading' }, checks: { status: 'loading', complete: false } }, undefined);
+			await timeout(10);
+			f.snapshot.set(failing, undefined);
+		});
+		await timeout(125_000);
+		await f.service.whenIdle();
+		const resource = '[GitHubPullRequestArtifact] octo/repo#42:';
+		const binding = `${resource.slice(0, -1)} in copilot:/pull-request-artifact:`;
+		const state = (mergeability: string) => `open head=head base=main@base ${mergeability} checks=passed requiredChecksUnknown unresolvedThreads=0 (feedback 0)`;
+		const mergeable = 'mergeable=MERGEABLE mergeState=CLEAN review=none canMerge=true queueRequired=true autoMerge=false';
+		const removal = 'manual, at 2026-11-17T07:09:23Z, by octocat, event R1';
+		assert.deepStrictEqual(f.logService.lines, [
+			`${resource} ${state(mergeable)}`,
+			`${binding} Bound with checkpoint null`,
+			`${binding} Automation configuration revision 1: merge=always`,
+			`${binding} Automation: merge: requested run <id> for head head`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): queued -> preparing',
+			`${binding} merge run <id> (automation): prepared at head head`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): preparing -> running, dispatched',
+			`${binding} merge run <id> (automation): GitHub merge preparation: ${state(mergeable)}`,
+			`${binding} merge run <id> (automation): adding head head to the merge queue`,
+			`${binding} merge run <id> (automation): GitHub queued it (entry queue)`,
+			'[ArtifactIntegrations] github.pullRequest merge run <id> (automation): running -> completed, dispatched: Pull request added to the merge queue.',
+			`${binding} Automation: merge: run <id> already completed after dispatch for this state`,
+			`${resource} ${state('mergeable=UNKNOWN mergeState=CLEAN review=none canMerge=true queueRequired=true autoMerge=false queue={AWAITING_CHECKS at position 2, entry MQE1}')}`,
+			`${binding} Entered the merge queue at head head (entry MQE1, AWAITING_CHECKS)`,
+			`${binding} Automation: merge: already in the merge queue (AWAITING_CHECKS)`,
+			`${resource} ${state(`${mergeable} lastRemoval={${removal}}`)}`,
+			`${binding} Removed from the merge queue: ${removal}`,
+			`${binding} Automation: merge: not adding it to the merge queue again after its removal (${removal})`,
+			`${resource} open head=head base=main@base ${mergeable} lastRemoval={${removal}} checks=error unresolvedThreads=0 (feedback 0) errors=[checks: server 502 Bad gateway]`,
+			`${binding} Automation: merge: required checks are not ready`,
+		]);
+	}));
+
+	test('offers adding a ready pull request to a required merge queue, then shows its queue entry instead of an action', () => run(async store => {
+		const base = createPullRequestArtifactSnapshot();
+		const queueRequired = { ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeQueueRequired: true } } };
+		const f = await fixture(store, queueRequired);
+		const main = store.add(await f.model.acquireDetails(gitHubPullRequestArtifactIntegrationId, 'main'));
+		const presentation = () => {
+			const view = f.model.snapshot.get().contributions[0].view;
+			return {
+				main: view.main?.description,
+				queue: view.sections.filter(section => section.id === 'mergeQueue').map(section => [section.icon.id, section.label, section.description]),
+				actions: view.stateActions.map(action => [action.id, action.enabled, action.disabledReason]),
+				details: [main.details.get().description, main.details.get().links.flatMap(link => link.kind === 'action' ? [link.actionId] : [])],
+			};
+		};
+		const ready = presentation();
+		// A push invalidates mergeability, but the base branch still requires the queue while the new head's state loads.
+		f.snapshot.set({
+			...queueRequired, core: { ...queueRequired.core, value: { ...queueRequired.core.value!, headSha: 'head-2' } },
+			mergeability: { ...queueRequired.mergeability, status: 'stale', complete: false },
+		}, undefined);
+		const pushed = presentation().actions;
+		f.snapshot.set({ ...queueRequired, mergeability: { ...queueRequired.mergeability, value: { ...queueRequired.mergeability.value!, autoMergeEnabled: true } } }, undefined);
+		const autoMerge = presentation();
+		f.snapshot.set(queueRequired, undefined);
+		const enqueued = await f.invoke('enqueue');
+		// Like GitHub, a queued pull request's mergeability is not computed, so the fragment stays incomplete.
+		f.snapshot.set({
+			...queueRequired, mergeability: {
+				...queueRequired.mergeability, complete: false, value: {
+					...queueRequired.mergeability.value!, mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN',
+					mergeQueueEntryId: 'MQE1', mergeQueueEntryState: 'AWAITING_CHECKS', mergeQueuePosition: 2, mergeQueueEstimatedTimeToMerge: 899,
+				},
+			},
+		}, undefined);
+		const queuedStatus = 'In the merge queue: waiting for the checks of its merge group. Position 2 in the queue; GitHub estimates that it merges in about 15 min.';
+		assert.deepStrictEqual({ ready, pushed, autoMerge, enqueued: [enqueued.state, f.mutations], queued: presentation() }, {
+			ready: { main: 'Open pull request: Example change', queue: [], actions: [['enqueue', true, undefined]], details: [undefined, ['enqueue']] },
+			pushed: [['enqueue', false, 'GitHub has not confirmed that this pull request can be added to the merge queue.']],
+			autoMerge: {
+				main: 'Open pull request: Example change', queue: [],
+				actions: [['enqueue', false, 'GitHub auto-merge is on for this pull request, so GitHub adds it to the merge queue once it can be merged.']],
+				details: [undefined, ['enqueue']],
+			},
+			enqueued: ['completed', ['queue']],
+			queued: { main: 'In merge queue: Example change', queue: [['clock', 'Queued, ~15 min', queuedStatus]], actions: [], details: [queuedStatus, []] },
+		});
 	}));
 
 	test('waits for loaded section data and retains it during same-head polling', () => run(async store => {
@@ -804,7 +1230,7 @@ suite('GitHub pull request artifact integration', () => {
 		});
 	}));
 
-	test('retains same-head lists when a refresh is cancelled and restarted without authorizing stale actions', () => run(async store => {
+	test('retains same-head lists when a refresh is cancelled and restarted without authorizing stale actions, while Autopilot rules stay available', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
 		const ready = {
 			...base, checks: {
@@ -844,7 +1270,7 @@ suite('GitHub pull request artifact integration', () => {
 		assert.deepStrictEqual(states, ['loading', 'stale', 'loading'].map(status => ({
 			status, sections: ['checks', 'comments'], lists: ['checks', 'comments'],
 			items: [['failed'], ['thread']], detailsAvailability: [status, status],
-			enabledActions: [], enabledAutomation: [],
+			enabledActions: [], enabledAutomation: ['addressReviews', 'fixCI', 'resolveConflicts', 'markReady', 'merge'],
 		})));
 	}));
 
@@ -988,7 +1414,7 @@ suite('GitHub pull request artifact integration', () => {
 			},
 			title: 'Checks (2/4)',
 			items: [
-				{ id: 'pending', icon: { id: 'sync-compact', colorId: 'editorWarning.foreground' } },
+				{ id: 'pending', icon: { id: 'circle-filled-compact', colorId: 'editorWarning.foreground' } },
 				{ id: 'failed', icon: { id: 'error-compact', colorId: 'errorForeground' } },
 				{ id: 'skipped', icon: { id: 'skip', colorId: 'descriptionForeground' } },
 				{ id: 'passed', icon: { id: 'pass-filled-compact', colorId: 'charts.green' } },
@@ -1065,7 +1491,7 @@ suite('GitHub pull request artifact integration', () => {
 			states.push({ icon: section?.icon, label: section?.label, description: section?.description, title: details.details.get().title, checksReady: arePullRequestArtifactChecksReady(snapshot) });
 		}
 		assert.deepStrictEqual(states, [
-			{ icon: { id: 'sync-compact', colorId: 'editorWarning.foreground' }, label: '0/1', description: '0 of 1 checks passed; 0 failed.', title: 'Checks (0/1)', checksReady: false },
+			{ icon: { id: 'circle-filled-compact', colorId: 'editorWarning.foreground' }, label: '0/1', description: '0 of 1 checks passed; 0 failed.', title: 'Checks (0/1)', checksReady: false },
 			{ icon: { id: 'pass-filled-compact', colorId: 'charts.green' }, label: '1/1', description: '1 of 1 checks passed; 0 failed.', title: 'Checks (1/1)', checksReady: true },
 			{ icon: { id: 'skip', colorId: 'descriptionForeground' }, label: '1/1', description: '1 of 1 checks completed without failure; 0 failed; 1 skipped.', title: 'Checks (1/1)', checksReady: true },
 		]);
@@ -2158,7 +2584,12 @@ suite('GitHub pull request artifact integration', () => {
 
 	test('uses the merge queue when GitHub requires it without resubmitting completed work', () => run(async store => {
 		const base = createPullRequestArtifactSnapshot();
-		const f = await fixture(store, { ...base, mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeQueueRequired: true } } });
+		// The required merge queue blocks direct merges, so GitHub reports a pull request that is ready for it as blocked.
+		const f = await fixture(store, {
+			...base,
+			checks: { ...base.checks, value: { ...base.checks.value!, requiredContexts: ['Build'] } },
+			mergeability: { ...base.mergeability, value: { ...base.mergeability.value!, mergeStateStatus: 'BLOCKED', reviewDecision: 'APPROVED', mergeQueueRequired: true } },
+		});
 		await f.model.configure(gitHubPullRequestArtifactIntegrationId, 0, { merge: 'always' });
 		await waitForState(f.service.ledger.state, state => state.runs.some(run => run.state === 'completed'));
 		await timeout(300);
@@ -2254,7 +2685,7 @@ suite('GitHub pull request artifact integration', () => {
 			} else {
 				f.onMerge(fail);
 			}
-			const uncertain = await f.invoke('merge');
+			const uncertain = await f.invoke(scenario === 'enqueue' ? 'enqueue' : 'merge');
 			await f.service.whenIdle();
 			if (scenario === 'unrecorded operation') {
 				await f.service.ledger.transact(state => {

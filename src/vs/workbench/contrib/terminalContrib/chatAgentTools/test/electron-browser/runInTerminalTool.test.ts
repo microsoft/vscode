@@ -43,6 +43,7 @@ import { LocalChatSessionUri } from '../../../../chat/common/model/chatUri.js';
 import { ChatRequestTextPart } from '../../../../chat/common/requestParser/chatParserTypes.js';
 import { ITerminalSandboxService, TerminalSandboxPrerequisiteCheck, TerminalSandboxPreCheckRemediation, type ITerminalSandboxCommand, type ITerminalSandboxPrecheckInputs, type ITerminalSandboxPrerequisiteCheckResult } from '../../common/terminalSandboxService.js';
 import { ILanguageModelToolsService, IPreparedToolInvocation, IToolData, IToolImpl, IToolInvocation, IToolInvocationPreparationContext, IToolResult, ToolDataSource, ToolProgress, ToolSet, type ToolConfirmationAction } from '../../../../chat/common/tools/languageModelToolsService.js';
+import { ILanguageModelToolsConfirmationService } from '../../../../chat/common/tools/languageModelToolsConfirmationService.js';
 import { IToolResultCompressor } from '../../../../chat/common/tools/toolResultCompressor.js';
 import { ITerminalChatService, ITerminalService, type ITerminalInstance } from '../../../../terminal/browser/terminal.js';
 import { ITerminalProfileResolverService } from '../../../../terminal/common/terminal.js';
@@ -273,6 +274,7 @@ suite('RunInTerminalTool', () => {
 				return { exitCode: 0 };
 			},
 			runSandboxRemediation: async () => ({ exitCode: 0 }),
+			runSandboxCommand: async () => ({ exitCode: 0 }),
 		};
 		instantiationService.stub(ITerminalSandboxService, terminalSandboxService);
 
@@ -2492,6 +2494,66 @@ suite('RunInTerminalTool', () => {
 			assertConfirmationRequired(result);
 			strictEqual(result?.confirmationMessages?.terminalCustomActions, undefined, 'Expected no custom actions when file write is blocked');
 		});
+
+		test('should only use trusted terminal cwd when checking relative file writes', async () => {
+			setConfig(TerminalChatAgentToolsSettingId.BlockDetectedFileWrites, 'outsideWorkspace');
+			setAutoApprove({ echo: true });
+
+			const workspaceFolder = URI.file(isWindows ? 'C:/workspace/project' : '/workspace/project');
+			workspaceContextService.setWorkspace(new Workspace('test', [toWorkspaceFolder(workspaceFolder)]));
+			instantiationService.stub(IHistoryService, {
+				getLastActiveWorkspaceRoot: () => workspaceFolder
+			});
+			// Create the tool after stubbing the history service so the workspace folder fallback is live
+			const toolWithWorkspace = store.add(instantiationService.createInstance(TestRunInTerminalTool));
+
+			// The terminal reports the workspace folder as its cwd. A trusted report is used, an
+			// untrusted one must not fall back to the workspace folder, and a terminal without cwd
+			// detection or whose shell never signs its cwd reports keeps the existing behavior.
+			const cases: { name: string; cwdDetection: { isTrusted: boolean; hasVerifiedCwd: boolean } | undefined }[] = [
+				{ name: 'trusted', cwdDetection: { isTrusted: true, hasVerifiedCwd: true } },
+				{ name: 'untrusted', cwdDetection: { isTrusted: false, hasVerifiedCwd: true } },
+				{ name: 'shell never signs', cwdDetection: { isTrusted: false, hasVerifiedCwd: false } },
+				{ name: 'no cwd detection', cwdDetection: undefined },
+			];
+			const results: { name: string; confirmationRequired: boolean; cwd: string | undefined }[] = [];
+			for (const { name, cwdDetection } of cases) {
+				const sessionResource = LocalChatSessionUri.forSession(`terminal-cwd-${name}`);
+				toolWithWorkspace.sessionTerminalAssociations.set(sessionResource, {
+					instance: {
+						...createdTerminalInstance,
+						capabilities: {
+							get: (capability: TerminalCapability) => capability === TerminalCapability.CwdDetection ? cwdDetection : undefined,
+						},
+						getCwdResource: async () => cwdDetection ? workspaceFolder : undefined,
+					} as unknown as ITerminalInstance,
+					shellIntegrationQuality: ShellIntegrationQuality.Rich,
+					isBackground: false,
+				});
+
+				const prepared = await toolWithWorkspace.prepareToolInvocation({
+					parameters: {
+						command: 'echo "abc" > file.txt',
+						explanation: 'Write a file',
+						goal: 'Write a file',
+					} as IRunInTerminalInputParams,
+					chatSessionResource: sessionResource,
+				} as IToolInvocationPreparationContext, CancellationToken.None);
+				const terminalData = prepared?.toolSpecificData as IChatTerminalToolInvocationData | undefined;
+				results.push({
+					name,
+					confirmationRequired: !!prepared?.confirmationMessages,
+					cwd: terminalData?.cwd ? URI.revive(terminalData.cwd).path : undefined,
+				});
+			}
+
+			deepStrictEqual(results, [
+				{ name: 'trusted', confirmationRequired: false, cwd: workspaceFolder.path },
+				{ name: 'untrusted', confirmationRequired: true, cwd: undefined },
+				{ name: 'shell never signs', confirmationRequired: false, cwd: workspaceFolder.path },
+				{ name: 'no cwd detection', confirmationRequired: false, cwd: workspaceFolder.path },
+			]);
+		});
 	});
 
 	suite('chat session disposal cleanup', () => {
@@ -2811,7 +2873,7 @@ suite('RunInTerminalTool', () => {
 		});
 
 		const toolSpecificData = { kind: 'terminal', commandLine: { original: 'npm test' }, language: 'bash' } as IChatTerminalToolInvocationData;
-		// eslint-disable-next-line @typescript-eslint/naming-convention
+		// eslint-disable-next-line ts-eslint-js/naming-convention
 		(runInTerminalTool as unknown as { _registerCompletionNotification: (terminal: ITerminalInstance, termId: string, session: URI, commandName: string, toolSpecificData: IChatTerminalToolInvocationData) => void })
 			._registerCompletionNotification(terminalInstance, termId, sessionResource, 'npm test', toolSpecificData);
 		await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -2869,7 +2931,7 @@ suite('RunInTerminalTool', () => {
 			getOutput: () => output,
 		});
 
-		// eslint-disable-next-line @typescript-eslint/naming-convention
+		// eslint-disable-next-line ts-eslint-js/naming-convention
 		(runInTerminalTool as unknown as { _registerCompletionNotification: (terminal: ITerminalInstance, termId: string, session: URI, commandName: string, toolSpecificData: IChatTerminalToolInvocationData, outputMonitor: { onDidDetectInputNeeded: Event<void>; onDidDetectSensitiveInputNeeded: Event<void>; continueMonitoringAsync: () => void; dispose: () => void }) => void })
 			._registerCompletionNotification(terminalInstance, termId, sessionResource, 'npm init', toolSpecificData, outputMonitor);
 
@@ -2916,7 +2978,7 @@ suite('RunInTerminalTool', () => {
 			getOutput: () => output,
 		});
 
-		// eslint-disable-next-line @typescript-eslint/naming-convention
+		// eslint-disable-next-line ts-eslint-js/naming-convention
 		(runInTerminalTool as unknown as { _registerCompletionNotification: (terminal: ITerminalInstance, termId: string, session: URI, commandName: string, toolSpecificData: IChatTerminalToolInvocationData, outputMonitor: { onDidDetectInputNeeded: Event<void>; onDidDetectSensitiveInputNeeded: Event<void>; continueMonitoringAsync: () => void; dispose: () => void }) => void })
 			._registerCompletionNotification(terminalInstance, termId, sessionResource, 'git --no-pager diff -- foo.ts', toolSpecificData, outputMonitor);
 
@@ -2969,7 +3031,7 @@ suite('RunInTerminalTool', () => {
 		// the agent has already received `output` as the tool result, so the BG
 		// monitor's first re-detection of the same prompt must not fire a steering
 		// message that would yield the agent's in-flight `send_to_terminal` reply.
-		// eslint-disable-next-line @typescript-eslint/naming-convention
+		// eslint-disable-next-line ts-eslint-js/naming-convention
 		(runInTerminalTool as unknown as { _registerCompletionNotification: (terminal: ITerminalInstance, termId: string, session: URI, commandName: string, toolSpecificData: IChatTerminalToolInvocationData, outputMonitor: { onDidDetectInputNeeded: Event<void>; onDidDetectSensitiveInputNeeded: Event<void>; continueMonitoringAsync: () => void; dispose: () => void }, alreadyNotifiedInputNeededOutput?: string) => void })
 			._registerCompletionNotification(terminalInstance, termId, sessionResource, 'mkdir -p foo && cd foo && npm init', toolSpecificData, outputMonitor, output);
 
@@ -3025,7 +3087,7 @@ suite('RunInTerminalTool', () => {
 			dispose: () => { },
 		});
 
-		// eslint-disable-next-line @typescript-eslint/naming-convention
+		// eslint-disable-next-line ts-eslint-js/naming-convention
 		(runInTerminalTool as unknown as { _registerCompletionNotification: (terminal: ITerminalInstance, termId: string, session: URI, commandName: string, toolSpecificData: IChatTerminalToolInvocationData, outputMonitor: { onDidDetectInputNeeded: Event<void>; onDidDetectSensitiveInputNeeded: Event<void>; continueMonitoringAsync: () => void; dispose: () => void }) => void })
 			._registerCompletionNotification(terminalInstance, termId, sessionResource, 'ssh host', toolSpecificData, outputMonitor);
 
@@ -3116,7 +3178,7 @@ suite('RunInTerminalTool', () => {
 	suite('input-needed steering text', () => {
 		function buildSteeringText(hungHint: 'none' | 'timeout' | 'idleSilence'): string {
 			const sessionResource = LocalChatSessionUri.forSession('input-needed-steering-session');
-			// eslint-disable-next-line @typescript-eslint/naming-convention
+			// eslint-disable-next-line ts-eslint-js/naming-convention
 			return (runInTerminalTool as unknown as { _buildInputNeededSteeringText(s: URI, t: string, h: 'none' | 'timeout' | 'idleSilence'): string })
 				._buildInputNeededSteeringText(sessionResource, 'test-term-id', hungHint);
 		}
@@ -3528,6 +3590,7 @@ suite('ChatAgentToolsContribution - tool registration refresh', () => {
 			getMissingSandboxDependencies: async () => [],
 			installMissingSandboxDependencies: async () => ({ exitCode: 0 }),
 			runSandboxRemediation: async () => ({ exitCode: 0 }),
+			runSandboxCommand: async () => ({ exitCode: 0 }),
 		};
 		instantiationService.stub(ITerminalSandboxService, terminalSandboxService);
 
@@ -3571,6 +3634,7 @@ suite('ChatAgentToolsContribution - tool registration refresh', () => {
 			readToolSet: new ToolSet('read', 'read', Codicon.book, ToolDataSource.Internal, undefined, undefined, undefined, undefined, undefined, contextKeyService),
 		};
 		instantiationService.stub(ILanguageModelToolsService, mockToolsService as ILanguageModelToolsService);
+		instantiationService.stub(ILanguageModelToolsConfirmationService, { registerConfirmationContribution: () => toDisposable(() => { }) });
 
 		instantiationService.stub(IToolResultCompressor, {
 			_serviceBrand: undefined,

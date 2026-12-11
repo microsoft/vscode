@@ -16,6 +16,7 @@ import { ITerminalLogService } from '../../../../platform/terminal/common/termin
 import { TerminalLogService } from '../../../../platform/terminal/common/terminalLogService.js';
 import { registerTerminalPlatformConfiguration } from '../../../../platform/terminal/common/terminalPlatformConfiguration.js';
 import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
+import { AppearanceEditor, AppearanceEditorInput } from '../../../browser/appearanceCustomization/appearanceEditor.js';
 import { ViewPaneContainer } from '../../../browser/parts/views/viewPaneContainer.js';
 import { WorkbenchPhase, registerWorkbenchContribution2 } from '../../../common/contributions.js';
 import { EditorExtensions, IEditorFactoryRegistry } from '../../../common/editor.js';
@@ -31,7 +32,7 @@ import './media/widgets.css';
 import './media/xterm.css';
 import { RemoteTerminalBackendContribution } from './remoteTerminalBackend.js';
 import { ITerminalConfigurationService, ITerminalEditingService, ITerminalEditorService, ITerminalGroupService, ITerminalInstanceService, ITerminalService, TerminalDataTransfers, terminalEditorId } from './terminal.js';
-import { registerTerminalActions } from './terminalActions.js';
+import { ITerminalAppearanceCustomization, registerTerminalActions, TerminalAppearanceCustomization, TerminalAppearanceMenuModality } from './terminalActions.js';
 import { setupTerminalCommands } from './terminalCommands.js';
 import { TerminalConfigurationService } from './terminalConfigurationService.js';
 import { TerminalEditor } from './terminalEditor.js';
@@ -59,18 +60,24 @@ registerSingleton(ITerminalGroupService, TerminalGroupService, InstantiationType
 registerSingleton(ITerminalInstanceService, TerminalInstanceService, InstantiationType.Delayed);
 registerSingleton(ITerminalProfileService, TerminalProfileService, InstantiationType.Delayed);
 registerSingleton(IAgentHostTerminalService, AgentHostTerminalService, InstantiationType.Delayed);
+registerSingleton(ITerminalAppearanceCustomization, TerminalAppearanceCustomization, InstantiationType.Delayed);
 
 // Register workbench contributions
 // This contribution blocks startup as it's critical to enable the web embedder window.createTerminal API
 registerWorkbenchContribution2(TerminalMainContribution.ID, TerminalMainContribution, WorkbenchPhase.BlockStartup);
 registerWorkbenchContribution2(RemoteTerminalBackendContribution.ID, RemoteTerminalBackendContribution, WorkbenchPhase.AfterRestored);
 registerWorkbenchContribution2(TerminalUnattendedRestartParticipant.ID, TerminalUnattendedRestartParticipant, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2(TerminalAppearanceMenuModality.ID, TerminalAppearanceMenuModality, WorkbenchPhase.Eventually);
 
 // Register configurations
 registerTerminalPlatformConfiguration();
 registerTerminalConfiguration(getFontSnippets);
 
 // Register editor/dnd contributions
+Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
+	EditorPaneDescriptor.create(AppearanceEditor, AppearanceEditor.ID, nls.localize('appearanceEditor', "Appearance Editor")),
+	[new SyncDescriptor(AppearanceEditorInput)],
+);
 Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory).registerEditorSerializer(TerminalEditorInput.ID, TerminalInputSerializer);
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
 	EditorPaneDescriptor.create(

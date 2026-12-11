@@ -12,22 +12,30 @@ import { localize2 } from '../../../nls.js';
 import { Action2 } from '../../../platform/actions/common/actions.js';
 import { AGENT_HOST_SCHEME, fromAgentHostUri } from '../../../platform/agentHost/common/agentHostUri.js';
 import { IRemoteAgentHostService } from '../../../platform/agentHost/common/remoteAgentHostService.js';
+import { IAgentHostConnectionsService } from '../../../platform/agentHost/common/agentHostConnectionsService.js';
+import { IRemoteAgentHostLocationPreferenceService } from '../../../platform/agentHost/common/remoteAgentHostLocationPreference.js';
+import { ISSHRemoteAgentHostService } from '../../../platform/agentHost/common/sshRemoteAgentHost.js';
+import { ITunnelAgentHostService } from '../../../platform/agentHost/common/tunnelAgentHost.js';
+import { INotificationService } from '../../../platform/notification/common/notification.js';
 import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
 import { IOpenerService } from '../../../platform/opener/common/opener.js';
 import { IProductService } from '../../../platform/product/common/productService.js';
 import { ITelemetryService } from '../../../platform/telemetry/common/telemetry.js';
-import { IsPhoneLayoutContext, SessionsWelcomeVisibleContext } from '../../common/contextkeys.js';
-import { logSessionsInteraction } from '../../common/sessionsTelemetry.js';
-import { Menus } from '../../browser/menus.js';
-import { ISessionsService } from '../../services/sessions/browser/sessionsService.js';
-import { ISessionsProvidersService } from '../../services/sessions/browser/sessionsProvidersService.js';
+import { IsPhoneLayoutContext, SessionsWelcomeVisibleContext } from '../../../workbench/contrib/sessions/common/contextkeys.js';
+import { logSessionsInteraction } from '../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
+import { AgentsWindowMenus } from '../agentsWindowMenus.js';
+import { resolveSessionCommandTarget } from '../../../workbench/contrib/sessions/browser/sessionCommandTarget.js';
+import { ISessionsProvidersService } from '../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
 import { IActionViewItemService } from '../../../platform/actions/browser/actionViewItemService.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution } from '../../../workbench/common/contributions.js';
-import { resolveRemoteAuthority, resolveRemoteFolderUri } from '../openInVSCodeUtils.js';
+import { getEditorWindowSessionResource, IGitHubEnvironmentTunnelAuthorityServices, notifyEditorWindowSessionUnsupported, resolveGitHubEnvironmentTunnelAuthority, resolveRemoteAuthority, resolveRemoteFolderUri } from '../../../workbench/contrib/sessions/browser/openInVSCodeUtils.js';
+import { IGitHubEnvironmentDevTunnelService } from '../../../platform/agentHost/common/missionControlEnvironment.js';
+import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+import { IProgressService } from '../../../platform/progress/common/progress.js';
 import { OpenInVSCodeTitleBarWidget } from '../widget/openInVSCodeWidget.js';
-import { IChat, ISession } from '../../services/sessions/common/session.js';
+import { IChat, ISession } from '../../../workbench/services/sessions/common/session.js';
 
 export class OpenInVSCodeAction extends Action2 {
 	static readonly ID = 'sessions.openInVSCode';
@@ -39,7 +47,7 @@ export class OpenInVSCodeAction extends Action2 {
 			icon: Codicon.vscodeInsiders,
 			precondition: ContextKeyExpr.and(ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext)!, SessionsWelcomeVisibleContext.toNegated()),
 			menu: [{
-				id: Menus.TitleBarCenterRight,
+				id: AgentsWindowMenus.TitleBarCenterRight,
 				group: 'navigation',
 				order: 7,
 				when: ContextKeyExpr.and(ContextKeyExpr.or(IsAuxiliaryWindowContext.toNegated(), LayoutModeContext)!, SessionsWelcomeVisibleContext.toNegated(), IsPhoneLayoutContext.negate()),
@@ -53,9 +61,20 @@ export class OpenInVSCodeAction extends Action2 {
 
 		const openerService = accessor.get(IOpenerService);
 		const productService = accessor.get(IProductService);
-		const sessionsService = accessor.get(ISessionsService);
 		const sessionsProvidersService = accessor.get(ISessionsProvidersService);
 		const remoteAgentHostService = accessor.get(IRemoteAgentHostService);
+		const notificationService = accessor.get(INotificationService);
+		const agentHostConnectionsService = accessor.get(IAgentHostConnectionsService);
+		const tunnelAgentHostService = accessor.get(ITunnelAgentHostService);
+		const sshRemoteAgentHostService = accessor.get(ISSHRemoteAgentHostService);
+		const locationPreferenceService = accessor.get(IRemoteAgentHostLocationPreferenceService);
+		const tunnelAuthorityServices: IGitHubEnvironmentTunnelAuthorityServices = {
+			sessionsProvidersService,
+			devTunnelService: accessor.get(IGitHubEnvironmentDevTunnelService),
+			dialogService: accessor.get(IDialogService),
+			progressService: accessor.get(IProgressService),
+			notificationService,
+		};
 
 		const scheme = productService.quality === 'stable'
 			? 'vscode'
@@ -68,28 +87,46 @@ export class OpenInVSCodeAction extends Action2 {
 		const params = new URLSearchParams();
 		params.set('windowId', '_blank');
 
-		const activeSession = context?.session ?? sessionsService.activeSession.get();
+		const target = context?.session ? context : resolveSessionCommandTarget(accessor, []);
+		const activeSession = target?.session;
 		if (!activeSession) {
 			await openerService.open(URI.from({ scheme, query: params.toString() }), { openExternal: true });
 			return;
 		}
 
-		const chat = context?.chat ?? sessionsService.activeSession.get()?.activeChat.get();
+		const chat = target?.chat ?? activeSession.mainChat.get();
 		const workspace = chat?.workspace.get();
 		const folder = workspace?.folders[0];
 		const rawFolderUri = workspace?.isVirtualWorkspace ? undefined : folder?.workingDirectory;
 
-		if (!rawFolderUri || !resolveRemoteFolderUri(rawFolderUri, activeSession.providerId, sessionsProvidersService, remoteAgentHostService)) {
+		let remoteAuthority = resolveRemoteAuthority(activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
+		let canOpenFolder = !!rawFolderUri && !!resolveRemoteFolderUri(rawFolderUri, activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
+		if (rawFolderUri && !canOpenFolder && rawFolderUri.scheme === AGENT_HOST_SCHEME) {
+			// Editor windows can't connect through a GitHub environment, but they can through a Dev Tunnel of its computer.
+			const tunnelAuthority = await resolveGitHubEnvironmentTunnelAuthority(activeSession.providerId, tunnelAuthorityServices);
+			if (tunnelAuthority === 'canceled') {
+				return;
+			}
+			if (tunnelAuthority !== 'unavailable') {
+				remoteAuthority = tunnelAuthority;
+				canOpenFolder = true;
+			}
+		}
+
+		if (!rawFolderUri || !canOpenFolder) {
 			await openerService.open(URI.from({ scheme, query: params.toString() }), { openExternal: true });
 			return;
 		}
 
 		// eslint-disable-next-line local/code-agent-host-uri-mapping -- opens the remote folder in a new window from its wrapped host URI
 		const folderUri = rawFolderUri.scheme === AGENT_HOST_SCHEME ? fromAgentHostUri(rawFolderUri) : rawFolderUri;
-		const remoteAuthority = resolveRemoteAuthority(
-			activeSession.providerId, sessionsProvidersService, remoteAgentHostService);
 
-		params.set('session', (context?.chat.resource ?? activeSession.resource).toString());
+		const chatSession = getEditorWindowSessionResource(context?.chat.resource ?? activeSession.resource, activeSession.providerId, sessionsProvidersService, remoteAgentHostService, agentHostConnectionsService, tunnelAgentHostService, sshRemoteAgentHostService, locationPreferenceService);
+		if (URI.isUri(chatSession)) {
+			params.set('session', chatSession.toString());
+		} else {
+			notifyEditorWindowSessionUnsupported(notificationService, chatSession);
+		}
 
 		if (remoteAuthority) {
 			await openerService.open(URI.from({
@@ -119,7 +156,7 @@ export class OpenInVSCodeWidgetContribution extends Disposable implements IWorkb
 		@IInstantiationService instantiationService: IInstantiationService,
 	) {
 		super();
-		this._register(actionViewItemService.register(Menus.TitleBarCenterRight, OpenInVSCodeAction.ID, (action, options) => {
+		this._register(actionViewItemService.register(AgentsWindowMenus.TitleBarCenterRight, OpenInVSCodeAction.ID, (action, options) => {
 			return instantiationService.createInstance(OpenInVSCodeTitleBarWidget, action, options, OpenInVSCodeAction.ID);
 		}, undefined));
 	}

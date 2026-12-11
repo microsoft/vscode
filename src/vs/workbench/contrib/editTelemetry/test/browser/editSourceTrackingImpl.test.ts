@@ -18,6 +18,8 @@ import { createTextBuffer } from '../../../../../editor/common/model/textModel.j
 import { computeStringDiffWithMetadata } from '../../../../../editor/common/services/editorWebWorker.js';
 import { ModelService } from '../../../../../editor/common/services/modelService.js';
 import { EditSources, EditSuggestionId, TextModelEditSource } from '../../../../../editor/common/textModelEditSource.js';
+import { ProviderId } from '../../../../../editor/common/languages.js';
+import { TestLifecycleService } from '../../../../test/common/workbenchTestServices.js';
 import { createTextModel } from '../../../../../editor/test/common/testTextModel.js';
 import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
@@ -28,7 +30,7 @@ import { ITextFileService } from '../../../../services/textfile/common/textfiles
 import { AnnotatedDocuments, UriVisibilityProvider } from '../../browser/helpers/annotatedDocuments.js';
 import { DiffService } from '../../browser/helpers/documentWithAnnotatedEdits.js';
 import { StringEditWithReason } from '../../browser/helpers/observableWorkspace.js';
-import { IAiEditTelemetryService } from '../../browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
+import { IAiEditTelemetryService, IDocumentAuthorship } from '../../browser/telemetry/aiEditTelemetry/aiEditTelemetryService.js';
 import { EditSourceTrackingImpl } from '../../browser/telemetry/editSourceTrackingImpl.js';
 import { AgentHostEditAttributionDeferredError, AgentHostEditAttributionUnknownOutcomeError, IAgentHostEditMarkerService, IExternalEditCorrelation, IExternalEditCorrelationResolution } from '../../browser/telemetry/agentHostEditMarkerService.js';
 import { IScmRepoAdapter, ScmAdapter } from '../../browser/telemetry/scmAdapter.js';
@@ -388,6 +390,150 @@ suite('Edit Source Tracking Windows', () => {
 		});
 
 		context.disposables.dispose();
+	}));
+
+	const revisionScenarios: { name: string; revisions: readonly string[]; inserted: number; retained: number; gap?: number; userEdit?: boolean }[] = [
+		...[500, 1500].flatMap(gap => [false, true].map(userEdit => ({
+			name: `full replacement, ${gap}ms gap, unrelated user edit=${userEdit}`,
+			revisions: ['A'.repeat(100), 'B'.repeat(100)], inserted: 200, retained: 100, gap, userEdit,
+		}))),
+		{ name: 'three revisions', revisions: ['A'.repeat(100), 'B'.repeat(100), 'C'.repeat(100)], inserted: 300, retained: 100 },
+		{ name: 'partial replacement', revisions: ['A'.repeat(100), 'A'.repeat(50) + 'B'.repeat(50)], inserted: 150, retained: 100 },
+		{ name: 'shorter replacement', revisions: ['A'.repeat(100), 'B'.repeat(40)], inserted: 140, retained: 40 },
+		{ name: 'disjoint insertion', revisions: ['A'.repeat(100), 'A'.repeat(100) + 'B'.repeat(100)], inserted: 200, retained: 200 },
+		{ name: 'deletion', revisions: ['A'.repeat(100), ''], inserted: 100, retained: 0 },
+		{ name: 'no-op', revisions: ['A'.repeat(100), 'A'.repeat(100)], inserted: 100, retained: 100 },
+		{ name: 'return to earlier text', revisions: ['A'.repeat(100), 'B'.repeat(100), 'A'.repeat(100)], inserted: 300, retained: 100 },
+		{ name: 'unobserved intermediate revision', revisions: ['B'.repeat(100)], inserted: 100, retained: 100 },
+	];
+	for (const scenario of revisionScenarios) {
+		test(`counts each observed revision in both focus windows: ${scenario.name}`, () => runWithFakedTimers({}, async () => {
+			const visible = observableValue('visible', true);
+			const correlation = new TestExternalEditCorrelation();
+			correlation.resolve(EditSources.agentHostChatApplyEdits({
+				modelId: 'gpt-5', sessionId: 'session-1', requestId: 'turn-1', harness: 'copilotcli',
+			}));
+			const context = setup(visible, {
+				createCorrelation: () => correlation,
+				prepareFlush: async () => undefined,
+			}, false, 'original\nsecond');
+			try {
+				await timeout(10);
+				const userEdit = scenario.userEdit ?? false;
+				for (const [index, revision] of scenario.revisions.entries()) {
+					const before = context.document.value.get().value;
+					context.document.applyEdit(diskReloadEdit(before, revision + before.slice(before.indexOf('\n'))));
+					await timeout(scenario.gap ?? 10);
+					if (index === 0 && userEdit) {
+						const text = context.document.value.get().value;
+						context.document.applyEdit(StringEditWithReason.replace(
+							OffsetRange.emptyAt(text.indexOf('\n') + 1), 'U', EditSources.cursor({ kind: 'type' }),
+						));
+						await timeout(10);
+					}
+				}
+				context.fireFocusTimer(10 * 60 * 1000);
+				context.fireFocusTimer(20 * 60 * 1000);
+				await timeout(10);
+
+				assert.deepStrictEqual({
+					details: context.allDetails.map(event => ({
+						mode: event.mode,
+						source: event.origin === 'agentHost' ? 'agent' : 'user',
+						inserted: event.deltaModifiedCount,
+						retained: event.modifiedCount,
+						total: event.totalModifiedCount,
+					})).sort((a, b) => `${a.mode}:${a.source}`.localeCompare(`${b.mode}:${b.source}`)),
+					stats: context.allStats.map(event => ({
+						mode: event.mode, agent: event.agentHostModifiedCount,
+						external: event.externalModifiedCount, total: event.totalModifiedCharacters,
+					})).sort((a, b) => a.mode.localeCompare(b.mode)),
+				}, {
+					details: ['10minFocusWindow', '20minFocusWindow'].flatMap(mode => [
+						{ mode, source: 'agent', inserted: scenario.inserted, retained: scenario.retained, total: scenario.retained + (userEdit ? 1 : 0) },
+						...(userEdit ? [{ mode, source: 'user', inserted: 1, retained: 1, total: scenario.retained + 1 }] : []),
+					]),
+					stats: ['10minFocusWindow', '20minFocusWindow'].map(mode => ({
+						mode, agent: scenario.retained, external: 0, total: scenario.retained + (userEdit ? 1 : 0),
+					})),
+				});
+			} finally {
+				context.disposables.dispose();
+				await timeout(10);
+			}
+		}));
+	}
+
+	test('emits fully overwritten focus sources with their original model and chat', () => runWithFakedTimers({}, async () => {
+		const sources = ['first', 'second'].map(id => EditSources.agentHostChatApplyEdits({
+			modelId: `model-${id}`, sessionId: `session-${id}`, agentSessionId: `owner-${id}`,
+			chatSessionId: `chat-${id}`, requestId: `turn-${id}`, harness: 'copilotcli',
+		}));
+		const correlation: IExternalEditCorrelation = {
+			onDidSuppress: Event.None,
+			onDidInvalidate: Event.None,
+			register: (_before, after) => after.startsWith('A') ? 'first' : 'second',
+			isSuppressed: () => true,
+			getResolution: id => ({ id, source: sources[id === 'first' ? 0 : 1] }),
+			release: () => { },
+		};
+		const context = setup(undefined, {
+			createCorrelation: () => correlation,
+			prepareFlush: async () => undefined,
+		});
+		try {
+			await timeout(10);
+			context.document.applyEdit(diskReloadEdit('hello', 'A'.repeat(100)));
+			await timeout(10);
+			context.document.applyEdit(diskReloadEdit('A'.repeat(100), 'B'.repeat(100)));
+			await timeout(10);
+			context.fireFocusTimer(10 * 60 * 1000);
+			context.fireFocusTimer(20 * 60 * 1000);
+			await timeout(10);
+			assert.deepStrictEqual(context.allDetails.map(event => ({
+				mode: event.mode, model: event.modelId, chat: event.chatSessionId,
+				inserted: event.deltaModifiedCount, retained: event.modifiedCount,
+			})).sort((a, b) => `${a.mode}:${a.model}`.localeCompare(`${b.mode}:${b.model}`)), ['10minFocusWindow', '20minFocusWindow'].flatMap(mode => [
+				{ mode, model: 'model-first', chat: 'chat-first', inserted: 100, retained: 0 },
+				{ mode, model: 'model-second', chat: 'chat-second', inserted: 100, retained: 100 },
+			]));
+		} finally {
+			context.disposables.dispose();
+			await timeout(10);
+		}
+	}));
+
+	test('resets the ten-minute denominator without resetting the twenty-minute window', () => runWithFakedTimers({}, async () => {
+		const correlation = new TestExternalEditCorrelation();
+		correlation.resolve(EditSources.agentHostChatApplyEdits({
+			modelId: 'gpt-5', sessionId: 'session-1', requestId: 'turn-1', harness: 'copilotcli',
+		}));
+		const context = setup(undefined, {
+			createCorrelation: () => correlation,
+			prepareFlush: async () => undefined,
+		});
+		try {
+			await timeout(10);
+			context.document.applyEdit(diskReloadEdit('hello', 'A'.repeat(100)));
+			await timeout(10);
+			context.fireFocusTimer(10 * 60 * 1000);
+			await timeout(10);
+			context.document.applyEdit(diskReloadEdit('A'.repeat(100), 'B'.repeat(100)));
+			await timeout(10);
+			context.fireFocusTimer(10 * 60 * 1000);
+			context.fireFocusTimer(20 * 60 * 1000);
+			await timeout(10);
+			assert.deepStrictEqual(context.allDetails.map(event => ({
+				mode: event.mode, inserted: event.deltaModifiedCount, retained: event.modifiedCount,
+			})), [
+				{ mode: '10minFocusWindow', inserted: 100, retained: 100 },
+				{ mode: '10minFocusWindow', inserted: 100, retained: 100 },
+				{ mode: '20minFocusWindow', inserted: 200, retained: 100 },
+			]);
+		} finally {
+			context.disposables.dispose();
+			await timeout(10);
+		}
 	}));
 
 	for (const scenario of ['separated hunks', 'user revert', 'later disjoint edits'] as const) {
@@ -1108,6 +1254,43 @@ suite('Edit Source Tracking Windows', () => {
 		context.disposables.dispose();
 	}));
 
+	test('reports who wrote the retained characters when the long-term window closes', () => runWithFakedTimers({}, async () => {
+		const context = setup(undefined, undefined, false, 'one two');
+		await timeout(10);
+
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('one'), 'ONE', chatEdit('request-1')));
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('two'), 'TWO', EditSources.reloadFromDisk()));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), '!', EditSources.cursor({ kind: 'type' })));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), ' ok', otherProviderCompletion()));
+		await timeout(1500);
+		context.headHash.set('hash-2', undefined);
+		await timeout(10);
+
+		assert.deepStrictEqual(context.authorship, [{ user: 1, ai: 6, external: 3 }]);
+
+		context.disposables.dispose();
+	}));
+
+	test('reports who wrote the retained characters of open documents once shutdown starts, and only then', () => runWithFakedTimers({}, async () => {
+		const context = setup(undefined, undefined, false, 'one two');
+		await timeout(10);
+
+		context.document.applyEdit(StringEditWithReason.replace(context.document.findRange('one'), 'ONE', chatEdit('request-1')));
+		context.document.applyEdit(StringEditWithReason.replace(OffsetRange.emptyAt(context.document.value.get().value.length), '!', EditSources.cursor({ kind: 'type' })));
+		await timeout(1500);
+		context.lifecycleService.fireShutdown();
+		const atShutdown = [...context.authorship];
+		context.document.dispose();
+		await timeout(10);
+
+		assert.deepStrictEqual({ atShutdown, all: context.authorship }, {
+			atShutdown: [{ user: 1, ai: 3, external: 0 }],
+			all: [{ user: 1, ai: 3, external: 0 }],
+		});
+
+		context.disposables.dispose();
+	}));
+
 	test('reports partial Agent Host coverage without dropping workbench attribution', () => runWithFakedTimers({}, async () => {
 		const markerService: IAgentHostEditMarkerService = {
 			createCorrelation: () => ({
@@ -1463,17 +1646,20 @@ function setup(
 		},
 	});
 	instantiationService.stub(ITextFileService, { isDirty: () => dirty });
+	const authorship: IDocumentAuthorship[] = [];
 	instantiationService.stub(IAiEditTelemetryService, {
 		_serviceBrand: undefined,
 		createSuggestionId: () => EditSuggestionId.newId(() => 'sgt-test'),
 		handleCodeAccepted: () => { },
 		handleCodeRejected: () => { },
+		reportDocumentAuthorship: data => authorship.push(data),
 	});
 	instantiationService.stub(ILogService, new NullLogService());
 
 	const workspace = new MutableObservableWorkspace();
 	const annotatedDocuments = disposables.add(new AnnotatedDocuments(workspace, instantiationService));
-	const impl = disposables.add(new EditSourceTrackingImpl(constObservable(true), annotatedDocuments, markerService, instantiationService));
+	const lifecycleService = disposables.add(new TestLifecycleService());
+	const impl = disposables.add(new EditSourceTrackingImpl(constObservable(true), annotatedDocuments, markerService, instantiationService, lifecycleService));
 	const document = disposables.add(workspace.createDocument({
 		uri: URI.file('C:\\repo\\file.ts'),
 		initialValue,
@@ -1481,7 +1667,7 @@ function setup(
 	}));
 
 	return {
-		disposables, document, details, stats, allDetails, allStats, headHash, branch, impl, fireFocusTimer: (duration: number) => {
+		disposables, document, details, stats, allDetails, allStats, authorship, headHash, branch, impl, lifecycleService, fireFocusTimer: (duration: number) => {
 			for (const callback of Array.from(focusTimers.get(duration) ?? [])) {
 				callback();
 			}
@@ -1503,6 +1689,16 @@ function diskReloadEdit(before: string, after: string): StringEditWithReason {
 	} finally {
 		store.dispose();
 	}
+}
+
+function otherProviderCompletion() {
+	return EditSources.inlineCompletionAccept({
+		nes: false,
+		requestUuid: 'completion-1',
+		languageId: 'typescript',
+		providerId: ProviderId.fromExtensionId('acme.completions'),
+		correlationId: undefined,
+	});
 }
 
 function chatEdit(requestId: string) {

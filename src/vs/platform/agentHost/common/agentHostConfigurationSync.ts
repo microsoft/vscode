@@ -5,11 +5,14 @@
 
 import { Schemas } from '../../../base/common/network.js';
 import { ArtifactIntegrationsSettingId } from '../../artifactIntegrations/common/artifactIntegration.js';
-import { IConfigurationService } from '../../configuration/common/configuration.js';
+import { ChatAIDisabledSettingId } from '../../chat/common/chatSettings.js';
+import { IConfigurationChangeEvent, IConfigurationService } from '../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, Extensions as ConfigurationExtensions, IAgentHostConfigurationSync, IConfigurationPropertySchema, IConfigurationRegistry } from '../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../registry/common/platform.js';
 import { AgentHostResourceIdentity, LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from './agentHostResourceService.js';
+import { AgentHostNextActionPredictionEnabledConfigKey } from './agentHostSchema.js';
 import { AgentMergeSettingId } from './agentMerge.js';
+import { AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY } from './automationConfig.js';
 
 function getRegistry(): IConfigurationRegistry {
 	return Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration);
@@ -153,8 +156,23 @@ export function resolveAgentHostConfigurationSyncValue(configurationService: ICo
 	if (entry.settingId === AgentMergeSettingId.Enabled && getGlobalConfigurationValue(configurationService, ArtifactIntegrationsSettingId) === true) {
 		return false;
 	}
+	// With AI features disabled, the host predicts nothing for chats it keeps running.
+	if (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && getGlobalConfigurationValue(configurationService, ChatAIDisabledSettingId) === true) {
+		return false;
+	}
+	if (entry.sync.key === AGENT_HOST_GITHUB_ENVIRONMENT_AUTOMATIONS_ENABLED_CONFIG_KEY) {
+		// Sharing a host's Automations needs this machine's explicit choice. An experiment treatment only changes the default.
+		return inspectValue(configurationService, entry.settingId)?.[0] === true;
+	}
 	const value = getGlobalConfigurationValue(configurationService, entry.settingId);
 	return entry.sync.transform ? entry.sync.transform(value) : value;
+}
+
+/** Whether a configuration change affects the value mirrored for `entry`, also through a setting that value depends on. */
+export function affectsAgentHostConfigurationSyncValue(e: IConfigurationChangeEvent, entry: IAgentHostConfigurationSyncEntry): boolean {
+	return e.affectsConfiguration(entry.settingId)
+		|| (entry.settingId === AgentMergeSettingId.Enabled && e.affectsConfiguration(ArtifactIntegrationsSettingId))
+		|| (entry.sync.key === AgentHostNextActionPredictionEnabledConfigKey && e.affectsConfiguration(ChatAIDisabledSettingId));
 }
 
 /**
@@ -187,7 +205,7 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
 		// nothing to mirror; leave the key absent so a previously stored host value
 		// is preserved rather than clobbered with `undefined`.
 		if (value !== undefined) {
-			addAgentHostConfigurationSyncValue(patch, entry, value);
+			addAgentHostConfigurationSyncValue(configurationService, patch, entry, value);
 		}
 	}
 	return patch;
@@ -197,14 +215,17 @@ export function resolveAgentHostConfigurationSyncPatch(configurationService: ICo
  * Writes a mirrored `value` for `entry` into `patch`, including any
  * {@link IAgentHostConfigurationSync.derivedKeys}. Returns the keys written.
  */
-export function addAgentHostConfigurationSyncValue(patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
+export function addAgentHostConfigurationSyncValue(configurationService: IConfigurationService, patch: Record<string, unknown>, entry: IAgentHostConfigurationSyncEntry, value: unknown): string[] {
 	patch[entry.sync.key] = value;
 	const keys = [entry.sync.key];
-	for (const [key, derive] of Object.entries(entry.sync.derivedKeys ?? {})) {
-		const derived = derive(value);
-		if (derived !== undefined) {
-			patch[key] = derived;
-			keys.push(key);
+	if (entry.sync.derivedKeys) {
+		const { policyValue } = configurationService.inspect(entry.settingId);
+		for (const [key, derive] of Object.entries(entry.sync.derivedKeys)) {
+			const derived = derive(value, policyValue);
+			if (derived !== undefined) {
+				patch[key] = derived;
+				keys.push(key);
+			}
 		}
 	}
 	return keys;

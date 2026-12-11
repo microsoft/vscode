@@ -4,12 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ProxyAgentParams } from '@vscode/proxy-agent';
+import { CancellationToken } from '../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../base/common/errors.js';
+import { CancellableFetch, createCancellableFetch } from '../../../base/parts/request/common/fetch.js';
 import { IConfigurationService } from '../../configuration/common/configuration.js';
 import { INativeEnvironmentService } from '../../environment/common/environment.js';
 import { ILogService } from '../../log/common/log.js';
 import { INativeHostService } from '../../native/common/native.js';
 import { systemCertificatesNodeDefault } from '../../request/common/request.js';
+import { createNativeProxyAuth } from '../../request/node/nativeProxyAuth.js';
 import { getResolvedShellEnv } from '../../shell/node/shellEnv.js';
 
 /** Creates a proxy-aware GitHub fetch using the utility process's native-host networking. */
@@ -18,19 +21,19 @@ export function createFetch(
 	configurationService: IConfigurationService,
 	environmentService: INativeEnvironmentService,
 	logService: ILogService,
-): typeof globalThis.fetch {
+): CancellableFetch {
 	let fetchPromise: Promise<typeof globalThis.fetch> | undefined;
-	return async (input, init) => {
-		const request = input instanceof Request && init === undefined ? input : new Request(input, init);
+	return (input, init, token, lifetime) => createCancellableFetch(async (input, init) => {
 		const fetch = await (fetchPromise ??= createProxyFetch());
-		request.signal.throwIfAborted();
-		return fetch(request);
-	};
+		CancellationToken.throwIfCanceled(token);
+		return fetch(input, init);
+	})(input, init, token, lifetime);
 
 	async function createProxyFetch(): Promise<typeof globalThis.fetch> {
-		const [{ createFetchPatch, createProxyAuthorizationLookup, createProxyResolver, LogLevel }, { getCACertificates }] = await Promise.all([
+		const [{ createFetchPatch, createProxyResolver, LogLevel }, { getCACertificates }, proxyAuth] = await Promise.all([
 			import('@vscode/proxy-agent'),
 			import('tls'),
+			createNativeProxyAuth(nativeHostService, configurationService, logService),
 		]);
 
 		let shellEnv: NodeJS.ProcessEnv | undefined;
@@ -45,22 +48,8 @@ export function createFetch(
 			return value.userLocalValue ?? value.defaultValue ?? fallback;
 		};
 
-		// Proxy-agent diagnostics can contain full URLs and authentication challenges.
-		const log: ProxyAgentParams['log'] = {
-			trace: () => logService.trace('[Fetch] Proxy resolver trace'),
-			debug: () => logService.debug('[Fetch] Proxy resolver diagnostic'),
-			info: () => logService.info('[Fetch] Proxy resolver information'),
-			warn: () => logService.warn('[Fetch] Proxy or certificate lookup warning'),
-			error: () => logService.error('[Fetch] Proxy or certificate lookup failed'),
-		};
-
-		const lookupAuthorization = createProxyAuthorizationLookup({
-			log,
-			lookupAuthorization: authInfo => nativeHostService.lookupAuthorization(authInfo),
-			lookupKerberosAuthorization: url => nativeHostService.lookupKerberosAuthorization(new URL(url).origin),
-		});
-
 		const params: ProxyAgentParams = {
+			...proxyAuth,
 			resolveProxy: url => nativeHostService.resolveProxy(url),
 			getProxyURL: () => getConfigurationValue('http.proxy', ''),
 			getProxySupport: () => 'override',
@@ -71,18 +60,6 @@ export function createFetch(
 			addCertificatesV2: () => false,
 			loadSystemCertificatesFromNode: () => getConfigurationValue('http.systemCertificatesNode', systemCertificatesNodeDefault),
 			loadAdditionalCertificates: async () => [...getCACertificates('default'), ...await nativeHostService.loadCertificates()],
-			lookupProxyAuthorization: async (url, challenge, state) => {
-				const configured = getConfigurationValue<string | undefined>('http.proxyAuthorization', undefined);
-				if (configured) {
-					if (state.configuredProxyAuthorizationSent) {
-						return undefined;
-					}
-					state.configuredProxyAuthorizationSent = true;
-					return configured;
-				}
-				return lookupAuthorization(url, challenge, state);
-			},
-			log,
 			getLogLevel: () => LogLevel.Error,
 			proxyResolveTelemetry: () => { },
 			isUseHostProxyEnabled: () => true,

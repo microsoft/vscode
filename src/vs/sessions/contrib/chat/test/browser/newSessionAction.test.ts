@@ -9,31 +9,50 @@ import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { mock, upcastPartial } from '../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
-import { registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { isIMenuItem, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IContext } from '../../../../../platform/contextkey/common/contextkey.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { INewSessionInAgentsWindowOptions, NEW_SESSION_IN_AGENTS_WINDOW_COMMAND_ID, SessionType } from '../../../../../workbench/contrib/chat/common/chatSessionsService.js';
 import { IsAuxiliaryWindowContext, LayoutModeContext, SideBarVisibleContext } from '../../../../../workbench/common/contextkeys.js';
-import { Menus } from '../../../../browser/menus.js';
-import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../common/agentHostSessionsProvider.js';
-import { SessionsTitleBarNewSessionEnabledContext, SessionsWelcomeVisibleContext } from '../../../../common/contextkeys.js';
-import { ICustomViewService } from '../../../../services/customView/browser/customViewService.js';
-import { IWindowCanvasService } from '../../../../services/canvas/browser/windowCanvasService.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { ISessionsService } from '../../../../services/sessions/browser/sessionsService.js';
-import { ISessionWorkspace } from '../../../../services/sessions/common/session.js';
-import { IActiveSession, ICreateNewSessionOptions, ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
-import { INewSessionComposerService } from '../../browser/newSessionComposerService.js';
-import { NewChatInSessionsWindowAction } from '../../browser/newSessionAction.js';
+import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
+import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
+import { SessionsWelcomeVisibleContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionsTitleBarNewSessionEnabledContext } from '../../../../common/agentsWindowContextKeys.js';
+import { ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { IChat, ISessionWorkspace } from '../../../../../workbench/services/sessions/common/session.js';
+import type { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
+import type { ISessionModelsSnapshot, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ICreateNewSessionOptions, ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { INewSessionComposerService } from '../../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
+import { ISessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
+import { NewChatInSessionsWindowAction } from '../../../../../workbench/contrib/sessions/browser/chat/newSessionAction.js';
+import { NEW_SESSION_ACTION_ID } from '../../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { appendNewSessionTitleBarMenuItem } from '../../browser/newSessionTitleBarMenu.js';
+import { ITestSessionsService, ITestSessionWithChat, stubMissingSessionHostsFromSessionsService } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 
 suite('NewChatInSessionsWindowAction', () => {
 	const store = ensureNoDisposablesAreLeakedInTestSuite();
 	const resource = URI.parse(`${SessionType.AgentHostCopilot}:/new-session`);
 
-	function createCommand(options: { active?: boolean; available?: boolean; creationFailed?: boolean } = {}) {
+	function createCommand(options: { active?: boolean; available?: boolean; creationFailed?: boolean; offersModel?: boolean } = {}) {
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
 		const opened: { target: ICreateNewSessionOptions | undefined; preserveNavigation: boolean | undefined }[] = [];
+		const selectedModels: string[] = [];
+		instantiationService.stub(ISessionsProvidersService, upcastPartial<ISessionsProvidersService>({
+			getProvider: <T extends ISessionsProvider>() => upcastPartial<ISessionsProvider>({
+				getModelsSnapshot: (_sessionId, desiredModelId) => upcastPartial<ISessionModelsSnapshot>({
+					desiredModelResolution: options.offersModel
+						? { kind: 'available', model: upcastPartial<ILanguageModelChatMetadataAndIdentifier>({ identifier: `resolved:${desiredModelId}` }) }
+						: { kind: 'unavailable', identifier: desiredModelId ?? '' },
+				}),
+				setModel: (sessionId, chatResource, modelId, source) => { selectedModels.push(`${sessionId} ${chatResource} ${modelId} ${source}`); },
+			}) as T,
+		}));
 		let navigations = 0;
 		instantiationService.stub(INewSessionComposerService, {
 			notifyUserNavigation: () => { navigations++; },
@@ -41,16 +60,17 @@ suite('NewChatInSessionsWindowAction', () => {
 		instantiationService.stub(ISessionsManagementService, {
 			isQuickChatTargetAvailable: () => options.available ?? true,
 		});
-		instantiationService.stub(ISessionsService, {
-			activeSession: constObservable(options.active ? upcastPartial<IActiveSession>({
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+			activeSession: constObservable(options.active ? upcastPartial<ITestSessionWithChat>({
 				providerId: 'other-provider',
 				sessionType: 'other-agent',
 			}) : undefined),
 			openQuickChat: (target, preserveNavigation) => {
 				opened.push({ target, preserveNavigation });
-				return options.creationFailed ? undefined : upcastPartial<IActiveSession>({ resource });
+				return options.creationFailed ? undefined : upcastPartial<NonNullable<ReturnType<ISessionsService['openQuickChat']>>>({ resource, providerId: 'provider', sessionId: 'session-1', mainChat: constObservable(upcastPartial<IChat>({ resource })) });
 			},
-		});
+		}));
+		stubMissingSessionHostsFromSessionsService(instantiationService);
 		if (!CommandsRegistry.getCommand(NEW_SESSION_IN_AGENTS_WINDOW_COMMAND_ID)) {
 			store.add(registerAction2(NewChatInSessionsWindowAction));
 		}
@@ -58,14 +78,15 @@ suite('NewChatInSessionsWindowAction', () => {
 		assert.ok(command);
 		return {
 			opened,
+			selectedModels,
 			get navigations() { return navigations; },
 			run: (args: INewSessionInAgentsWindowOptions) => instantiationService.invokeFunction(command.handler, args),
 		};
 	}
 
 	test('shows in the title bar in place of the hidden sessions list of the main window, and of an editor window as before, never in a chat window', () => {
-		const menu = new NewChatInSessionsWindowAction().desc.menu;
-		const when = (Array.isArray(menu) ? menu : [menu]).find(item => item?.id === Menus.TitleBarLeftLayout)?.when;
+		store.add(appendNewSessionTitleBarMenuItem());
+		const when = MenuRegistry.getMenuItems(AgentsWindowMenus.TitleBarLeftLayout).filter(isIMenuItem).find(item => item.command.id === NEW_SESSION_ACTION_ID)?.when;
 		// A chat window has layout modes; the main window and editor windows have none.
 		const shows = (window: { auxiliary: boolean; layoutMode?: string }) => !!when?.evaluate(new class extends mock<IContext>() {
 			override getValue<T>(key: string): T | undefined {
@@ -110,6 +131,18 @@ suite('NewChatInSessionsWindowAction', () => {
 		}]);
 	});
 
+	test('starts a workspace-less session on a requested model its agent offers, and on its own default otherwise', async () => {
+		const offered = createCommand({ offersModel: true });
+		await offered.run({ noWorkspace: true, modelId: 'copilot:opus' });
+		await offered.run({ noWorkspace: true });
+		const notOffered = createCommand();
+		await notOffered.run({ noWorkspace: true, modelId: 'copilot:opus' });
+		assert.deepStrictEqual({ offered: offered.selectedModels, notOffered: notOffered.selectedModels }, {
+			offered: [`session-1 ${resource} resolved:copilot:opus chosen`],
+			notOffered: [],
+		});
+	});
+
 	test('keeps default target selection when there is no active session', async () => {
 		const fixture = createCommand();
 		await fixture.run({ noWorkspace: true });
@@ -118,6 +151,7 @@ suite('NewChatInSessionsWindowAction', () => {
 
 	test('uses the provider creation target instead of the active backend workspace', async () => {
 		const instantiationService = store.add(new TestInstantiationService());
+		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => undefined });
 		const backendResource = URI.parse('remote-provider:/existing');
 		const backendFolder = URI.parse('vscode-agent-host://sandbox/repo');
 		const creationTarget = { providerId: 'cloud-creator', folderUri: URI.parse('github-remote-file://github/owner/repo/HEAD') };
@@ -130,16 +164,17 @@ suite('NewChatInSessionsWindowAction', () => {
 			getNewSessionTarget: (providerId, sessionResource) => providerId === 'sandbox-backend' && isEqual(sessionResource, backendResource) ? creationTarget : undefined,
 			isNewSessionTargetAvailable: (folder, target) => isEqual(folder, creationTarget.folderUri) && target?.providerId === creationTarget.providerId,
 		});
-		instantiationService.stub(ISessionsService, {
-			activeSession: constObservable(upcastPartial<IActiveSession>({
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+			activeSession: constObservable(upcastPartial<ITestSessionWithChat>({
 				providerId: 'sandbox-backend', sessionType: 'copilot', resource: backendResource,
 				workspace: constObservable(upcastPartial<ISessionWorkspace>({ uri: backendFolder })),
 			})),
 			openNewSession: async options => {
 				opened.push(options);
-				return { session: upcastPartial<IActiveSession>({ resource }), trustDeclined: false };
+				return { session: upcastPartial<ITestSessionWithChat>({ resource }), trustDeclined: false };
 			},
-		});
+		}));
+		stubMissingSessionHostsFromSessionsService(instantiationService);
 		const result = await instantiationService.invokeFunction(accessor => new NewChatInSessionsWindowAction().run(accessor));
 		assert.deepStrictEqual({ result, opened }, {
 			result: resource,
@@ -151,6 +186,26 @@ suite('NewChatInSessionsWindowAction', () => {
 		const fixture = createCommand({ available: false, active: true });
 		await assert.rejects(async () => fixture.run({ noWorkspace: true, agentHostProvider: 'copilotcli' }), /unavailable/);
 		assert.deepStrictEqual(fixture.opened, []);
+	});
+
+	test('New Session stows and clears before reusing the composer, but not when opening to the side', async () => {
+		const instantiationService = store.add(new TestInstantiationService());
+		const calls: string[] = [];
+		instantiationService.stub(INewSessionComposerService, { notifyUserNavigation() { } });
+		instantiationService.stub(ISessionDraftsService, { stowAndClear: () => { calls.push('save and clear'); return undefined; } });
+		instantiationService.stub(ICustomViewService, { activeCustomView: constObservable(undefined) });
+		instantiationService.stub(IWindowCanvasService, { openNewSession: () => undefined });
+		instantiationService.stub(ISessionsProvidersService, { getProvider: () => undefined });
+		instantiationService.stub(ISessionsManagementService, {});
+		instantiationService.stub(ISessionsService, upcastPartial<ITestSessionsService>({
+			activeSession: constObservable(undefined),
+			openNewSession: async () => { calls.push('open'); return { session: undefined, trustDeclined: false }; },
+		}));
+		stubMissingSessionHostsFromSessionsService(instantiationService);
+		for (const toSide of [false, true]) {
+			await instantiationService.invokeFunction(accessor => new NewChatInSessionsWindowAction().run(accessor, { toSide }));
+		}
+		assert.deepStrictEqual(calls, ['save and clear', 'open', 'open']);
 	});
 
 	test('surfaces failure to create an explicitly targeted session', async () => {

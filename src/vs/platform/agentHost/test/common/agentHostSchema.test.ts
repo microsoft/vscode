@@ -37,6 +37,7 @@ suite('agentHostSchema', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxSource,
 		].sort());
 	});
 

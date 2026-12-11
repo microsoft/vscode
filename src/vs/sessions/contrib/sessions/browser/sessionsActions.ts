@@ -12,45 +12,58 @@ import { KeyChord, KeyCode, KeyMod } from '../../../../base/common/keyCodes.js';
 import { Disposable, DisposableStore, IDisposable, MutableDisposable, toDisposable } from '../../../../base/common/lifecycle.js';
 import { autorun, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../base/common/observable.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
+import { IExtUri } from '../../../../base/common/resources.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { hasKey } from '../../../../base/common/types.js';
 import { EditorContextKeys } from '../../../../editor/common/editorContextKeys.js';
 import { localize, localize2 } from '../../../../nls.js';
-import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction } from '../../../../platform/actions/common/actions.js';
+import { Action2, MenuRegistry, MenuId, registerAction2, MenuItemAction, SubmenuItemAction } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
+import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService, isConfigured } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { InputFocusedContext } from '../../../../platform/contextkey/common/contextkeys.js';
-import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+import { IChatWindow, IChatWindowService } from '../../../../workbench/contrib/chatWindow/browser/chatWindow.js';
+import { openChatInWindow } from '../../chatWindow/browser/openChatInWindow.js';
 import { IKeybindingService } from '../../../../platform/keybinding/common/keybinding.js';
-import { KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+import { IKeybindings, KeybindingsRegistry, KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { WorkbenchListFocusContextKey } from '../../../../platform/list/browser/listService.js';
 import { ILogService } from '../../../../platform/log/common/log.js';
 import { observableConfigValue } from '../../../../platform/observable/common/platformObservableUtils.js';
 import { IUriIdentityService } from '../../../../platform/uriIdentity/common/uriIdentity.js';
 import { IWorkbenchContribution } from '../../../../workbench/common/contributions.js';
 import { IQuickInputService, IQuickPickItem, IQuickPickSeparator } from '../../../../platform/quickinput/common/quickInput.js';
-import { ActiveEditorContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
+import { ActiveEditorContext, ChordRepeatContext, EditorAreaFocusContext, FocusedViewContext, IsAuxiliaryWindowContext, IsSessionsWindowContext, LayoutModeContext } from '../../../../workbench/common/contextkeys.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../workbench/services/layout/browser/layoutService.js';
 import { IViewsService } from '../../../../workbench/services/views/common/viewsService.js';
 import { getQuickNavigateHandler, inQuickPickContext } from '../../../../workbench/browser/quickaccess.js';
-import { Menus, SessionHeaderMenus } from '../../../browser/menus.js';
-import { SessionsCategories } from '../../../common/categories.js';
-import { CanGoBackContext, CanGoForwardContext, MultipleSessionsVisibleContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionIsMaximizedContext, SessionIsStickyContext, SessionsFocusContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionsWelcomeVisibleContext, SessionIdContext, SessionHasMultipleCommittedChatsContext, SessionHasMultipleOpenChatsContext, SessionsPickerVisibleContext, SessionActiveChatIsClosableContext, SessionFocusedChatIsRenameTargetContext, SessionActiveChatIsDeletableContext, SessionActiveChatIsUntitledContext, SessionChatsPickerVisibleContext, SessionActiveChatHasSideChatsContext, SessionActiveChatResourceContext, SessionsTitleBarNewSessionEnabledContext, SessionsEditorScopeContext, SessionsHasClosedItemContext, IsNewChatSessionContext, SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionHeaderActiveChatIsPinnedContext, SessionHeaderShowsChatContext, SessionHeaderTargetsChatContext, SessionItemIsMultiSelectionContext, IsPhoneLayoutContext, SessionToolbarShowsSessionContext } from '../../../common/contextkeys.js';
-import { ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_FOCUS_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../common/sessionCommands.js';
-import { IActiveSession, ISessionsManagementService } from '../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsService } from '../../../services/sessions/browser/sessionsService.js';
-import { WindowCanvasInput } from '../../../services/canvas/browser/windowCanvasService.js';
-import { ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, isSideChatOf, ISession, SessionStatus, SessionWorkspaceKind } from '../../../services/sessions/common/session.js';
-import { ISessionsPartService } from '../../../services/sessions/browser/sessionsPartService.js';
-import { ISessionsListModelService } from '../../../services/sessions/browser/sessionsListModelService.js';
-import { $, append, EventHelper, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
-import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { Menus, SessionHeaderMenus } from '../../../../workbench/contrib/sessions/browser/menus.js';
+import { AgentsWindowMenus } from '../../../browser/agentsWindowMenus.js';
+import { SessionsCategories } from '../../../../workbench/contrib/sessions/common/categories.js';
+import { CanGoBackContext, CanGoForwardContext, MultipleSessionsVisibleContext, SessionIsArchivedContext, SessionIsCreatedContext, SessionHasSplitChatsContext, SessionIsMaximizedContext, SessionIsStickyContext, SessionsFocusContext, SessionSupportsMultipleChatsContext, SessionSupportsRenameContext, SessionsWelcomeVisibleContext, SessionIdContext, SessionHasMultipleCommittedChatsContext, SessionHasMultipleOpenChatsContext, SessionsPickerVisibleContext, SessionActiveChatIsClosableContext, SessionFocusedChatIsRenameTargetContext, SessionActiveChatIsDeletableContext, SessionActiveChatIsUntitledContext, SessionChatsPickerVisibleContext, SessionActiveChatHasSideChatsContext, SessionActiveChatResourceContext, SessionsEditorScopeContext, SessionsHasClosedItemContext, IsNewChatSessionContext, SESSIONS_LIST_PROMOTE_NEW_CHAT_ACTION_DEFAULT, SessionsListPromoteNewChatActionContext, SessionHeaderActiveChatIsPinnedContext, SessionHeaderShowsChatContext, SessionHeaderTargetsChatContext, SessionInChatEditorContext, SessionItemIsMultiSelectionContext, IsPhoneLayoutContext, SessionToolbarShowsSessionContext, SessionsListRearrangeContext } from '../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { SessionsTitleBarNewSessionEnabledContext } from '../../../common/agentsWindowContextKeys.js';
+import { ARRANGE_SESSIONS_COMMAND_ID, CLOSE_CHAT_COMMAND_ID, CLOSE_OTHER_CHATS_COMMAND_ID, CLOSE_SESSION_COMMAND_ID, DETACH_CHAT_COMMAND_ID, EVEN_SESSION_SIZES_COMMAND_ID, FOCUS_ACTIVE_SESSION_COMMAND_ID, FOCUS_NEXT_CHAT_GROUP_COMMAND_ID, FOCUS_PREVIOUS_CHAT_GROUP_COMMAND_ID, MOVE_CHAT_TO_NEXT_GROUP_COMMAND_ID, MOVE_CHAT_TO_PREVIOUS_GROUP_COMMAND_ID, RENAME_CHAT_COMMAND_ID, RENAME_SESSION_COMMAND_ID, SESSION_GRID_DOCK_COMMANDS, SESSION_GRID_FOCUS_COMMANDS, SESSION_GRID_MOVE_COMMANDS, SPLIT_CHAT_GROUP_DOWN_COMMAND_ID, SPLIT_CHAT_GROUP_RIGHT_COMMAND_ID, TOGGLE_MAXIMIZE_SESSION_COMMAND_ID, TOGGLE_PIN_CHAT_COMMAND_ID, TOGGLE_PIN_SESSION_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/sessionCommands.js';
+import { ISessionsManagementService } from '../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISideChatPlacementService } from '../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
+import { ISessionsService } from '../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { getWindowHost, IFocusedSessionHostService, ISessionHost, SessionHostKind } from '../../../../workbench/services/sessions/browser/sessionHost.js';
+import { IChatWidgetService } from '../../../../workbench/contrib/chat/browser/chat.js';
+import { IChatHostOpenerService } from '../../../../workbench/services/sessions/browser/chatHostOpener.js';
+import { ISessionCommandTarget, resolveCommandOriginHost, resolveGridCommandPane, resolveGridCommandView, resolvePaneCommandTarget, resolveSessionCommandTarget } from '../../../../workbench/contrib/sessions/browser/sessionCommandTarget.js';
+import { WindowCanvasInput } from '../../../../workbench/contrib/sessions/browser/windowCanvas.js';
+import { ChatOriginKind, getChatCapabilities, getGitHubPullRequestRefs, getHighestPriorityPullRequestIcon, getSessionPresentationWorkspace, getSessionWorkspaceKind, getUntitledSessionTitle, IChat, isSideChatOf, ISession, SessionStatus, SessionWorkspaceKind } from '../../../../workbench/services/sessions/common/session.js';
+import { ISessionsPartService } from '../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { ISessionsListModelService } from '../../../../workbench/contrib/sessions/browser/sessionsListModelService.js';
+import { $, append, EventHelper, EventLike, getWindow, isMouseEvent, ModifierKeyEmitter, reset } from '../../../../base/browser/dom.js';
+import { BaseActionViewItem, IActionViewItemOptions } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
+import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
+import { NewSplitButtonActionViewItem } from '../../../../workbench/contrib/sessions/browser/newSplitButton/newSplitButtonActionViewItem.js';
 import { Button } from '../../../../base/browser/ui/button/button.js';
 import { HoverPosition } from '../../../../base/browser/ui/hover/hoverWidget.js';
 import { KeybindingLabel } from '../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
-import { IAction } from '../../../../base/common/actions.js';
+import { IAction, toAction } from '../../../../base/common/actions.js';
 import { isWeb, OS } from '../../../../base/common/platform.js';
 import { IEnvironmentService } from '../../../../platform/environment/common/environment.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -61,28 +74,65 @@ import { defaultButtonStyles } from '../../../../platform/theme/browser/defaultS
 import { markOnboardingTarget } from '../../../../workbench/contrib/onboarding/browser/spotlight/onboardingTarget.js';
 import { IWorkbenchAssignmentService } from '../../../../workbench/services/assignment/common/assignmentService.js';
 import { registerViewNavigationCommand } from '../../../../workbench/browser/actions/navigationActions.js';
-import { agentsNewSessionButtonBackground, agentsNewSessionButtonBorder, agentsNewSessionButtonForeground, agentsNewSessionButtonHoverBackground } from '../../../common/theme.js';
-import { logSessionsInteraction, SessionsInteractionSource } from '../../../common/sessionsTelemetry.js';
-import { NEW_SESSION_ACTION_ID } from '../../chat/common/constants.js';
+import { agentsNewSessionButtonBackground, agentsNewSessionButtonBorder, agentsNewSessionButtonForeground, agentsNewSessionButtonHoverBackground } from '../../../../workbench/contrib/sessions/common/theme.js';
+import { logSessionsInteraction, SessionsInteractionSource } from '../../../../workbench/contrib/sessions/common/sessionsTelemetry.js';
+import { NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID } from '../../../../workbench/contrib/sessions/common/chatConstants.js';
+import { IWindowCommandContext } from '../../../../workbench/common/windowCommandContext.js';
 import { groupSessionsForPicker } from './sessionsPicker.js';
-import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../browser/sessionConversationGroups.js';
-import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsList, SessionsListFocusedChatItemContext } from './views/sessionsList.js';
-import { SessionsView, SessionsViewId } from './views/sessionsView.js';
+import { getSessionConversationActionId, SESSION_CONVERSATION_SIDE_CHATS_GROUP } from '../../../../workbench/contrib/sessions/browser/sessionConversationGroups.js';
+import { SessionsList } from '../../../../workbench/contrib/sessions/browser/views/sessionsList.js';
+import { ISessionChatItem, SessionChatItemCanDeleteContext, SessionChatItemCanMoveContext, SessionChatItemCanRenameContext, SessionChatItemHasMoveDestinationContext, SessionChatItemIsUntitledContext, SessionItemHasMoveDestinationContext, SessionItemInExternalSectionContext, SessionItemIsCloudContext, SessionsGrouping, SessionsListFocusedChatItemContext } from '../../../../workbench/contrib/sessions/browser/views/sessionsListCommon.js';
+import { SessionsView, SessionsViewGroupingContext, SessionsViewId } from '../../../../workbench/contrib/sessions/browser/views/sessionsView.js';
 import './media/newSessionActionViewItem.css';
-import { INewSessionComposerService } from '../../chat/browser/newSessionComposerService.js';
-import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../common/sessionConfig.js';
+import { INewSessionComposerService } from '../../../../workbench/contrib/sessions/browser/newSessionComposerService.js';
+import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { Direction } from '../../../../base/browser/ui/grid/grid.js';
 import { ChatContextKeys } from '../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { ChatMoveSettingId } from '../../../../platform/agentHost/common/agentHostChatMove.js';
 import { IChatEntitlementService } from '../../../../workbench/services/chat/common/chatEntitlementService.js';
 import { INotificationService } from '../../../../platform/notification/common/notification.js';
-import { getChatMoveDestinations, getSessionMoveDestinations, isChatMoveDndEnabled, isCrossAgentChatMoveEnabled, ISessionsListMoveDestination, runSessionsListMove, SessionsListMove } from './views/sessionsListChatMove.js';
+import { getChatMoveDestinations, getSessionMoveDestinations, isChatMoveDndEnabled, isCrossAgentChatMoveEnabled, ISessionsListMoveDestination, runSessionsListMove, SessionsListMove } from '../../../../workbench/contrib/sessions/browser/views/sessionsListChatMove.js';
 
 export const NEW_SESSION_BUTTON_STYLE_SETTING = 'sessions.newSessionButton.style';
 export const NEW_SESSION_BUTTON_STYLE_TREATMENT = 'agentSessionsNewSessionButtonStyle';
 export type NewSessionButtonStyle = 'default' | 'lightweight' | 'lightweightWithKeybindingBackground';
 
 // -- Show Sessions Picker --
+
+/** The chat window of `host`, by the host of its window: none for the main window. */
+export function getChatWindowOfHost(host: ISessionHost | undefined, chatWindowService: IChatWindowService): IChatWindow | undefined {
+	const windowHost = host && getWindowHost(host);
+	const windowId = windowHost?.kind === SessionHostKind.ChatWindow ? windowHost.windowId.get() : undefined;
+	return windowId === undefined ? undefined : chatWindowService.getWindow(windowId);
+}
+
+/** The chat window the Sessions picker runs in, by the host it runs for: what it opens there opens in that window. */
+export function getSessionsPickerChatWindow(target: ISessionCommandTarget | undefined, chatWindowService: IChatWindowService): IChatWindow | undefined {
+	return getChatWindowOfHost(target?.host, chatWindowService);
+}
+
+/**
+ * Opens `session`, picked in the Sessions picker of the chat window `window`, as a tab of that window, as opening a chat in
+ * a window does: beside the window's active chat, in a group of its own, to the side; where it shows in a window already,
+ * there.
+ */
+export function openPickedSessionInChatWindow(accessor: ServicesAccessor, session: ISession, window: IChatWindow, options: { readonly preserveFocus: boolean; readonly toSide: boolean }): Promise<void> {
+	return openChatInWindow(accessor, session, undefined, { window, preserveFocus: options.preserveFocus, beside: options.toSide ? window.chat.get() : undefined });
+}
+
+/**
+ * Opens a new session, picked in the Sessions picker: in the chat window `window` it runs in, as a new session of that
+ * window, as a tab of its active chat or beside it to the side; elsewhere in the main window.
+ */
+export async function openPickedNewSession(accessor: ServicesAccessor, window: IChatWindow | undefined, options: { readonly preserveFocus: boolean; readonly toSide: boolean }): Promise<void> {
+	if (window) {
+		await accessor.get(IChatWindowService).openNewChat(window, { beside: options.toSide, preserveFocus: options.preserveFocus });
+		return;
+	}
+	const sessionsService = accessor.get(ISessionsService);
+	sessionsService.openNewSession();
+	sessionsService.focusActiveSession();
+}
 
 export const SHOW_SESSIONS_PICKER_COMMAND_ID = 'sessions.showSessionsPicker';
 
@@ -105,13 +155,16 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 	override async run(accessor: ServicesAccessor) {
 		const sessionsService = accessor.get(ISessionsService);
 		const quickInputService = accessor.get(IQuickInputService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
 		const sessionsListModelService = accessor.get(ISessionsListModelService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const contextKeyService = accessor.get(IContextKeyService);
 		const composerService = accessor.get(INewSessionComposerService);
 
-		const activeSessionId = sessionsService.activeSession.get()?.sessionId;
+		const instantiationService = accessor.get(IInstantiationService);
+		const target = resolveSessionCommandTarget(accessor, []);
+		const activeSessionId = target?.session?.sessionId;
+		// Picked in a chat window, a session opens as a tab of that window
+		const chatWindow = getSessionsPickerChatWindow(target, accessor.get(IChatWindowService));
 
 		interface ISessionPickItem extends IQuickPickItem {
 			session?: ISession;
@@ -137,11 +190,11 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 			// workspace icon under the title text (the status icon sits in the
 			// left gutter).
 			const detailParts: string[] = [];
-			if (workspace?.label) {
-				const presentationWorkspace = getSessionPresentationWorkspace(session, reader);
+			const presentationWorkspace = workspace?.label ? getSessionPresentationWorkspace(session, reader) : undefined;
+			if (presentationWorkspace?.label) {
 				const kind = getSessionWorkspaceKind(presentationWorkspace);
-				const workspaceIcon = presentationWorkspace?.typeIcon ?? (kind === SessionWorkspaceKind.Virtual ? Codicon.cloud : kind === SessionWorkspaceKind.Folder ? Codicon.folder : Codicon.worktree);
-				detailParts.push(`$(${Codicon.blank.id}) $(${workspaceIcon.id}) ${workspace.label}`);
+				const workspaceIcon = presentationWorkspace.typeIcon ?? (kind === SessionWorkspaceKind.Virtual ? Codicon.cloud : kind === SessionWorkspaceKind.Folder ? Codicon.folder : Codicon.worktree);
+				detailParts.push(`$(${Codicon.blank.id}) $(${workspaceIcon.id}) ${presentationWorkspace.label}`);
 			} else {
 				detailParts.push(`$(${Codicon.blank.id})`);
 			}
@@ -162,6 +215,8 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		picker.canAcceptInBackground = true;
 		// Match on the detail row too so sessions can be found by their folder.
 		picker.matchOnDetail = true;
+		// Keep recency order and groups when filtering instead of re-sorting by label match.
+		picker.sortByLabel = false;
 
 		const disposables = new DisposableStore();
 		disposables.add(picker);
@@ -213,8 +268,13 @@ registerAction2(class ShowSessionsPickerAction extends Action2 {
 		const openSelected = (selected: ISessionPickItem, inBackground: boolean, toSide: boolean): void => {
 			composerService.notifyUserNavigation();
 			if (!selected.session) {
-				sessionsService.openNewSession();
-				sessionsPartService.focusSession(sessionsService.activeSession.get());
+				void instantiationService.invokeFunction(accessor => openPickedNewSession(accessor, chatWindow, { preserveFocus: inBackground, toSide })).catch(onUnexpectedError);
+				return;
+			}
+
+			if (chatWindow) {
+				const session = selected.session;
+				void instantiationService.invokeFunction(accessor => openPickedSessionInChatWindow(accessor, session, chatWindow, { preserveFocus: inBackground, toSide })).catch(onUnexpectedError);
 				return;
 			}
 
@@ -304,12 +364,12 @@ registerAction2(class GoBackAction extends Action2 {
 				when: ContextKeyExpr.and(sessionNavigationWhen, InputFocusedContext.negate(), EditorContextKeys.textInputFocus.negate()),
 			}],
 			menu: [{
-				id: Menus.TitleBarCenterLeft,
+				id: AgentsWindowMenus.TitleBarCenterLeft,
 				group: 'navigation',
 				order: 1,
 				when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), SessionsWelcomeVisibleContext.toNegated()),
 			}, {
-				id: Menus.GoMenu,
+				id: AgentsWindowMenus.GoMenu,
 				group: '1_history_nav',
 				order: 1,
 			}]
@@ -350,12 +410,12 @@ registerAction2(class GoForwardAction extends Action2 {
 				when: ContextKeyExpr.and(sessionNavigationWhen, InputFocusedContext.negate(), EditorContextKeys.textInputFocus.negate()),
 			}],
 			menu: [{
-				id: Menus.TitleBarCenterLeft,
+				id: AgentsWindowMenus.TitleBarCenterLeft,
 				group: 'navigation',
 				order: 2,
 				when: ContextKeyExpr.and(IsAuxiliaryWindowContext.toNegated(), SessionsWelcomeVisibleContext.toNegated()),
 			}, {
-				id: Menus.GoMenu,
+				id: AgentsWindowMenus.GoMenu,
 				group: '1_history_nav',
 				order: 2,
 			}]
@@ -377,34 +437,45 @@ registerAction2(class FocusActiveSessionAction extends Action2 {
 			f1: true,
 			category: SessionsCategories.Sessions,
 			keybinding: {
-				// Must outrank the workbench `workbench.action.chat.open` binding
+				// Like Open Chat (Agent) in editor windows. Must outrank its binding
 				// (WorkbenchContrib) so that in the sessions window the chord
 				// focuses the active session. Using the normal open chat action will not work for new session views.
+				// The Open Chat and Toggle Chat chord opens the Sessions view instead.
 				weight: KeybindingWeight.SessionsContrib,
-				primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyI,
-				secondary: [KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyI],
-				mac: {
-					primary: KeyMod.CtrlCmd | KeyMod.WinCtrl | KeyCode.KeyI,
-					secondary: [KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyI]
-				},
+				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyI,
 				linux: {
-					primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.KeyI,
-					secondary: [KeyMod.CtrlCmd | KeyMod.Alt | KeyMod.Shift | KeyCode.KeyI]
+					primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyMod.Shift | KeyCode.KeyI
 				},
 			},
 		});
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
-		const sessionsPartService = accessor.get(ISessionsPartService);
-		const sessionsService = accessor.get(ISessionsService);
-		sessionsPartService.focusSession(sessionsService.activeSession.get());
+		// In a chat window, the input of the chat its host shows, in that window; never another window's.
+		const host = resolveSessionCommandTarget(accessor, [])?.host;
+		if (host && getWindowHost(host).kind === SessionHostKind.ChatWindow) {
+			const chat = host.chat.get();
+			const widget = chat && accessor.get(IChatWidgetService).getWidgetBySessionResource(chat.resource);
+			widget?.focusInput();
+			return;
+		}
+		accessor.get(ISessionsService).focusActiveSession();
 	}
 });
 
+/**
+ * The Sessions grid shows in the main window only. Its commands are not enabled in a chat window, whose chats are editors
+ * with the editor groups' own commands, and do nothing while a chat window is the focused host, rather than act on the
+ * main window's grid.
+ */
+const sessionGridWindowWhen = IsAuxiliaryWindowContext.toNegated();
+
+function isChatWindowFocused(accessor: ServicesAccessor): boolean {
+	return accessor.get(IFocusedSessionHostService).getFocusedHost()?.kind === SessionHostKind.ChatWindow;
+}
+
 function withActiveSessionView(accessor: ServicesAccessor, action: (view: NonNullable<ReturnType<ISessionsPartService['getSessionView']>>) => void): void {
-	const sessionsService = accessor.get(ISessionsService);
-	const view = accessor.get(ISessionsPartService).getSessionView(sessionsService.activeSession.get());
+	const view = resolveGridCommandView(accessor);
 	if (view) {
 		action(view);
 	}
@@ -417,6 +488,7 @@ registerAction2(class FocusPreviousChatGroupAction extends Action2 {
 			title: localize2('focusPreviousChatGroup', "Focus Previous Chat Group"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 			keybinding: {
 				weight: KeybindingWeight.SessionsContrib,
 				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.LeftArrow),
@@ -437,6 +509,7 @@ registerAction2(class FocusNextChatGroupAction extends Action2 {
 			title: localize2('focusNextChatGroup', "Focus Next Chat Group"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 			keybinding: {
 				weight: KeybindingWeight.SessionsContrib,
 				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.RightArrow),
@@ -457,6 +530,7 @@ registerAction2(class SplitChatGroupRightAction extends Action2 {
 			title: localize2('splitChatGroupRight', "Split Chat Group Right"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 		});
 	}
 
@@ -472,6 +546,7 @@ registerAction2(class SplitChatGroupDownAction extends Action2 {
 			title: localize2('splitChatGroupDown', "Split Chat Group Down"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 		});
 	}
 
@@ -487,6 +562,7 @@ registerAction2(class MoveChatToPreviousGroupAction extends Action2 {
 			title: localize2('moveChatToPreviousGroup', "Move Chat to Previous Group"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 		});
 	}
 
@@ -502,6 +578,7 @@ registerAction2(class MoveChatToNextGroupAction extends Action2 {
 			title: localize2('moveChatToNextGroup', "Move Chat to Next Group"),
 			f1: true,
 			category: SessionsCategories.Sessions,
+			precondition: sessionGridWindowWhen,
 		});
 	}
 
@@ -517,15 +594,17 @@ registerAction2(class DetachChatAction extends Action2 {
 			title: localize2('detachChat', "Detach Chat into New Pane"),
 			f1: true,
 			category: SessionsCategories.Sessions,
-			precondition: ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, SessionIsCreatedContext, SessionActiveChatIsClosableContext),
+			precondition: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, ChatContextKeys.enabled, SessionIsCreatedContext, SessionActiveChatIsClosableContext),
 		});
 	}
 
 	override async run(accessor: ServicesAccessor): Promise<void> {
-		const service = accessor.get(ISessionsService);
-		const session = service.activeSession.get();
-		if (session) {
-			await service.detachChat(session, session.activeChat.get().resource);
+		const sessionsService = accessor.get(ISessionsService);
+		const view = resolveGridCommandView(accessor);
+		const pane = view && sessionsService.getPaneOfHost(view.host);
+		const chat = pane?.chat.get();
+		if (pane && chat) {
+			await sessionsService.detachChat(pane, chat.resource);
 		}
 	}
 });
@@ -533,6 +612,7 @@ registerAction2(class DetachChatAction extends Action2 {
 // -- Focus Nth Session in the Grid (Cmd/Ctrl+1..9) --
 // Mirrors VS Code's "Focus Editor Group N": Ctrl/Cmd+1..8 focus that grid slot
 // and Ctrl/Cmd+9 focuses the LAST slot. Does nothing when the slot doesn't exist.
+// While an editor part has focus, the keys stay with its own editor group commands.
 
 for (let index = 0; index < 9; index++) {
 	const position = index + 1;
@@ -546,26 +626,28 @@ for (let index = 0; index < 9; index++) {
 					: localize2('focusSessionInGrid', "Focus Session {0} in Grid", position),
 				f1: true,
 				category: SessionsCategories.Sessions,
+				precondition: sessionGridWindowWhen,
 				keybinding: {
 					weight: KeybindingWeight.SessionsContrib,
 					primary: KeyMod.CtrlCmd | (KeyCode.Digit1 + index),
-					when: IsSessionsWindowContext,
+					when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.negate()),
 				},
 			});
 		}
 
 		override async run(accessor: ServicesAccessor): Promise<void> {
+			if (isChatWindowFocused(accessor)) {
+				return;
+			}
 			const sessionsService = accessor.get(ISessionsService);
 			const sessionsPartService = accessor.get(ISessionsPartService);
 
-			const target = sessionsPartService.getSessionAtPosition(isLast ? -1 : index);
-			if (target === undefined) {
+			const pane = sessionsPartService.getPaneAtPosition(isLast ? -1 : index);
+			if (!pane) {
 				return;
 			}
-
-			const session = target ?? undefined;
-			sessionsService.setActive(session);
-			sessionsPartService.focusSession(session);
+			sessionsService.activatePane(pane);
+			sessionsPartService.focusPane(pane);
 		}
 	});
 }
@@ -693,7 +775,7 @@ registerAction2(class RenameChatAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, context?: IChatRenameContext | IActiveSession, chat?: IChat): Promise<void> {
+	override async run(accessor: ServicesAccessor, context?: IChatRenameContext | ISession, chat?: IChat, ...rest: unknown[]): Promise<void> {
 		let renameContext: IChatRenameContext | undefined;
 		if (context && hasKey(context, { session: true })) {
 			renameContext = context;
@@ -707,7 +789,7 @@ registerAction2(class RenameChatAction extends Action2 {
 				return;
 			}
 		}
-		if (renameContext?.inline && accessor.get(ISessionsPartService).getSessionView(renameContext.session)?.startChatTitleEditing(renameContext.chat.resource)) {
+		if (renameContext?.inline && resolvePaneCommandTarget(accessor, [context, chat, ...rest])?.view?.startChatTitleEditing(renameContext.chat.resource)) {
 			return;
 		}
 		if (!renameContext && accessor.get(ISessionsPartService).getFocusedSessionView()?.startFocusedChatTitleEditing?.()) {
@@ -783,7 +865,7 @@ registerAction2(class PromoteChatToSessionAction extends Action2 {
 			menu: [{
 				id: Menus.SessionChatItemContext,
 				group: '2_organize',
-				order: 3,
+				order: 4,
 				when: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${ChatMoveSettingId.Enabled}`, true), ChatContextKeys.enabled, SessionChatItemCanMoveContext),
 			}],
 		});
@@ -799,7 +881,7 @@ registerAction2(class PromoteChatToSessionAction extends Action2 {
 		const sessionsList = getSessionsList(accessor);
 		// Like a drop on the list, reveal and select the new session in the list once it shows it.
 		return runSessionsListMove(move, sessionsManagementService, accessor.get(INotificationService), accessor.get(ILogService), {
-			watch: sessionsList && (watched => sessionsList.watchMoveForReveal(watched)),
+			watch: sessionsList && (watched => sessionsList.watchMove(watched)),
 		});
 	}
 });
@@ -838,7 +920,7 @@ function getMoveRunner(accessor: ServicesAccessor): (move: SessionsListMove) => 
 	const logService = accessor.get(ILogService);
 	const sessionsList = getSessionsList(accessor);
 	return move => runSessionsListMove(move, sessionsManagementService, notificationService, logService, {
-		watch: sessionsList && (watched => sessionsList.watchMoveForReveal(watched)),
+		watch: sessionsList && (watched => sessionsList.watchMove(watched)),
 	});
 }
 
@@ -850,8 +932,8 @@ registerAction2(class MoveChatToSessionAction extends Action2 {
 			f1: false,
 			menu: [{
 				id: Menus.SessionChatItemContext,
-				group: '1_move',
-				order: 2,
+				group: '2_organize',
+				order: 3,
 				when: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${ChatMoveSettingId.Enabled}`, true), ChatContextKeys.enabled, SessionChatItemCanMoveContext, SessionChatItemHasMoveDestinationContext),
 			}],
 		});
@@ -895,8 +977,8 @@ registerAction2(class MoveSessionIntoSessionAction extends Action2 {
 			precondition: SessionItemIsMultiSelectionContext.negate(),
 			menu: [{
 				id: MenuId.SessionItemContextMenu,
-				group: '1_move',
-				order: 1,
+				group: '2_organize',
+				order: 3,
 				when: ContextKeyExpr.and(ContextKeyExpr.equals(`config.${ChatMoveSettingId.Enabled}`, true), ChatContextKeys.enabled, SessionItemHasMoveDestinationContext),
 			}],
 		});
@@ -979,7 +1061,7 @@ registerAction2(class AddChatToSessionAction extends Action2 {
 				// Like Cmd/Ctrl+T in a browser — opens a new chat tab within the
 				// active session. Scoped so it does not steal the shortcut outside
 				// the agents window or when the session does not support multiple chats.
-				when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), SessionIsCreatedContext, SessionSupportsMultipleChatsContext, SessionIsArchivedContext.negate()),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), SessionIsCreatedContext, SessionSupportsMultipleChatsContext, SessionIsArchivedContext.negate()),
 				primary: KeyMod.CtrlCmd | KeyCode.KeyT,
 			},
 			menu: [{
@@ -996,16 +1078,20 @@ registerAction2(class AddChatToSessionAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, context?: ISession | ISession[]): Promise<void> {
+	override async run(accessor: ServicesAccessor, context?: ISession | ISession[], ...rest: unknown[]): Promise<void> {
 		const sessionsService = accessor.get(ISessionsService);
 		const sessionsPartService = accessor.get(ISessionsPartService);
-		const target = Array.isArray(context) ? context[0] : context ?? sessionsService.activeSession.get();
+		const target = Array.isArray(context) ? context[0] : context ?? resolveGridCommandView(accessor)?.getSession();
 		if (!target) {
 			return;
 		}
-		await sessionsService.openNewChatInSession(target);
-		const activeSession = sessionsService.activeSession.get();
-		sessionsPartService.focusSession(activeSession?.sessionId === target.sessionId ? activeSession : undefined);
+		await sessionsService.openNewChatInSession(target, { from: resolveCommandOriginHost(accessor, [context, ...rest]) });
+		const activePane = sessionsService.activePane.get();
+		if (activePane && activePane.session.get()?.sessionId === target.sessionId) {
+			sessionsPartService.focusPane(activePane);
+		} else {
+			sessionsPartService.focusNewSessionSlot();
+		}
 	}
 });
 
@@ -1013,21 +1099,22 @@ function navigateChatTab(accessor: ServicesAccessor, direction: 'next' | 'previo
 	const sessionsService = accessor.get(ISessionsService);
 	const sessionsPartService = accessor.get(ISessionsPartService);
 	const extUri = accessor.get(IUriIdentityService).extUri;
-	const session = sessionsService.activeSession.get();
-	if (!session) {
+	const target = resolveGridCommandPane(accessor);
+	if (!target) {
 		return;
 	}
-	const tabs = session.visibleChatTabs.get();
+	const { pane, session, host } = target;
+	const tabs = pane.tabs.visibleChatTabs.get();
 	if (tabs.length < 2) {
 		return;
 	}
-	const activeChat = session.activeChat.get();
+	const activeChat = pane.chat.get();
 	const currentIndex = activeChat ? tabs.findIndex(chat => extUri.isEqual(chat.resource, activeChat.resource)) : -1;
 	const from = currentIndex === -1 ? 0 : currentIndex;
 	const delta = direction === 'next' ? 1 : -1;
-	const target = tabs[(from + delta + tabs.length) % tabs.length];
-	sessionsService.openChat(session, target.resource);
-	sessionsPartService.focusSession(session);
+	const next = tabs[(from + delta + tabs.length) % tabs.length];
+	sessionsService.openChat(session, next.resource, { from: host });
+	sessionsPartService.focusPane(pane);
 }
 
 registerAction2(class NavigateNextChatAction extends Action2 {
@@ -1040,7 +1127,7 @@ registerAction2(class NavigateNextChatAction extends Action2 {
 			precondition: SessionHasMultipleOpenChatsContext,
 			keybinding: {
 				weight: CHAT_TAB_KEYBINDING_WEIGHT,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext),
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.BracketRight,
 			},
 		});
@@ -1060,7 +1147,7 @@ registerAction2(class NavigatePreviousChatAction extends Action2 {
 			precondition: SessionHasMultipleOpenChatsContext,
 			keybinding: {
 				weight: CHAT_TAB_KEYBINDING_WEIGHT,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext),
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.BracketLeft,
 			},
 		});
@@ -1088,7 +1175,7 @@ registerAction2(class CloseChatAction extends Action2 {
 				// Intercept Ctrl/Cmd+W (which otherwise closes the session) only
 				// while the active chat is a closeable non-main chat, so it closes
 				// the chat tab instead — like closing a tab vs the window.
-				when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), SessionActiveChatIsClosableContext),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), SessionActiveChatIsClosableContext),
 				primary: KeyMod.CtrlCmd | KeyCode.KeyW,
 				win: { primary: KeyMod.CtrlCmd | KeyCode.F4, secondary: [KeyMod.CtrlCmd | KeyCode.KeyW] },
 			},
@@ -1104,17 +1191,27 @@ registerAction2(class CloseChatAction extends Action2 {
 			}))],
 		});
 	}
-	override async run(accessor: ServicesAccessor, session: IActiveSession | undefined, chat?: IChat): Promise<void> {
+	override async run(accessor: ServicesAccessor, sessionArg: ISession | undefined, chat?: IChat, ...rest: unknown[]): Promise<void> {
 		const sessionsService = accessor.get(ISessionsService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const extUri = accessor.get(IUriIdentityService).extUri;
-		session ??= sessionsService.activeSession.get();
-		if (!session) {
+		const target = resolvePaneCommandTarget(accessor, [sessionArg, chat, ...rest]);
+		if (!target) {
 			return;
 		}
-		const sessionView = accessor.get(ISessionsPartService).getSessionView(session);
-		chat ??= sessionView?.getActiveChat() ?? session.activeChat.get();
+		const session = target.pane?.session.get();
+		const sessionView = target.view;
+		chat ??= sessionView?.getActiveChat() ?? target.pane?.chat.get() ?? target.host.chat.get();
 		if (!chat) {
+			return;
+		}
+		// A chat another surface shows, such as a chat editor, closes there, also its session's main chat.
+		const shownBy = accessor.get(IChatHostOpenerService).getOpenerOf(chat.resource);
+		if (shownBy) {
+			await shownBy.close(chat.resource);
+			return;
+		}
+		if (!session) {
 			return;
 		}
 		if (extUri.isEqual(chat.resource, session.mainChat.get().resource)) {
@@ -1146,6 +1243,23 @@ MenuRegistry.appendMenuItem(Menus.SessionBarToolbar, {
 	order: 30,
 });
 
+/**
+ * Closes `chats` of `session` as one gesture, so they are not offered to Reopen
+ * Closed Chat or Session: that would reopen only the last chat of the batch.
+ * An untitled draft has nothing to reopen, so it is deleted. The main chat, when
+ * listed, is hidden like the others: deleting it would delete the session.
+ */
+async function closeChatsTogether(sessionsService: ISessionsService, sessionsManagementService: ISessionsManagementService, extUri: IExtUri, session: ISession, chats: readonly IChat[]): Promise<void> {
+	const mainResource = session.mainChat.get().resource;
+	for (const chat of chats) {
+		if (chat.status.get() === SessionStatus.Untitled && !extUri.isEqual(chat.resource, mainResource)) {
+			await sessionsManagementService.deleteChat(session, chat.resource, { skipConfirmation: true });
+		} else {
+			await sessionsService.closeChat(session, chat, { skipHistory: true, allowMainChat: true });
+		}
+	}
+}
+
 registerAction2(class CloseAllChatsAction extends Action2 {
 	constructor() {
 		super({
@@ -1161,6 +1275,7 @@ registerAction2(class CloseAllChatsAction extends Action2 {
 				weight: CHAT_TAB_KEYBINDING_WEIGHT,
 				when: ContextKeyExpr.and(
 					IsSessionsWindowContext,
+					sessionGridWindowWhen,
 					// While a modal editor has focus, let VS Code's own
 					// closeEditorsInGroup (same chord) act on the editor group.
 					EditorAreaFocusContext.toNegated(),
@@ -1178,23 +1293,50 @@ registerAction2(class CloseAllChatsAction extends Action2 {
 		const sessionsService = accessor.get(ISessionsService);
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
 		const extUri = accessor.get(IUriIdentityService).extUri;
-		const session = sessionsService.activeSession.get();
-		if (!session) {
+		const target = resolveGridCommandPane(accessor);
+		if (!target) {
 			return;
 		}
+		const { pane, session } = target;
 
 		const mainResource = session.mainChat.get().resource;
-		const chatsToClose = session.openChats.get().filter(chat => !extUri.isEqual(chat.resource, mainResource));
-		for (const chat of chatsToClose) {
-			if (chat.status.get() === SessionStatus.Untitled) {
-				await sessionsManagementService.deleteChat(session, chat.resource, { skipConfirmation: true });
-			} else {
-				// Closing the whole batch is one gesture, so it is not offered to
-				// Reopen Closed Chat or Session — that would reopen only the last
-				// chat of the batch.
-				await sessionsService.closeChat(session, chat, { skipHistory: true });
-			}
+		await closeChatsTogether(sessionsService, sessionsManagementService, extUri, session, pane.tabs.openChats.get().filter(chat => !extUri.isEqual(chat.resource, mainResource)));
+	}
+});
+
+// Close Others acts on the tabs of the strip it is run from, as it does in an
+// editor group, and keeps only the chat of the tab: the main chat closes too,
+// and comes back from the sidebar or the chats menu. When the chat its host
+// shows is one it closes, it selects the kept chat first: closing would
+// otherwise fall back to the parent of a side chat or to a chat of another
+// group. Any other selection stays.
+registerAction2(class CloseOtherChatsAction extends Action2 {
+	constructor() {
+		super({
+			id: CLOSE_OTHER_CHATS_COMMAND_ID,
+			title: localize2('closeOtherChats', "Close Other Chats"),
+			// Hidden from the palette because it needs the chat tab it keeps and
+			// the tabs of its strip.
+			f1: false,
+			category: SessionsCategories.Sessions,
+		});
+	}
+
+	override async run(accessor: ServicesAccessor, session?: ISession, keptChat?: IChat, hostContext?: unknown, stripChats?: readonly IChat[]): Promise<void> {
+		if (!session || !keptChat || !stripChats) {
+			return;
 		}
+		const sessionsService = accessor.get(ISessionsService);
+		const sessionsManagementService = accessor.get(ISessionsManagementService);
+		const extUri = accessor.get(IUriIdentityService).extUri;
+		const chats = stripChats.filter(chat => !extUri.isEqual(chat.resource, keptChat.resource));
+		const host = resolveCommandOriginHost(accessor, [session, keptChat, hostContext]);
+		const shownChat = host?.chat.get();
+		if (host && shownChat && chats.some(chat => extUri.isEqual(chat.resource, shownChat.resource))) {
+			// Awaited because closing a chat cancels a selection still in flight.
+			await sessionsService.openChat(session, keptChat.resource, { from: host });
+		}
+		await closeChatsTogether(sessionsService, sessionsManagementService, extUri, session, chats);
 	}
 });
 
@@ -1211,7 +1353,7 @@ registerAction2(class DeleteChatAction extends Action2 {
 				// Delete / Cmd+Backspace (Mac) — mirrors the file-delete keybinding
 				// in the Explorer. Scoped so it never fires while typing in an input
 				// (chat composer, rename field, etc.) or on the session's main chat.
-				when: ContextKeyExpr.and(IsSessionsWindowContext, SessionsFocusContext, EditorAreaFocusContext.toNegated(), InputFocusedContext.toNegated(), SessionActiveChatIsDeletableContext),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, SessionsFocusContext, EditorAreaFocusContext.toNegated(), InputFocusedContext.toNegated(), SessionActiveChatIsDeletableContext),
 				primary: KeyCode.Delete,
 				mac: {
 					primary: KeyMod.CtrlCmd | KeyCode.Backspace,
@@ -1227,14 +1369,15 @@ registerAction2(class DeleteChatAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, session?: IActiveSession, chat?: IChat): Promise<void> {
-		const sessionsService = accessor.get(ISessionsService);
+	override async run(accessor: ServicesAccessor, session?: ISession, chat?: IChat): Promise<void> {
 		const sessionsManagementService = accessor.get(ISessionsManagementService);
-		session ??= sessionsService.activeSession.get();
+		const target = !session || !chat ? resolveGridCommandPane(accessor) : undefined;
+		session ??= target?.session;
 		if (!session) {
 			return;
 		}
-		chat ??= session.activeChat.get();
+		// Without a chat, the chat the grid's active pane shows of the session.
+		chat ??= target?.session === session ? target.pane.chat.get() : undefined;
 		// The main chat and worker (subagent) chats report `canDelete: false`.
 		if (!chat || !getChatCapabilities(chat, session, undefined).canDelete) {
 			return;
@@ -1261,16 +1404,16 @@ registerAction2(class ReopenLastClosedChatAction extends Action2 {
 	override async run(accessor: ServicesAccessor): Promise<void> {
 		const sessionsService = accessor.get(ISessionsService);
 		const sessionsPartService = accessor.get(ISessionsPartService);
-		const session = sessionsService.activeSession.get();
-		if (!session) {
+		const target = resolveGridCommandPane(accessor);
+		if (!target) {
 			return;
 		}
-		const lastClosed = session.lastClosedChat;
+		const lastClosed = target.pane.tabs.lastClosedChat;
 		if (!lastClosed) {
 			return;
 		}
-		await sessionsService.openChat(session, lastClosed.resource);
-		sessionsPartService.focusSession(session);
+		await sessionsService.openChat(target.session, lastClosed.resource, { from: target.host });
+		sessionsPartService.focusPane(target.pane);
 	}
 });
 
@@ -1322,7 +1465,7 @@ const CHATS_PICKER_QUICK_NAVIGATE_PREVIOUS_ID = 'sessions.chatsPicker.quickNavig
 // The Ctrl+Tab MRU switcher cycles open chats only, so it is gated on more than
 // one open tab. (The palette command, which also lists closed chats, is gated on
 // more than one committed chat instead.)
-const ChatsPickerScopeContext = ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext, inQuickPickContext.negate());
+const ChatsPickerScopeContext = ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), SessionHasMultipleOpenChatsContext, inQuickPickContext.negate());
 
 function openChatsPicker(accessor: ServicesAccessor, mru?: { readonly backward: boolean }): void {
 	const sessionsService = accessor.get(ISessionsService);
@@ -1331,10 +1474,11 @@ function openChatsPicker(accessor: ServicesAccessor, mru?: { readonly backward: 
 	const contextKeyService = accessor.get(IContextKeyService);
 	const keybindingService = accessor.get(IKeybindingService);
 
-	const session = sessionsService.activeSession.get();
-	if (!session) {
+	const target = resolveGridCommandPane(accessor);
+	if (!target) {
 		return;
 	}
+	const { pane, session, host } = target;
 	const extUri = accessor.get(IUriIdentityService).extUri;
 
 	interface IChatPickItem extends IQuickPickItem {
@@ -1356,13 +1500,13 @@ function openChatsPicker(accessor: ServicesAccessor, mru?: { readonly backward: 
 	// searchable palette flow instead skips untitled drafts (no meaningful title,
 	// mirroring the Side Chats dropdown) and adds the closed chats below.
 	const openItems = (mru
-		? session.visibleChatTabs.get()
-		: session.visibleChatTabs.get().filter(chat => chat.status.get() !== SessionStatus.Untitled)
+		? pane.tabs.visibleChatTabs.get()
+		: pane.tabs.visibleChatTabs.get().filter(chat => chat.status.get() !== SessionStatus.Untitled)
 	).map(toItem);
 	// Closed chats are hidden from the tab strip but still reopenable. They are
 	// only offered in the searchable palette flow — not the Ctrl+Tab MRU switcher,
 	// which mirrors the editor switcher and cycles open items only.
-	const closedItems = mru ? [] : session.closedChats.get()
+	const closedItems = mru ? [] : pane.tabs.closedChats.get()
 		.filter(chat => chat.status.get() !== SessionStatus.Untitled && chat.origin?.kind !== ChatOriginKind.Tool)
 		.map(toItem);
 
@@ -1381,7 +1525,7 @@ function openChatsPicker(accessor: ServicesAccessor, mru?: { readonly backward: 
 			...closedItems,
 		];
 
-	const activeChat = session.activeChat.get();
+	const activeChat = pane.chat.get();
 	const activeIndex = Math.max(0, activeChat ? pickItems.findIndex(item => extUri.isEqual(item.chat.resource, activeChat.resource)) : -1);
 	// MRU style starts on the adjacent chat so a single tap+release switches to
 	// it; palette invocation (non-MRU) focuses the active chat.
@@ -1412,8 +1556,8 @@ function openChatsPicker(accessor: ServicesAccessor, mru?: { readonly backward: 
 	disposables.add(picker.onDidAccept(() => {
 		const [selected] = picker.selectedItems;
 		if (selected) {
-			sessionsService.openChat(session, selected.chat.resource);
-			sessionsPartService.focusSession(session);
+			sessionsService.openChat(session, selected.chat.resource, { from: host });
+			sessionsPartService.focusPane(pane);
 		}
 		picker.hide();
 	}));
@@ -1432,7 +1576,7 @@ registerAction2(class ShowChatsPickerAction extends Action2 {
 			precondition: SessionHasMultipleCommittedChatsContext,
 			keybinding: {
 				weight: KeybindingWeight.SessionsContrib,
-				when: ContextKeyExpr.and(IsSessionsWindowContext, EditorAreaFocusContext.toNegated(), inQuickPickContext.negate()),
+				when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, EditorAreaFocusContext.toNegated(), inQuickPickContext.negate()),
 				primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyO,
 			},
 		});
@@ -1653,10 +1797,15 @@ export abstract class CompactButtonActionViewItem extends BaseActionViewItem {
 }
 
 /**
- * Renders the new-session action as the compact "New" pill, shared by the sessions sidebar
- * header and the titlebar.
+ * Renders the new-session action as the compact "New" pill of the titlebar.
  */
 export class NewSessionActionViewItem extends CompactButtonActionViewItem {
+
+	/** Styles a New button of the Agents window, also the New split button of the sessions header, as the experiment picked. */
+	static applyStyle(element: HTMLElement, style: NewSessionButtonStyle): void {
+		element.classList.toggle('lightweight', style === 'lightweight' || style === 'lightweightWithKeybindingBackground');
+		element.classList.toggle('lightweight-keybinding-background', style === 'lightweightWithKeybindingBackground');
+	}
 
 	constructor(
 		action: IAction,
@@ -1671,24 +1820,21 @@ export class NewSessionActionViewItem extends CompactButtonActionViewItem {
 		super(action, keybindingService, hoverService, contextKeyService);
 	}
 
+	/** New Session, or New Session in a chat window, which starts the session in the window the button is in. */
 	protected override get commandId(): string {
-		return NEW_SESSION_ACTION_ID;
+		return this.action.id;
 	}
 
 	protected override get label(): string {
 		return localize('newCompact', "New");
 	}
 
-	protected override get onboardingTargetId(): string {
-		return 'sessions.newSession.button';
+	protected override get onboardingTargetId(): string | undefined {
+		return this.action.id === NEW_SESSION_ACTION_ID ? 'sessions.newSession.button' : undefined;
 	}
 
 	protected override configureButton(button: Button): void {
-		this._register(autorun(reader => {
-			const style = this.newSessionButtonStyle.read(reader);
-			button.element.classList.toggle('lightweight', style === 'lightweight' || style === 'lightweightWithKeybindingBackground');
-			button.element.classList.toggle('lightweight-keybinding-background', style === 'lightweightWithKeybindingBackground');
-		}));
+		this._register(autorun(reader => NewSessionActionViewItem.applyStyle(button.element, this.newSessionButtonStyle.read(reader))));
 	}
 
 	protected override getHoverContent(keybindingLabel: string | undefined): string {
@@ -1708,16 +1854,120 @@ export class NewSessionActionViewItem extends CompactButtonActionViewItem {
 	}
 
 	protected override runAction(event: MouseEvent | undefined): void {
-		if (event?.altKey) {
+		if (this.action.id === NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID) {
+			this.runInWindow();
+		} else if (event?.altKey) {
 			this.commandService.executeCommand(NEW_SESSION_ACTION_ID, { toSide: true }).catch(onUnexpectedError);
 		} else {
 			super.runAction(event);
 		}
 	}
+
+	/** Also as the button is activated otherwise, such as by Ctrl+click on macOS or a tap, in the same window. */
+	override onClick(event: EventLike, preserveFocus?: boolean): void {
+		if (this.action.id !== NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID) {
+			super.onClick(event, preserveFocus);
+			return;
+		}
+		EventHelper.stop(event, true);
+		if (this.action.enabled) {
+			this.onRun();
+			this.runInWindow();
+		}
+	}
+
+	/** Also as the toolbar runs it, such as by Enter or Space while the toolbar has focused the item, in the same window. */
+	override getActionToRun(event: EventLike & { readonly altKey?: boolean; readonly shiftKey?: boolean }): IAction {
+		if (this.action.id !== NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID) {
+			return super.getActionToRun(event);
+		}
+		return toAction({
+			id: this.action.id,
+			label: this.action.label,
+			enabled: this.action.enabled,
+			run: () => {
+				this.onRun();
+				this.runInWindow();
+			},
+		});
+	}
+
+	/**
+	 * Starts the session in the window of the button, which may not have focus yet: the title bar's menu actions run
+	 * their commands without the arguments they are run with, so the command runs with the window directly.
+	 */
+	private runInWindow(): void {
+		const context: IWindowCommandContext = { windowId: getWindow(this.element).vscodeWindowId };
+		this.commandService.executeCommand(NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID, context).catch(onUnexpectedError);
+	}
 }
 
 /**
- * Registers {@link NewSessionActionViewItem} in the sessions sidebar header and the titlebar.
+ * Renders the New menu of the sessions sidebar header as the shared "New" split button: "New" starts a new session, as
+ * {@link NewSessionActionViewItem} does, also to the side with Alt, and its dropdown opens the other ways to start one.
+ */
+export class NewSessionSplitButtonActionViewItem extends NewSplitButtonActionViewItem {
+
+	private readonly onDidRunNewSession = this._register(new Emitter<void>());
+
+	constructor(
+		menu: SubmenuItemAction,
+		private readonly newSessionAction: MenuItemAction,
+		options: IActionViewItemOptions | undefined,
+		private readonly newSessionButtonStyle: IObservable<NewSessionButtonStyle>,
+		@IContextMenuService contextMenuService: IContextMenuService,
+		@IKeybindingService keybindingService: IKeybindingService,
+		@INotificationService notificationService: INotificationService,
+		@ITelemetryService private readonly telemetryService: ITelemetryService,
+		@ICommandService private readonly commandService: ICommandService,
+	) {
+		super(menu, newSessionAction, options, { showMenuKeybindings: true }, contextMenuService, keybindingService, notificationService);
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		const element = this.element;
+		if (!element) {
+			return;
+		}
+		this._register(autorun(reader => NewSessionActionViewItem.applyStyle(element, this.newSessionButtonStyle.read(reader))));
+		if (this.label) {
+			this._register(markOnboardingTarget(this.label, 'sessions.newSession.button', { onDidActivate: this.onDidRunNewSession.event }));
+		}
+	}
+
+	/** New Session, which is logged, and opens to the side with Alt, by mouse and keyboard alike. */
+	override getActionToRun(event?: EventLike & { readonly altKey?: boolean; readonly shiftKey?: boolean }): IAction {
+		const toSide = !!event?.altKey;
+		return toAction({
+			id: this.newSessionAction.id,
+			label: this.newSessionAction.label,
+			enabled: this.newSessionAction.enabled,
+			run: async (...args: unknown[]) => {
+				logSessionsInteraction(this.telemetryService, 'newSession', 'sidebar');
+				this.onDidRunNewSession.fire();
+				if (toSide) {
+					await this.commandService.executeCommand(NEW_SESSION_ACTION_ID, { toSide: true });
+				} else {
+					await this.newSessionAction.run(...args);
+				}
+			},
+		});
+	}
+}
+
+// The New menu of the sessions sidebar header, which shows as the New split button.
+MenuRegistry.appendMenuItem(Menus.SidebarSessionsHeader, {
+	submenu: Menus.SidebarSessionsNew,
+	title: localize2('sessions.newMenu', "New"),
+	icon: Codicon.add,
+	group: 'navigation',
+	order: 0,
+	when: SessionsListRearrangeContext.negate(),
+});
+
+/**
+ * Registers {@link NewSessionSplitButtonActionViewItem} in the sessions sidebar header and {@link NewSessionActionViewItem} in the titlebar.
  * The titlebar entry is gated behind an A/B experiment via {@link SessionsTitleBarNewSessionEnabledContext}.
  */
 export class NewSessionActionViewItemContribution extends Disposable implements IWorkbenchContribution {
@@ -1752,16 +2002,23 @@ export class NewSessionActionViewItemContribution extends Disposable implements 
 		}));
 
 		const onDidRegister = this._register(new Emitter<void>());
-		const menus: MenuId[] = [Menus.SidebarSessionsHeader, Menus.TitleBarLeftLayout];
-		for (const menu of menus) {
-			const source: SessionsInteractionSource = menu === Menus.TitleBarLeftLayout ? 'titleBar' : 'sidebar';
-			this._register(actionViewItemService.register(menu, NEW_SESSION_ACTION_ID, (action, _options, instantiationService) => {
-				if (!(action instanceof MenuItemAction)) {
-					return undefined;
-				}
-				return instantiationService.createInstance(NewSessionActionViewItem, action, source, this.newSessionButtonStyle);
+		// The title bar of a chat window shows the window's own New Session, in place of the main window's.
+		for (const commandId of [NEW_SESSION_ACTION_ID, NEW_SESSION_IN_CHAT_WINDOW_COMMAND_ID]) {
+			this._register(actionViewItemService.register(AgentsWindowMenus.TitleBarLeftLayout, commandId, (action, _options, instantiationService) => {
+				return action instanceof MenuItemAction ? instantiationService.createInstance(NewSessionActionViewItem, action, 'titleBar', this.newSessionButtonStyle) : undefined;
 			}, onDidRegister.event));
 		}
+		// The sessions header shows its New menu as the New split button, or as the New Session icon in the Inbox layout.
+		this._register(actionViewItemService.register(Menus.SidebarSessionsHeader, Menus.SidebarSessionsNew, (action, options, instantiationService) => {
+			const newSession = action instanceof SubmenuItemAction ? action.actions.find(candidate => candidate.id === NEW_SESSION_ACTION_ID) : undefined;
+			if (!(action instanceof SubmenuItemAction) || !(newSession instanceof MenuItemAction)) {
+				return undefined;
+			}
+			if (SessionsViewGroupingContext.getValue(contextKeyService) === SessionsGrouping.Inbox) {
+				return instantiationService.createInstance(MenuEntryActionViewItem, newSession, options);
+			}
+			return instantiationService.createInstance(NewSessionSplitButtonActionViewItem, action, newSession, options, this.newSessionButtonStyle);
+		}, onDidRegister.event));
 		onDidRegister.fire();
 
 		// Resolve the titlebar experiment now and on refetch.
@@ -1869,7 +2126,8 @@ export class SessionConversationActionsContribution extends Disposable implement
 		super();
 		this._register(autorun(reader => {
 			const owners = new Set<string>();
-			for (const session of this._sessionsService.visibleSessionPanes.read(reader)) {
+			for (const pane of this._sessionsService.panes.read(reader)) {
+				const session = pane.session.read(reader);
 				if (session && !owners.has(session.sessionId)) {
 					owners.add(session.sessionId);
 					reader.store.add(this._registerSessionConversationActions(session, reader));
@@ -1878,7 +2136,7 @@ export class SessionConversationActionsContribution extends Disposable implement
 		}));
 	}
 
-	private _registerSessionConversationActions(session: IActiveSession, reader: IReader): IDisposable {
+	private _registerSessionConversationActions(session: ISession, reader: IReader): IDisposable {
 		const store = new DisposableStore();
 		const that = this;
 		const extUri = this._uriIdentityService.extUri;
@@ -1915,7 +2173,7 @@ export class SessionConversationActionsContribution extends Disposable implement
 						},
 					});
 				}
-				override async run(accessor: ServicesAccessor, forwardedSession?: IActiveSession): Promise<void> {
+				override async run(accessor: ServicesAccessor, forwardedSession?: ISession, ...rest: unknown[]): Promise<void> {
 					const target = forwardedSession ?? session;
 					const targetChat = target.chats.get().find(c => extUri.isEqual(c.resource, chatResource));
 					if (!targetChat) {
@@ -1924,14 +2182,15 @@ export class SessionConversationActionsContribution extends Disposable implement
 					// Alt-invoke opens the chat to the side (in a new group beside the
 					// active one) instead of in place; the dropdown's select handler
 					// does not forward the mouse event, so read the live modifier state.
-					if (ModifierKeyEmitter.getInstance().keyStatus.altKey) {
-						const view = accessor.get(ISessionsPartService).getSessionView(target);
+					// Side chats that show in the side pane open there either way.
+					if (ModifierKeyEmitter.getInstance().keyStatus.altKey && !accessor.get(ISideChatPlacementService).inSidePane.get()) {
+						const view = resolvePaneCommandTarget(accessor, [forwardedSession, ...rest])?.view;
 						if (view) {
 							await view.openChatToSide(targetChat.resource);
 							return;
 						}
 					}
-					await that._sessionsService.openChat(target, targetChat.resource);
+					await that._sessionsService.openChat(target, targetChat.resource, { from: resolveCommandOriginHost(accessor, [forwardedSession, ...rest]) });
 				}
 			}));
 		};
@@ -2037,17 +2296,19 @@ registerAction2(class TogglePinSessionAction extends Action2 {
 				id: Menus.SessionBarToolbar,
 				group: 'navigation',
 				order: 10,
-				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionIsStickyContext, SessionIsArchivedContext.negate(), SessionHeaderShowsChatContext.negate()),
+				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionIsStickyContext, SessionIsArchivedContext.negate(), SessionHeaderShowsChatContext.negate(), SessionInChatEditorContext.negate()),
 			}, ...SessionHeaderMenus.map(id => ({
 				id,
 				group: 'secondary/2_organize',
 				order: 10,
-				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionIsArchivedContext.negate(), SessionHeaderShowsChatContext.negate()),
+				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionIsArchivedContext.negate(), SessionHeaderShowsChatContext.negate(), SessionInChatEditorContext.negate()),
 			}))],
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, session: IActiveSession | undefined): Promise<void> {
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		// Only a pane of the grid pins: a chat editor's host has no pane of the grid, which it would pin.
+		const session = resolvePaneCommandTarget(accessor, args)?.pane?.session.get();
 		if (!session) {
 			return;
 		}
@@ -2070,21 +2331,18 @@ registerAction2(class TogglePinChatAction extends Action2 {
 				id: Menus.SessionBarToolbar,
 				group: 'navigation',
 				order: 10,
-				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionHeaderShowsChatContext, SessionHeaderActiveChatIsPinnedContext, SessionIsArchivedContext.negate()),
+				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionHeaderShowsChatContext, SessionHeaderActiveChatIsPinnedContext, SessionIsArchivedContext.negate(), SessionInChatEditorContext.negate()),
 			}, ...SessionHeaderMenus.map(id => ({
 				id,
 				group: 'secondary/2_organize',
 				order: 10,
-				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionHeaderShowsChatContext, SessionIsArchivedContext.negate()),
+				when: ContextKeyExpr.and(SessionIsCreatedContext, SessionHeaderShowsChatContext, SessionIsArchivedContext.negate(), SessionInChatEditorContext.negate()),
 			}))],
 		});
 	}
 
-	override run(accessor: ServicesAccessor, session: IActiveSession | undefined): void {
-		session ??= accessor.get(ISessionsService).activeSession.get();
-		if (session) {
-			accessor.get(ISessionsPartService).getSessionView(session)?.toggleActiveChatPin();
-		}
+	override run(accessor: ServicesAccessor, ...args: unknown[]): void {
+		resolvePaneCommandTarget(accessor, args)?.view?.toggleActiveChatPin();
 	}
 });
 
@@ -2099,6 +2357,7 @@ registerAction2(class RenameSessionHeaderAction extends Action2 {
 				weight: KeybindingWeight.SessionsContrib + 1,
 				when: ContextKeyExpr.and(
 					IsSessionsWindowContext,
+					sessionGridWindowWhen,
 					SessionsFocusContext,
 					SessionSupportsRenameContext,
 					SessionFocusedChatIsRenameTargetContext.negate(),
@@ -2113,8 +2372,10 @@ registerAction2(class RenameSessionHeaderAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, session: IActiveSession | undefined): Promise<void> {
-		session ??= accessor.get(ISessionsService).activeSession.get();
+	override async run(accessor: ServicesAccessor, sessionArg: ISession | undefined, ...rest: unknown[]): Promise<void> {
+		const target = resolvePaneCommandTarget(accessor, [sessionArg, ...rest]);
+		// The session a host outside the grid shows, such as a chat editor's, which has no title to edit in the grid.
+		const session = target?.pane?.session.get() ?? (target && !target.view ? sessionArg : undefined);
 		if (!session) {
 			return;
 		}
@@ -2122,7 +2383,7 @@ registerAction2(class RenameSessionHeaderAction extends Action2 {
 		// is only available while the header shows the title (e.g. not while the
 		// single-group chat tabs row replaces it); prompt for the new title when
 		// it cannot be used.
-		if (accessor.get(ISessionsPartService).getSessionView(session)?.startTitleEditing()) {
+		if (target?.view?.startTitleEditing()) {
 			return;
 		}
 		await accessor.get(ICommandService).executeCommand(RENAME_SESSION_COMMAND_ID, session);
@@ -2141,6 +2402,7 @@ registerAction2(class CloseSessionAction extends Action2 {
 				when: ContextKeyExpr.and(
 					IsNewChatSessionContext.negate(),
 					IsSessionsWindowContext,
+					sessionGridWindowWhen,
 					SessionsFocusContext,
 					EditorAreaFocusContext.negate(),
 				),
@@ -2158,7 +2420,8 @@ registerAction2(class CloseSessionAction extends Action2 {
 			}, ...SessionHeaderMenus.map(id => ({
 				id,
 				when: ContextKeyExpr.and(
-					ContextKeyExpr.or(SessionIsCreatedContext, MultipleSessionsVisibleContext),
+					// Not a new session a chat editor shows, such as a chat window's, which its tab closes: it has no pane to close
+					ContextKeyExpr.or(SessionIsCreatedContext, ContextKeyExpr.and(MultipleSessionsVisibleContext, SessionInChatEditorContext.negate())),
 					SessionHeaderShowsChatContext.negate(),
 				),
 				group: 'secondary/0_pane',
@@ -2167,27 +2430,48 @@ registerAction2(class CloseSessionAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, session: IActiveSession | undefined): Promise<void> {
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
 		const sessionsService = accessor.get(ISessionsService);
-		const sessionsPartService = accessor.get(ISessionsPartService);
-		session ??= sessionsService.activeSession.get();
+		// The pane its menu names; without one, the grid's active pane, which may be its empty slot; none while a chat window
+		// is the focused host.
+		const target = resolvePaneCommandTarget(accessor, args);
+		if (!target) {
+			return;
+		}
 
-		const sessionView = session && sessionsPartService.getSessionView(session);
-		const activeChat = sessionView?.getActiveChat();
+		// A host of another surface, such as a chat editor's, closes there; focus stays where it is. A pane of the grid
+		// closes in the grid, even when another surface shows its chat, such as the chat a slot falls back to.
+		if (!target.view) {
+			const shownChat = target.host.chatResource.get();
+			if (target.opener && shownChat) {
+				await target.opener.close(shownChat);
+			}
+			return;
+		}
+
+		const session = target.pane?.session.get();
+		const sessionView = target.view;
+		const activeChat = sessionView.getActiveChat();
 		if (session
-			&& sessionView
 			&& activeChat
 			&& accessor.get(IUriIdentityService).extUri.isEqual(activeChat.resource, session.mainChat.get().resource)
 			&& await sessionView.closeChatGroup(activeChat.resource)) {
 			return;
 		}
 
-		sessionsService.closeSession(session);
-		sessionsPartService.focusSession(sessionsService.activeSession.get());
+		if (target.pane) {
+			sessionsService.closePane(target.pane);
+		} else {
+			sessionsService.closeSession(undefined);
+		}
+		sessionsService.focusActiveSession();
 	}
 });
 
-const sessionGridWhen = ContextKeyExpr.and(IsSessionsWindowContext, ChatContextKeys.enabled, IsPhoneLayoutContext.negate(), MultipleSessionsVisibleContext);
+const sessionLayoutWhen = ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, ChatContextKeys.enabled, IsPhoneLayoutContext.negate());
+const sessionGridWhen = ContextKeyExpr.and(sessionLayoutWhen, MultipleSessionsVisibleContext);
+// Moving or unmaximizing a pane ends the edit of a plain text field in it, such as an inline rename; the chat input, an editor, keeps its own.
+const notInPlainTextFieldWhen = ContextKeyExpr.or(InputFocusedContext.negate(), EditorContextKeys.textInputFocus);
 
 for (const menu of SessionHeaderMenus) {
 	MenuRegistry.appendMenuItem(menu, {
@@ -2195,7 +2479,7 @@ for (const menu of SessionHeaderMenus) {
 		title: localize('sessionGridLayout', "Session Layout"),
 		group: 'secondary/0_pane',
 		order: 30,
-		when: sessionGridWhen,
+		when: ContextKeyExpr.and(sessionLayoutWhen, ContextKeyExpr.or(MultipleSessionsVisibleContext, SessionHasSplitChatsContext)),
 	});
 }
 
@@ -2207,19 +2491,49 @@ registerAction2(class ArrangeSessionsAction extends Action2 {
 			category: SessionsCategories.Sessions,
 			f1: true,
 			precondition: sessionGridWhen,
-			menu: { id: Menus.SessionGridLayout, group: '0_arrange', order: 0 },
+			menu: { id: Menus.SessionGridLayout, group: '0_arrange', order: 0, when: MultipleSessionsVisibleContext },
 		});
 	}
 	run(accessor: ServicesAccessor): void {
+		if (isChatWindowFocused(accessor)) {
+			return;
+		}
 		accessor.get(ISessionsService).arrangeSessions();
 	}
 });
 
+registerAction2(class EvenSessionSizesAction extends Action2 {
+	constructor() {
+		super({
+			id: EVEN_SESSION_SIZES_COMMAND_ID,
+			title: localize2('evenSessionSizes', "Reset Session Sizes"),
+			metadata: { description: localize2('evenSessionSizesDescription', "Give the session panes, and the chats split within each session, equal sizes without changing their arrangement.") },
+			category: SessionsCategories.Sessions,
+			f1: true,
+			precondition: sessionLayoutWhen,
+			menu: { id: Menus.SessionGridLayout, group: '0_arrange', order: 1 },
+			keybinding: {
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyCode.Equal),
+				weight: KeybindingWeight.SessionsContrib,
+				// Anywhere in the Agents window, as the precondition allows, not only in a focused session pane, but an editor part,
+				// whose Reset Editor Group Sizes has the same key.
+				when: ContextKeyExpr.and(EditorAreaFocusContext.negate(), notInPlainTextFieldWhen),
+			},
+		});
+	}
+	run(accessor: ServicesAccessor): void {
+		if (isChatWindowFocused(accessor)) {
+			return;
+		}
+		accessor.get(ISessionsService).evenSessionSizes();
+	}
+});
+
 const sessionGridActions = [
-	{ direction: Direction.Left, key: KeyCode.LeftArrow, focus: SESSION_GRID_FOCUS_COMMANDS.left, focusTitle: localize2('focusSessionLeft', "Focus Session to the Left"), move: 'sessions.moveSessionLeft', moveTitle: localize2('moveSessionLeft', "Move Session Left"), resize: 'sessions.narrowSession', resizeTitle: localize2('narrowSession', "Decrease Session Width") },
-	{ direction: Direction.Right, key: KeyCode.RightArrow, focus: SESSION_GRID_FOCUS_COMMANDS.right, focusTitle: localize2('focusSessionRight', "Focus Session to the Right"), move: 'sessions.moveSessionRight', moveTitle: localize2('moveSessionRight', "Move Session Right"), resize: 'sessions.widenSession', resizeTitle: localize2('widenSession', "Increase Session Width") },
-	{ direction: Direction.Up, key: KeyCode.UpArrow, focus: SESSION_GRID_FOCUS_COMMANDS.up, focusTitle: localize2('focusSessionAbove', "Focus Session Above"), move: 'sessions.moveSessionUp', moveTitle: localize2('moveSessionUp', "Move Session Above"), resize: 'sessions.shortenSession', resizeTitle: localize2('shortenSession', "Decrease Session Height") },
-	{ direction: Direction.Down, key: KeyCode.DownArrow, focus: SESSION_GRID_FOCUS_COMMANDS.down, focusTitle: localize2('focusSessionBelow', "Focus Session Below"), move: 'sessions.moveSessionDown', moveTitle: localize2('moveSessionDown', "Move Session Below"), resize: 'sessions.heightenSession', resizeTitle: localize2('heightenSession', "Increase Session Height") },
+	{ direction: Direction.Left, key: KeyCode.LeftArrow, focus: SESSION_GRID_FOCUS_COMMANDS.left, focusTitle: localize2('focusSessionLeft', "Focus Session to the Left"), move: SESSION_GRID_MOVE_COMMANDS.left, moveTitle: localize2('moveSessionLeft', "Move Session Left"), dock: SESSION_GRID_DOCK_COMMANDS.left, dockTitle: localize2('dockSessionLeft', "Dock Session to the Left"), resize: 'sessions.narrowSession', resizeTitle: localize2('narrowSession', "Decrease Session Width") },
+	{ direction: Direction.Right, key: KeyCode.RightArrow, focus: SESSION_GRID_FOCUS_COMMANDS.right, focusTitle: localize2('focusSessionRight', "Focus Session to the Right"), move: SESSION_GRID_MOVE_COMMANDS.right, moveTitle: localize2('moveSessionRight', "Move Session Right"), dock: SESSION_GRID_DOCK_COMMANDS.right, dockTitle: localize2('dockSessionRight', "Dock Session to the Right"), resize: 'sessions.widenSession', resizeTitle: localize2('widenSession', "Increase Session Width") },
+	{ direction: Direction.Up, key: KeyCode.UpArrow, focus: SESSION_GRID_FOCUS_COMMANDS.up, focusTitle: localize2('focusSessionAbove', "Focus Session Above"), move: SESSION_GRID_MOVE_COMMANDS.up, moveTitle: localize2('moveSessionUp', "Move Session Above"), dock: SESSION_GRID_DOCK_COMMANDS.up, dockTitle: localize2('dockSessionAbove', "Dock Session Above"), resize: 'sessions.shortenSession', resizeTitle: localize2('shortenSession', "Decrease Session Height") },
+	{ direction: Direction.Down, key: KeyCode.DownArrow, focus: SESSION_GRID_FOCUS_COMMANDS.down, focusTitle: localize2('focusSessionBelow', "Focus Session Below"), move: SESSION_GRID_MOVE_COMMANDS.down, moveTitle: localize2('moveSessionDown', "Move Session Below"), dock: SESSION_GRID_DOCK_COMMANDS.down, dockTitle: localize2('dockSessionBelow', "Dock Session Below"), resize: 'sessions.heightenSession', resizeTitle: localize2('heightenSession', "Increase Session Height") },
 ] as const;
 
 const sessionGridNavigationWhen = ContextKeyExpr.and(sessionGridWhen, SessionsFocusContext)!;
@@ -2228,32 +2542,47 @@ for (const item of sessionGridActions) {
 }
 
 for (const item of sessionGridActions) {
-	for (const operation of ['focus', 'move', 'resize'] as const) {
+	for (const operation of ['focus', 'move', 'dock', 'resize'] as const) {
 		registerAction2(class extends Action2 {
 			constructor() {
 				super({
 					id: item[operation],
-					title: operation === 'focus' ? item.focusTitle : operation === 'move' ? item.moveTitle : item.resizeTitle,
+					title: item[`${operation}Title`],
 					category: SessionsCategories.Sessions,
 					f1: true,
 					precondition: sessionGridWhen,
-					menu: { id: Menus.SessionGridLayout, group: operation === 'focus' ? '1_focus' : operation === 'move' ? '2_move' : '3_size', order: item.direction },
+					menu: {
+						id: Menus.SessionGridLayout,
+						group: operation === 'focus' ? '1_focus' : operation === 'resize' ? '3_size' : '2_move',
+						order: operation === 'dock' ? 4 + item.direction : item.direction,
+						when: MultipleSessionsVisibleContext,
+					},
 					keybinding: operation === 'focus' ? {
 						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key),
 						weight: KeybindingWeight.SessionsContrib,
 						when: SessionsFocusContext,
+						repeat: ChordRepeatContext,
+					} : operation !== 'resize' ? {
+						// Move: the chords of Move Editor Group, which take precedence while a session pane has focus. Dock adds Shift.
+						primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, (operation === 'dock' ? KeyMod.Shift : 0) | item.key),
+						weight: KeybindingWeight.SessionsContrib,
+						when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+						repeat: ChordRepeatContext,
 					} : undefined,
 				});
 			}
-			run(accessor: ServicesAccessor, session?: IActiveSession): void {
-				const service = accessor.get(ISessionsService);
-				session ??= service.activeSession.get();
-				if (operation === 'focus') {
-					service.focusSessionInDirection(session, item.direction);
-				} else if (operation === 'move') {
-					service.moveSessionInDirection(session, item.direction);
-				} else {
-					service.resizeSession(session, item.direction);
+			run(accessor: ServicesAccessor, ...args: unknown[]): void {
+				if (isChatWindowFocused(accessor)) {
+					return;
+				}
+				const target = resolvePaneCommandTarget(accessor, args);
+				if (target?.view && target.pane) {
+					const service = accessor.get(ISessionsService);
+					if (operation === 'dock') {
+						service.movePaneInDirection(target.pane, item.direction, true);
+					} else {
+						service[`${operation}PaneInDirection`](target.pane, item.direction);
+					}
 				}
 			}
 		});
@@ -2263,11 +2592,17 @@ for (const item of sessionGridActions) {
 registerAction2(class ToggleMaximizeSessionViewAction extends Action2 {
 	constructor() {
 		super({
-			id: 'sessions.chatCompositeBar.toggleMaximize',
+			id: TOGGLE_MAXIMIZE_SESSION_COMMAND_ID,
 			title: localize2('chatCompositeBar.maximize', "Maximize"),
 			category: SessionsCategories.Sessions,
 			precondition: sessionGridWhen,
 			f1: true,
+			keybinding: {
+				// The key of Toggle Maximize Editor Group, which keeps it while an editor part has focus.
+				primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.KeyM),
+				weight: KeybindingWeight.SessionsContrib,
+				when: ContextKeyExpr.and(SessionsFocusContext, notInPlainTextFieldWhen),
+			},
 			icon: Codicon.screenFull,
 			toggled: {
 				condition: SessionIsMaximizedContext,
@@ -2283,12 +2618,46 @@ registerAction2(class ToggleMaximizeSessionViewAction extends Action2 {
 		});
 	}
 
-	override async run(accessor: ServicesAccessor, session: IActiveSession | undefined): Promise<void> {
-		session ??= accessor.get(ISessionsService).activeSession.get();
-		accessor.get(ISessionsService).setActive(session);
-		accessor.get(ISessionsPartService).toggleMaximizeSession(session);
+	override async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {
+		if (isChatWindowFocused(accessor)) {
+			return;
+		}
+		const target = resolvePaneCommandTarget(accessor, args);
+		if (!target?.view) {
+			return;
+		}
+		if (!target.pane) {
+			return;
+		}
+		accessor.get(ISessionsService).activatePane(target.pane);
+		accessor.get(ISessionsPartService).toggleMaximizePane(target.pane);
 	}
 });
+
+// While a session pane has focus, the layout keys of editor groups never arrange the editor part's groups: the grid's own
+// command takes the key, and where none applies, such as with one session visible or in a plain text field, nothing does.
+// Ranked below the grid's commands and above the editor's, whose keys these are.
+const editorGroupLayoutKeys: readonly IKeybindings[] = [
+	...sessionGridActions.flatMap(item => [
+		{ primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | item.key) }, // Focus Left/Right/Above/Below Editor Group
+		{ primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, item.key) }, // Move Editor Group Left/Right/Up/Down
+	]),
+	{ primary: KeyMod.CtrlCmd | KeyCode.Backslash }, // Split Editor
+	{ primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyCode.Backslash) }, // Split Editor Orthogonal, Left, Right, Up, Down
+	{ primary: KeyMod.Shift | KeyMod.Alt | KeyCode.Digit0, mac: { primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.Digit0 } }, // Toggle Vertical/Horizontal Editor Layout
+	{ primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.LeftArrow, mac: { primary: KeyMod.CtrlCmd | KeyMod.WinCtrl | KeyCode.LeftArrow } }, // Move Editor into Previous Group
+	{ primary: KeyMod.CtrlCmd | KeyMod.Alt | KeyCode.RightArrow, mac: { primary: KeyMod.CtrlCmd | KeyMod.WinCtrl | KeyCode.RightArrow } }, // Move Editor into Next Group
+	{ primary: KeyMod.Shift | KeyMod.Alt | KeyCode.Digit1, mac: { primary: KeyMod.CtrlCmd | KeyMod.WinCtrl | KeyCode.Digit1 } }, // Move Editor into First Group
+	{ primary: KeyMod.Shift | KeyMod.Alt | KeyCode.Digit9, mac: { primary: KeyMod.CtrlCmd | KeyMod.WinCtrl | KeyCode.Digit9 } }, // Move Editor into Last Group
+];
+for (const keybinding of editorGroupLayoutKeys) {
+	KeybindingsRegistry.registerKeybindingRule({
+		...keybinding,
+		id: '',
+		weight: KeybindingWeight.SessionsContrib - 1,
+		when: ContextKeyExpr.and(IsSessionsWindowContext, sessionGridWindowWhen, SessionsFocusContext),
+	});
+}
 
 // -- Close Editor Area (Watermark Toolbar) --
 

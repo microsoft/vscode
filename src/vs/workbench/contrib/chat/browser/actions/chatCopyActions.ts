@@ -5,7 +5,7 @@
 
 import { status } from '../../../../../base/browser/ui/aria/aria.js';
 import * as dom from '../../../../../base/browser/dom.js';
-import { disposableTimeout } from '../../../../../base/common/async.js';
+import { CopyFeedback } from '../../../../../base/browser/ui/button/copyFeedback.js';
 import { IActionRunner } from '../../../../../base/common/actions.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { KeyCode, KeyMod } from '../../../../../base/common/keyCodes.js';
@@ -16,7 +16,7 @@ import { ServicesAccessor } from '../../../../../editor/browser/editorExtensions
 import { localize, localize2 } from '../../../../../nls.js';
 import { IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { MenuEntryActionViewItem } from '../../../../../platform/actions/browser/menuEntryActionViewItem.js';
-import { Action2, MenuId, MenuItemAction, registerAction2 } from '../../../../../platform/actions/common/actions.js';
+import { Action2, MenuId, MenuItemAction, MenuRegistry, registerAction2 } from '../../../../../platform/actions/common/actions.js';
 import { AMBIENT_AGENT_HOST_AUTHORITY, IAgentHostConnectionsService } from '../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import { buildOpenSessionLinkUri } from '../../../../../platform/agentHost/common/openSessionLink.js';
 import { IClipboardService } from '../../../../../platform/clipboard/common/clipboardService.js';
@@ -43,13 +43,15 @@ import { IAgentHostUntitledProvisionalSessionService } from '../agentSessions/ag
 import { isUntitledChatSession } from '../../common/model/chatUri.js';
 
 const CopyItemActionId = 'workbench.action.chat.copyItem';
-const copyFeedbackDuration = 1200;
 const copyIconClasses = ThemeIcon.asClassNameArray(Codicon.copy);
 const copiedIconClasses = ThemeIcon.asClassNameArray(Codicon.check);
 
 export class ChatCopyActionViewItem extends MenuEntryActionViewItem {
 
-	private readonly copiedStateReset = this._register(new MutableDisposable());
+	private readonly feedback = this._register(new CopyFeedback(copied => {
+		this.copied = copied;
+		this.renderCopiedState();
+	}));
 	private readonly actionRunnerListener = this._register(new MutableDisposable());
 	private copied = false;
 
@@ -125,13 +127,7 @@ export class ChatCopyActionViewItem extends MenuEntryActionViewItem {
 				return;
 			}
 
-			this.copied = true;
-			this.renderCopiedState();
-			this.copiedStateReset.value = disposableTimeout(() => {
-				this.copied = false;
-				this.renderCopiedState();
-			}, copyFeedbackDuration);
-			status(localize('interactive.copyItem.status', "Copied to clipboard"));
+			this.feedback.show();
 		});
 	}
 }
@@ -146,6 +142,7 @@ export class ChatCopyActionRendering extends Disposable implements IWorkbenchCon
 	) {
 		super();
 
+		// Copy shows as a button when it's the only action of the Share menu; the toolbar looks it up in its own menu.
 		const disposable = this._register(actionViewItemService.register(MenuId.ChatMessageFooter, CopyItemActionId, (action, options) => {
 			if (!(action instanceof MenuItemAction)) {
 				return undefined;
@@ -207,6 +204,16 @@ export class CopyChatSessionLinkAction extends Action2 {
 
 export function registerChatCopyActions() {
 	registerAction2(CopyChatSessionLinkAction);
+
+	// Where Copy used to be. With only Copy, or another single action, the toolbar shows that action's own button.
+	MenuRegistry.appendMenuItem(MenuId.ChatMessageFooter, {
+		submenu: MenuId.ChatMessageFooterShare,
+		title: localize2('interactive.share.label', "Share"),
+		icon: Codicon.share,
+		group: 'navigation',
+		order: 1,
+		when: ChatContextKeys.isResponse,
+	});
 
 	// A plain paste in the chat input may become Markdown or an attachment, so
 	// keep the usual "paste without formatting" chord for verbatim text.
@@ -304,8 +311,8 @@ export function registerChatCopyActions() {
 						group: 'copy',
 					},
 					{
-						id: MenuId.ChatMessageFooter,
-						group: 'navigation',
+						id: MenuId.ChatMessageFooterShare,
+						group: '1_copy',
 						order: 1,
 						when: ContextKeyExpr.and(ChatContextKeys.isResponse, ChatContextKeys.responseIsFiltered.negate()),
 					}
@@ -429,7 +436,7 @@ export function registerChatCopyActions() {
 
 			// Otherwise, fallback to querying from the active element
 			if (!selectedElement) {
-				// eslint-disable-next-line no-restricted-syntax
+				// eslint-disable-next-line eslint-js/no-restricted-syntax
 				selectedElement = activeElement?.querySelector(`.${katexContainerClassName}`) ?? null;
 			}
 

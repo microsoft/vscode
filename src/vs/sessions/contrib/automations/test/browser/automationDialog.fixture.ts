@@ -5,7 +5,10 @@
 
 import * as DOM from '../../../../../base/browser/dom.js';
 import { Event } from '../../../../../base/common/event.js';
+import { Disposable, IDisposable } from '../../../../../base/common/lifecycle.js';
 import { constObservable } from '../../../../../base/common/observable.js';
+import { ISessionWorkspacesService } from '../../../../../workbench/services/sessions/common/sessionWorkspaces.js';
+import { TestSessionWorkspacesService } from '../../../../../workbench/contrib/sessions/test/browser/testSessionWorkspacesService.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IMenuService } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
@@ -22,11 +25,12 @@ import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/ac
 import { IGitService } from '../../../../../workbench/contrib/git/common/gitService.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { registerChatFixtureServices } from '../../../../../workbench/test/browser/componentFixtures/chat/chatFixtureUtils.js';
+import { stubSessionHosts } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
-import { IAgentHostFilterService } from '../../../../services/agentHostFilter/common/agentHostFilter.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { ISessionsRecentWorkspacesService } from '../../../../services/sessions/browser/sessionsRecentWorkspacesService.js';
-import { ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
+import { IAgentHostFilterService } from '../../../../../workbench/contrib/sessions/common/agentHostFilter.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { ISessionsRecentWorkspacesService } from '../../../../../workbench/contrib/sessions/browser/sessionsRecentWorkspacesService.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
 import { IFormState, IValidationState, renderForm } from '../../browser/automationDialog.js';
 import '../../browser/media/automationDialog.css';
 
@@ -78,10 +82,12 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 				override getProviders() { return []; }
 				override getProvider() { return undefined; }
 			}());
+			registration.defineInstance(ISessionWorkspacesService, new TestSessionWorkspacesService());
 			registration.defineInstance(ISessionsRecentWorkspacesService, new class extends mock<ISessionsRecentWorkspacesService>() {
 				override readonly onDidChangeRecentWorkspaces = Event.None;
 				override readonly historyLoadState = constObservable('loaded' as const);
 				override getRecentWorkspaces() { return []; }
+				override watchWorkspaceFile(): IDisposable { return Disposable.None; }
 				override isNoWorkspaceChecked() { return false; }
 				override clearCheckedWorkspace() { }
 			}());
@@ -94,6 +100,7 @@ function renderAutomationForm({ container, disposableStore, theme }: ComponentFi
 			}());
 		},
 	});
+	stubSessionHosts(instantiationService, disposableStore);
 	const contextKeyService = instantiationService.get(IContextKeyService);
 	ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 	const state: IFormState = {

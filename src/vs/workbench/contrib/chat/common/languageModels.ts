@@ -22,9 +22,12 @@ import { IAction, SubmenuAction } from '../../../../base/common/actions.js';
 import { isObject, isString } from '../../../../base/common/types.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { isEqualOrParent, joinPath } from '../../../../base/common/resources.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
 import { localize } from '../../../../nls.js';
+import { IAgentModelRouterRoute } from '../../../../platform/agentHost/common/meta/agentModelMeta.js';
+import { ModelRouterSwitching } from '../../../../platform/agentHost/common/modelRouter.js';
+import { parseProviderQualifiedModelId } from '../../../../platform/agentHost/common/providerQualifiedModelId.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKey, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { ExtensionIdentifier } from '../../../../platform/extensions/common/extensions.js';
 import { createDecorator } from '../../../../platform/instantiation/common/instantiation.js';
@@ -36,7 +39,7 @@ import { asJson, IRequestService } from '../../../../platform/request/common/req
 import { IQuickInputService, IQuickPickItem, QuickInputHideReason } from '../../../../platform/quickinput/common/quickInput.js';
 import { ISecretStorageService } from '../../../../platform/secrets/common/secrets.js';
 import { isProfileUsingDefaultStorage, IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
-import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+import { ITelemetryService, MODEL_ROUTER_TELEMETRY_ID, normalizeModelRouterTelemetryId } from '../../../../platform/telemetry/common/telemetry.js';
 import { TelemetryTrustedValue } from '../../../../platform/telemetry/common/telemetryUtils.js';
 import { IUserDataProfile } from '../../../../platform/userDataProfile/common/userDataProfile.js';
 import { IExtensionService } from '../../../services/extensions/common/extensions.js';
@@ -165,15 +168,6 @@ export enum ChatImageMimeType {
 	BMP = 'image/bmp',
 }
 
-/**
- * Specifies the detail level of the image.
- */
-export enum ImageDetailLevel {
-	Low = 'low',
-	High = 'high'
-}
-
-
 export interface IChatMessageToolResultPart {
 	type: 'tool_result';
 	toolCallId: string;
@@ -223,18 +217,7 @@ export interface IChatResponseThinkingPart {
 	metadata?: { readonly [key: string]: any };
 }
 
-export interface IChatResponsePullRequestPart {
-	type: 'pullRequest';
-	uri: URI;
-	title: string;
-	description: string;
-	author: string;
-	linkTag: string;
-}
-
 export type IChatResponsePart = IChatResponseTextPart | IChatResponseToolUsePart | IChatResponseDataPart | IChatResponseThinkingPart;
-
-export type IExtendedChatResponsePart = IChatResponsePullRequestPart;
 
 export interface ILanguageModelConfigurationSchema extends IJSONSchema {
 	properties?: {
@@ -283,7 +266,8 @@ export interface ILanguageModelChatMetadata {
 	readonly autoModelFusion?: boolean;
 	/**
 	 * The tier the agent host runs Copilot Fusion at for editor and terminal inline chat, whatever
-	 * effort level is selected, so inline chat offers none. Absent when the host pins no tier there.
+	 * effort level is selected. Absent when the host pins no tier there. Inline chat offers no Fusion
+	 * effort level either way.
 	 */
 	readonly autoModelFusionInlineChatTier?: string;
 	/** Set only on the agent host's Auto model presented as Fusion. */
@@ -347,6 +331,12 @@ export interface ILanguageModelChatMetadata {
 		 */
 		readonly sourceId?: string;
 	};
+	/** The file that defines the model, such as a model router's file, which its details in the model picker link to. */
+	readonly detailsResource?: UriComponents;
+	/** A model router's routes in its file's order, which its details in the model picker list. A chat starts on the first when none clearly fits. */
+	readonly modelRouterRoutes?: readonly IAgentModelRouterRoute[];
+	/** Whether a chat on a model router can move to another route after its first message (`auto`) or keeps that route (`first-turn`). Absent when there is nothing to switch between. */
+	readonly modelRouterSwitching?: ModelRouterSwitching;
 	/**
 	 * For an agent-host copy of an extension-provided BYOK model, the identifier the
 	 * original model is registered under in the renderer's LM service
@@ -393,7 +383,7 @@ export interface ILanguageModelChatMetadata {
  * Uses the declared context window, falling back to input/output budgets for legacy providers.
  * A configured input limit can reduce the effective window, but never exceed the declared maximum.
  */
-export function getModelContextWindowTotal(metadata: ILanguageModelChatMetadata, inputTokenLimit?: number): number {
+export function getModelContextWindowTotal(metadata: Pick<ILanguageModelChatMetadata, 'maxInputTokens' | 'maxOutputTokens' | 'maxContextWindowTokens'>, inputTokenLimit?: number): number {
 	const tokenBudget = (inputTokenLimit ?? metadata.maxInputTokens ?? 0) + (metadata.maxOutputTokens ?? 0);
 	if (metadata.maxContextWindowTokens === undefined) {
 		return tokenBudget;
@@ -425,6 +415,14 @@ export namespace ILanguageModelChatMetadata {
 	/** Whether the model has a promo message to surface, including message-only (0%) promos. */
 	export function hasPromoMessage(metadata: ILanguageModelChatMetadata): metadata is ILanguageModelChatMetadata & { readonly promo: NonNullable<ILanguageModelChatMetadata['promo']> } {
 		return !!metadata.promo && metadata.promo.discountPercent >= 0 && !!metadata.promo.message;
+	}
+
+	/** Warning categories that mean the model itself is going away. */
+	const RETIREMENT_WARNING_CODES: ReadonlySet<string> = new Set(['model_pending_deprecation', 'model_deprecated']);
+
+	/** Whether the model is retiring, which its provider reports as a warning category. */
+	export function isRetiring(metadata: Pick<ILanguageModelChatMetadata, 'warningText'>): boolean {
+		return Object.keys(metadata.warningText ?? {}).some(code => RETIREMENT_WARNING_CODES.has(code));
 	}
 
 	/**
@@ -577,12 +575,6 @@ export interface ILanguageModelChatProvider {
 	provideTokenCount(modelId: string, message: string | IChatMessage, token: CancellationToken): Promise<number>;
 }
 
-export interface ILanguageModelChat {
-	metadata: ILanguageModelChatMetadata;
-	sendChatRequest(messages: IChatMessage[], from: ExtensionIdentifier | undefined, options: ILanguageModelChatRequestOptions, token: CancellationToken): Promise<ILanguageModelChatResponse>;
-	provideTokenCount(message: string | IChatMessage, token: CancellationToken): Promise<number>;
-}
-
 export interface ILanguageModelChatSelector {
 	readonly name?: string;
 	readonly id?: string;
@@ -673,6 +665,12 @@ export interface ILanguageModelsService {
 
 	getVendors(): ILanguageModelProviderDescriptor[];
 
+	/**
+	 * The descriptor an extension contributes for `vendor`, also while its `when` clause hides the vendor from
+	 * {@link getVendors}.
+	 */
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined;
+
 	lookupLanguageModel(modelId: string): ILanguageModelChatMetadata | undefined;
 
 	/**
@@ -733,6 +731,14 @@ export interface ILanguageModelsService {
 
 	updateLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<void>;
 
+	/**
+	 * Returns the API key stored for a provider group, for in-product code that
+	 * calls the provider's endpoint itself, such as the local agent host. It
+	 * reads only secrets this service stored for the group, and is not exposed
+	 * to extensions.
+	 */
+	resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined>;
+
 	addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void>;
 
 	openLanguageModelsProviderGroupSettings(vendorId: string, providerGroupName: string): Promise<void>;
@@ -746,23 +752,9 @@ export interface ILanguageModelsService {
 	migrateLanguageModelsProviderGroup(languageModelsProviderGroup: ILanguageModelsProviderGroup): Promise<void>;
 
 	/**
-	 * Returns the most recently used model identifiers, ordered by most-recent-first.
-	 * @param maxCount Maximum number of entries to return (default 7).
-	 */
-	getRecentlyUsedModelIds(): string[];
-
-	/**
-	 * Records that a model was used, updating the recently used list.
-	 */
-	addToRecentlyUsedList(modelIdentifier: string): void;
-
-	/**
-	 * Clears the recently used model list.
-	 */
-	clearRecentlyUsedList(): void;
-
-	/**
-	 * Returns the pinned model identifiers, in the order they were pinned.
+	 * Returns the identifiers of available pinned models, in the order they were pinned.
+	 * A pinned model is returned under every vendor that offers a copy of it, such as
+	 * the extension and agent-host copies.
 	 */
 	getPinnedModelIds(): string[];
 
@@ -777,7 +769,8 @@ export interface ILanguageModelsService {
 	unpinModel(modelIdentifier: string, telemetry?: IModelPinTelemetryContext): void;
 
 	/**
-	 * Returns whether the given model is pinned.
+	 * Returns whether the given model is pinned, including a copy of it pinned under
+	 * another vendor.
 	 */
 	isModelPinned(modelIdentifier: string): boolean;
 
@@ -1073,8 +1066,6 @@ export const languageModelChatProviderExtensionPoint = ExtensionsRegistry.regist
 	}
 });
 
-const CHAT_MODEL_RECENTLY_USED_STORAGE_KEY = 'chatModelRecentlyUsed';
-const CHAT_MODEL_RECENTLY_USED_MAX = 20;
 const CHAT_MODEL_PINNED_STORAGE_KEY = 'chatModelPinned';
 const CHAT_MODEL_VISIBILITY_STORAGE_KEY = 'chatModelVisibility';
 /** Application-scoped marker set once the Agents window's own model preferences were merged into application storage. */
@@ -1138,7 +1129,10 @@ export function getTelemetryModelIdentifier(
 	model: ILanguageModelChatMetadataAndIdentifier | undefined,
 	languageModelsService: ILanguageModelsService,
 ): string | TelemetryTrustedValue<string> {
-	return model && !isUserProvidedModel(model, languageModelsService) ? new TelemetryTrustedValue(model.identifier) : 'unknown';
+	if (!model || isUserProvidedModel(model, languageModelsService)) {
+		return 'unknown';
+	}
+	return new TelemetryTrustedValue(normalizeModelRouterTelemetryId(model.metadata.id) === MODEL_ROUTER_TELEMETRY_ID ? MODEL_ROUTER_TELEMETRY_ID : model.identifier);
 }
 
 export function isAutoLanguageModel(model: ILanguageModelChatMetadataAndIdentifier | undefined): boolean {
@@ -1230,9 +1224,24 @@ interface IQueuedModelResolution {
 	readonly promise: Promise<void>;
 }
 
+const LANGUAGE_MODEL_SECRET_KEY_PREFIX = 'chat.lm.secret.';
+
+/**
+ * The secret storage key a provider group setting refers to, when the value is
+ * a reference (`${input:chat.lm.secret.…}`) to a secret {@link LanguageModelsService}
+ * stored. Any other value, including one that holds a key literally, gives `undefined`.
+ */
+export function getLanguageModelSecretStorageKey(value: unknown): string | undefined {
+	if (!isString(value) || !value.startsWith('${input:') || !value.endsWith('}')) {
+		return undefined;
+	}
+	const secretKey = value.slice('${input:'.length, -1);
+	return secretKey.startsWith(LANGUAGE_MODEL_SECRET_KEY_PREFIX) && secretKey.length > LANGUAGE_MODEL_SECRET_KEY_PREFIX.length ? secretKey : undefined;
+}
+
 export class LanguageModelsService implements ILanguageModelsService {
 
-	private static SECRET_KEY_PREFIX = 'chat.lm.secret.';
+	private static SECRET_KEY_PREFIX = LANGUAGE_MODEL_SECRET_KEY_PREFIX;
 	private static SECRET_INPUT = '${input:{0}}';
 
 	readonly _serviceBrand: undefined;
@@ -1265,9 +1274,8 @@ export class LanguageModelsService implements ILanguageModelsService {
 	private readonly _onLanguageModelChange = this._store.add(new Emitter<string>());
 	readonly onDidChangeLanguageModels: Event<string> = this._onLanguageModelChange.event;
 
-	/** Where pinned, recently used and hidden models are stored, see the constructor. */
+	/** Where pinned and hidden models are stored, see the constructor. */
 	private readonly _modelPreferencesScope: StorageScope.APPLICATION | StorageScope.PROFILE;
-	private _recentlyUsedModelIds: string[] = [];
 	private _pinnedModelIds: string[] = [];
 
 	private _hiddenModelIds = new Set<string>();
@@ -1316,7 +1324,6 @@ export class LanguageModelsService implements ILanguageModelsService {
 		if (profile.isAgentsWindowProfile) {
 			this._mergeAgentsWindowModelPreferences(profile);
 		}
-		this._recentlyUsedModelIds = this._readRecentlyUsedModels();
 		this._pinnedModelIds = this._readPinnedModels();
 		this._hiddenModelIds = new Set(this._readHiddenModelIds());
 		this._listenForModelPreferenceChanges();
@@ -1451,6 +1458,10 @@ export class LanguageModelsService implements ILanguageModelsService {
 				}
 				return whenClause ? this._contextKeyService.contextMatchesRules(whenClause) : false;
 			});
+	}
+
+	getVendor(vendor: string): ILanguageModelProviderDescriptor | undefined {
+		return this._vendors.get(vendor);
 	}
 
 	getLanguageModelIds(): string[] {
@@ -2059,6 +2070,16 @@ export class LanguageModelsService implements ILanguageModelsService {
 		}
 	}
 
+	async resolveLanguageModelsProviderGroupApiKey(vendorId: string, providerGroupName: string): Promise<string | undefined> {
+		const schema = this._vendors.get(vendorId)?.configuration as IJSONSchema | undefined;
+		if (!schema?.properties?.apiKey?.secret) {
+			return undefined;
+		}
+		const group = this._languageModelsConfigurationService.getLanguageModelsProviderGroups().find(group => group.vendor === vendorId && group.name === providerGroupName);
+		const secretKey = getLanguageModelSecretStorageKey(group?.apiKey);
+		return secretKey ? this._secretStorageService.get(secretKey) : undefined;
+	}
+
 	async addLanguageModelsProviderGroupModel(vendorId: string, providerGroupName: string): Promise<void> {
 		const vendor = this.getVendors().find(({ vendor }) => vendor === vendorId);
 		const schema = vendor?.configuration as IJSONSchema | undefined;
@@ -2618,14 +2639,11 @@ export class LanguageModelsService implements ILanguageModelsService {
 	//#region Model preferences shared across windows
 
 	/**
-	 * Picks up pinned, recently used and hidden models that other windows changed, so this
-	 * window shows them and does not overwrite them with a stale list on its next write.
+	 * Picks up pinned and hidden models that other windows changed, so this window
+	 * shows them and does not overwrite them with a stale list on its next write.
 	 */
 	private _listenForModelPreferenceChanges(): void {
 		const scope = this._modelPreferencesScope;
-		this._store.add(this._storageService.onDidChangeValue(scope, CHAT_MODEL_RECENTLY_USED_STORAGE_KEY, this._store)(() => {
-			this._recentlyUsedModelIds = this._readRecentlyUsedModels();
-		}));
 		this._store.add(this._storageService.onDidChangeValue(scope, CHAT_MODEL_PINNED_STORAGE_KEY, this._store)(() => {
 			const pinnedModelIds = this._readPinnedModels();
 			if (!equals(pinnedModelIds, this._pinnedModelIds)) {
@@ -2662,7 +2680,6 @@ export class LanguageModelsService implements ILanguageModelsService {
 			this._storageService.store(key, toStorageValue(merged), StorageScope.APPLICATION, StorageTarget.USER);
 		};
 		merge(CHAT_MODEL_PINNED_STORAGE_KEY, scope => this._readPinnedModels(scope), ids => ids);
-		merge(CHAT_MODEL_RECENTLY_USED_STORAGE_KEY, scope => this._readRecentlyUsedModels(scope), ids => ids.slice(0, CHAT_MODEL_RECENTLY_USED_MAX));
 		merge(CHAT_MODEL_VISIBILITY_STORAGE_KEY, scope => this._readHiddenModelIds(scope), ids => ({ hiddenModels: ids }));
 
 		this._storageService.store(CHAT_MODEL_PREFERENCES_AGENTS_WINDOW_MIGRATED_STORAGE_KEY, true, StorageScope.APPLICATION, StorageTarget.MACHINE);
@@ -2671,49 +2688,6 @@ export class LanguageModelsService implements ILanguageModelsService {
 	private _readModelIds(key: string, scope: StorageScope): string[] {
 		const value = this._storageService.getObject<unknown[]>(key, scope, []);
 		return Array.isArray(value) ? value.filter(isString) : [];
-	}
-
-	//#endregion
-
-	//#region Recently used models
-
-	private _readRecentlyUsedModels(scope: StorageScope = this._modelPreferencesScope): string[] {
-		return this._readModelIds(CHAT_MODEL_RECENTLY_USED_STORAGE_KEY, scope);
-	}
-
-	private _saveRecentlyUsedModels(): void {
-		this._storageService.store(CHAT_MODEL_RECENTLY_USED_STORAGE_KEY, this._recentlyUsedModelIds, this._modelPreferencesScope, StorageTarget.USER);
-	}
-
-	getRecentlyUsedModelIds(): string[] {
-		// Filter to only include models that still exist in the cache
-		return this._recentlyUsedModelIds
-			.filter(id => this._modelCache.has(id) && id !== AUTO_MODEL_IDENTIFIER)
-			.slice(0, 4);
-	}
-
-	addToRecentlyUsedList(modelIdentifier: string): void {
-		if (modelIdentifier === AUTO_MODEL_IDENTIFIER) {
-			return;
-		}
-
-		// Remove if already present (to move to front)
-		const index = this._recentlyUsedModelIds.indexOf(modelIdentifier);
-		if (index !== -1) {
-			this._recentlyUsedModelIds.splice(index, 1);
-		}
-		// Add to front
-		this._recentlyUsedModelIds.unshift(modelIdentifier);
-		// Cap at a reasonable max to avoid unbounded growth
-		if (this._recentlyUsedModelIds.length > CHAT_MODEL_RECENTLY_USED_MAX) {
-			this._recentlyUsedModelIds.length = CHAT_MODEL_RECENTLY_USED_MAX;
-		}
-		this._saveRecentlyUsedModels();
-	}
-
-	clearRecentlyUsedList(): void {
-		this._recentlyUsedModelIds = [];
-		this._saveRecentlyUsedModels();
 	}
 
 	//#endregion
@@ -2728,26 +2702,60 @@ export class LanguageModelsService implements ILanguageModelsService {
 		this._storageService.store(CHAT_MODEL_PINNED_STORAGE_KEY, this._pinnedModelIds, this._modelPreferencesScope, StorageTarget.USER);
 	}
 
+	/**
+	 * The identity a pin is stored and matched under, so a pin applies to every copy of a
+	 * model. The built-in provider's models reach the picker under several vendors (the
+	 * extension, the CLI harness and agent-host copies), so they share the extension's
+	 * identifier. Harnesses that reach a model through several providers qualify its id
+	 * with the provider, so that is decoded first; their other providers' copies group
+	 * elsewhere and keep their own identifiers. An agent-host copy of an extension-provided
+	 * model the user brought shares the original model's identifier. Auto routes differently
+	 * per harness, so it keeps its own identifier, like every other model.
+	 */
+	private _getPinIdentity(modelIdentifier: string): string {
+		const metadata = this._modelCache.get(modelIdentifier);
+		if (!metadata) {
+			return modelIdentifier;
+		}
+		const byokModelIdentifier = ILanguageModelChatMetadata.getAgentHostByokManageModelsIdentifier(metadata);
+		if (byokModelIdentifier !== undefined) {
+			return byokModelIdentifier;
+		}
+		if (!BUILT_IN_GROUP_IDS.has(metadata.modelGroup?.id ?? metadata.vendor)) {
+			return modelIdentifier;
+		}
+		const modelId = parseProviderQualifiedModelId(metadata.id)?.modelId ?? metadata.id;
+		return modelId === AUTO_RAW_MODEL_ID ? modelIdentifier : `${COPILOT_VENDOR_ID}/${modelId}`;
+	}
+
 	getPinnedModelIds(): string[] {
-		return this._pinnedModelIds.filter(id => id !== AUTO_MODEL_IDENTIFIER && this._modelCache.has(id));
+		const identifiersByIdentity = new Map<string, string[]>();
+		for (const identifier of this._modelCache.keys()) {
+			if (identifier !== AUTO_MODEL_IDENTIFIER) {
+				const identity = this._getPinIdentity(identifier);
+				identifiersByIdentity.set(identity, [...identifiersByIdentity.get(identity) ?? [], identifier]);
+			}
+		}
+		return [...new Set(this._pinnedModelIds.flatMap(id => identifiersByIdentity.get(this._getPinIdentity(id)) ?? []))];
 	}
 
 	pinModel(modelIdentifier: string, telemetry?: IModelPinTelemetryContext): void {
-		if (modelIdentifier === AUTO_MODEL_IDENTIFIER || this._pinnedModelIds.includes(modelIdentifier)) {
+		if (modelIdentifier === AUTO_MODEL_IDENTIFIER || this.isModelPinned(modelIdentifier)) {
 			return;
 		}
-		this._pinnedModelIds.push(modelIdentifier);
+		this._pinnedModelIds.push(this._getPinIdentity(modelIdentifier));
 		this._savePinnedModels();
 		this._logPinChange(modelIdentifier, true, telemetry);
 		this._onDidChangePinnedModels.fire();
 	}
 
 	unpinModel(modelIdentifier: string, telemetry?: IModelPinTelemetryContext): void {
-		const index = this._pinnedModelIds.indexOf(modelIdentifier);
-		if (index === -1) {
+		const identity = this._getPinIdentity(modelIdentifier);
+		const remaining = this._pinnedModelIds.filter(id => this._getPinIdentity(id) !== identity);
+		if (remaining.length === this._pinnedModelIds.length) {
 			return;
 		}
-		this._pinnedModelIds.splice(index, 1);
+		this._pinnedModelIds = remaining;
 		this._savePinnedModels();
 		this._logPinChange(modelIdentifier, false, telemetry);
 		this._onDidChangePinnedModels.fire();
@@ -2775,7 +2783,11 @@ export class LanguageModelsService implements ILanguageModelsService {
 	}
 
 	isModelPinned(modelIdentifier: string): boolean {
-		return modelIdentifier !== AUTO_MODEL_IDENTIFIER && this._pinnedModelIds.includes(modelIdentifier);
+		if (modelIdentifier === AUTO_MODEL_IDENTIFIER) {
+			return false;
+		}
+		const identity = this._getPinIdentity(modelIdentifier);
+		return this._pinnedModelIds.some(id => this._getPinIdentity(id) === identity);
 	}
 
 	//#endregion

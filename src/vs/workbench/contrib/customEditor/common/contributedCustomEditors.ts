@@ -13,6 +13,7 @@ import { Memento } from '../../../common/memento.js';
 import { CustomEditorDescriptor, CustomEditorInfo, CustomEditorPriority, CustomEditorPriorityInfo } from './customEditor.js';
 import { customEditorsExtensionPoint, ICustomEditorsExtensionPoint } from './extensionPoint.js';
 import { RegisteredEditorPriority } from '../../../services/editor/common/editorResolverService.js';
+import { isProposedApiEnabled } from '../../../services/extensions/common/extensions.js';
 import { IExtensionPointUser } from '../../../services/extensions/common/extensionsRegistry.js';
 
 type StoredCustomEditorPriorityInfo = Omit<CustomEditorPriorityInfo, 'diff'> & {
@@ -65,6 +66,9 @@ export class ContributedCustomEditors extends Disposable {
 					providerDisplayName: extension.description.isBuiltin ? nls.localize('builtinProviderDisplayName', "Built-in") : extension.description.displayName || extension.description.identifier.value,
 					selector: webviewEditorContribution.selector || [],
 					priority,
+					when: webviewEditorContribution.when,
+					maxFileSize: webviewEditorContribution.maxFileSize,
+					accessibilityHelpContent: isProposedApiEnabled(extension.description, 'contribAccessibilityHelpContent') ? webviewEditorContribution.accessibilityHelpContent : undefined,
 				}));
 			}
 		}
@@ -104,6 +108,8 @@ function normalizeStoredCustomEditorDescriptor(descriptor: StoredCustomEditorDes
 		displayName: descriptor.displayName,
 		providerDisplayName: descriptor.providerDisplayName,
 		selector: descriptor.selector,
+		when: descriptor.when,
+		maxFileSize: descriptor.maxFileSize,
 		priority: typeof descriptor.priority === 'string' ? {
 			editor: descriptor.priority,
 			diff: RegisteredEditorPriority.explicit,
@@ -111,6 +117,7 @@ function normalizeStoredCustomEditorDescriptor(descriptor: StoredCustomEditorDes
 			editor: descriptor.priority.editor,
 			diff: descriptor.priority.diff ?? RegisteredEditorPriority.explicit,
 		},
+		accessibilityHelpContent: descriptor.accessibilityHelpContent,
 	};
 }
 

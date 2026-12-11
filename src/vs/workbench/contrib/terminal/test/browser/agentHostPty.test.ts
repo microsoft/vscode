@@ -101,7 +101,7 @@ class MockAgentConnection implements IAgentConnection {
 	async moveChat(): Promise<URI> { throw new Error('not supported'); }
 	async resolveSessionConfig(_params: IAgentResolveSessionConfigParams): Promise<ResolveSessionConfigResult> { return { schema: { type: 'object', properties: {} }, values: {} }; }
 	async sessionConfigCompletions(_params: IAgentSessionConfigCompletionsParams): Promise<SessionConfigCompletionsResult> { return { items: [] }; }
-	async completions(_params: CompletionsParams): Promise<CompletionsResult> { return { items: [] }; }
+	async completions(_chat: URI, _params: Omit<CompletionsParams, 'channel'>): Promise<CompletionsResult> { return { items: [] }; }
 	async listAutomationTriggerDefinitions(_params: ListAutomationTriggerDefinitionsParams): Promise<ListAutomationTriggerDefinitionsResult> { return { items: [] }; }
 	async runAutomation(_params: RunAutomationParams): Promise<RunAutomationResult> { throw new Error('Not implemented'); }
 	async fetchAutomationRuns(_params: FetchAutomationRunsParams): Promise<FetchAutomationRunsResult> { return {}; }
@@ -561,22 +561,22 @@ suite('AgentHostPty', () => {
 		assert.strictEqual(cwd, '/home/user/project');
 	});
 
-	test('terminal/titleChanged updates title property', async () => {
-		const conn = new MockAgentConnection();
-		disposables.add(conn);
+	test('reports the host title on start, change, and reconnect, shortening Windows shell paths', async () => {
+		const conn = disposables.add(new MockAgentConnection({ title: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }));
 		const pty = disposables.add(new AgentHostPty(1, conn, terminalUri, undefined, logService));
 
-		let changedTitle = '';
+		const titles: string[] = [];
 		disposables.add(pty.onDidChangeProperty!(e => {
 			if (e.type === 'title') {
-				changedTitle = e.value as string;
+				titles.push(e.value as string);
 			}
 		}));
 
 		await pty.start();
 		conn.fireAction(terminalUri, { type: ActionType.TerminalTitleChanged, title: 'npm test' });
+		await pty.reconnect(disposables.add(new MockAgentConnection({ title: 'zsh' })));
 
-		assert.strictEqual(changedTitle, 'npm test');
+		assert.deepStrictEqual(titles, ['pwsh', 'npm test', 'zsh']);
 	});
 
 	test('ignores actions for other terminals', async () => {

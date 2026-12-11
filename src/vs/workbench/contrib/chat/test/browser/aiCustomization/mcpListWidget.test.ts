@@ -7,11 +7,12 @@ import assert from 'assert';
 import * as DOM from '../../../../../../base/browser/dom.js';
 import { Button, unthemedButtonStyles } from '../../../../../../base/browser/ui/button/button.js';
 import { DeferredPromise } from '../../../../../../base/common/async.js';
-import { CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
+import { CancellationError } from '../../../../../../base/common/errors.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { Action, IAction, Separator } from '../../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../../base/common/event.js';
-import { Disposable, DisposableStore, isDisposable, MutableDisposable } from '../../../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, isDisposable, MutableDisposable, toDisposable } from '../../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, derived, IObservable, IReader, observableSignalFromEvent, observableValue } from '../../../../../../base/common/observable.js';
 import { mock } from '../../../../../../base/test/common/mock.js';
 import { IManagedHoverContent } from '../../../../../../base/browser/ui/hover/hover.js';
@@ -19,21 +20,23 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/
 import { Range } from '../../../../../../editor/common/core/range.js';
 import { CustomizationEnablementKind, CustomizationLoadStatus, CustomizationType, McpAuthRequiredReason, McpServerStatus, type Customization, type CustomizationEnablement } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../../platform/configuration/common/configuration.js';
+import { IOpenerService, OpenOptions } from '../../../../../../platform/opener/common/opener.js';
+import { COPILOT_COMMUNICATION_SUPPORT_URL_KEY, IManagedSettingsService } from '../../../../../../platform/policy/common/copilotManagedSettings.js';
 import { CustomizationMarketplaceMediaType, getCustomizationMarketplaceIconUri, ICustomizationMarketplaceResource } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceService.js';
 import { CustomizationMarketplaceConfiguration } from '../../../../../../platform/customizationMarketplace/common/customizationMarketplaceSources.js';
 import { ContributionEnablementState, EnablementModel } from '../../../common/enablement.js';
 import { createCustomizationMarketplaceInstallationSnapshot, emptyCustomizationMarketplaceInstallationSnapshot, ICustomizationMarketplaceInstallService } from '../../../common/customizationMarketplaceInstallService.js';
 import { ICommandService } from '../../../../../../platform/commands/common/commands.js';
 import { IHoverService } from '../../../../../../platform/hover/browser/hover.js';
-import { IOpenerService } from '../../../../../../platform/opener/common/opener.js';
 import { ILabelService } from '../../../../../../platform/label/common/label.js';
 import { ColorScheme } from '../../../../../../platform/theme/common/theme.js';
 import { IThemeService } from '../../../../../../platform/theme/common/themeService.js';
 import { ExtensionIdentifier } from '../../../../../../platform/extensions/common/extensions.js';
 import { workbenchInstantiationService } from '../../../../../test/browser/workbenchTestServices.js';
 import { TestStorageService } from '../../../../../test/common/workbenchTestServices.js';
-import { mcpAccessConfig, McpAccessValue } from '../../../../../../platform/mcp/common/mcpManagement.js';
+import { mcpAccessConfig, McpAccessValue, mcpGalleryServiceEnablementConfig, mcpGalleryServiceUrlConfig } from '../../../../../../platform/mcp/common/mcpManagement.js';
 import { McpServerType } from '../../../../../../platform/mcp/common/mcpPlatformTypes.js';
+import { IProductService } from '../../../../../../platform/product/common/productService.js';
 import { IExtensionsWorkbenchService } from '../../../../extensions/common/extensions.js';
 import { IAuthenticationQueryService } from '../../../../../services/authentication/common/authenticationQuery.js';
 import { IAuthenticationService } from '../../../../../services/authentication/common/authentication.js';
@@ -47,6 +50,7 @@ import { IAgentPlugin, IAgentPluginService } from '../../../common/plugins/agent
 import { IMcpServer, IMcpService, IMcpWorkbenchService, IMcpSamplingService, IWorkbenchMcpServer, MCP_PLUGIN_COLLECTION_ID_PREFIX, McpCollectionDefinition, McpCollectionProvenance, McpConnectionState, McpServerDefinition, McpServerInstallState, McpServerTransportType } from '../../../../mcp/common/mcpTypes.js';
 import { DisableMcpServerForWorkspaceAction, DisableMcpServerGloballyAction, EnableMcpServerForWorkspaceAction, EnableMcpServerGloballyAction } from '../../../../mcp/browser/mcpServerActions.js';
 import { McpCommandIds } from '../../../../mcp/common/mcpCommandIds.js';
+import { ExternalDiscoverySource } from '../../../../mcp/common/mcpConfiguration.js';
 import {
 	AgentHostMcpServer,
 	authenticateMcpServer,
@@ -56,13 +60,17 @@ import {
 	getActiveSessionServerLifecycleAction,
 	getActiveSessionServerPresentation,
 	getActiveSessionServerDefinitionUnavailable,
+	getMcpInstalledEntryIcon,
 	getActiveSessionServerProvenance,
 	getBuiltinMcpServerEnablementActions,
+	getClientBundledMcpServerEntry,
+	getClientBundledMcpServerSource,
 	getActiveSessionServerOptionsActions,
 	getAgentHostMcpServerEnablementActions,
 	getMcpCompatibilityPresentation,
 	getMcpRowMessagePresentation,
 	getMcpEntryGroup,
+	getMcpEntrySourceUri,
 	getMarketplaceMcpManagementAction,
 	getMcpRowKey,
 	getLocalMcpServerEnablementActions,
@@ -78,18 +86,18 @@ import {
 	type IMcpInstalledEntry,
 	type IMcpStatusRenderInput,
 	updateMcpCompatibilityMessage,
-	updateMcpCardRuntimePresentation,
 	hasSameMcpMembership,
 	preserveMcpEntryOrder,
 	shouldLoadMcpGallerySnapshot,
+	shouldRestartLegacyMcpGallerySearch,
 	shouldShowLegacyMcpGallery,
 	setPrimaryMcpServerEnablement,
 } from '../../../browser/aiCustomization/mcpListWidget.js';
 import { registerMcpInlineButtonAction, registerMcpSignInButtonAction, renderMcpServerSignInButton } from '../../../browser/aiCustomization/mcpServerSignInButton.js';
-import { ActiveSessionMcpServerMatcher, getEffectiveMcpServerCount, getRuntimeServerMatchKeys } from '../../../browser/aiCustomization/mcpServerCount.js';
+import { ActiveSessionMcpServerMatcher, getEffectiveMcpServerCount, getEffectiveMcpServerCounts, getRuntimeServerMatchKeys } from '../../../browser/aiCustomization/mcpServerCount.js';
 import { ICopilotConnector, ICopilotConnectorsService } from '../../../browser/aiCustomization/copilotConnectorsService.js';
-import { CustomizationCardListController } from '../../../browser/aiCustomization/customizationCardList.js';
 import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../../../platform/workspace/common/workspace.js';
+import { testIWorkspace } from '../../../../../../platform/workspace/test/common/testWorkspace.js';
 
 function createAgentHostServer(overrides: Partial<AgentHostMcpServer> = {}): AgentHostMcpServer {
 	return {
@@ -189,6 +197,7 @@ type McpAccessTestWidget = {
 	access: McpAccessValue;
 	policyAccess: McpAccessValue | undefined;
 	configurationService: IConfigurationService;
+	productService: IProductService;
 	connectorsCancellation: MutableDisposable<{ cancel(): void; dispose(): void }>;
 	connectorActionCancellation: MutableDisposable<CancellationTokenSource>;
 	connectorsCancelCount: number;
@@ -197,6 +206,12 @@ type McpAccessTestWidget = {
 	disabledMessage: HTMLElement;
 	disabledLinkListener: MutableDisposable<{ dispose(): void }>;
 	commandService: ICommandService;
+	managedSettingsService: Pick<IManagedSettingsService, 'getManagedSettingValue'>;
+	openerService: Pick<IOpenerService, 'open'>;
+	hoverService: Pick<IHoverService, 'setupDelayedHover'>;
+	opened: { target: string; openExternal: boolean | undefined }[];
+	hovers: string[];
+	supportUrl: string | undefined;
 	refreshCount: number;
 	refreshConnectorsCount: number;
 	refresh(): Promise<void>;
@@ -220,15 +235,18 @@ function createMcpAccessTestWidget(access: McpAccessValue, policyAccess: McpAcce
 	widget.configurationService = {
 		getValue: (key: string) => key === CustomizationMarketplaceConfiguration.MarketplaceEnabled
 			? galleryDiscoveryEnabled
-			: key === CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled
-				? connectorsEnabled
-				: undefined,
+			: key === mcpGalleryServiceEnablementConfig
+				? true
+				: key === CustomizationMarketplaceConfiguration.CopilotConnectorsEnabled
+					? connectorsEnabled
+					: undefined,
 		inspect: (key: string) => key === mcpAccessConfig ? {
 			value: widget.access,
 			defaultValue: McpAccessValue.All,
 			policyValue: widget.policyAccess,
 		} : undefined,
 	} as unknown as IConfigurationService;
+	widget.productService = {} as IProductService;
 	widget.connectorsCancelCount = 0;
 	widget.connectorsCancellation = store.add(new MutableDisposable());
 	widget.connectorActionCancellation = store.add(new MutableDisposable());
@@ -237,6 +255,18 @@ function createMcpAccessTestWidget(access: McpAccessValue, policyAccess: McpAcce
 	widget.disabledMessage = document.createElement('div');
 	widget.disabledLinkListener = store.add(new MutableDisposable());
 	widget.commandService = { executeCommand: async () => undefined } as unknown as ICommandService;
+	widget.supportUrl = undefined;
+	widget.managedSettingsService = { getManagedSettingValue: key => key === COPILOT_COMMUNICATION_SUPPORT_URL_KEY ? widget.supportUrl : undefined };
+	widget.opened = [];
+	widget.openerService = { open: async (target: URI | string, options?: OpenOptions) => { widget.opened.push({ target: target.toString(), openExternal: options?.openExternal }); return true; } };
+	widget.hovers = [];
+	widget.hoverService = {
+		setupDelayedHover: (_target, options) => {
+			const content = typeof options === 'function' ? options().content : options.content;
+			widget.hovers.push(typeof content === 'string' ? content : '');
+			return Disposable.None;
+		},
+	};
 	widget.refreshCount = 0;
 	widget.refreshConnectorsCount = 0;
 	widget.refresh = async () => { widget.refreshCount++; };
@@ -286,6 +316,7 @@ suite('mcpListWidget', () => {
 				children: [sameNameEntry, targetEntry],
 			}],
 			list: {
+				getParentElement: () => null,
 				reveal: (entry: object) => calls.push(entry === targetEntry ? 'reveal' : 'reveal-other'),
 				setFocus: (entries: readonly object[]) => calls.push(entries[0] === targetEntry ? 'focus' : 'focus-other'),
 				setSelection: (entries: readonly object[]) => calls.push(entries[0] === targetEntry ? 'select' : 'select-other'),
@@ -326,6 +357,7 @@ suite('mcpListWidget', () => {
 				children: [sameNameEntry, connectorEntry],
 			}],
 			list: {
+				getParentElement: () => null,
 				reveal: (entry: object) => calls.push(entry === connectorEntry ? 'reveal' : 'reveal-other'),
 				setFocus: (entries: readonly object[]) => calls.push(entries[0] === connectorEntry ? 'focus' : 'focus-other'),
 				setSelection: (entries: readonly object[]) => calls.push(entries[0] === connectorEntry ? 'select' : 'select-other'),
@@ -337,6 +369,50 @@ suite('mcpListWidget', () => {
 			revealed: widget.revealAndSelectServer(undefined, 'Mail', 'mail'),
 			calls,
 		}, {
+			revealed: true,
+			calls: ['reveal', 'focus', 'select', 'dom-focus'],
+		});
+	});
+
+	test('identifies a Connector row by its server name rather than its display label', () => {
+		const connectorEntry = {
+			type: 'connector-item' as const,
+			id: 'copilot-connector:mail:mail-mcp',
+			label: 'Mail',
+			description: 'Connector',
+			connector: {
+				id: 'mail:mail-mcp',
+				connector: { name: 'mail', displayName: 'Mail' },
+				serverName: 'mail-mcp',
+			},
+		};
+		const calls: string[] = [];
+		const widget = Object.assign(Object.create(McpListWidget.prototype), {
+			searchQuery: '',
+			installedEntries: [{ entry: connectorEntry }],
+			galleryServers: [
+				{ id: 'mail-mcp', name: 'mail-mcp', label: 'mail-mcp', installState: McpServerInstallState.Uninstalled },
+				{ id: 'other-mcp', name: 'other-mcp', label: 'Other', installState: McpServerInstallState.Uninstalled },
+			],
+			currentTreeGroups: [{
+				element: { type: 'group-header' },
+				children: [connectorEntry],
+			}],
+			list: {
+				getParentElement: () => null,
+				reveal: () => calls.push('reveal'),
+				setFocus: () => calls.push('focus'),
+				setSelection: () => calls.push('select'),
+				domFocus: () => calls.push('dom-focus'),
+			},
+		}) as Pick<McpListWidget, 'revealAndSelectServer'> & { getAvailableGalleryServers(): IWorkbenchMcpServer[] };
+
+		assert.deepStrictEqual({
+			available: widget.getAvailableGalleryServers().map(server => server.id),
+			revealed: widget.revealAndSelectServer(undefined, 'mail-mcp'),
+			calls,
+		}, {
+			available: ['other-mcp'],
 			revealed: true,
 			calls: ['reveal', 'focus', 'select', 'dom-focus'],
 		});
@@ -381,6 +457,95 @@ suite('mcpListWidget', () => {
 		assert.deepStrictEqual({ directUninstallCount, uninstallCalls }, {
 			directUninstallCount: 1,
 			uninstallCalls: [resource],
+		});
+	});
+
+	test('matches MCP uninstall to the owning host and configuration, not the server name', async () => {
+		const sessionResource = URI.parse('agent-host-copilot:/session');
+		const source = URI.file('/Users/test/.copilot/mcp-config.json');
+		const configured = createAgentHostServer({ id: 'configured', name: 'config-key', sourceUri: source });
+		const remoteSource = URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+test', path: source.path });
+		const remote = createAgentHostServer({ ...configured, id: 'remote', sourceUri: remoteSource });
+		const plugin = createAgentHostServer({ ...configured, id: 'plugin', name: 'plugin', isPluginProvided: true });
+		const unknown = createAgentHostServer({ ...configured, id: 'unknown', name: 'unknown' });
+		const local = createMcpDetailTestServer(source);
+		const { collection, server } = local.readDefinitions().get();
+		assert.ok(collection && server);
+		const native: IMcpInstalledEntry = {
+			type: 'builtin-item',
+			id: 'native',
+			label: 'Server Display Name',
+			description: '',
+			localServer: {
+				...local,
+				definition: { ...server, label: configured.name },
+				readDefinitions: () => constObservable({ server, collection: { ...collection, discoverySource: ExternalDiscoverySource.Copilot, remoteAuthority: null } }),
+			},
+		};
+		const resource: ICustomizationMarketplaceResource = {
+			sourceId: 'testSource',
+			identifier: configured.name,
+			displayName: 'Server Display Name',
+			description: '',
+			mediaType: CustomizationMarketplaceMediaType.McpServer,
+			tags: [],
+			capabilities: [],
+			representativeQueries: [],
+		};
+		const snapshot = (...servers: AgentHostMcpServer[]) => createCustomizationMarketplaceInstallationSnapshot(servers.map(server => ({
+			resource,
+			installationId: server === unknown ? undefined : server.id,
+			state: { kind: 'installed', target: { kind: 'mcp', id: server.id, name: server.name } },
+		})));
+		const installations = observableValue('installations', snapshot(configured));
+		const uninstalls: [URI, string][] = [];
+		const errors: string[] = [];
+		let menuActions: readonly IAction[] = [];
+		const widget = Object.assign(Object.create(McpListWidget.prototype), {
+			customizationHarnessService: { activeSessionResource: constObservable(sessionResource) },
+			agentHostCustomizationService: { getMcpServers: () => [configured, remote, unknown, plugin] },
+			marketplaceInstallService: {
+				installations,
+				uninstallProviderInstallation: async (session: URI, id: string) => {
+					uninstalls.push([session, id]);
+					throw new CancellationError();
+				},
+			},
+			getMcpServerManagementActions: () => [],
+			getMcpServerOutputHandler: () => undefined,
+			notificationService: { error: (message: string) => errors.push(message) },
+			contextMenuService: { showContextMenu: (delegate: { getActions(): readonly IAction[]; onHide(): void }) => { menuActions = delegate.getActions(); delegate.onHide(); } },
+		}) as { showMcpServerActions(entry: IMcpInstalledEntry, anchor: HTMLElement): void };
+		const getUninstall = (entry: IMcpInstalledEntry) => {
+			menuActions = [];
+			widget.showMcpServerActions(entry, document.body);
+			return menuActions.find(action => action.id === 'extensions.uninstall');
+		};
+
+		const uninstall = getUninstall({ ...native, activeSessionServer: configured });
+		assert.ok(uninstall);
+		await uninstall.run();
+		installations.set(snapshot(remote, plugin, unknown), undefined);
+		const localWithRemoteMatch = getUninstall({ ...native, activeSessionServer: remote });
+		const localWithoutHostMatch = getUninstall(native);
+		const remoteEntry = getUninstall({ type: 'session-server-item', server: remote });
+		assert.ok(remoteEntry);
+		await remoteEntry.run();
+		const [providerEntry] = createProviderMcpEntries(snapshot(remote).installations, [], '');
+		const providerUninstall = getUninstall(providerEntry);
+		assert.ok(providerUninstall);
+		await providerUninstall.run();
+		const unowned = getUninstall({ type: 'session-server-item', server: unknown })?.label;
+		const pluginProvided = getUninstall({ type: 'session-server-item', server: plugin })?.label;
+		assert.deepStrictEqual({
+			localWithRemoteMatch, localWithoutHostMatch, unowned, pluginProvided, uninstalls, errors,
+		}, {
+			localWithRemoteMatch: undefined,
+			localWithoutHostMatch: undefined,
+			unowned: undefined,
+			pluginProvided: undefined,
+			uninstalls: [[sessionResource, configured.id], [sessionResource, remote.id], [sessionResource, remote.id]],
+			errors: [],
 		});
 	});
 
@@ -589,15 +754,53 @@ suite('mcpListWidget', () => {
 		], [
 			'user',
 			'workspace',
-			'plugins',
-			'plugins',
-			'extensions',
-			'builtin',
-			'builtin',
+			'user',
+			'user',
+			'user',
+			'application',
+			'user',
 		]);
 	});
 
-	test('renders User before Workspace even when User has no servers', () => {
+	test('presents client-bundled servers by the VS Code configuration they came from, not the bundle', () => {
+		const mcpResource = URI.file('/workspace/web-app/.vscode/mcp.json');
+		const configured = { id: 'workspace-playwright', name: 'playwright', label: 'playwright', local: { scope: LocalMcpServerScope.Workspace, mcpResource } as IWorkbenchLocalMcpServer } as IWorkbenchMcpServer;
+		// Another folder configures the same name, but the runtime only defines the server above.
+		const shadowed = { id: 'shadowed-playwright', name: 'playwright', label: 'playwright', local: { scope: LocalMcpServerScope.Workspace, mcpResource: URI.file('/workspace/docs/.vscode/mcp.json') } as IWorkbenchLocalMcpServer } as IWorkbenchMcpServer;
+		const configuredRuntime = { definition: { id: configured.id, label: 'playwright' }, collection: { id: 'workspace-collection' }, readDefinitions: () => observableValue('definitions', {}) } as unknown as IMcpServer;
+		const contributed = { definition: { id: 'acme-docs-id', label: 'acme-docs' }, collection: { id: 'acme-collection' }, readDefinitions: () => observableValue('definitions', {}) } as unknown as IMcpServer;
+		const discoveredOrigin = URI.file('/workspace/.claude/settings.json');
+		const discovered = { definition: { id: 'discovered-id', label: 'discovered' }, collection: { id: 'discovered-collection' }, readDefinitions: () => observableValue('definitions', { server: { presentation: { origin: { uri: discoveredOrigin } } } }) } as unknown as IMcpServer;
+		const bundled = (name: string) => createAgentHostServer({ id: `session/${name}`, name, isPluginProvided: true, isClientBundled: true, source: 'plugin', sourcePluginName: 'VS Code Standalone Customizations', sourceUri: URI.file('/workspace/bundle/.mcp.json') });
+		const agentPluginService = { plugins: observableValue('plugins', []) } as unknown as IAgentPluginService;
+		const extensionsWorkbenchService = {
+			local: [{ identifier: { id: 'acme.acme-chat-kit' }, displayName: 'Acme Chat Kit' }],
+		} as unknown as IExtensionsWorkbenchService;
+		const labelService = new class extends mock<ILabelService>() {
+			override getUriLabel(resource: URI): string {
+				return resource.path.slice('/workspace/'.length);
+			}
+		}();
+
+		const presentations = [bundled('playwright'), bundled('acme-docs'), bundled('discovered'), bundled('unknown'), createAgentHostServer({ name: 'playwright' })].map(server => {
+			const entry = getClientBundledMcpServerEntry(server, [shadowed, configured], [configuredRuntime, contributed, discovered], [{ id: 'acme-collection', source: new ExtensionIdentifier('acme.acme-chat-kit') }, { id: 'discovered-collection', source: undefined }]);
+			return entry && {
+				group: getMcpEntryGroup(entry),
+				sourceUri: getMcpEntrySourceUri(entry)?.toString(),
+				label: getClientBundledMcpServerSource(entry, labelService, agentPluginService, extensionsWorkbenchService)?.label,
+			};
+		});
+
+		assert.deepStrictEqual(presentations, [
+			{ group: 'workspace', sourceUri: mcpResource.toString(), label: 'web-app/.vscode/mcp.json' },
+			{ group: 'user', sourceUri: undefined, label: 'Extension: Acme Chat Kit' },
+			{ group: 'user', sourceUri: discoveredOrigin.toString(), label: '.claude/settings.json' },
+			undefined,
+			undefined,
+		]);
+	});
+
+	test('renders Workspace before User even when User has no servers', () => {
 		const localEntry = (scope: LocalMcpServerScope): IMcpInstalledEntry => ({
 			type: 'server-item',
 			server: { id: scope, local: { scope } as IWorkbenchLocalMcpServer } as IWorkbenchMcpServer,
@@ -612,14 +815,15 @@ suite('mcpListWidget', () => {
 					},
 				},
 				installedEntries: entries.map(entry => ({ entry })),
+				collapsedGroups: new Set<string>(),
+				searchQuery: '',
 				isGalleryDiscoveryEnabled: () => true,
+				shouldShowLegacyGallery: () => false,
 				getAvailableGalleryServers: () => [],
-				cardScrollableNode: document.createElement('div'),
-				cardDisposables: { clear() { } },
 				updateMcpTreeEmptyState: () => { },
 				workspaceContextService: new class extends mock<IWorkspaceContextService>() {
 					override getWorkspace() {
-						return { id: 'test', folders: [] };
+						return testIWorkspace({ id: 'test', folders: [] });
 					}
 				}(),
 			});
@@ -637,8 +841,49 @@ suite('mcpListWidget', () => {
 			]),
 			userEmpty: renderGroupLabels([localEntry(LocalMcpServerScope.Workspace)]),
 		}, {
-			bothGroupsPopulated: ['User', 'Workspace'],
-			userEmpty: ['User', 'Workspace'],
+			bothGroupsPopulated: ['Workspace', 'User'],
+			userEmpty: ['Workspace', 'User'],
+		});
+	});
+
+	test('keeps collapsed groups collapsed when the server list changes', () => {
+		const localEntry = (id: string, scope: LocalMcpServerScope): IMcpInstalledEntry => ({
+			type: 'server-item',
+			server: { id, local: { scope } as IWorkbenchLocalMcpServer } as IWorkbenchMcpServer,
+		});
+		type TreeNode = { readonly element: { readonly type: string; readonly label?: string }; readonly collapsed?: unknown; readonly children?: readonly unknown[] };
+		const renders: (readonly TreeNode[] | undefined)[] = [];
+		const widget = Object.assign(Object.create(McpListWidget.prototype), {
+			list: { setChildren: (_input: null, children?: readonly TreeNode[]) => renders.push(children) },
+			installedEntries: [localEntry('workspace-one', LocalMcpServerScope.Workspace), localEntry('user-one', LocalMcpServerScope.User)].map(entry => ({ entry })),
+			collapsedGroups: new Set<string>(['user']),
+			searchQuery: '',
+			isGalleryDiscoveryEnabled: () => true,
+			shouldShowLegacyGallery: () => false,
+			getAvailableGalleryServers: () => [],
+			updateMcpTreeEmptyState: () => { },
+			workspaceContextService: new class extends mock<IWorkspaceContextService>() {
+				override getWorkspace() {
+					return testIWorkspace({ id: 'test', folders: [] });
+				}
+			}(),
+		});
+		const renderMcpTree = Reflect.get(McpListWidget.prototype, 'renderMcpTree') as (this: object) => void;
+		const describeRenders = () => renders.splice(0).map(children => children?.map(child => `${child.element.label} (${child.children?.length}) ${child.collapsed ? 'collapsed' : 'expanded'}`));
+
+		renderMcpTree.call(widget);
+		const initial = describeRenders();
+		widget.installedEntries = [...widget.installedEntries, { entry: localEntry('user-two', LocalMcpServerScope.User) }];
+		renderMcpTree.call(widget);
+		const afterServerAdded = describeRenders();
+		widget.searchQuery = 'one';
+		renderMcpTree.call(widget);
+		const whileSearching = describeRenders();
+
+		assert.deepStrictEqual({ initial, afterServerAdded, whileSearching }, {
+			initial: [['Workspace (1) expanded', 'User (1) collapsed']],
+			afterServerAdded: [['Workspace (1) expanded', 'User (2) collapsed']],
+			whileSearching: [['Workspace (1) expanded', 'User (2) expanded']],
 		});
 	});
 
@@ -667,14 +912,15 @@ suite('mcpListWidget', () => {
 		const widget = Object.assign(Object.create(McpListWidget.prototype), {
 			list: { setChildren: (_input: null, children?: readonly TreeNode[]) => renderedChildren = children ?? [] },
 			installedEntries: [createEntry('first', folders[0]), createEntry('second', folders[1])].map(entry => ({ entry })),
+			collapsedGroups: new Set<string>(),
+			searchQuery: '',
 			isGalleryDiscoveryEnabled: () => true,
+			shouldShowLegacyGallery: () => false,
 			getAvailableGalleryServers: () => [],
-			cardScrollableNode: document.createElement('div'),
-			cardDisposables: { clear() { } },
 			updateMcpTreeEmptyState: () => { },
 			workspaceContextService: new class extends mock<IWorkspaceContextService>() {
 				override getWorkspace() {
-					return { id: 'test', folders };
+					return testIWorkspace({ id: 'test', folders });
 				}
 				override getWorkspaceFolder(resource: URI) {
 					return folders.find(folder => resource.path.startsWith(folder.uri.path)) ?? null;
@@ -688,9 +934,9 @@ suite('mcpListWidget', () => {
 			label: group.element.label,
 			servers: group.children?.map(child => child.element.type === 'server-item' ? child.element.server.id : ''),
 		})), [
+			{ label: 'Workspace · First', servers: ['first'] },
+			{ label: 'Workspace · Second', servers: ['second'] },
 			{ label: 'User', servers: [] },
-			{ label: 'First', servers: ['first'] },
-			{ label: 'Second', servers: ['second'] },
 		]);
 	});
 
@@ -727,7 +973,7 @@ suite('mcpListWidget', () => {
 			'user',
 			'workspace',
 			'workspace',
-			'builtin',
+			'application',
 		]);
 	});
 
@@ -749,11 +995,11 @@ suite('mcpListWidget', () => {
 			{ name: 'local-memory', group: 'user' },
 			{ name: 'github', group: 'user' },
 			{ name: 'workspace-server', group: 'workspace' },
-			{ name: 'plugin-server', group: 'plugins' },
-			{ name: 'github-mcp-server', group: 'builtin' },
-			{ name: 'managed-server', group: 'builtin' },
+			{ name: 'plugin-server', group: 'user' },
+			{ name: 'github-mcp-server', group: 'application' },
+			{ name: 'managed-server', group: 'user' },
 			{ name: 'my-mcp-server-618d857f', group: 'user' },
-			{ name: 'legacy-server', group: 'builtin' },
+			{ name: 'legacy-server', group: 'user' },
 		]);
 	});
 
@@ -845,6 +1091,20 @@ suite('mcpListWidget', () => {
 		const count = derived(reader => getEffectiveMcpServerCount([], servers, reader, undefined));
 
 		assert.strictEqual(count.get(), 1);
+	});
+
+	test('authentication count excludes disabled and silently authenticating MCP servers', () => {
+		const servers = [
+			createAgentHostServer({ id: 'auth', name: 'auth', status: McpServerStatus.AuthRequired }),
+			createAgentHostServer({ id: 'ready', name: 'ready' }),
+			createAgentHostServer({ id: 'silent', name: 'silent', status: McpServerStatus.AuthRequired, authenticating: true }),
+			createAgentHostServer({ id: 'disabled', name: 'disabled', status: McpServerStatus.AuthRequired, enabled: false }),
+			createAgentHostServer({ id: 'plugin-disabled', name: 'plugin-disabled', status: McpServerStatus.AuthRequired, disabledReason: { source: 'plugin', plugin: { id: 'p', name: 'p', uri: 'file:///p', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }] } } }),
+		];
+		const counts = getEffectiveMcpServerCounts([], servers, undefined, undefined);
+		assert.deepStrictEqual({ ...counts, authRequiredServers: counts.authRequiredServers.map(server => server.id) }, {
+			total: 3, authRequired: 1, authRequiredServers: ['auth'],
+		});
 	});
 
 	test('one native publication per source matches local rows and preserves disabled counts', () => {
@@ -1049,6 +1309,7 @@ suite('mcpListWidget', () => {
 			searchQuery: 'shared',
 			mcpAccessEnabled: true,
 			isGalleryDiscoveryEnabled: () => false,
+			shouldShowLegacyGallery: () => true,
 			queryLegacyGallery: () => result.p,
 			renderFilteredServers: () => { },
 		});
@@ -1070,6 +1331,102 @@ suite('mcpListWidget', () => {
 			type: 'session-server-item',
 			server,
 		}]);
+	});
+
+	test('names active-session-only MCP servers after their installation and finds them by either name', () => {
+		const servers = [
+			createAgentHostServer({ id: 'session/cdt', name: 'io.example/cdt' }),
+			// A connector is named by the host, and a server without a catalog name by its configuration key.
+			createAgentHostServer({ id: 'session/connector', name: 'connector-1', displayName: 'GitHub' }),
+			createAgentHostServer({ id: 'session/memory', name: 'local-memory' }),
+		];
+		const installation = (id: string, displayName: string) => ({
+			installationId: id,
+			resource: { sourceId: 'mcpGallery', identifier: id, displayName, description: '', mediaType: CustomizationMarketplaceMediaType.McpServer, tags: [], capabilities: [], representativeQueries: [] },
+			state: { kind: 'installed' as const, target: { kind: 'mcp' as const, id } },
+		});
+		const installations = createCustomizationMarketplaceInstallationSnapshot([
+			installation('session/cdt', 'Chrome DevTools MCP'),
+			installation('session/connector', 'Catalog Connector'),
+			installation('session/memory', 'local-memory'),
+		]);
+		const rows = (query?: string) => createBuiltinActiveSessionMcpEntries(servers, installations, query).map(entry => {
+			const detail = createInstalledMcpServerDetailInput(entry);
+			return `${detail.label} [${detail.name}]`;
+		});
+
+		assert.deepStrictEqual({ all: rows(), byCatalogName: rows('chrome devtools'), byConfigurationKey: rows('example/cdt'), noMatch: rows('slack') }, {
+			all: ['Chrome DevTools MCP [io.example/cdt]', 'GitHub (Connector) [connector-1]', 'local-memory [local-memory]'],
+			byCatalogName: ['Chrome DevTools MCP [io.example/cdt]'],
+			byConfigurationKey: ['Chrome DevTools MCP [io.example/cdt]'],
+			noMatch: [],
+		});
+	});
+
+	test('names a Copilot-configured MCP server after the installation it represents', () => {
+		const widgetStore = disposables.add(new DisposableStore());
+		const configFile = URI.file('/Users/test/.copilot/mcp-config.json');
+		const runtimeServer = (name: string) => new class extends mock<IMcpServer>() {
+			override readonly definition = new class extends mock<McpServerDefinition>() {
+				override readonly id = `copilot.null.${name}`;
+				override readonly label = name;
+			}();
+			override readonly collection = { id: 'copilot.null', label: 'Copilot', order: 0 };
+			override readonly enablement = constObservable(ContributionEnablementState.EnabledProfile);
+			override readDefinitions() {
+				const server: McpServerDefinition = { id: this.definition.id, label: name, cacheNonce: name, launch: { type: McpServerTransportType.Stdio, command: name, args: [], env: {}, envFile: undefined, cwd: undefined, sandbox: undefined }, presentation: { origin: { uri: configFile, range: new Range(1, 1, 1, 1) } } };
+				return constObservable({ server, collection: undefined });
+			}
+		}();
+		const figma = createAgentHostServer({ id: 'session/figma', name: 'com.figma.mcp/mcp', sourceUri: configFile, source: 'user' });
+		const named = createAgentHostServer({ id: 'session/named', name: 'named', displayName: 'Host Name', sourceUri: configFile, source: 'user' });
+		const icon = URI.parse('https://example.test/figma.png');
+		const installation = (server: AgentHostMcpServer, displayName: string) => ({
+			installationId: server.id,
+			resource: { sourceId: 'githubFeed', identifier: server.id, displayName, description: '', mediaType: CustomizationMarketplaceMediaType.McpServer, tags: [], capabilities: [], representativeQueries: [], icon },
+			state: { kind: 'installed' as const, target: { kind: 'mcp' as const, id: server.id, name: server.name } },
+		});
+		const widget = Object.assign(Object.create(McpListWidget.prototype) as { installedEntries: { entry: IMcpInstalledEntry }[]; filterServers(render: boolean): void }, {
+			_store: widgetStore,
+			searchQuery: '',
+			element: document.createElement('div'),
+			installedEntryOrder: new Map<string, number>(),
+			installedEntryEnablementListener: widgetStore.add(new MutableDisposable()),
+			_onDidChangeItemCount: widgetStore.add(new Emitter<number>()),
+			mcpService: new class extends mock<IMcpService>() {
+				override readonly servers = constObservable([runtimeServer(figma.name), runtimeServer(named.name), runtimeServer('unrecorded')]);
+				override readonly enablementModel = disposables.add(new EnablementModel('mcp.enablement', disposables.add(new TestStorageService())));
+			}(),
+			mcpWorkbenchService: new class extends mock<IMcpWorkbenchService>() {
+				override readonly local = [];
+			}(),
+			mcpRegistry: new class extends mock<IMcpRegistry>() {
+				override readonly collections = constObservable([]);
+			}(),
+			agentHostCustomizationService: new class extends mock<IAgentHostCustomizationService>() {
+				override getMcpServers() { return [figma, named]; }
+			}(),
+			customizationHarnessService: new class extends mock<ICustomizationHarnessService>() {
+				override readonly activeSessionResource = constObservable(URI.parse('test:///session'));
+				override getActiveDescriptor() { return new class extends mock<IHarnessDescriptor>() { }(); }
+			}(),
+			marketplaceInstallService: new class extends mock<ICustomizationMarketplaceInstallService>() {
+				override readonly installations = constObservable(createCustomizationMarketplaceInstallationSnapshot([installation(figma, 'Figma MCP Server'), installation(named, 'Catalog Name')]));
+			}(),
+			isConnectorsEnabled: () => false,
+		});
+
+		widget.filterServers(false);
+
+		// A server that reports its own display name skips the catalog name, and every row keeps its configuration key as its name.
+		assert.deepStrictEqual(widget.installedEntries.map(({ entry }) => {
+			const detail = createInstalledMcpServerDetailInput(entry);
+			return { type: entry.type, label: detail.label, name: detail.name, icon: getMcpInstalledEntryIcon(entry)?.toString() };
+		}), [
+			{ type: 'builtin-item', label: 'Figma MCP Server', name: 'com.figma.mcp/mcp', icon: icon.toString() },
+			{ type: 'builtin-item', label: 'Host Name (Connector)', name: 'named', icon: icon.toString() },
+			{ type: 'builtin-item', label: 'unrecorded', name: 'unrecorded', icon: undefined },
+		]);
 	});
 
 	test('filters local MCP collections hidden by the active harness', () => {
@@ -1245,36 +1602,7 @@ suite('mcpListWidget', () => {
 		]);
 	});
 
-	test('updates card runtime status without replacing live nodes', () => {
-		const row = document.createElement('div');
-		const primaryAction = document.createElement('button');
-		const statusIcon = document.createElement('span');
-		const description = document.createElement('span');
-		row.append(primaryAction, statusIcon, description);
-
-		updateMcpCardRuntimePresentation(statusIcon, primaryAction, description, McpConnectionState.Kind.Starting, undefined, 'Server, Starting', 'First description');
-		const initialNodes = [...row.childNodes];
-		updateMcpCardRuntimePresentation(statusIcon, primaryAction, description, McpConnectionState.Kind.Error, undefined, 'Server, Error', 'Updated description');
-
-		assert.deepStrictEqual({
-			nodesPreserved: initialNodes.every((node, index) => row.childNodes[index] === node),
-			statusClass: statusIcon.className,
-			statusText: statusIcon.textContent,
-			ariaLabel: primaryAction.getAttribute('aria-label'),
-			description: description.textContent,
-		}, {
-			nodesPreserved: true,
-			statusClass: 'mcp-server-state-icon error codicon codicon-error',
-			statusText: '',
-			ariaLabel: 'Server, Error',
-			description: 'Updated description',
-		});
-	});
-
 	test('keeps running, authentication and disabled quiet while indicating transitions and failures', () => {
-		const icon = document.createElement('span');
-		const action = document.createElement('button');
-		const description = document.createElement('span');
 		const states = [
 			McpServerStatus.Ready,
 			McpServerStatus.AuthRequired,
@@ -1283,18 +1611,14 @@ suite('mcpListWidget', () => {
 			McpServerStatus.Stopped,
 			McpServerStatus.Error,
 		] as const;
-		const presentations = states.map(state => {
-			updateMcpCardRuntimePresentation(icon, action, description, state, undefined, `Server, ${state}`, 'Description');
-			return { state, visible: icon.style.display !== 'none', icon: icon.classList.contains('codicon') ? [...icon.classList].find(name => name.startsWith('codicon-')) : undefined, description: description.textContent };
-		});
 
-		assert.deepStrictEqual(presentations, [
-			{ state: McpServerStatus.Ready, visible: false, icon: undefined, description: 'Description' },
-			{ state: McpServerStatus.AuthRequired, visible: false, icon: undefined, description: 'Description' },
-			{ state: 'disabled', visible: false, icon: undefined, description: 'Description' },
-			{ state: McpServerStatus.Starting, visible: true, icon: 'codicon-loading', description: 'Description' },
-			{ state: McpServerStatus.Stopped, visible: false, icon: undefined, description: 'Description' },
-			{ state: McpServerStatus.Error, visible: true, icon: 'codicon-error', description: 'Description' },
+		assert.deepStrictEqual(states.map(state => ({ state, icon: getMcpStatusPresentation(state)?.icon?.id })), [
+			{ state: McpServerStatus.Ready, icon: undefined },
+			{ state: McpServerStatus.AuthRequired, icon: undefined },
+			{ state: 'disabled', icon: undefined },
+			{ state: McpServerStatus.Starting, icon: 'loading~spin' },
+			{ state: McpServerStatus.Stopped, icon: undefined },
+			{ state: McpServerStatus.Error, icon: 'error' },
 		]);
 	});
 
@@ -1370,14 +1694,93 @@ suite('mcpListWidget', () => {
 		], [false, true, false, false, false]);
 	});
 
-	test('legacy Available retains the MCP Gallery until Marketplace visibility is enabled', () => {
-		const configuration = (enabled: boolean | undefined) => ({
-			getValue: () => enabled,
+	test('legacy Available respects MCP gallery configuration until Marketplace visibility is enabled', () => {
+		const productService = {
+			mcpGallery: { serviceUrl: 'https://default.test' },
+		} as IProductService;
+		const configuration = (marketplaceEnabled: boolean | undefined, galleryEnabled: boolean | undefined, serviceUrl?: string) => ({
+			getValue: (key: string) => key === CustomizationMarketplaceConfiguration.MarketplaceEnabled
+				? marketplaceEnabled
+				: key === mcpGalleryServiceEnablementConfig
+					? galleryEnabled
+					: key === mcpGalleryServiceUrlConfig
+						? serviceUrl
+						: undefined,
 		}) as unknown as IConfigurationService;
 		assert.deepStrictEqual(
-			[undefined, false, true].map(enabled => shouldShowLegacyMcpGallery(configuration(enabled))),
-			[true, true, false],
+			[
+				shouldShowLegacyMcpGallery(configuration(undefined, false), productService),
+				shouldShowLegacyMcpGallery(configuration(undefined, undefined), productService),
+				shouldShowLegacyMcpGallery(configuration(false, true), productService),
+				shouldShowLegacyMcpGallery(configuration(false, false, 'https://custom.test'), productService),
+				shouldShowLegacyMcpGallery(configuration(false, false, 'https://default.test/'), productService),
+				shouldShowLegacyMcpGallery(configuration(true, true), productService),
+			],
+			[false, true, true, true, false, false],
 		);
+	});
+
+	test('restarts active legacy gallery searches after configuration changes', () => {
+		assert.deepStrictEqual([
+			shouldRestartLegacyMcpGallerySearch('', true),
+			shouldRestartLegacyMcpGallerySearch('   ', true),
+			shouldRestartLegacyMcpGallerySearch('enterprise', false),
+			shouldRestartLegacyMcpGallerySearch('enterprise', true),
+		], [false, false, false, true]);
+	});
+
+	test('legacy gallery queries enabled default and configured custom registries independently', async () => {
+		const productService = {
+			mcpGallery: { serviceUrl: 'https://default.test' },
+		} as IProductService;
+		const queryLegacyGallery = Reflect.get(McpListWidget.prototype, 'queryLegacyGallery') as (this: object, options: undefined, token: CancellationToken) => Promise<IWorkbenchMcpServer[]>;
+		const run = async (galleryEnabled: boolean, serviceUrl?: string) => {
+			const manifestCalls: string[] = [];
+			const queryCalls: string[] = [];
+			const widget = Object.assign(Object.create(McpListWidget.prototype), {
+				productService,
+				configurationService: {
+					getValue: (key: string) => key === mcpGalleryServiceEnablementConfig
+						? galleryEnabled
+						: key === mcpGalleryServiceUrlConfig
+							? serviceUrl
+							: undefined,
+				},
+				mcpGalleryManifestService: {
+					getMcpGalleryManifest: async () => {
+						manifestCalls.push('custom');
+						return { url: 'https://custom.test' };
+					},
+					getDefaultMcpGalleryManifest: async () => {
+						manifestCalls.push('default');
+						return { url: 'https://default.test' };
+					},
+				},
+				mcpWorkbenchService: {
+					queryGallery: async (_options: undefined, _token: CancellationToken, manifest: { url: string }) => {
+						queryCalls.push(manifest.url);
+						return { firstPage: { items: [] } };
+					},
+				},
+			});
+			const cancellation = disposables.add(new CancellationTokenSource());
+			await queryLegacyGallery.call(widget, undefined, cancellation.token);
+			return { manifestCalls, queryCalls };
+		};
+
+		assert.deepStrictEqual({
+			disabled: await run(false),
+			default: await run(true),
+			custom: await run(false, 'https://custom.test'),
+			both: await run(true, 'https://custom.test'),
+			defaultConfigured: await run(false, 'https://default.test/'),
+		}, {
+			disabled: { manifestCalls: [], queryCalls: [] },
+			default: { manifestCalls: ['default'], queryCalls: ['https://default.test'] },
+			custom: { manifestCalls: ['custom'], queryCalls: ['https://custom.test'] },
+			both: { manifestCalls: ['custom', 'default'], queryCalls: ['https://custom.test', 'https://default.test'] },
+			defaultConfigured: { manifestCalls: [], queryCalls: [] },
+		});
 	});
 
 	test('does not restart management gallery search when Discover owns MCP discovery', () => {
@@ -1403,6 +1806,54 @@ suite('mcpListWidget', () => {
 			accessEnabled: false,
 			disabledClass: true,
 			message: 'Access to MCP servers is disabled by your organization. Contact your administrator for more information.',
+		});
+	});
+
+	test('links the policy explanation to the organization support page when one is configured', () => {
+		const widget = createMcpAccessTestWidget(McpAccessValue.None, McpAccessValue.None, disposables);
+		const capture = () => ({
+			message: widget.disabledMessage.textContent,
+			link: widget.disabledMessage.querySelector('a')?.getAttribute('href') ?? null,
+		});
+		widget.supportUrl = 'https://example.com/copilot-help';
+		widget.updateAccessState();
+		const linked = capture();
+		widget.disabledMessage.querySelector('a')!.click();
+		const middleClick = new MouseEvent('auxclick', { button: 1, cancelable: true });
+		widget.disabledMessage.querySelector('a')!.dispatchEvent(middleClick);
+		widget.supportUrl = 'javascript:alert(1)';
+		widget.updateAccessState();
+		const invalid = capture();
+		widget.supportUrl = 'https://example.com/copilot-help';
+		widget.policyAccess = undefined;
+		widget.updateAccessState();
+		const userDisabled = capture();
+		assert.deepStrictEqual({ linked, invalid, userDisabled, middleClickNavigates: !middleClick.defaultPrevented, opened: widget.opened, hovers: widget.hovers }, {
+			linked: { message: 'Access to MCP servers is disabled by your organization. Contact your administrator for more information.', link: 'https://example.com/copilot-help' },
+			invalid: { message: 'Access to MCP servers is disabled by your organization. Contact your administrator for more information.', link: null },
+			userDisabled: { message: 'MCP servers are disabled in settings. Configure in settings.', link: '#' },
+			middleClickNavigates: false,
+			opened: [{ target: 'https://example.com/copilot-help', openExternal: true }, { target: 'https://example.com/copilot-help', openExternal: true }],
+			hovers: ['Opens your organization\'s help page (example.com)'],
+		});
+	});
+
+	test('keeps the policy link and its focus when nothing it shows changes, and refocuses the new link when the URL changes', () => {
+		const widget = createMcpAccessTestWidget(McpAccessValue.None, McpAccessValue.None, disposables);
+		document.body.appendChild(widget.disabledMessage);
+		disposables.add(toDisposable(() => widget.disabledMessage.remove()));
+		widget.supportUrl = 'https://example.com/copilot-help';
+		widget.updateAccessState();
+		const link = widget.disabledMessage.querySelector('a')!;
+		link.focus();
+		widget.updateAccessState();
+		const unchanged = { sameLink: widget.disabledMessage.querySelector('a') === link, focused: document.activeElement === link };
+		widget.supportUrl = 'https://example.com/other-help';
+		widget.updateAccessState();
+		const replaced = widget.disabledMessage.querySelector('a')!;
+		assert.deepStrictEqual({ unchanged, replaced: { href: replaced.getAttribute('href'), focused: document.activeElement === replaced } }, {
+			unchanged: { sameLink: true, focused: true },
+			replaced: { href: 'https://example.com/other-help', focused: true },
 		});
 	});
 
@@ -1670,7 +2121,7 @@ suite('mcpListWidget', () => {
 			hasSameMcpMembership('server:one:session', 'server:one:session'),
 			hasSameMcpMembership('server:one:session', 'server:one:session|server:two:session'),
 			hasSameMcpMembership(getMembershipSignature(URI.file('/workspace/old.json')), getMembershipSignature(URI.file('/workspace/new.json'))),
-			hasSameMcpMembership(getMembershipSignature(URI.file('/config.json')), getMembershipSignature(URI.file('/config.json'), 'user')),
+			hasSameMcpMembership(getMembershipSignature(URI.file('/config.json')), getMembershipSignature(URI.file('/config.json'), 'builtin')),
 			hasSameMcpMembership(getMembershipSignature(undefined, 'managed'), getMembershipSignature(undefined, 'managed', 'Linear')),
 		], [true, false, false, false, false]);
 	});
@@ -2205,6 +2656,7 @@ suite('mcpListWidget', () => {
 			const shownSkillBundles: string[] = [];
 			const openedExtensions: string[] = [];
 			const executedCommands: unknown[][] = [];
+			let confirmExtension = false;
 			let migrationRequests = 0;
 			const hostEnablementCalls: Parameters<IAgentHostCustomizationService['setCustomizationEnablement']>[] = [];
 			const runtimeServers = observableValue<readonly IMcpServer[]>('runtimeServers', []);
@@ -2245,7 +2697,13 @@ suite('mcpListWidget', () => {
 						dispose: () => { hoverContents.delete(target); },
 					};
 				}
-				override setupDelayedHover() { return Disposable.None; }
+				override setupDelayedHover(target: HTMLElement, options: Parameters<IHoverService['setupDelayedHover']>[1]) {
+					const content = typeof options === 'function' ? options().content : options.content;
+					if (typeof content === 'string') {
+						hoverContents.set(target, content);
+					}
+					return toDisposable(() => hoverContents.delete(target));
+				}
 			}();
 			const agentPluginService = {
 				plugins: observableValue('plugins', [{
@@ -2312,8 +2770,6 @@ suite('mcpListWidget', () => {
 			const templateData = renderer.renderTemplate(container);
 			store.add({ dispose: () => renderer.disposeTemplate(templateData) });
 			const widget = Object.create(McpListWidget.prototype) as {
-				cardListControllers: Map<HTMLElement, CustomizationCardListController>;
-				appendInstalledServerRow(parent: HTMLElement, presentation: { entry: Entry }): void;
 				createInstalledMcpServerDetailInput(entry: Entry): ReturnType<typeof createInstalledMcpServerDetailInput>;
 				getUpdatedServerDetail(id: string): ReturnType<typeof createInstalledMcpServerDetailInput> | undefined;
 				installedEntries: { entry: Entry }[];
@@ -2323,16 +2779,16 @@ suite('mcpListWidget', () => {
 				renderMcpListActions(getEntry: () => Entry | undefined, actions: HTMLElement, store: DisposableStore, updateTabbability: () => void): void;
 			};
 			Object.assign(widget, {
-				cardDisposables: store,
-				cardListControllers: new Map<HTMLElement, CustomizationCardListController>(),
 				agentHostCustomizationService,
 				agentPluginService,
 				extensionsWorkbenchService,
 				marketplaceInstallService,
 				customizationHarnessService,
+				dialogService: { confirm: async () => ({ confirmed: confirmExtension }) },
 				mcpService: { servers: runtimeServers },
 				workspaceService: { isSessionsWindow },
 				labelService,
+				hoverService,
 				agentHostCustomizationsChanged: observableSignalFromEvent('customizationsChanged', onDidChangeCustomizations.event),
 				mcpServerCompatibility: observableValue<ReadonlyMap<string, CustomizationMcpServerCompatibilityKind>>(widget, new Map(compatibilityKind ? [['native', compatibilityKind]] : [])),
 				getMcpServerCompatibilityKind: () => compatibilityKind,
@@ -2354,6 +2810,7 @@ suite('mcpListWidget', () => {
 				shownSkillBundles,
 				openedExtensions,
 				executedCommands,
+				confirmExtension: () => { confirmExtension = true; },
 				migrationRequests: () => migrationRequests,
 				hostEnablementCalls,
 				localEnablementCalls: () => localEnablementCalls,
@@ -2402,12 +2859,6 @@ suite('mcpListWidget', () => {
 					const label = widget.getMcpEntryAriaLabel(entry);
 					ariaSubscription.value = autorun(reader => { ariaLabel = label.read(reader); });
 				},
-				renderInstalledRow: (parent: HTMLElement, entry: Entry) => {
-					const controller = store.add(new CustomizationCardListController(parent, 'MCP Servers'));
-					widget.cardListControllers.set(parent, controller);
-					widget.appendInstalledServerRow(parent, { entry });
-					controller.finalize();
-				},
 				read: () => ({
 					text: templateData.description.textContent,
 					error: templateData.description.classList.contains('error'),
@@ -2439,6 +2890,7 @@ suite('mcpListWidget', () => {
 				}),
 				notifyUnchanged: () => onDidChangeCustomizations.fire(),
 				setServers: (next: AgentHostMcpServer[]) => { servers = next; },
+				hoverContent: (element: HTMLElement) => hoverContents.get(element),
 				setMigratable: (value: boolean) => { migrationAvailable = value; },
 				setTheme: (type: ColorScheme) => {
 					themeType = type;
@@ -2731,7 +3183,7 @@ suite('mcpListWidget', () => {
 				detail: { source: detail.source, label: detail.provenance?.label, ariaLabel: detail.provenance?.ariaLabel },
 				openedExtensions: ctx.openedExtensions,
 			}, {
-				group: 'builtin',
+				group: 'application',
 				source: {
 					label: 'Built-in: GitHub Copilot Chat',
 					hover: 'Open extension details for GitHub Copilot Chat',
@@ -2816,6 +3268,25 @@ suite('mcpListWidget', () => {
 				openedExtensions: ['GitHub.copilot-chat'],
 				executedCommands: [[McpCommandIds.ShowConfiguration, 'collection-1', 'server-1']],
 			});
+		});
+
+		test('extension-provided MCP uninstall only opens the extension after confirmation', async () => {
+			const ctx = createRenderer(createAgentHostServer(), false);
+			disposables.add(ctx.store);
+			const entry: Entry = {
+				type: 'builtin-item',
+				id: 'extension-server',
+				label: 'Extension Server',
+				description: '',
+				extensionId: new ExtensionIdentifier('publisher.extension'),
+				localServer: builtinLocalServer(),
+			};
+			const uninstall = ctx.menu(entry, entry.localServer).find(action => action.id === 'mcpServer.uninstallExtensionProvided');
+			assert.ok(uninstall);
+			await uninstall.run();
+			ctx.confirmExtension();
+			await uninstall.run();
+			assert.deepStrictEqual(ctx.openedExtensions, ['publisher.extension']);
 		});
 
 		function nativeServer(onShowOutput?: () => void) {
@@ -2918,7 +3389,6 @@ suite('mcpListWidget', () => {
 				assert.strictEqual(output.length, 1, 'exactly one accessible output action');
 				await output[0].run();
 				const statusIcon = ctx.templateData.actions.querySelector('.mcp-server-state-icon');
-				const showOutputButton = ctx.templateData.actions.querySelector<HTMLElement>('.mcp-server-show-output');
 				const hostOwned = !['native', 'builtin', 'plugin'].includes(kind);
 				assert.deepStrictEqual({
 					badge: ctx.templateData.container.querySelector('.plugin-list-item-status')?.textContent,
@@ -2930,7 +3400,6 @@ suite('mcpListWidget', () => {
 					hostSessions: ctx.shownLogSessions,
 					outputActions: ctx.outputActions,
 					inlineStartButton: ctx.templateData.actions.querySelector<HTMLElement>('.mcp-server-start')?.textContent,
-					inlineOutputButton: showOutputButton?.textContent,
 					errorIcon: statusIcon?.classList.contains('error'),
 				}, {
 					badge: undefined, trailingStatus: 1, managementButtons: 1, enabledOutput: true,
@@ -2939,7 +3408,6 @@ suite('mcpListWidget', () => {
 					hostSessions: hostOwned ? ['vscode-agent-session:/session-2'] : [],
 					outputActions: ['close-editor', 'show-output'],
 					inlineStartButton: 'Start',
-					inlineOutputButton: undefined,
 					errorIcon: true,
 				});
 			});
@@ -3035,13 +3503,8 @@ suite('mcpListWidget', () => {
 			});
 		}
 
-		for (const { layout, width } of [
-			{ layout: 'list', width: 350 },
-			{ layout: 'list', width: 600 },
-			{ layout: 'installed-home', width: 350 },
-			{ layout: 'installed-home', width: 600 },
-		]) {
-			test(`sign-in keeps the server name visible in a ${width}px ${layout} row`, () => {
+		for (const width of [350, 600]) {
+			test(`sign-in keeps the server name visible in a ${width}px row`, () => {
 				const server = createAgentHostServer({
 					name: 'Slack',
 					status: McpServerStatus.AuthRequired,
@@ -3058,15 +3521,11 @@ suite('mcpListWidget', () => {
 				const widget = DOM.append(document.body, DOM.$('.plugin-list-widget'));
 				disposables.add({ dispose: () => widget.remove() });
 				widget.style.width = `${width}px`;
-				if (layout === 'list') {
-					widget.appendChild(ctx.templateData.container);
-					ctx.templateData.container.style.width = '100%';
-					ctx.render(entry);
-				} else {
-					ctx.renderInstalledRow(widget, entry);
-				}
+				widget.appendChild(ctx.templateData.container);
+				ctx.templateData.container.style.width = '100%';
+				ctx.render(entry);
 
-				const name = widget.querySelector<HTMLElement>('.mcp-server-name, .plugin-list-item-name')!;
+				const name = widget.querySelector<HTMLElement>('.mcp-server-name')!;
 				const button = widget.querySelector<HTMLElement>('.mcp-server-sign-in')!;
 				assert.deepStrictEqual({
 					name: name.textContent,
@@ -3099,6 +3558,62 @@ suite('mcpListWidget', () => {
 				label: toggle.getAttribute('aria-label'),
 				calls: ctx.hostEnablementCalls,
 			}, { disabled: true, label: 'Server One is disabled by its plugin', calls: [] });
+		});
+
+		test('shows a waiting badge until plugin activation resolves', () => {
+			const server = createAgentHostServer({
+				enabled: false, waitingForSessionStart: true,
+				status: McpServerStatus.Stopped, state: { kind: McpServerStatus.Stopped },
+				disabledReason: { source: 'plugin', plugin: { id: 'plugin', name: 'Plugin', uri: 'urn:peer:plugin', enablement: [{ kind: CustomizationEnablementKind.Global, enabled: false }] } },
+			});
+			const ctx = createRenderer(server, true, true);
+			disposables.add(ctx.store);
+			const entry: Entry = { type: 'session-server-item', server };
+			ctx.menu(entry);
+			const parent = DOM.append(document.body, DOM.$('.plugin-list-widget'));
+			parent.style.width = '600px';
+			disposables.add(toDisposable(() => parent.remove()));
+			ctx.render(entry);
+			parent.appendChild(ctx.templateData.container);
+			const read = () => {
+				const badge = parent.querySelector<HTMLElement>('.mcp-server-session-start-badge')!;
+				const toggle = parent.querySelector<HTMLButtonElement>('[role="switch"]')!;
+				return {
+					badge: badge.style.display === 'none' ? undefined : badge.textContent,
+					badgeVisible: badge.getBoundingClientRect().width > 0,
+					disabledLabel: parent.querySelector('.mcp-server-disabled-label')?.textContent,
+					toggleDisabled: toggle.disabled,
+					toggleLabel: toggle.getAttribute('aria-label'),
+					toggleChecked: toggle.getAttribute('aria-checked'),
+					disabledRow: parent.querySelector('.mcp-server-item')?.classList.contains('disabled'),
+				};
+			};
+			const pending = read();
+			const hover = ctx.hoverContent(parent.querySelector<HTMLElement>('.mcp-server-session-start-badge')!);
+			parent.querySelector<HTMLButtonElement>('[role="switch"]')!.click();
+			const update = (next: AgentHostMcpServer) => {
+				ctx.setServers([next]);
+				ctx.notifyUnchanged();
+				return read();
+			};
+			const ready = update({ ...server, enabled: true, waitingForSessionStart: undefined, disabledReason: undefined });
+			const disabled = update({ ...server, waitingForSessionStart: undefined });
+			assert.deepStrictEqual({ pending, hover, ready, disabled, calls: ctx.hostEnablementCalls }, {
+				pending: {
+					badge: 'Waiting for Session Start', badgeVisible: true, disabledLabel: '',
+					toggleDisabled: true, toggleLabel: 'Server One, Waiting for Session Start', toggleChecked: 'true', disabledRow: false,
+				},
+				hover: 'The server\'s plugin activation has not yet been determined for this session.',
+				ready: {
+					badge: undefined, badgeVisible: false, disabledLabel: '',
+					toggleDisabled: false, toggleLabel: 'Disable Server One', toggleChecked: 'true', disabledRow: false,
+				},
+				disabled: {
+					badge: undefined, badgeVisible: false, disabledLabel: 'Disabled (Plugin)',
+					toggleDisabled: true, toggleLabel: 'Server One is disabled by its plugin', toggleChecked: 'false', disabledRow: true,
+				},
+				calls: [],
+			});
 		});
 
 		test('native management controls keep their durable local target', () => {
@@ -3410,55 +3925,6 @@ suite('mcpListWidget', () => {
 				local: { text: 'Ordinary description', error: false, display: '', hover: 'Ordinary description', ariaLabel: 'Native, Error, Second native error' },
 				sameButton: true,
 				sessions: { text: 'Ordinary description', error: false, display: '', hover: 'Ordinary description', ariaLabel: 'Native' },
-			});
-		});
-
-		test('installed card keeps errors in its accessible label and offers Show Output', () => {
-			const server = erroring();
-			const ctx = createRenderer(server, true, true);
-			disposables.add(ctx.store);
-			const parent = DOM.append(document.body, DOM.$('.plugin-list-widget'));
-			disposables.add({ dispose: () => parent.remove() });
-			ctx.menu({ type: 'session-server-item', server });
-
-			ctx.renderInstalledRow(parent, { type: 'session-server-item', server });
-
-			assert.deepStrictEqual({
-				ariaLabel: parent.querySelector('.customization-card-primary-action')?.getAttribute('aria-label'),
-				description: parent.querySelector('.plugin-list-item-description')?.textContent,
-				start: parent.querySelector('.mcp-server-start')?.textContent,
-				startDisplay: parent.querySelector<HTMLElement>('.mcp-server-start')?.style.display,
-				showOutput: parent.querySelector('.mcp-server-show-output')?.textContent,
-			}, {
-				ariaLabel: 'Server One, Error, failed to start',
-				description: 'No description provided.',
-				start: 'Start',
-				startDisplay: '',
-				showOutput: 'Show Output',
-			});
-		});
-
-		test('installed card registers Migrations outside the primary button', () => {
-			const native = nativeServer();
-			const ctx = createRenderer(createAgentHostServer(), false, true, undefined, 'unsupported');
-			disposables.add(ctx.store);
-			const parent = DOM.append(document.body, DOM.$('.plugin-list-widget'));
-			disposables.add({ dispose: () => parent.remove() });
-			const entry: Entry = { type: 'server-item', server: native.workbenchServer, localServer: native.server };
-
-			ctx.menu(entry, native.server);
-			ctx.renderInstalledRow(parent, entry);
-			const primaryAction = parent.querySelector<HTMLElement>('.customization-card-primary-action');
-			const migrationLink = parent.querySelector<HTMLAnchorElement>('.mcp-server-compatibility-link');
-
-			assert.deepStrictEqual({
-				linkOutsidePrimaryAction: !!migrationLink && !primaryAction?.contains(migrationLink),
-				linkTabIndex: migrationLink?.tabIndex,
-				contentContainsLink: parent.querySelector('.mcp-installed-card-content')?.contains(migrationLink ?? null),
-			}, {
-				linkOutsidePrimaryAction: true,
-				linkTabIndex: -1,
-				contentContainsLink: true,
 			});
 		});
 
@@ -3807,103 +4273,6 @@ suite('mcpListWidget', () => {
 				statusBadges: 0,
 				signInButtonAttached: false,
 				visibleSignInButtons: 0,
-			});
-		});
-
-		test('installed card resets a retired sign-in action before a later auth challenge', async () => {
-			let resolveFirstAuthentication: (value: boolean) => void;
-			let resolveSecondAuthentication: (value: boolean) => void;
-			const authentications = [
-				new Promise<boolean>(resolve => resolveFirstAuthentication = resolve),
-				new Promise<boolean>(resolve => resolveSecondAuthentication = resolve),
-			];
-			let attempts = 0;
-			let entry = createBuiltinActiveSessionMcpEntries([createAgentHostServer({
-				status: McpServerStatus.AuthRequired,
-				state: {
-					kind: McpServerStatus.AuthRequired,
-					reason: McpAuthRequiredReason.Required,
-					resource: { resource: 'https://mcp.example.com' },
-				},
-			})])[0];
-			const cardDisposables = disposables.add(new DisposableStore());
-			const widget = Object.assign(Object.create(McpListWidget.prototype), {
-				cardDisposables,
-				agentHostCustomizationService: {
-					authenticateMcpServer: () => authentications[attempts++],
-				},
-				customizationHarnessService: {
-					activeSessionResource: observableValue('activeSessionResource', URI.parse('vscode-agent-session:///session-1')),
-				},
-				workspaceService: { isSessionsWindow: true },
-				notificationService: { error: () => undefined },
-			});
-			const appendInstalledServerSignIn = Reflect.get(McpListWidget.prototype, 'appendInstalledServerSignIn') as (this: object, parent: HTMLElement, getEntry: () => typeof entry) => { readonly element: HTMLElement; update(): void };
-			const parent = document.createElement('div');
-			const signIn = appendInstalledServerSignIn.call(widget, parent, () => entry);
-			assert.ok(signIn);
-
-			signIn.element.click();
-			entry = createBuiltinActiveSessionMcpEntries([createAgentHostServer({ status: McpServerStatus.Starting, state: { kind: McpServerStatus.Starting } })])[0];
-			signIn.update();
-			entry = createBuiltinActiveSessionMcpEntries([createAgentHostServer({
-				status: McpServerStatus.Error,
-				state: {
-					kind: McpServerStatus.Error,
-					error: { errorType: 'mcp-server-failed', message: 'MCP server failed to start' },
-				},
-			})])[0];
-			signIn.update();
-			assert.deepStrictEqual({
-				display: signIn.element.style.display,
-				text: signIn.element.textContent,
-				ariaBusy: signIn.element.getAttribute('aria-busy'),
-				ariaDisabled: signIn.element.getAttribute('aria-disabled'),
-			}, {
-				display: 'none',
-				text: 'Sign In',
-				ariaBusy: null,
-				ariaDisabled: 'false',
-			});
-			entry = createBuiltinActiveSessionMcpEntries([createAgentHostServer({
-				status: McpServerStatus.AuthRequired,
-				state: {
-					kind: McpServerStatus.AuthRequired,
-					reason: McpAuthRequiredReason.Required,
-					resource: { resource: 'https://mcp.example.com' },
-				},
-			})])[0];
-			signIn.update();
-			signIn.element.click();
-
-			resolveFirstAuthentication!(true);
-			await Promise.resolve();
-			await Promise.resolve();
-			assert.deepStrictEqual({
-				attempts,
-				display: signIn.element.style.display,
-				text: signIn.element.textContent,
-				ariaBusy: signIn.element.getAttribute('aria-busy'),
-				ariaDisabled: signIn.element.getAttribute('aria-disabled'),
-			}, {
-				attempts: 2,
-				display: '',
-				text: 'Signing In...',
-				ariaBusy: 'true',
-				ariaDisabled: 'true',
-			});
-
-			resolveSecondAuthentication!(false);
-			await Promise.resolve();
-			await Promise.resolve();
-			assert.deepStrictEqual({
-				text: signIn.element.textContent,
-				ariaBusy: signIn.element.getAttribute('aria-busy'),
-				ariaDisabled: signIn.element.getAttribute('aria-disabled'),
-			}, {
-				text: 'Sign In',
-				ariaBusy: null,
-				ariaDisabled: 'false',
 			});
 		});
 

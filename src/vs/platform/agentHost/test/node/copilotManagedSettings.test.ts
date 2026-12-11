@@ -14,6 +14,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/c
 import { NullLogService } from '../../../log/common/log.js';
 import { AgentPolicyError } from '../../common/agent.js';
 import { CopilotManagedSettingsResolver, resolveCopilotManagedSettings } from '../../node/copilot/copilotManagedSettings.js';
+import { getCopilotRuntimeOpenSslErrorMessage } from '../../node/copilot/copilotRuntimeOpenSsl.js';
 import { createUnmanagedCopilotSettings } from './copilotTestEvents.js';
 
 const LOADING = 'Loading your organization\'s managed settings';
@@ -54,6 +55,13 @@ suite('Copilot managed settings resolution', () => {
 		const error = new Error('Policy resolution failed');
 		rpc.resolve = async () => { throw error; };
 		await assert.rejects(resolveCopilotManagedSettings(rpc, undefined, 1000), candidate => candidate instanceof AgentPolicyError && candidate.cause === error);
+	});
+
+	test('reports an OS OpenSSL failure as what Copilot needs', async () => {
+		const rpc = createUnmanagedCopilotSettings();
+		const error = new Error('Request managedSettings.resolve failed with message: network fetch failed: invalid proxy TLS configuration: native certificate parsing unavailable: native OpenSSL certificate parsing unavailable: no supported OS OpenSSL runtime');
+		rpc.resolve = async () => { throw error; };
+		await assert.rejects(resolveCopilotManagedSettings(rpc, undefined, 1000), candidate => candidate instanceof AgentPolicyError && candidate.cause === error && candidate.message === getCopilotRuntimeOpenSslErrorMessage(error));
 	});
 
 	for (const message of ['Client not connected', 'Connection is closed.', 'Connection is disposed.', 'The in-process runtime connection is closed.']) {
@@ -174,8 +182,11 @@ suite('Copilot managed settings resolution', () => {
 		const progress: (string | undefined)[] = [];
 		const clock = useFakeTimers();
 		try {
-			const rejected = assert.rejects(resolver.resolve(rpc, 'token', undefined, undefined, value => progress.push(value)), error => error instanceof AgentPolicyError && /longer than 30 seconds/.test(error.message));
-			await clock.tickAsync(30_000);
+			let timedOut = false;
+			const rejected = assert.rejects(resolver.resolve(rpc, 'token', undefined, undefined, value => progress.push(value)).finally(() => { timedOut = true; }), error => error instanceof AgentPolicyError && /longer than 45 seconds/.test(error.message));
+			await clock.tickAsync(44_999);
+			assert.strictEqual(timedOut, false);
+			await clock.tickAsync(1);
 			await rejected;
 			let settled = false;
 			const retry = resolver.resolve(rpc, 'token').finally(() => { settled = true; });

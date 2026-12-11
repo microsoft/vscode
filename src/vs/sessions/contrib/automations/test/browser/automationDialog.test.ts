@@ -4,21 +4,23 @@
  *--------------------------------------------------------------------------------------------*/
 
 import assert from 'assert';
+import '../../browser/media/automationDialog.css';
 import * as sinon from 'sinon';
-import { IChatViewFactory } from '../../../../services/chatView/browser/chatViewFactory.js';
+import { IChatViewFactory } from '../../../../../workbench/contrib/sessions/browser/chatViewFactory.js';
 import * as DOM from '../../../../../base/browser/dom.js';
 import { StandardKeyboardEvent } from '../../../../../base/browser/keyboardEvent.js';
 import { Button } from '../../../../../base/browser/ui/button/button.js';
 import { Dialog } from '../../../../../base/browser/ui/dialog/dialog.js';
 import { SelectBox } from '../../../../../base/browser/ui/selectBox/selectBox.js';
 import { DeferredPromise, timeout } from '../../../../../base/common/async.js';
-import { CancellationToken } from '../../../../../base/common/cancellation.js';
+import { CancellationToken, CancellationTokenSource } from '../../../../../base/common/cancellation.js';
 import { StandardMouseEvent } from '../../../../../base/browser/mouseEvent.js';
 import { Codicon } from '../../../../../base/common/codicons.js';
 import { Action, IAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { CancellationError, getErrorMessage } from '../../../../../base/common/errors.js';
-import { DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
+import { KeyCode } from '../../../../../base/common/keyCodes.js';
+import { Disposable, DisposableStore, toDisposable } from '../../../../../base/common/lifecycle.js';
 import { autorun, constObservable, IObservable, observableValue, transaction } from '../../../../../base/common/observable.js';
 import { isEqual } from '../../../../../base/common/resources.js';
 import { URI } from '../../../../../base/common/uri.js';
@@ -33,6 +35,7 @@ import { IListAccessibilityProvider } from '../../../../../base/browser/ui/list/
 import { IMenuService, isIMenuItem, MenuId, MenuRegistry } from '../../../../../platform/actions/common/actions.js';
 import { MenuService } from '../../../../../platform/actions/common/menuService.js';
 import { MenuWorkbenchToolBar } from '../../../../../platform/actions/browser/toolbar.js';
+import { AutomationDisableConditionKind } from '../../../../../platform/agentHost/common/state/protocol/channels-automation/state.js';
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
@@ -41,11 +44,11 @@ import { IContext } from '../../../../../platform/contextkey/common/contextkey.j
 import { ContextViewHandler } from '../../../../../platform/contextview/browser/contextViewService.js';
 import { IContextViewService } from '../../../../../platform/contextview/browser/contextView.js';
 import { IKeybindingService } from '../../../../../platform/keybinding/common/keybinding.js';
-import { ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
+import { NoMatchingKb, ResultKind } from '../../../../../platform/keybinding/common/keybindingResolver.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { ILayoutService } from '../../../../../platform/layout/browser/layoutService.js';
 import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
-import { IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
+import { IQuickInputHideEvent, IQuickInputService, IQuickTree, IQuickTreeItem, IQuickWidget, QuickInputHideReason } from '../../../../../platform/quickinput/common/quickInput.js';
 import { IHoverService } from '../../../../../platform/hover/browser/hover.js';
 import { NullHoverService } from '../../../../../platform/hover/test/browser/nullHoverService.js';
 import { IHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
@@ -65,17 +68,25 @@ import { GitRefType, IGitRepository, IGitService } from '../../../../../workbenc
 import { IHostService } from '../../../../../workbench/services/host/browser/host.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
 import { workbenchInstantiationService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
-import { Menus } from '../../../../browser/menus.js';
-import { MobileSessionTypePicker } from '../../../chat/browser/mobile/mobileSessionTypePicker.js';
-import { SessionModelSelection } from '../../../chat/browser/sessionModelSelection.js';
-import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../services/sessions/common/session.js';
-import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../services/sessions/common/sessionsProvider.js';
-import { ISessionsManagementService } from '../../../../services/sessions/common/sessionsManagement.js';
-import { ISessionsProvidersService } from '../../../../services/sessions/browser/sessionsProvidersService.js';
-import { AutomationDialogService } from '../../browser/automationDialogService.js';
-import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, canSelectAutomationWorkspace, getAutomationDialogProviders, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
+import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
+import { AgentsWindowMenus } from '../../../../browser/agentsWindowMenus.js';
+import { MobileSessionTypePicker } from '../../../../../workbench/contrib/sessions/browser/chat/mobile/mobileSessionTypePicker.js';
+import { SessionModelSelection } from '../../../../../workbench/contrib/sessions/browser/chat/sessionModelSelection.js';
+import { GITHUB_REMOTE_FILE_SCHEME, ISession, ISessionWorkspace, SessionTypeAuthRequirement } from '../../../../../workbench/services/sessions/common/session.js';
+import { IAutomationSessionConfiguration, ISessionsProvider } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { ISessionsManagementService } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { ISessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { registerMobileSheetNavigation } from '../../../../../workbench/contrib/sessions/browser/mobile/mobileSheetNavigation.js';
+import { DefaultAutomationDialogService } from '../../browser/defaultAutomationDialogService.js';
+import { IAutomationDialogInlineForm, setAutomationDialogInlineHost } from '../../browser/automationDialogService.js';
+import { MobileAutomationDialogService } from '../../../mobile/browser/mobileAutomationDialogService.js';
+import { AutomationCustomizationSelection, AutomationIsolationGroupActionViewItem, AutomationSessionDraftSynchronizer, buildAutomationDisableConditions, canSelectAutomationWorkspace, getAutomationDialogProviders, getAutomationEndDateError, IFormState, IValidationState, isAutomationDialogPopupTarget, MobileAutomationsWorkspacePicker, registerAutomationDialogKeyboardNavigation, renderForm, shouldPassThroughAutomationDialogCommand, updateSaveButtonState } from '../../browser/automationDialog.js';
 import { AutomationInputCompletions } from '../../browser/automationInputCompletions.js';
+import { AUTOMATIONS_MODAL_SETTING } from '../../browser/automationsEditorInput.js';
 import { AutomationIsolationModel } from '../../common/isolationGroupModel.js';
+import { SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { stubSessionHosts } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { createTestActiveSession } from '../../../../test/browser/sessionViewTestUtils.js';
 
 const FOLDER = URI.file('/workspace');
 const REPOSITORY = URI.from({ scheme: GITHUB_REMOTE_FILE_SCHEME, authority: 'github', path: '/owner/private/HEAD' });
@@ -93,7 +104,18 @@ suite('Automation dialog creation', () => {
 		});
 	}
 
-	function openDialog(options: IShowAutomationDialogOptions = {}, cloudConfigurationOrChoices?: IAutomationProviderConfiguration | IAutomationService['getCustomizationChoices'], sessionOverrides?: Partial<ISessionsManagementService>, repository?: IGitRepository, cloudCreatable = true, cloudEnabledAtOpen = true, canUpdate = true, inputEditorOptions?: IChatInputPartOptions['inputEditorOptions']) {
+	test('the dialog\'s host shows the provider\'s draft session object itself', async () => {
+		const draft: ISession = createTestActiveSession('draft', false);
+		const chat = draft.mainChat.get();
+		const dialog = openDialog({}, undefined, { automationSession: constObservable(draft), usesCombinedNewSessionConfigPicker: () => false });
+		const host = dialog.sessionHostService.hosts.get().find(host => host.kind === SessionHostKind.AutomationDialog);
+		const actual = { session: host?.session.get() === draft, chat: host?.chat.get() === chat };
+		dialog.cancelButton.click();
+		await dialog.result;
+		assert.deepStrictEqual(actual, { session: true, chat: true });
+	});
+
+	function openDialog({ phoneNavigation, softDispatch, ...options }: IShowAutomationDialogOptions & { phoneNavigation?: Parameters<typeof registerMobileSheetNavigation>[1]; softDispatch?: IKeybindingService['softDispatch'] } = {}, cloudConfigurationOrChoices?: IAutomationProviderConfiguration | IAutomationService['getCustomizationChoices'], sessionOverrides?: Partial<ISessionsManagementService>, repository?: IGitRepository, cloudCreatable = true, cloudEnabledAtOpen = true, canUpdate = true, inputEditorOptions?: IChatInputPartOptions['inputEditorOptions'], automationOverrides?: Partial<IAutomationService>) {
 		const cloudConfiguration = typeof cloudConfigurationOrChoices === 'function' ? undefined : cloudConfigurationOrChoices;
 		const getCustomizationChoices = typeof cloudConfigurationOrChoices === 'function' ? cloudConfigurationOrChoices : undefined;
 		const configurationService = new TestConfigurationService();
@@ -102,6 +124,7 @@ suite('Automation dialog creation', () => {
 			configurationService: () => configurationService,
 			contextKeyService: () => contextKeyService,
 		}, disposables);
+		const { sessionHostService } = stubSessionHosts(instantiationService, disposables);
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
 		instantiationService.stub(IChatViewFactory, { inputEditorOptions });
 		instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
@@ -178,7 +201,11 @@ suite('Automation dialog creation', () => {
 			canUpdateAutomation: () => canUpdate,
 			refresh: () => refresh(),
 			getCustomizationChoices,
+			...automationOverrides,
 		}));
+		if (softDispatch) {
+			instantiationService.stub(IKeybindingService, 'softDispatch', softDispatch);
+		}
 		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
 		let targetModel: AutomationIsolationModel | undefined;
 		let selectedWorkspace: URI | undefined;
@@ -234,15 +261,26 @@ suite('Automation dialog creation', () => {
 			return child;
 		});
 		disposables.add(toDisposable(() => createChild.restore()));
-		const result = instantiationService.createInstance(AutomationDialogService).showAutomationDialog(options);
 		const container = instantiationService.get(IWorkbenchLayoutService).activeContainer;
-		const buttons = Array.from(container.querySelectorAll<HTMLElement>('.automation-dialog-footer-actions .monaco-button'));
+		if (phoneNavigation) {
+			disposables.add(registerMobileSheetNavigation(container, phoneNavigation));
+		}
+		const result = instantiationService.createInstance(phoneNavigation ? MobileAutomationDialogService : DefaultAutomationDialogService).showAutomationDialog(options);
+		const buttons = Array.from(container.querySelectorAll<HTMLElement>(phoneNavigation ? '.automation-phone-form-header .monaco-button' : '.automation-dialog-footer-actions .monaco-button'));
 		const saveButton = buttons.find(button => button.textContent === (options.existing ? 'Save' : 'Create'))!;
-		const cancelButton = buttons.find(button => button.textContent === 'Cancel')!;
+		const cancelButton = buttons.find(button => button.textContent === 'Cancel')
+			?? Array.from(container.querySelectorAll<HTMLElement>('.dialog-buttons .monaco-button, .mobile-picker-sheet-done')).find(button => button.textContent === 'Close' || button.textContent === 'Done')!;
 		disposables.add(toDisposable(() => cancelButton.click()));
 		const nameInput = container.querySelector<HTMLInputElement>('.automation-form-input-host input')!;
 		return {
-			result, saveButton, cancelButton, nameInput, container, providers, actionWidgetService,
+			result, saveButton, cancelButton, nameInput, container, providers, actionWidgetService, sessionHostService, quickInputService,
+			/** The end date calendar, which opens beside its button rather than inside the dialog. */
+			getCalendar: () => {
+				const calendar = instantiationService.get(IContextViewService).getContextViewElement().querySelector<HTMLElement>('.scheduled-chat-time-popup');
+				assert.ok(calendar);
+				return calendar;
+			},
+			hideCalendar: () => instantiationService.get(IContextViewService).hideContextView(),
 			getInputEditorOptions: () => inputCreations.flatMap(spy => spy.getCalls())
 				.filter(call => call.args[0] === ChatInputPart)
 				.map(call => (call.args[2] as IChatInputPartOptions).inputEditorOptions),
@@ -884,6 +922,34 @@ suite('Automation dialog creation', () => {
 		]);
 		dialog.cancelButton.click();
 		await dialog.result;
+	});
+
+	test('a new automation starts in the cloud when no other provider can run it', async () => {
+		const snapshot = (dialog: ReturnType<typeof openDialog>) => ({
+			checked: dialog.container.querySelector('[role="switch"]')?.getAttribute('aria-checked'),
+			pickerCloudMode: dialog.getPickerCloudMode(),
+		});
+		const ready = openDialog({}, cloudConfiguration(), undefined, undefined, true, true, true, undefined, { availableProviders: constObservable([{ id: 'cloud', label: 'Cloud' }]) });
+		await timeout(0);
+		const whenReady = snapshot(ready);
+		ready.cancelButton.click();
+		await ready.result;
+
+		const providers = observableValue<readonly { id: string; label: string }[]>('providers', []);
+		const connecting = openDialog({}, cloudConfiguration(), undefined, undefined, true, true, true, undefined, {
+			availableProviders: providers,
+			refresh: async () => providers.set([{ id: 'cloud', label: 'Cloud' }], undefined),
+		});
+		await timeout(0);
+		await timeout(0);
+		const afterConnecting = snapshot(connecting);
+		connecting.cancelButton.click();
+		await connecting.result;
+
+		assert.deepStrictEqual({ whenReady, afterConnecting }, {
+			whenReady: { checked: 'true', pickerCloudMode: true },
+			afterConnecting: { checked: 'true', pickerCloudMode: true },
+		});
 	});
 
 	test('reopening locally after using Cloud hides the empty Event column', async () => {
@@ -1614,7 +1680,7 @@ suite('Automation dialog creation', () => {
 				});
 				dialog.saveButton.click();
 				const result = await dialog.result;
-				assert.deepStrictEqual({ schedule: result?.value.schedule, enabled: result?.value.enabled }, { schedule: edit ? undefined : automation.schedule, enabled: false });
+				assert.deepStrictEqual({ schedule: result?.value.schedule, enabled: result?.value.enabled }, { schedule: edit ? undefined : automation.schedule, enabled: edit ? undefined : false });
 			});
 		}
 	}
@@ -1674,6 +1740,36 @@ suite('Automation dialog creation', () => {
 		});
 		dialog.cancelButton.click();
 		await dialog.result;
+	});
+
+	test('one-time definitions cannot lose their captured request or timestamp through the recurring editor', async () => {
+		const existing: IAutomationDescriptor = {
+			id: 'once', name: 'Captured request', prompt: 'Review changes', enabled: true, createdAt: '', updatedAt: '',
+			target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
+			schedule: { interval: 'once', runAt: '2027-01-01T10:00:00.000Z', scheduleHour: 0, scheduleMinute: 0, scheduleDay: 0 },
+		};
+		let commits = 0;
+		const results = [];
+		for (const phoneNavigation of [undefined, () => Disposable.None]) {
+			const dialog = openDialog({ existing, commit: async () => { commits++; }, phoneNavigation });
+			const presentation = {
+				phone: !!phoneNavigation,
+				surface: dialog.container.querySelector('.monaco-dialog-box') ? 'dialog' : dialog.container.querySelector('.mobile-picker-sheet') ? 'sheet' : undefined,
+				editable: !!dialog.container.querySelector('input, textarea, select'),
+				scheduleVisible: dialog.container.textContent?.includes(existing.schedule.runAt!),
+				promptVisible: dialog.container.textContent?.includes(existing.prompt),
+				saveButton: !!dialog.saveButton,
+			};
+			dialog.cancelButton.click();
+			results.push({ presentation, result: await dialog.result });
+		}
+		assert.deepStrictEqual({ results, commits }, {
+			results: [
+				{ presentation: { phone: false, surface: 'dialog', editable: false, scheduleVisible: true, promptVisible: true, saveButton: false }, result: undefined },
+				{ presentation: { phone: true, surface: 'sheet', editable: false, scheduleVisible: true, promptVisible: true, saveButton: false }, result: undefined },
+			],
+			commits: 0,
+		});
 	});
 
 	test('duplicating foreign-time-zone Weekdays requires choosing a supported schedule', async () => {
@@ -2561,7 +2657,8 @@ suite('Automation dialog creation', () => {
 		const mouseDownResult = notification.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
 		assert.deepStrictEqual({
 			workspacePicker: dialog.container.querySelector('.automation-target-toolbar')?.textContent?.includes('Select workspace'),
-			inlineGuidance: dialog.container.querySelector('.automation-form-hint')?.textContent,
+			inlineGuidance: Array.from(dialog.container.querySelectorAll<HTMLElement>('.automation-form-hint'))
+				.filter(hint => hint.style.display !== 'none').map(hint => hint.textContent),
 			notification: notification.textContent,
 			notificationVisible: notification.style.display !== 'none',
 			notificationClass: notification.className,
@@ -2574,7 +2671,7 @@ suite('Automation dialog creation', () => {
 			saveDisabled: dialog.saveButton.getAttribute('aria-disabled'),
 		}, {
 			workspacePicker: true,
-			inlineGuidance: undefined,
+			inlineGuidance: [],
 			notification: 'Certain settings cannot be changed for an existing cloud automation. Duplicate this automation to change those settings.',
 			notificationVisible: true,
 			notificationClass: 'automation-dialog-notification-center info',
@@ -2589,7 +2686,7 @@ suite('Automation dialog creation', () => {
 		dialog.saveButton.click();
 		assert.deepStrictEqual(await dialog.result, {
 			kind: 'update', id: existing.id,
-			value: { name: existing.name, prompt: existing.prompt, target: existing.target, sessionTemplate: existing.sessionTemplate, enabled: false },
+			value: { name: existing.name, prompt: existing.prompt, target: existing.target, sessionTemplate: existing.sessionTemplate },
 		});
 	});
 
@@ -2627,6 +2724,39 @@ suite('Automation dialog creation', () => {
 		assert.deepStrictEqual({ create: await cloudRow({}), edit: await cloudRow({ existing }) }, {
 			create: { ...expected, content: ['cloud icon', 'Run in the Cloud', 'switch', 'Preview', 'loading spinner'], describedBy: 'Preview', disabled: false },
 			edit: { ...expected, content: ['cloud icon', 'Run in the Cloud', 'switch', 'loading spinner'], describedBy: undefined, disabled: true },
+		});
+	});
+
+	test('Same Chat sits beside Run in the Cloud, starts off and is disabled with its reason for cloud runs', async () => {
+		const dialog = openDialog({}, cloudConfiguration(), undefined, undefined, true, true, true, undefined, { supportsContinueSession: id => id === 'host' });
+		dialog.setPrompt('Review changes');
+		const row = dialog.container.querySelector<HTMLElement>('.automation-continue-session-row')!;
+		const sameChat = row.querySelector<HTMLButtonElement>('[role="switch"]')!;
+		const sameRow = row.parentElement === dialog.container.querySelector('.automation-cloud-row')?.parentElement;
+		const snapshot = () => ({
+			visible: row.style.display !== 'none',
+			checked: sameChat.getAttribute('aria-checked'),
+			disabled: sameChat.disabled,
+			label: row.querySelector(`#${sameChat.getAttribute('aria-labelledby')}`)?.textContent,
+			description: row.querySelector(`#${sameChat.getAttribute('aria-describedby')}`)?.textContent,
+		});
+		await dialog.selectWorkspace(FOLDER);
+		const local = snapshot();
+		sameChat.click();
+		await dialog.setCloud(true);
+		const cloud = snapshot();
+		await dialog.setCloud(false);
+		const restored = snapshot();
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		const label = 'Same Chat';
+		const description = 'Each run continues the previous run\'s chat instead of starting a new one.';
+		assert.deepStrictEqual({ sameRow, local, cloud, restored, continueSession: result?.value.continueSession }, {
+			sameRow: true,
+			local: { visible: true, checked: 'false', disabled: false, label, description },
+			cloud: { visible: true, checked: 'false', disabled: true, label, description: 'Not available in the cloud' },
+			restored: { visible: true, checked: 'true', disabled: false, label, description },
+			continueSession: true,
 		});
 	});
 
@@ -2705,6 +2835,7 @@ suite('Automation dialog creation', () => {
 				await committed.p;
 			}
 		});
+
 		dialog.setPrompt('Review changes');
 		dialog.saveButton.click();
 		await started.p;
@@ -2728,6 +2859,171 @@ suite('Automation dialog creation', () => {
 		});
 		void committed.complete();
 		assert.deepStrictEqual((await dialog.result)?.kind, 'create');
+	});
+
+	/** A surface like the Automations modal: it replaces its form unless that form can't close. */
+	function registerInlineHost() {
+		const host = DOM.append(DOM.getActiveDocument().body, DOM.$('.test-inline-host'));
+		disposables.add(toDisposable(() => host.remove()));
+		const contextKeyService = disposables.add(new ContextKeyService(new TestConfigurationService()));
+		const forms: IAutomationDialogInlineForm[] = [];
+		const closed: boolean[] = [];
+		const cancellations: CancellationTokenSource[] = [];
+		disposables.add(setAutomationDialogInlineHost({
+			acquire: (_title, form) => {
+				if (forms.length > closed.length && !forms.at(-1)!.tryClose()) {
+					return 'busy';
+				}
+				forms.push(form);
+				const cancellation = new CancellationTokenSource();
+				cancellations.push(cancellation);
+				return { container: host, contextKeyService, token: cancellation.token, done: saved => { closed.push(saved); cancellation.dispose(); } };
+			},
+		}));
+		/** Closes the surface, as when the modal goes away, which cancels the form's token. */
+		const closeSurface = () => cancellations.at(-1)!.cancel();
+		return { forms, closed, closeSurface };
+	}
+
+	test('an inline form can\'t be dismissed or replaced while its save commits, and keeps a failed save', async () => {
+		const inline = registerInlineHost();
+		const started = new DeferredPromise<void>();
+		const committed = new DeferredPromise<void>();
+		const dialog = openDialog({
+			commit: async () => {
+				void started.complete();
+				await committed.p;
+			},
+		});
+		dialog.setPrompt('Review changes');
+		dialog.setName('Nightly review');
+		dialog.saveButton.click();
+		await started.p;
+		const dismissed = inline.forms[0].tryClose();
+		const replacement = await openDialog({ initialValues: { name: 'Other', prompt: 'Other', schedule: { interval: 'daily', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 } } }).result;
+		const standalone = !!DOM.getActiveDocument().querySelector('.monaco-dialog-box');
+		void committed.error(new Error('Save failed'));
+		await timeout(0);
+		const failed = {
+			open: dialog.container.contains(dialog.saveButton),
+			error: dialog.container.querySelector('.automation-dialog-notification-center')?.textContent,
+			name: dialog.nameInput.value,
+			save: dialog.saveButton.textContent,
+		};
+		const closedAfterFailure = inline.forms[0].tryClose();
+		assert.deepStrictEqual({ dismissed, replacement, standalone, forms: inline.forms.length, failed, closedAfterFailure, result: await dialog.result, closed: inline.closed }, {
+			dismissed: false, replacement: undefined, standalone: false, forms: 1,
+			failed: { open: true, error: 'Save failed', name: 'Nightly review', save: 'Create' },
+			closedAfterFailure: true, result: undefined, closed: [false],
+		});
+	});
+
+	test('an inline form reports the automation its create added, and an edit reports none', async () => {
+		const inline = registerInlineHost();
+		const added = upcastPartial<IAutomationDescriptor>({ id: 'added', name: 'Nightly review' });
+		const create = openDialog({ commit: async () => added });
+		create.setPrompt('Review changes');
+		create.setName('Nightly review');
+		create.saveButton.click();
+		const createResult = await create.result;
+		const existing: IAutomationDescriptor = {
+			id: 'cloud-existing', name: 'Review', prompt: 'Review changes', enabled: false, createdAt: '', updatedAt: '',
+			target: { kind: 'workspace', folderUri: REPOSITORY, providerId: 'cloud', sessionTypeId: 'cloud-agent', isolation: { kind: 'default' } },
+			schedule: { interval: 'weekly', scheduleHour: 15, scheduleMinute: 30, scheduleDay: 2, timeZone: 'UTC' },
+		};
+		const target = observableValue<IAutomationWorkspaceTarget>('target', { isRepository: true, isPrivateRepository: false, repositoryLabel: 'owner/public' });
+		const edit = openDialog({ existing, commit: async () => existing }, cloudConfiguration(target));
+		edit.saveButton.click();
+		const editResult = await edit.result;
+		assert.deepStrictEqual({ create: createResult?.kind, edit: editResult?.kind, created: inline.forms.map(form => form.created?.id), closed: inline.closed }, {
+			create: 'create', edit: 'update', created: ['added', undefined], closed: [true, true],
+		});
+	});
+
+	test('an inline form that closes as its save finishes preparing never commits', async () => {
+		const inline = registerInlineHost();
+		let closeWhilePreparing = false;
+		let commits = 0;
+		const dialog = openDialog({ commit: async () => { commits++; } }, undefined, undefined, undefined, true, true, true, undefined, {
+			// Asked while the save builds its result, after its cancellable waits finished, so only the commit guard can stop it.
+			supportsContinueSession: () => {
+				if (closeWhilePreparing) {
+					closeWhilePreparing = false;
+					inline.forms[0].tryClose();
+				}
+				return false;
+			},
+		});
+		dialog.setPrompt('Review changes');
+		closeWhilePreparing = true;
+		dialog.saveButton.click();
+		const saving = dialog.saveButton.textContent;
+		const result = await dialog.result;
+		await timeout(0);
+		assert.deepStrictEqual({ saving, closedWhilePreparing: !closeWhilePreparing, result, commits, closed: inline.closed }, { saving: 'Saving…', closedWhilePreparing: true, result: undefined, commits: 0, closed: [false] });
+	});
+
+	test('phone Back discards a draft but cannot interrupt a commit', async () => {
+		let back: (() => void) | undefined;
+		const phoneNavigation = (dismiss: () => void) => {
+			back = dismiss;
+			return toDisposable(() => {
+				if (back === dismiss) {
+					back = undefined;
+				}
+			});
+		};
+		const draft = openDialog({ phoneNavigation });
+		draft.setPrompt('Discard this draft');
+		back!();
+		const discarded = await draft.result;
+
+		const started = new DeferredPromise<void>();
+		const committed = new DeferredPromise<void>();
+		const dialog = openDialog({
+			phoneNavigation,
+			commit: async () => {
+				void started.complete();
+				await committed.p;
+			},
+		});
+		dialog.setPrompt('Save this schedule');
+		dialog.saveButton.click();
+		await started.p;
+		back!();
+		const stayedOpen = !!dialog.container.querySelector('.automation-phone-form') && !!back;
+		void committed.complete();
+		const saved = await dialog.result;
+		assert.deepStrictEqual({ discarded, stayedOpen, saved: saved?.kind, back }, { discarded: undefined, stayedOpen: true, saved: 'create', back: undefined });
+	});
+
+	test('phone form is a page that blocks workbench keybindings and closes on Escape', async () => {
+		const dialog = openDialog({
+			phoneNavigation: () => Disposable.None,
+			softDispatch: event => event.keyCode === KeyCode.KeyS
+				? { kind: ResultKind.KbFound, commandId: 'workbench.action.files.save', commandArgs: undefined, isBubble: false }
+				: NoMatchingKb,
+		});
+		const page = dialog.container.querySelector<HTMLElement>('.automation-phone-form')!;
+		const press = (type: 'keydown' | 'keyup', key: string, keyCode: number) => {
+			const event = new KeyboardEvent(type, { key, keyCode, bubbles: true, cancelable: true });
+			dialog.nameInput.dispatchEvent(event);
+			return event;
+		};
+		const presentation = {
+			desktopDialog: !!dialog.container.querySelector('.monaco-dialog-modal-block, .monaco-dialog-box'),
+			role: page.getAttribute('role'),
+			modal: page.getAttribute('aria-modal'),
+			label: page.getAttribute('aria-label'),
+			workbenchKeybindingBlocked: press('keydown', 's', 83).defaultPrevented,
+			typingBlocked: press('keydown', 'a', 65).defaultPrevented,
+		};
+		press('keydown', 'Escape', 27);
+		press('keyup', 'Escape', 27);
+		assert.deepStrictEqual({ presentation, result: await dialog.result, open: page.isConnected }, {
+			presentation: { desktopDialog: false, role: 'dialog', modal: 'true', label: 'New automation', workbenchKeybindingBlocked: true, typingBlocked: false },
+			result: undefined, open: false,
+		});
 	});
 
 	test('shows commit errors inline, preserves input, and supports retry', async () => {
@@ -2812,7 +3108,7 @@ suite('Automation dialog creation', () => {
 		assert.deepStrictEqual({ message, result: await dialog.result }, { message: getErrorMessage(error), result: undefined });
 	});
 
-	test('refreshes selected outdated choices on edit without expanding Advanced', async () => {
+	test('preserves the collapsed customization summary when duration controls are present', async () => {
 		const existing: IAutomationDescriptor = {
 			id: 'existing', name: 'Review', prompt: 'Review changes',
 			target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
@@ -2824,11 +3120,19 @@ suite('Automation dialog creation', () => {
 			return [{ id: 'outdated', label: 'Outdated plugin', selected: true, outdated: true }];
 		});
 		await timeout(0);
-		const expanded = dialog.container.querySelector('.automation-advanced-disclosure')?.getAttribute('aria-expanded');
+		const disclosure = dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!;
+		const summary = dialog.container.querySelector<HTMLElement>('.automation-advanced-summary')!;
+		const collapsed = { expanded: disclosure.getAttribute('aria-expanded'), text: summary.textContent, hidden: summary.hidden };
+		disclosure.click();
+		const expandedSummaryHidden = summary.hidden;
+		disclosure.click();
+		const collapsedSummaryHidden = summary.hidden;
 		dialog.saveButton.click();
 		const result = await dialog.result;
-		assert.deepStrictEqual({ expanded, existingId, kind: result?.kind, selected: result?.value.customizationIds }, {
-			expanded: 'false', existingId: 'existing', kind: 'update', selected: ['outdated'],
+		assert.deepStrictEqual({ collapsed, expandedSummaryHidden, collapsedSummaryHidden, existingId, kind: result?.kind, selected: result?.value.customizationIds }, {
+			collapsed: { expanded: 'false', text: '1 of 1 customizations · 1 outdated', hidden: false },
+			expandedSummaryHidden: true, collapsedSummaryHidden: false,
+			existingId: 'existing', kind: 'update', selected: ['outdated'],
 		});
 	});
 
@@ -2863,14 +3167,14 @@ suite('Automation dialog creation', () => {
 		assert.deepStrictEqual((await dialog.result)?.value.customizationIds, ['second', 'first', 'third']);
 	});
 
-	test('hides Advanced when customizations are unsupported', async () => {
+	test('keeps Advanced for duration when customizations are unsupported', async () => {
 		for (const loader of [undefined, async () => undefined]) {
 			const dialog = openDialog({}, loader);
 			await timeout(0);
 			const display = dialog.container.querySelector<HTMLElement>('.automation-advanced')?.style.display;
 			dialog.setPrompt('Review changes');
 			dialog.saveButton.click();
-			assert.deepStrictEqual({ display, selected: (await dialog.result)?.value.customizationIds }, { display: 'none', selected: undefined });
+			assert.deepStrictEqual({ display, selected: (await dialog.result)?.value.customizationIds }, { display: '', selected: undefined });
 		}
 	});
 
@@ -2899,6 +3203,66 @@ suite('Automation dialog creation', () => {
 			loading: { summary: 'Loading…', message: 'Loading customizations…', expanded: 'true', controls: 'automation-advanced-content', spinners: 1, chevrons: 1 },
 			empty: true,
 			selected: [],
+		});
+	});
+
+	test('a failed customizations load offers Retry with the Automations modal on, and hides the section with it off', async () => {
+		const fail = async (modal: boolean) => {
+			const requests: DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>[] = [];
+			const dialog = openDialog({}, () => {
+				const request = new DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>();
+				requests.push(request);
+				return request.p;
+			});
+			await dialog.configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, modal);
+			void requests[0].error(new Error('Bundling failed'));
+			await timeout(0);
+			const notification = () => dialog.container.querySelector('.automation-dialog-notification-center:not([aria-hidden="true"])')?.textContent;
+			const failed = { notification: notification(), customizations: dialog.container.querySelector<HTMLElement>('.automation-customizations')?.style.display };
+			// Retry loads the choices again and clears the notification.
+			if (modal) {
+				dialog.container.querySelector<HTMLElement>('.automation-dialog-notification-center .monaco-button')!.click();
+				void requests[1].complete([{ id: 'plugin', label: 'Plugin', selected: true, outdated: false }]);
+				await timeout(0);
+			}
+			const retried = { requests: requests.length, notification: notification() };
+			dialog.cancelButton.click();
+			await dialog.result;
+			return { ...failed, retried };
+		};
+		assert.deepStrictEqual({ off: await fail(false), on: await fail(true) }, {
+			off: { notification: undefined, customizations: 'none', retried: { requests: 1, notification: undefined } },
+			on: { notification: 'Customizations couldn\'t be loaded. Saving includes every enabled customization.Retry', customizations: '', retried: { requests: 2, notification: undefined } },
+		});
+	});
+
+	test('a failed customization load describes whether an edit keeps the saved selection', async () => {
+		const existing: IAutomationDescriptor = {
+			id: 'existing', name: 'Review', prompt: 'Review changes',
+			target: { kind: 'workspace', folderUri: FOLDER, providerId: 'host', sessionTypeId: 'copilotcli', isolation: { kind: 'folder' } },
+			schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 }, enabled: true, createdAt: '', updatedAt: '',
+		};
+		const requests: DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>[] = [];
+		const dialog = openDialog({ existing }, () => {
+			const request = new DeferredPromise<readonly IAutomationCustomizationChoice[] | undefined>();
+			requests.push(request);
+			return request.p;
+		});
+		await dialog.configurationService.setUserConfiguration(AUTOMATIONS_MODAL_SETTING, true);
+		void requests[0].error(new Error('Load failed'));
+		await timeout(0);
+		const message = () => dialog.container.querySelector('.automation-dialog-notification-center:not([aria-hidden="true"])')?.textContent;
+		const unchanged = message();
+		dialog.setWorkspace(URI.file('/other'));
+		void requests.at(-1)!.error(new Error('Load failed'));
+		await timeout(0);
+		const changed = message();
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ unchanged, changed, customizations: result?.value.customizationIds }, {
+			unchanged: 'Customizations couldn\'t be loaded. Saving keeps the customizations this automation already uses.Retry',
+			changed: 'Customizations couldn\'t be loaded. Saving includes every enabled customization.Retry',
+			customizations: undefined,
 		});
 	});
 
@@ -3089,10 +3453,228 @@ suite('Automation dialog creation', () => {
 			assert.deepStrictEqual(result, {
 				kind: editing ? 'update' : 'create',
 				...(editing ? { id: existing.id } : {}),
-				value: { name: existing.name, prompt: existing.prompt, target: existing.target, schedule: existing.schedule, enabled: existing.enabled },
+				value: { name: existing.name, prompt: existing.prompt, target: existing.target, schedule: existing.schedule, ...(!editing ? { enabled: existing.enabled } : {}) },
 			});
 		});
 	}
+
+	test('saves a calendar selection as a fixed end date and preserves it on unrelated edits', async () => {
+		const now = new Date(2030, 4, 15, 12);
+		const clock = sinon.useFakeTimers({ now: now.getTime(), toFake: ['Date'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const dialog = openDialog();
+		dialog.setPrompt('Review changes');
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		chooseCalendarDate(dialog.getCalendar());
+		await timeout(0);
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.ok(result?.kind === 'create');
+		const expected = new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30).toISOString();
+		const existing: IAutomationDescriptor = { ...result.value, enabled: true, id: 'existing', createdAt: '', updatedAt: '' };
+		const edit = openDialog({ existing });
+		edit.setName('Changed name');
+		edit.saveButton.click();
+		const edited = await edit.result;
+		assert.deepStrictEqual({
+			conditions: result.value.disableConditions,
+			kind: edited?.kind, patch: { conditions: edited?.value.disableConditions, enabled: edited?.value.enabled },
+		}, {
+			conditions: buildAutomationDisableConditions(expected),
+			kind: 'update', patch: { conditions: undefined, enabled: undefined },
+		});
+	});
+
+	test('on a phone, the end date calendar opens in Quick Input, which docks it there, and its selection is saved', async () => {
+		const now = new Date(2030, 4, 15, 12);
+		const clock = sinon.useFakeTimers({ now: now.getTime(), toFake: ['Date'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const dialog = openDialog({ phoneNavigation: () => Disposable.None });
+		dialog.container.classList.add('phone-layout');
+		disposables.add(toDisposable(() => dialog.container.classList.remove('phone-layout')));
+		dialog.setPrompt('Review changes');
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		const [calendar] = dialog.quickInputService.widgets;
+		chooseCalendarDate(calendar.content);
+		await timeout(0);
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ title: calendar.title, conditions: result?.value.disableConditions }, {
+			title: 'End Date', conditions: buildAutomationDisableConditions(new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30).toISOString()),
+		});
+	});
+
+	test('clears only the end date of a disabled automation without changing enablement or schedule', async () => {
+		const existing: IAutomationDescriptor = {
+			id: 'existing', name: 'Expired automation', prompt: 'Review changes',
+			target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
+			schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 },
+			enabled: false, createdAt: '', updatedAt: '',
+			disableConditions: buildAutomationDisableConditions('2000-01-21T17:24:37.123Z'),
+		};
+		const dialog = openDialog({ existing });
+		dialog.container.querySelector<HTMLElement>('[aria-label="Clear End Date"]')!.click();
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({
+			kind: result?.kind, conditions: result?.value.disableConditions, enabled: result?.value.enabled, schedule: result?.value.schedule,
+		}, { kind: 'update', conditions: [], enabled: undefined, schedule: existing.schedule });
+	});
+
+	test('cancelling the shared calendar leaves the cutoff unchanged and restores invoking focus', async () => {
+		const date = '2099-01-21T17:24:37.123Z';
+		const dialog = openDialog({
+			initialValues: {
+				name: 'Calendar review', prompt: 'Review changes',
+				target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
+				schedule: { interval: 'manual', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 },
+				disableConditions: buildAutomationDisableConditions(date), enabled: false,
+			}
+		});
+		dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!.click();
+		const button = dialog.container.querySelector<HTMLElement>('#automation-end-date')!;
+		button.click();
+		dialog.getCalendar().querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button')[1].click();
+		await timeout(0);
+		const focused = document.activeElement === button;
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ focused, conditions: result?.value.disableConditions }, {
+			focused: true, conditions: buildAutomationDisableConditions(date),
+		});
+	});
+
+	test('the owning dialog yields calendar arrows and Tab navigation to the shared picker', async () => {
+		const clock = sinon.useFakeTimers({ now: new Date(2030, 4, 15, 12).getTime(), toFake: ['Date'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const dialog = openDialog();
+		dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!.click();
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		const widget = dialog.getCalendar();
+		const press = (target: HTMLElement, key: string, keyCode: number, shiftKey = false) => {
+			const event = new KeyboardEvent('keydown', { key, keyCode, shiftKey, bubbles: true, cancelable: true });
+			target.dispatchEvent(event);
+			return event.defaultPrevented;
+		};
+		const day = widget.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')!;
+		press(day, 'ArrowRight', 39);
+		const nextDay = widget.querySelector<HTMLElement>('[role="gridcell"][tabindex="0"]')!;
+		const right = { day: nextDay.textContent, focused: document.activeElement === nextDay };
+		press(nextDay, 'ArrowLeft', 37);
+		const left = { day: widget.querySelector('[role="gridcell"][tabindex="0"]')?.textContent, focused: document.activeElement === day };
+		const time = widget.querySelector('select')!;
+		time.focus();
+		const tab = press(time, 'Tab', 9);
+		const shiftTab = press(time, 'Tab', 9, true);
+		const focusStayedInPicker = widget.contains(document.activeElement);
+		widget.querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button')[1].click();
+		await timeout(0);
+		dialog.cancelButton.click();
+		await dialog.result;
+		assert.deepStrictEqual({ right, left, tab, shiftTab, focusStayedInPicker }, {
+			right: { day: '16', focused: true }, left: { day: '15', focused: true },
+			tab: false, shiftTab: false, focusStayedInPicker: true,
+		});
+	});
+
+	for (const field of ['name', 'prompt']) {
+		test(`dismissing the calendar by focusing ${field} preserves that field's focus`, async () => {
+			const dialog = openDialog();
+			dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!.click();
+			dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+			const target = field === 'name' ? dialog.nameInput : dialog.container.querySelector('textarea')!;
+			target.focus();
+			dialog.hideCalendar();
+			await timeout(0);
+			const retainedFocus = document.activeElement === target;
+			dialog.cancelButton.click();
+			await dialog.result;
+			assert.strictEqual(retainedFocus, true);
+		});
+	}
+
+	test('hides the calendar for cloud and prevents silently dropping a local end date', async () => {
+		const dialog = openDialog({}, cloudConfiguration());
+		dialog.setPrompt('Review changes');
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		chooseCalendarDate(dialog.getCalendar());
+		await timeout(0);
+		const duration = dialog.container.querySelector<HTMLElement>('.automation-duration-settings')!;
+		await dialog.setCloud(true);
+		await dialog.selectWorkspace(REPOSITORY);
+		const blocked = { hidden: duration.style.display === 'none', disabled: dialog.saveButton.getAttribute('aria-disabled'), error: dialog.container.querySelector('#automation-end-date-error')?.textContent };
+		await dialog.setCloud(false);
+		dialog.container.querySelector<HTMLElement>('[aria-label="Clear End Date"]')!.click();
+		await dialog.setCloud(true);
+		await dialog.selectWorkspace(REPOSITORY);
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ blocked, kind: result?.kind, conditions: result?.value.disableConditions }, {
+			blocked: { hidden: true, disabled: 'true', error: 'Cloud automations do not support end dates. Clear End date before switching to the cloud.' },
+			kind: 'create', conditions: undefined,
+		});
+	});
+
+	test('preserves non-date conditions when duplicating and clearing or changing the end date', async () => {
+		const cap = { kind: AutomationDisableConditionKind.AfterRuns as const, max: 5 };
+		const date = '2099-01-21T17:24:37.123Z';
+		const results: IAutomationDescriptor['disableConditions'][] = [];
+		for (const action of ['unchanged', 'clear', 'change']) {
+			const dialog = openDialog({
+				initialValues: {
+					name: 'Capped automation', prompt: 'Review changes',
+					target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
+					schedule: { interval: 'daily', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 },
+					enabled: true, disableConditions: [cap, ...buildAutomationDisableConditions(date)],
+				}
+			});
+			if (action === 'clear') {
+				dialog.container.querySelector<HTMLElement>('[aria-label="Clear End Date"]')!.click();
+			} else if (action === 'change') {
+				dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+				chooseCalendarDate(dialog.getCalendar());
+				await timeout(0);
+			}
+			dialog.saveButton.click();
+			results.push((await dialog.result)?.value.disableConditions);
+		}
+		assert.deepStrictEqual(results, [
+			[cap, ...buildAutomationDisableConditions(date)],
+			[cap],
+			[cap, ...buildAutomationDisableConditions(new Date(2099, 1, 15, 9, 30).toISOString())],
+		]);
+	});
+
+	for (const editing of [false, true]) {
+		test(`preserves agent-configured end dates until explicitly changed when ${editing ? 'editing' : 'duplicating'}`, async () => {
+			const existing: IAutomationDescriptor = {
+				id: 'dated', name: 'Nightly review', prompt: 'Review changes',
+				target: { kind: 'quickChat', providerId: 'host', sessionTypeId: 'copilotcli' },
+				schedule: { interval: 'hourly', scheduleHour: 9, scheduleMinute: 0, scheduleDay: 1 },
+				enabled: true, createdAt: '', updatedAt: '',
+				disableConditions: [{ kind: AutomationDisableConditionKind.AfterDate, date: '2099-01-01T08:00:00Z' }],
+			};
+			const dialog = openDialog(editing ? { existing } : { initialValues: existing });
+			const hasEndDateInput = !!dialog.container.querySelector('input[type="datetime-local"]');
+			dialog.setName('Updated review');
+			dialog.saveButton.click();
+			const result = await dialog.result;
+			assert.deepStrictEqual({
+				hasEndDateInput,
+				kind: result?.kind,
+				enabled: result?.value.enabled,
+				disableConditions: result?.value.disableConditions,
+				name: result?.value.name,
+			}, {
+				hasEndDateInput: false,
+				kind: editing ? 'update' : 'create',
+				enabled: editing ? undefined : true,
+				disableConditions: editing ? undefined : existing.disableConditions,
+				name: 'Updated review',
+			});
+		});
+	}
+
 });
 
 suite('Automation dialog layout', () => {
@@ -3105,6 +3687,7 @@ suite('Automation dialog layout', () => {
 			configurationService: () => configurationService,
 			contextKeyService: () => contextKeyService,
 		}, disposables);
+		stubSessionHosts(instantiationService, disposables);
 		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
 		instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
 		instantiationService.stub(IActionWidgetService, new RecordingActionWidgetService());
@@ -3221,7 +3804,7 @@ suite('Automation dialog layout', () => {
 		}, {
 			formSections: [
 				'automation-form-row',
-				'automation-cloud-row',
+				'automation-run-options-row',
 				'automation-session-section',
 				'automation-form-row automation-form-schedule-row',
 				'automation-form-schedule-description',
@@ -3229,6 +3812,8 @@ suite('Automation dialog layout', () => {
 				'automation-trigger-required-fields',
 				'automation-target-error automation-visually-hidden',
 				'automation-advanced',
+				'automation-form-error',
+				'automation-form-hint',
 			],
 			enabledCheckbox: null,
 			targetLabel: 'Target',
@@ -3362,6 +3947,44 @@ suite('Automation dialog layout', () => {
 		});
 	});
 
+	test('inline keyboard navigation leaves keys from outside the form alone, and Tab past its first or last control to the surface', () => {
+		const host = DOM.append(DOM.getActiveDocument().body, DOM.$('div'));
+		disposables.add(toDisposable(() => host.remove()));
+		const outside = DOM.append(host, DOM.$<HTMLButtonElement>('button'));
+		const form = DOM.append(host, DOM.$('div'));
+		const first = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
+		const last = DOM.append(form, DOM.$<HTMLButtonElement>('button'));
+		const inline = registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false, undefined, undefined, target => form.contains(target));
+		outside.focus();
+		const fromOutside = dispatchKey(outside, 'keydown', 'Tab');
+		first.focus();
+		const forward = dispatchKey(first, 'keydown', 'Tab');
+		const movedToLast = DOM.getActiveElement() === last;
+		const backward = dispatchKey(last, 'keydown', 'Tab', true);
+		const movedToFirst = DOM.getActiveElement() === first;
+		// Unhandled, the browser moves focus out of the form, on to the rest of the surface.
+		const beforeFirst = dispatchKey(first, 'keydown', 'Tab', true);
+		last.focus();
+		const pastLast = dispatchKey(last, 'keydown', 'Tab');
+		// Escape stays with the surface, which closes the form as before.
+		const escape = dispatchKey(last, 'keydown', 'Escape');
+		inline.dispose();
+		// A dialog keeps focus within the form.
+		disposables.add(registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), () => [first, last], () => false));
+		const dialogPastLast = dispatchKey(last, 'keydown', 'Tab');
+		assert.deepStrictEqual({
+			outsideHandled: fromOutside.defaultPrevented,
+			within: { forward: forward.defaultPrevented, movedToLast, backward: backward.defaultPrevented, movedToFirst },
+			edges: { beforeFirst: beforeFirst.defaultPrevented, pastLast: pastLast.defaultPrevented, escape: escape.defaultPrevented },
+			dialog: { handled: dialogPastLast.defaultPrevented, wrappedToFirst: DOM.getActiveElement() === first },
+		}, {
+			outsideHandled: false,
+			within: { forward: true, movedToLast: true, backward: true, movedToFirst: true },
+			edges: { beforeFirst: false, pastLast: false, escape: false },
+			dialog: { handled: true, wrappedToFirst: true },
+		});
+	});
+
 	test('editing honors Update without create capability and reacts when update authority is lost', () => {
 		const existing: IAutomationDescriptor = {
 			id: 'host:ahp-automation:/existing',
@@ -3403,7 +4026,7 @@ suite('Automation dialog layout', () => {
 	});
 
 	test('keeps target actions out of the prompt toolbar', () => {
-		const targetActions = MenuRegistry.getMenuItems(Menus.AutomationsDialogTargetToolbar).filter(isIMenuItem);
+		const targetActions = MenuRegistry.getMenuItems(AgentsWindowMenus.AutomationsDialogTargetToolbar).filter(isIMenuItem);
 		const promptActions = [
 			...MenuRegistry.getMenuItems(Menus.AutomationsDialogInputToolbar),
 			...MenuRegistry.getMenuItems(MenuId.ChatInputSecondary),
@@ -3493,8 +4116,32 @@ class RecordingQuickTree extends mock<IQuickTree<IQuickTreeItem>>() {
 	}
 }
 
+function chooseCalendarDate(widget: HTMLElement): void {
+	widget.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
+	Array.from(widget.querySelectorAll<HTMLElement>('[role="gridcell"]')).find(cell => cell.textContent === '15')!.click();
+	const time = widget.querySelector('select')!;
+	time.selectedIndex = 38;
+	time.dispatchEvent(new (DOM.getWindow(time).Event)('change'));
+	widget.querySelector<HTMLElement>('.scheduled-chat-time-actions .monaco-button')!.click();
+}
+
 class RecordingQuickInputService extends mock<IQuickInputService>() {
 	trees: RecordingQuickTree[] = [];
+	/** The custom content shown through quick widgets, with the title it was shown under. */
+	widgets: { readonly title: string | undefined; readonly content: HTMLElement }[] = [];
+	override createQuickWidget(): IQuickWidget {
+		const onDidHide = new Emitter<IQuickInputHideEvent>();
+		const widget = upcastPartial<IQuickWidget>({
+			onDidHide: onDidHide.event,
+			show: () => {
+				assert.ok(DOM.isHTMLElement(widget.widget));
+				this.widgets.push({ title: widget.title, content: widget.widget });
+			},
+			hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
+			dispose: () => onDidHide.dispose(),
+		});
+		return widget;
+	}
 	override createQuickTree<T extends IQuickTreeItem>(): IQuickTree<T> {
 		const tree = new RecordingQuickTree();
 		this.trees.push(tree);
@@ -4284,6 +4931,7 @@ suite('Automation branch picker', () => {
 		let providerAvailable = !options?.providerInitiallyUnavailable;
 		const sessionTypesChanged = disposables.add(new Emitter<void>());
 		const instantiationService = disposables.add(new TestInstantiationService());
+		stubSessionHosts(instantiationService, disposables);
 		instantiationService.stub(IActionWidgetService, actionWidgetService);
 		instantiationService.stub(IHoverService, NullHoverService);
 		instantiationService.stub(IGitService, upcastPartial<IGitService>({
@@ -4849,6 +5497,176 @@ suite('Automation branch picker', () => {
 		});
 	});
 
+});
+
+suite('Automation dialog end date', () => {
+	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
+
+	function renderEndDateForm(options: {
+		readonly state: IFormState;
+		readonly selectedPick?: MobileSessionTypePicker['selectedPick'];
+		readonly allowedProviders?: readonly string[];
+		readonly disableConditions?: IAutomationDescriptor['disableConditions'];
+	}) {
+		const configurationService = new TestConfigurationService();
+		const contextKeyService = disposables.add(new ContextKeyService(configurationService));
+		const instantiationService = workbenchInstantiationService({
+			configurationService: () => configurationService,
+			contextKeyService: () => contextKeyService,
+		}, disposables);
+		stubSessionHosts(instantiationService, disposables);
+		instantiationService.stub(ICommandService, new class extends mock<ICommandService>() { });
+		instantiationService.stub(IMenuService, disposables.add(instantiationService.createInstance(MenuService)));
+		instantiationService.stub(IActionWidgetService, new RecordingActionWidgetService());
+		instantiationService.stub(IGitService, upcastPartial<IGitService>({ openRepository: async () => undefined }));
+		const sessionTypesChanged = disposables.add(new Emitter<void>());
+		const sessionsManagementService = instantiationService.stub(ISessionsManagementService, upcastPartial<ISessionsManagementService>({
+			automationSession: constObservable(undefined),
+			onDidChangeSessionTypes: sessionTypesChanged.event,
+			getSessionTypesForFolder: () => [],
+			getQuickChatSessionTypes: () => [],
+			getAllProviderSessionTypes: () => [],
+			isNewSessionTargetAvailable: () => true,
+			isQuickChatTargetAvailable: () => true,
+		}));
+		ChatContextKeys.enabled.bindTo(contextKeyService).set(true);
+		instantiationService.stubInstance(MobileAutomationsWorkspacePicker, {
+			setTargetModel: () => { },
+			setCloudConfiguration: () => { },
+			setCloudMode: () => { },
+			setLayoutService: () => { },
+			onDidSelectWorkspace: Event.None,
+			render: container => container.appendChild(document.createElement('button')),
+			setSelectedWorkspace: () => { },
+			dispose: () => { },
+		});
+		instantiationService.stubInstance(MobileSessionTypePicker, {
+			setQuickChatSource: () => { },
+			setFolderSource: () => { },
+			modelTargetChatSessionType: constObservable(undefined),
+			onDidChangeSelectedPick: Event.None,
+			selectedPick: options.selectedPick,
+			render: () => { },
+			dispose: () => { },
+		});
+		instantiationService.stubInstance(SessionModelSelection, { dispose: () => { } });
+		instantiationService.stubInstance(AutomationInputCompletions, { dispose: () => { } });
+		const promptInput = document.createElement('textarea');
+		const inputToolbar = document.createElement('div');
+		instantiationService.stubInstance(ChatInputPart, {
+			render: (container, value) => { promptInput.value = value ?? ''; container.appendChild(promptInput); },
+			inputToolbarElement: inputToolbar,
+			setInputToolbarAriaLabel: label => inputToolbar.setAttribute('aria-label', label),
+			inputEditor: upcastPartial<ChatInputPart['inputEditor']>({
+				updateOptions: () => { },
+				onDidChangeModelContent: Event.None,
+				getValue: () => promptInput.value,
+			}),
+			layout: () => { },
+			dispose: () => { },
+		});
+
+		const form = DOM.append(document.body, DOM.$('.automation-form'));
+		disposables.add(toDisposable(() => form.remove()));
+		const formDisposables = disposables.add(new DisposableStore());
+		const validation: IValidationState = { nameError: undefined, promptError: undefined, folderError: undefined, sessionTypeError: undefined, branchError: undefined };
+		let refresh = () => { };
+		const handle = renderForm(
+			form, options.state, formDisposables, validation, () => refresh(), instantiationService, contextKeyService,
+			instantiationService.get(IContextViewService), configurationService, instantiationService.get(IWorkbenchLayoutService),
+			new NullLogService(), sessionsManagementService, instantiationService.get(IWorkspaceTrustRequestService),
+			'Prompt', undefined, undefined,
+			constObservable(options.allowedProviders ?? []),
+			undefined, options.disableConditions !== undefined,
+			undefined, undefined, new RecordingQuickInputService(),
+		);
+		refresh = () => handle.refreshDisableConditionsWarning();
+		const endDateButton = form.querySelector<HTMLElement>('#automation-end-date')!;
+		const clearButton = form.querySelector<HTMLElement>('[aria-label="Clear End Date"]')!;
+		const summary = form.querySelector<HTMLElement>('.automation-advanced-disclosure')!;
+		return { form, state: options.state, handle, endDateButton, clearButton, summary, validation };
+	}
+
+	for (const endDate of [undefined, '2099-01-01T00:00:00Z', '2000-01-01T00:00:00Z']) {
+		test(`opening and collapsing Advanced preserves the saved end date ${endDate}`, () => {
+			const { summary, state, endDateButton, clearButton } = renderEndDateForm({
+				state: createFormState({ endDate }), disableConditions: buildAutomationDisableConditions(endDate),
+			});
+			const initialExpanded = summary.getAttribute('aria-expanded');
+			summary.click();
+			const expanded = summary.getAttribute('aria-expanded');
+			summary.click();
+			assert.deepStrictEqual({
+				initialExpanded, expanded, collapsed: summary.getAttribute('aria-expanded'),
+				endDate: state.endDate, popup: endDateButton.getAttribute('aria-haspopup'),
+				clearVisible: clearButton.style.display !== 'none',
+			}, { initialExpanded: 'false', expanded: 'true', collapsed: 'false', endDate, popup: 'dialog', clearVisible: endDate !== undefined });
+		});
+	}
+
+	test('shows the saved local cutoff and clears it without changing enablement', () => {
+		const date = '2099-01-21T17:24:37.123Z';
+		const { summary, state, endDateButton, clearButton } = renderEndDateForm({
+			state: createFormState({ endDate: date, enabled: false }), disableConditions: buildAutomationDisableConditions(date),
+		});
+		summary.click();
+		const saved = { label: endDateButton.textContent, date: state.endDate };
+		clearButton.click();
+		assert.deepStrictEqual({
+			saved, cleared: state.endDate, enabled: state.enabled, label: endDateButton.textContent,
+			clearHidden: clearButton.style.display === 'none', focusRestored: document.activeElement === endDateButton,
+		}, {
+			saved: { label: new Date(date).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }), date },
+			cleared: undefined, enabled: false, label: 'Select End Date', clearHidden: true, focusRestored: true,
+		});
+	});
+
+	test('tabs through the calendar control only when Advanced is expanded', () => {
+		const { form, handle, endDateButton, summary } = renderEndDateForm({ state: createFormState() });
+		const footer = DOM.append(form, DOM.$('button', { type: 'button' }, 'Save'));
+		disposables.add(registerAutomationDialogKeyboardNavigation(DOM.getWindow(form), handle.getFocusableElements, () => false));
+		footer.focus();
+		dispatchKey(footer, 'keydown', 'Tab', true);
+		const collapsedFocus = document.activeElement === summary;
+		summary.click();
+		dispatchKey(summary, 'keydown', 'Tab');
+		const expandedFocus = document.activeElement === endDateButton;
+		dispatchKey(endDateButton, 'keydown', 'Tab', true);
+		assert.deepStrictEqual({ collapsedFocus, expandedFocus, returned: document.activeElement === summary }, { collapsedFocus: true, expandedFocus: true, returned: true });
+	});
+
+	test('requires valid future dates but preserves an unchanged expired date', () => {
+		const past = '2000-01-01T00:00:00Z';
+		assert.deepStrictEqual([
+			getAutomationEndDateError(undefined, past),
+			getAutomationEndDateError('2099-01-01T00:00:00Z', undefined),
+			getAutomationEndDateError(past, past),
+			getAutomationEndDateError(past, undefined),
+			getAutomationEndDateError('', undefined),
+		], [undefined, undefined, undefined,
+			'The end date has passed. In Advanced Settings, change or clear End date.',
+			'The saved end date is invalid. In Advanced Settings, change or clear End date.']);
+	});
+
+	for (const enabled of [false, true]) {
+		test(`preserves enabled=${enabled} and clears an expired cutoff without re-enabling`, () => {
+			const date = '2000-01-01T00:00:00Z';
+			const { form, state, handle, summary, clearButton, validation } = renderEndDateForm({
+				state: createFormState({ enabled, endDate: date }), disableConditions: buildAutomationDisableConditions(date),
+			});
+			const warning = form.querySelector<HTMLElement>('#automation-conditions-warning')!;
+			const message = warning.textContent;
+			const content = warning.firstChild;
+			handle.refreshDisableConditionsWarning();
+			const unchanged = { date: state.endDate, error: validation.endDateError, announcement: warning.firstChild === content };
+			summary.click();
+			clearButton.click();
+			assert.deepStrictEqual({ message, unchanged, enabled: state.enabled, cleared: state.endDate, warning: warning.textContent }, {
+				message: enabled ? 'The end date has passed. Scheduling will stop immediately. Change or clear End date before re-enabling scheduling.' : '',
+				unchanged: { date, error: undefined, announcement: true }, enabled, cleared: undefined, warning: '',
+			});
+		});
+	}
 });
 
 suite('Automation dialog keyboard navigation', () => {

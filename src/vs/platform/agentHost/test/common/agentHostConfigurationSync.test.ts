@@ -6,19 +6,23 @@
 import assert from 'assert';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
-import { IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
+import { IConfigurationChangeEvent, IConfigurationService, IConfigurationValue } from '../../../configuration/common/configuration.js';
 import { AgentHostConfigurationSyncScope, ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../configuration/common/configurationRegistry.js';
 import { Registry } from '../../../registry/common/platform.js';
 import '../../../request/common/request.js';
-import { AgentHostConfigurationSyncTarget, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, getGlobalConfigurationValue, inspectValue, resolveAgentHostConfigurationSyncPatch } from '../../common/agentHostConfigurationSync.js';
+import { affectsAgentHostConfigurationSyncValue, AgentHostConfigurationSyncTarget, formatAgentHostConfigurationSyncValueForLog, getAgentHostConfigurationSyncEntries, getAgentHostConfigurationSyncTarget, getGlobalConfigurationValue, inspectValue, resolveAgentHostConfigurationSyncPatch, resolveAgentHostConfigurationSyncValue } from '../../common/agentHostConfigurationSync.js';
 import { LOCAL_AGENT_HOST_RESOURCE_IDENTITY } from '../../common/agentHostResourceService.js';
-import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostGitHubArtifactIgnoredChecksConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostArtifactIntegrationsConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostByokModelsEnabledDefault, AgentHostComputerUseEnabledConfigKey, AgentHostGitHubArtifactIgnoredChecksConfigKey, AgentHostNextActionPredictionEnabledConfigKey } from '../../common/agentHostSchema.js';
+import { AgentHostComputerUseEnabledSettingId } from '../../common/agentService.js';
+import { computerUseConfigurationProperties } from '../../common/computerUseConfiguration.js';
 import { artifactToolsConfigurationProperties } from '../../common/artifactToolsConfiguration.js';
 import { ArtifactIntegrationsSettingId } from '../../../artifactIntegrations/common/artifactIntegration.js';
 import { AgentMergeConfigKey, AgentMergeSettingId } from '../../common/agentMerge.js';
 import { ChatMoveConfigKey, ChatMoveSettingId } from '../../common/agentHostChatMove.js';
 import { chatMoveConfigurationProperties } from '../../common/chatMoveConfiguration.js';
+import { AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY, automationBackgroundConfigurationProperties, CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING } from '../../common/automationConfig.js';
 import product from '../../../product/common/product.js';
+import { ChatAIDisabledSettingId } from '../../../chat/common/chatSettings.js';
 import { gitHubPullRequestMarkReadyIgnoredChecksSetting } from '../../common/githubPullRequestArtifact.js';
 
 const ALL_HOSTS_SETTING = 'test.agentHostSync.allHosts';
@@ -51,8 +55,10 @@ suite('AgentHostConfigurationSync', () => {
 		id: 'testAgentHostSync',
 		type: 'object' as const,
 		properties: {
+			...automationBackgroundConfigurationProperties,
 			...artifactToolsConfigurationProperties,
 			...chatMoveConfigurationProperties,
+			...computerUseConfigurationProperties,
 			[AgentMergeSettingId.Enabled]: { type: 'boolean' as const, default: false, agentHost: { key: AgentMergeConfigKey.Enabled } },
 			[ALL_HOSTS_SETTING]: {
 				type: 'boolean' as const,
@@ -90,7 +96,7 @@ suite('AgentHostConfigurationSync', () => {
 				type: 'string' as const,
 				enum: ['none', 'all'],
 				default: 'none',
-				agentHost: { key: 'enumValue', derivedKeys: { legacyEnumAll: (value: unknown) => value === 'all' } },
+				agentHost: { key: 'enumValue', derivedKeys: { legacyEnumAll: (value: unknown) => value === 'all', enumPolicySet: (_value: unknown, policy?: unknown) => policy !== undefined } },
 			},
 			[FREEFORM_SETTING]: {
 				type: 'string' as const,
@@ -111,18 +117,51 @@ suite('AgentHostConfigurationSync', () => {
 		assert.strictEqual(getGlobalConfigurationValue(configurationService, ALL_HOSTS_SETTING), false);
 	});
 
-	test('artifact integrations are opt-in and cannot be enabled by a workspace', () => {
-		const configuration = createConfigurationService({
-			[ArtifactIntegrationsSettingId]: { workspaceValue: true, workspaceFolderValue: true },
-			[AgentMergeSettingId.Enabled]: { userValue: true },
-		});
-		const patch = resolveAgentHostConfigurationSyncPatch(configuration, AgentHostConfigurationSyncTarget.Local);
-		assert.deepStrictEqual({
-			scope: artifactToolsConfigurationProperties[ArtifactIntegrationsSettingId].scope,
-			integrations: patch[AgentHostArtifactIntegrationsConfigKey],
-			agentMerge: patch[AgentMergeConfigKey.Enabled],
-		}, { scope: ConfigurationScope.APPLICATION, integrations: false, agentMerge: true });
+	test('mirrors Computer Use opt-in and opt-out to local and remote hosts', () => {
+		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
+			[false, true].map(enabled => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[AgentHostComputerUseEnabledSettingId]: { userValue: enabled, workspaceValue: !enabled },
+			}), target)[AgentHostComputerUseEnabledConfigKey]));
+		assert.deepStrictEqual(results, [[false, true], [false, true], [false, true]]);
 	});
+
+	test('mirrors the global background Automation opt-in to every host, ignoring workspace values', () => {
+		const layers: IConfigurationValue<boolean>[] = [
+			{},
+			{ workspaceValue: true, workspaceFolderValue: true },
+			{ userValue: true },
+			{ userValue: false, workspaceValue: true },
+			{ policyValue: false, userValue: true },
+			// An experiment treatment changes the default.
+			{ defaultValue: true },
+			{ defaultValue: true, userValue: false },
+		];
+		const results = [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.RemoteExtensionHost, AgentHostConfigurationSyncTarget.Remote].map(target =>
+			layers.map(value => resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING]: value,
+			}), target)[AGENT_HOST_AUTOMATIONS_RUN_IN_BACKGROUND_CONFIG_KEY]));
+		assert.deepStrictEqual(results, [
+			[false, false, true, false, false, true, false],
+			[false, false, true, false, false, true, false],
+			[false, false, true, false, false, true, false],
+		]);
+		assert.deepStrictEqual(automationBackgroundConfigurationProperties[CHAT_AUTOMATIONS_RUN_IN_BACKGROUND_SETTING].experiment, { mode: 'auto' });
+	});
+
+	for (const target of [AgentHostConfigurationSyncTarget.Local, AgentHostConfigurationSyncTarget.Remote]) {
+		test(`mirrors the quality-based artifact integrations default to host ${target}, ignoring workspace values`, () => {
+			const configuration = createConfigurationService({
+				[ArtifactIntegrationsSettingId]: { workspaceValue: true, workspaceFolderValue: true },
+				[AgentMergeSettingId.Enabled]: { userValue: true },
+			});
+			const patch = resolveAgentHostConfigurationSyncPatch(configuration, target);
+			assert.deepStrictEqual({
+				scope: artifactToolsConfigurationProperties[ArtifactIntegrationsSettingId].scope,
+				integrations: patch[AgentHostArtifactIntegrationsConfigKey],
+				agentMerge: patch[AgentMergeConfigKey.Enabled],
+			}, { scope: ConfigurationScope.APPLICATION, integrations: product.quality === 'insider', agentMerge: product.quality !== 'insider' });
+		});
+	}
 
 	for (const savedAgentMerge of [false, true]) {
 		test(`integration mode suppresses and restores Agent Merge without changing its ${savedAgentMerge} preference`, () => {
@@ -141,6 +180,23 @@ suite('AgentHostConfigurationSync', () => {
 			}, { enabled: [true, false], disabled: [false, savedAgentMerge], preference: savedAgentMerge });
 		});
 	}
+
+	test('with AI features disabled, the host makes no next action predictions, and the switch comes back when they are enabled', () => {
+		const entry = { settingId: 'chat.nextActionPrediction.enabled', sync: { key: AgentHostNextActionPredictionEnabledConfigKey } };
+		const settings = {
+			[entry.settingId]: { userValue: true },
+			[ChatAIDisabledSettingId]: { userValue: true },
+		};
+		const configuration = createConfigurationService(settings);
+		const disabled = resolveAgentHostConfigurationSyncValue(configuration, entry);
+		settings[ChatAIDisabledSettingId].userValue = false;
+		const change = (setting: string) => ({ affectsConfiguration: (key: string) => key === setting }) as IConfigurationChangeEvent;
+		assert.deepStrictEqual({
+			disabled,
+			enabled: resolveAgentHostConfigurationSyncValue(configuration, entry),
+			resynced: affectsAgentHostConfigurationSyncValue(change(ChatAIDisabledSettingId), entry),
+		}, { disabled: false, enabled: true, resynced: true });
+	});
 
 	test('never leaks workspace PR check exclusions into host-global configuration', () => {
 		const configurationService = createConfigurationService({
@@ -228,11 +284,16 @@ suite('AgentHostConfigurationSync', () => {
 	});
 
 	test('writes derived keys alongside the mirrored key', () => {
-		const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({
-			[ENUM_SETTING]: { defaultValue: 'none', userValue: 'all' },
-		}), AgentHostConfigurationSyncTarget.Local);
-
-		assert.deepStrictEqual({ enumValue: patch.enumValue, legacyEnumAll: patch.legacyEnumAll }, { enumValue: 'all', legacyEnumAll: true });
+		const results = ['all', undefined].map(policyValue => {
+			const patch = resolveAgentHostConfigurationSyncPatch(createConfigurationService({
+				[ENUM_SETTING]: { defaultValue: 'none', userValue: 'all', policyValue },
+			}), AgentHostConfigurationSyncTarget.Local);
+			return { enumValue: patch.enumValue, legacyEnumAll: patch.legacyEnumAll, enumPolicySet: patch.enumPolicySet };
+		});
+		assert.deepStrictEqual(results, [
+			{ enumValue: 'all', legacyEnumAll: true, enumPolicySet: true },
+			{ enumValue: 'all', legacyEnumAll: true, enumPolicySet: false },
+		]);
 	});
 
 	test('mirrors BYOK enabled by default while preserving explicit opt-out', () => {
@@ -322,7 +383,14 @@ suite('AgentHostConfigurationSync', () => {
 			'http.webSocketAdditionalSupport',
 			'http.experimental.networkInterfaceCheckInterval',
 		];
-		const syncedProxySettingIds = ['http.proxy', 'http.proxyKerberosServicePrincipal', 'http.noProxy'];
+		const syncedProxySettingIds = [
+			'http.proxy',
+			'http.proxyKerberosServicePrincipal',
+			'http.noProxy',
+			'http.proxySupport',
+			'http.systemCertificates',
+			'http.systemCertificatesNode',
+		];
 		const local = getAgentHostConfigurationSyncEntries(AgentHostConfigurationSyncTarget.Local)
 			.filter(entry => allProxySettingIds.includes(entry.settingId))
 			.map(entry => [entry.settingId, entry.sync.key]);

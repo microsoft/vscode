@@ -12,7 +12,7 @@ import { upcastPartial } from '../../../../../../../../base/test/common/mock.js'
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../../../base/test/common/utils.js';
 import { IModelConfigurationAccess, getModelConfigDescription, getModelConfigProperty, getModelConfigSummary, isExtendedContext, MODEL_CONFIG_GROUP_CONTEXT } from '../../../../../browser/widget/input/modelPicker/modelPickerModelConfig.js';
 import { getModelBadge } from '../../../../../browser/widget/input/modelPicker/modelPickerBadges.js';
-import { latestOfEachLine, parseModelLine } from '../../../../../browser/widget/input/modelPicker/modelPickerLineage.js';
+import { compareModelNames, latestOfEachLine, parseModelLine } from '../../../../../browser/widget/input/modelPicker/modelPickerLineage.js';
 import { buildSpeedVariants, collapseSpeedVariants } from '../../../../../browser/widget/input/modelPicker/modelPickerVariants.js';
 import { buildModelPickerDestinations, buildModelPickerSections, hasPromotedModels, IModelPickerProviderPlaceholder } from '../../../../../browser/widget/input/modelPicker/modelPickerTabs.js';
 import { getProviderGroupKey } from '../../../../../browser/widget/input/modelPicker/modelPickerItemPrimitives.js';
@@ -410,7 +410,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt, claude, gemini],
 			selectedModelId: 'copilot/gpt-5-5',
-			recentModelIds: ['copilot/gemini-3-1-pro'],
 			pinnedModelIds: ['copilot/claude-sonnet-5'],
 			controlModels,
 			showSuggested: true,
@@ -434,7 +433,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [createModel('example-5.5', 'Example 5.5'), createModel('example-5.6', 'Example 5.6'), claude],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: {},
 			showSuggested: true,
@@ -449,25 +447,142 @@ suite('Model picker destinations', () => {
 		);
 	});
 
-	test('a retiring model sinks below the models that are staying', () => {
-		// Alphabetically "Alpha" leads, so only the retirement can move it last.
-		const base = createModel('alpha', 'Alpha');
-		const alpha = { ...base, metadata: { ...base.metadata, warningText: { model_pending_deprecation: 'Retiring soon.' } } };
+	test('model names stay alphabetical with numeric versions descending', () => {
+		const names = [
+			'GPT-5.6 Sol', 'Claude Sonnet 5', 'GPT-6 Sol', 'Claude Opus 4.9',
+			'GPT-6.1 Sol Mini', 'GPT-5.10 Sol', 'Auto', 'Claude Opus 4.10', 'GPT-6.1 Sol',
+			'GPT-6.1.2 Sol',
+		];
+		assert.deepStrictEqual(names.sort(compareModelNames), [
+			'Auto', 'Claude Opus 4.10', 'Claude Opus 4.9', 'Claude Sonnet 5',
+			'GPT-6.1.2 Sol', 'GPT-6.1 Sol', 'GPT-6.1 Sol Mini', 'GPT-6 Sol', 'GPT-5.10 Sol', 'GPT-5.6 Sol',
+		]);
+	});
+
+	test('every model section puts newer versions first', () => {
+		const models = [
+			createModel('gpt-5.6-sol', 'GPT-5.6 Sol'),
+			createModel('gpt-6-sol', 'GPT-6 Sol'),
+			createModel('gpt-6.1-sol', 'GPT-6.1 Sol'),
+		];
 		const sections = buildModelPickerSections({
-			models: [alpha, claude, gemini],
-			selectedModelId: undefined,
-			recentModelIds: [],
+			models,
+			selectedModelId: models[1].identifier,
+			organizationDefaultModelId: models[0].identifier,
 			pinnedModelIds: [],
-			controlModels: {
-				'alpha': { label: 'Alpha', exists: true, demoted: true },
-				'claude-sonnet-5': { label: 'Claude Sonnet 5', exists: true, demoted: true },
-				'gemini-3-1-pro': { label: 'Gemini 3.1 Pro', exists: true, demoted: true },
-			},
+			controlModels: {},
 			showSuggested: true,
 		});
+		const pinned = buildModelPickerSections({
+			models,
+			selectedModelId: undefined,
+			pinnedModelIds: models.map(model => model.identifier),
+			controlModels: {},
+			showSuggested: false,
+		});
+		const other = buildModelPickerSections({
+			models,
+			selectedModelId: undefined,
+			pinnedModelIds: [],
+			controlModels: {},
+			showSuggested: false,
+		});
+		const unavailable = buildModelPickerSections({
+			models: [],
+			selectedModelId: undefined,
+			pinnedModelIds: [],
+			controlModels: Object.fromEntries(models.map(model => [model.metadata.id, { label: model.metadata.name, featured: true, exists: false }])),
+			showSuggested: true,
+			showUnavailable: true,
+		});
+		assert.deepStrictEqual([
+			sections.suggested.map(model => model.metadata.name),
+			pinned.pinned.map(model => model.metadata.name),
+			other.other.map(model => model.metadata.name),
+			unavailable.unavailable.map(model => model.entry.label),
+		], Array.from({ length: 4 }, () => ['GPT-6.1 Sol', 'GPT-6 Sol', 'GPT-5.6 Sol']));
+	});
+
+	test('a retiring model is folded away and sinks below the models that are staying', () => {
+		// "Alpha" leads alphabetically, is the newest of its line and is on offer, so only
+		// the retirement can fold it away and move it last.
+		const base = createModel('alpha', 'Alpha');
+		const alpha = { ...base, metadata: { ...base.metadata, promo: { id: 'p', discountPercent: 25, message: 'Save now.' }, warningText: { model_pending_deprecation: 'Retiring soon.' } } };
+		const sections = (selectedModelId: string | undefined) => buildModelPickerSections({
+			models: [alpha, claude, gemini],
+			selectedModelId,
+			pinnedModelIds: [],
+			controlModels: { 'gemini-3-1-pro': { label: 'Gemini 3.1 Pro', exists: true, demoted: true } },
+			showSuggested: true,
+		});
+		const names = (models: readonly ILanguageModelChatMetadataAndIdentifier[]) => models.map(model => model.metadata.name);
 		assert.deepStrictEqual(
-			sections.other.map(model => model.metadata.name),
-			['Claude Sonnet 5', 'Gemini 3.1 Pro', 'Alpha'],
+			{
+				suggested: names(sections(undefined).suggested),
+				other: names(sections(undefined).other),
+				// The model in use is never folded away, even when it is retiring.
+				selectedSuggested: names(sections(alpha.identifier).suggested),
+			},
+			{ suggested: ['Claude Sonnet 5'], other: ['Gemini 3.1 Pro', 'Alpha'], selectedSuggested: ['Alpha', 'Claude Sonnet 5'] },
+		);
+	});
+
+	test('each brand lists its models from most to least expensive', () => {
+		const priced = (id: string, name: string, cost: Partial<ILanguageModelChatMetadata>) => {
+			const model = createModel(id, name);
+			return { ...model, metadata: { ...model.metadata, ...cost } };
+		};
+		const sonnetFast = priced('claude-sonnet-5.5-fast', 'Claude Sonnet 5.5 (fast mode)', { inputCost: 30, outputCost: 150 });
+		const sections = buildModelPickerSections({
+			models: [
+				priced('claude-haiku-5.5', 'Claude Haiku 5.5', { inputCost: 1, outputCost: 5 }),
+				priced('claude-opus-5.5', 'Claude Opus 5.5', { inputCost: 5, outputCost: 25 }),
+				priced('claude-sonnet-5.5', 'Claude Sonnet 5.5', { inputCost: 3, outputCost: 15 }),
+				sonnetFast,
+				// Not every Gemini model has token prices, so the multiplier ranks them all.
+				priced('gemini-4-carbon', 'Gemini 4 Carbon', { multiplierNumeric: 3, inputCost: 1, outputCost: 2 }),
+				priced('gemini-4-hydrogen', 'Gemini 4 Hydrogen', { multiplierNumeric: 1 }),
+				priced('gemini-4-neon', 'Gemini 4 Neon', { multiplierNumeric: 6 }),
+				priced('gpt-6-luna', 'GPT-6 Luna', { priceCategory: 'low' }),
+				priced('gpt-6.1-terra', 'GPT-6.1 Terra', { priceCategory: 'medium' }),
+				priced('gpt-6.2-astra', 'GPT-6.2 Astra', { priceCategory: 'very_high' }),
+				priced('gpt-6.2-sol', 'GPT-6.2 Sol', { priceCategory: 'high' }),
+				// With no cost known, a brand keeps name order.
+				createModel('mai-code-2-flash', 'MAI Code 2 Flash'),
+				createModel('mai-code-2', 'MAI Code 2'),
+			],
+			// The faster twin costs more, but its row ranks by the standard twin so it stays put.
+			selectedModelId: sonnetFast.identifier,
+			pinnedModelIds: [],
+			controlModels: {},
+			showSuggested: false,
+		});
+		assert.deepStrictEqual(sections.other.map(model => model.metadata.name), [
+			'Claude Opus 5.5', 'Claude Sonnet 5.5 (fast mode)', 'Claude Haiku 5.5',
+			'Gemini 4 Neon', 'Gemini 4 Carbon', 'Gemini 4 Hydrogen',
+			'GPT-6.2 Astra', 'GPT-6.2 Sol', 'GPT-6.1 Terra', 'GPT-6 Luna',
+			'MAI Code 2', 'MAI Code 2 Flash',
+		]);
+	});
+
+	test('models rank by the cost the account is shown, and versioned brands stay newest first', () => {
+		const priced = (id: string, name: string, cost: Partial<ILanguageModelChatMetadata>) => {
+			const model = createModel(id, name);
+			return { ...model, metadata: { ...model.metadata, ...cost } };
+		};
+		// The multiplier and token prices disagree, so only the billing mode decides.
+		const models = [
+			priced('example-wide', 'Example Wide', { multiplierNumeric: 1, inputCost: 50, outputCost: 50 }),
+			priced('example-deep', 'Example Deep', { multiplierNumeric: 3, inputCost: 1, outputCost: 1 }),
+			// Each name is a brand of its own, still ordered newest first.
+			createModel('o3', 'o3'),
+			createModel('o4', 'o4'),
+		];
+		const names = (isUBB: boolean) => buildModelPickerSections({ models, selectedModelId: undefined, pinnedModelIds: [], controlModels: {}, showSuggested: false, isUBB })
+			.other.map(model => model.metadata.name);
+		assert.deepStrictEqual(
+			{ requests: names(false), credits: names(true) },
+			{ requests: ['Example Deep', 'Example Wide', 'o4', 'o3'], credits: ['Example Wide', 'Example Deep', 'o4', 'o3'] },
 		);
 	});
 
@@ -475,7 +590,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [llama],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: { 'llama-3': { label: 'Llama 3', featured: true, exists: true } },
 			showSuggested: false,
@@ -490,7 +604,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [llama, mistral],
 			selectedModelId: 'ollama/llama-3',
-			recentModelIds: ['openai/mistral'],
 			pinnedModelIds: [],
 			controlModels: {},
 			showSuggested: false,
@@ -555,7 +668,6 @@ suite('Model picker destinations', () => {
 		const sections = (codexModel: ILanguageModelChatMetadataAndIdentifier) => buildModelPickerSections({
 			models: [sol, codexModel],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			// Codex is the newest of its own line, so only a name can move it down.
 			controlModels: { 'example-5.3-codex': { label: 'Example 5.3 Codex', exists: true, demoted: true } },
@@ -584,7 +696,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt, claude],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: {
 				'gpt-5-5': { label: 'GPT-5.5', exists: true, demoted: true },
@@ -607,7 +718,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt, createModel('example-3-eap', 'Example 3 EAP'), createModel('example-4-experimental', 'Example 4')],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			// No entry for either: the id says enough, so a new one needs no config.
 			controlModels: {},
@@ -621,7 +731,7 @@ suite('Model picker destinations', () => {
 			},
 			{
 				suggested: ['gpt-5-5'],
-				other: ['example-3-eap', 'example-4-experimental'],
+				other: ['example-4-experimental', 'example-3-eap'],
 			},
 		);
 	});
@@ -633,7 +743,6 @@ suite('Model picker destinations', () => {
 		const shortlist = (models: readonly ILanguageModelChatMetadataAndIdentifier[]) => buildModelPickerSections({
 			models,
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: {
 				'example-5.5': { label: 'Example 5.5', exists: true, demoted: true },
@@ -723,7 +832,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt, standard, fast],
 			selectedModelId: fast.identifier,
-			recentModelIds: [],
 			pinnedModelIds: [standard.identifier, fast.identifier],
 			controlModels: {},
 			showSuggested: true,
@@ -747,7 +855,6 @@ suite('Model picker destinations', () => {
 			const sections = buildModelPickerSections({
 				models,
 				selectedModelId: fast.identifier,
-				recentModelIds: [],
 				pinnedModelIds: [],
 				controlModels: {
 					[standard.metadata.id]: { label: standard.metadata.name, featured: true, exists: false },
@@ -810,7 +917,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels,
 			showSuggested: true,
@@ -837,7 +943,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gatedPromo, gpt],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: { 'gpt-6': { label: 'GPT-6', featured: true, exists: true, minVSCodeVersion: '99.0.0' } },
 			showSuggested: true,
@@ -862,7 +967,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt, claude],
 			selectedModelId: 'copilot/gpt-5-5',
-			recentModelIds: ['copilot/gpt-5-5'],
 			pinnedModelIds: ['copilot/gpt-5-5'],
 			controlModels: { ...controlModels, 'claude-sonnet-5': { label: 'Claude Sonnet 5', exists: true, demoted: true } },
 			showSuggested: true,
@@ -889,7 +993,6 @@ suite('Model picker destinations', () => {
 		const sections = buildModelPickerSections({
 			models: [gpt],
 			selectedModelId: undefined,
-			recentModelIds: [],
 			pinnedModelIds: [],
 			controlModels: { 'example-opus-5': { label: 'Claude Opus 5', featured: true, exists: false } },
 			showSuggested: true,
@@ -919,7 +1022,7 @@ suite('Model picker destinations', () => {
 				oneChanged: getModelConfigSummary(model, createConfigurationAccess({ contextSize: 1000000 })),
 				noSchema: getModelConfigSummary(gpt, createConfigurationAccess()),
 			},
-			{ defaults: 'Medium · 264K', explicitDefaults: 'Medium · 264K', bothChanged: 'Extra high · 1M', oneChanged: 'Medium · 1M', noSchema: 'Max 132K' },
+			{ defaults: 'Medium · 264K', explicitDefaults: 'Medium · 264K', bothChanged: 'Extra high · 1M', oneChanged: 'Medium · 1M', noSchema: '132K' },
 		);
 	});
 
@@ -1002,6 +1105,6 @@ suite('Model picker destinations', () => {
 		assert.deepStrictEqual({
 			effort: summarize(['reasoningEffort']),
 			context: summarize(['contextSize']),
-		}, { effort: 'Medium · Max 132K', context: '264K' });
+		}, { effort: 'Medium · 132K', context: '264K' });
 	});
 });

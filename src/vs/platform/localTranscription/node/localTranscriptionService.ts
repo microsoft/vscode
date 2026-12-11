@@ -8,7 +8,7 @@ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 import { CancellationTokenSource } from '../../../base/common/cancellation.js';
 import { VSBuffer } from '../../../base/common/buffer.js';
 import { dirname, join } from '../../../base/common/path.js';
-import { ensureFoundryLocalRuntime } from './foundryLocalRuntime.js';
+import { ensureFoundryLocalRuntime, type IFoundryLocalRuntimeDownload } from './foundryLocalRuntime.js';
 import {
 	ILocalTranscriptionModelStatus,
 	ILocalTranscriptionResult,
@@ -267,7 +267,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	 * Where to download the native runtime from (product.dictationRuntime), or
 	 * `undefined` in dev builds where the SDK's own node_modules payload is used.
 	 */
-	private _runtimeDownload: { urlTemplate: string; version: string } | undefined;
+	private _runtimeDownload: IFoundryLocalRuntimeDownload | undefined;
 
 	/** The active streaming session, once `start()` has opened it. */
 	private _session: LiveAudioTranscriptionSession | undefined;
@@ -282,8 +282,8 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 	/** Latest interim (not-yet-finalized) segment text. */
 	private _partialText = '';
 	/**
-	 * Set when the native streaming session fails mid-recording (its result
-	 * stream throws). `stop()` rethrows this so the renderer treats the session
+	 * Set when the native result stream fails during recording or finalization.
+	 * `stop()` rethrows this so the renderer treats the session
 	 * as failed instead of reporting the partial transcript as a success.
 	 */
 	private _runtimeError: Error | undefined;
@@ -338,7 +338,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 		this._onDidChangeModelStatus.fire(status);
 	}
 
-	async start(options: { cacheDir: string; model?: string; language?: string; proxyUrl?: string; noProxy?: string; proxyStrictSSL?: boolean; proxyAuthorization?: string; runtimeUrlTemplate?: string; runtimeVersion?: string }): Promise<void> {
+	async start(options: Parameters<ILocalTranscriptionService['start']>[0]): Promise<void> {
 		// Bridge VS Code's proxy settings into this process's environment before any
 		// first-use download, so both our own fetches and the native Foundry Local
 		// model download route through the configured proxy (they read the OS/env
@@ -347,9 +347,7 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 
 		// Record where the native runtime is published (from product.json). When
 		// unset (dev builds), the SDK's own node_modules payload is used instead.
-		this._runtimeDownload = options.runtimeUrlTemplate && options.runtimeVersion
-			? { urlTemplate: options.runtimeUrlTemplate, version: options.runtimeVersion }
-			: undefined;
+		this._runtimeDownload = options.runtimeDownload;
 
 		// Reset any prior session before starting a new one.
 		await this._disposeSession();
@@ -667,15 +665,15 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			}
 		} catch (err) {
 			// A native streaming/push failure (or the inactivity timeout above)
-			// terminates the stream. If it happened while recording (not during our
-			// own teardown), record it and surface an error status so the renderer
-			// tears the session down and informs the user; stop() also rethrows it
-			// rather than reporting a false success.
-			if (generation === this._generation && this._sessionActive) {
+			// terminates the stream. Retain failures through stop(), but ignore
+			// errors from sessions already detached for cancellation or disposal.
+			if (generation === this._generation && this._session === session) {
 				const error = err instanceof Error ? err : new Error(String(err));
 				this._runtimeError = error;
-				const errorCode = /\btimed out\b/.test(error.message) ? 'timeout' : 'runtime';
-				this._setStatus({ state: LocalTranscriptionModelState.Error, error: error.message, errorCode });
+				if (this._sessionActive) {
+					const errorCode = /\btimed out\b/.test(error.message) ? 'timeout' : 'runtime';
+					this._setStatus({ state: LocalTranscriptionModelState.Error, error: error.message, errorCode });
+				}
 			}
 		} finally {
 			// Mirror `for await...of`'s implicit cleanup on early break/throw so a
@@ -743,8 +741,11 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 		if (this._openPromise) {
 			try {
 				await this._openPromise;
-			} catch {
-				// Load failed; status already reported as Error.
+			} catch (err) {
+				if (generation === this._generation) {
+					this._resetSessionState();
+					throw err;
+				}
 			}
 		}
 
@@ -760,6 +761,8 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			return text;
 		}
 
+		const consumePromise = this._consumePromise;
+		let stopError: Error | undefined;
 		try {
 			// Drain every queued append (buffered backlog + live chunks) so the
 			// final captured audio reaches native core before we stop — otherwise
@@ -774,21 +777,27 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			// Guarded so a wedged native stop can't hang the user's Stop click
 			// forever; `_disposeSession` still tears the session down afterwards.
 			await withTimeout(session.stop(), SESSION_TEARDOWN_TIMEOUT_MS, `Foundry Local session stop timed out after ${SESSION_TEARDOWN_TIMEOUT_MS}ms.`);
-		} catch {
-			// Best-effort: fall through to whatever transcript we accumulated.
+		} catch (err) {
+			stopError = err instanceof Error ? err : new Error(String(err));
 		}
-		if (this._consumePromise) {
+		if (consumePromise) {
 			try {
-				await this._consumePromise;
+				await consumePromise;
 			} catch { /* consumer swallows its own errors */ }
 		}
 
-		// The native stream failed mid-recording: fail the stop rather than
+		if (generation !== this._generation) {
+			return '';
+		}
+
+		// The native session failed: fail the stop rather than
 		// reporting the partial transcript as a successful dictation result.
-		const runtimeError = this._runtimeError;
-		if (runtimeError && generation === this._generation) {
+		const runtimeError = this._runtimeError ?? stopError;
+		if (runtimeError) {
 			await this._disposeSession();
-			this._resetSessionState();
+			if (generation === this._generation) {
+				this._resetSessionState();
+			}
 			throw runtimeError;
 		}
 
@@ -798,7 +807,9 @@ export class LocalTranscriptionService extends Disposable implements ILocalTrans
 			this._onDidTranscribe.fire({ text, isFinal: true, finalizedText: text });
 		}
 		await this._disposeSession();
-		this._resetSessionState();
+		if (generation === this._generation) {
+			this._resetSessionState();
+		}
 		return text;
 	}
 

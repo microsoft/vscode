@@ -15,8 +15,11 @@ import { createErrorWithActions } from '../../../../../base/common/errorMessage.
 import { toAction } from '../../../../../base/common/actions.js';
 import { Emitter, Event } from '../../../../../base/common/event.js';
 import { IDisposable, toDisposable } from '../../../../../base/common/lifecycle.js';
-import { autorun, constObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
-import { extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { autorun, constObservable, derived, IObservable, IReader, ISettableObservable, observableValue, waitForState } from '../../../../../base/common/observable.js';
+import { ExtUri, extUriBiasedIgnorePathCase, isEqual } from '../../../../../base/common/resources.js';
+import { Schemas } from '../../../../../base/common/network.js';
+import { isLinux } from '../../../../../base/common/platform.js';
+import { ResourceMap } from '../../../../../base/common/map.js';
 import { URI } from '../../../../../base/common/uri.js';
 import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -26,6 +29,7 @@ import { IRemoteAgentHostService } from '../../../../../platform/agentHost/commo
 import { IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
 import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
@@ -35,12 +39,13 @@ import { IProgressService } from '../../../../../platform/progress/common/progre
 import { InMemoryStorageService, IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
 import { LocalSelectionTransfer } from '../../../../../platform/dnd/browser/dnd.js';
+import { IWorkbenchEnvironmentService } from '../../../../../workbench/services/environment/common/environmentService.js';
 import { IWorkspaceTrustManagementService, IWorkspaceTrustRequestService, ResourceTrustRequestOptions } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { NullTelemetryService, NullTelemetryServiceShape } from '../../../../../platform/telemetry/common/telemetryUtils.js';
 import { ChatViewPaneTarget, IChatWidget, IChatWidgetService } from '../../../../../workbench/contrib/chat/browser/chat.js';
 import { IChatRequestVariableEntry } from '../../../../../workbench/contrib/chat/common/attachments/chatVariableEntries.js';
 import { IChatModelReference, IChatRequestSubmittedEvent, IChatService } from '../../../../../workbench/contrib/chat/common/chatService/chatService.js';
-import { IChatModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
+import { IChatModel, IChatResponseModel } from '../../../../../workbench/contrib/chat/common/model/chatModel.js';
 import { IChatEditorOptions } from '../../../../../workbench/contrib/chat/browser/widgetHosts/editor/chatEditor.js';
 import { IChatWidgetHistoryService } from '../../../../../workbench/contrib/chat/common/widget/chatWidgetHistoryService.js';
 import { PreferredGroup } from '../../../../../workbench/services/editor/common/editorService.js';
@@ -51,34 +56,50 @@ import { ICopilotHomeService } from '../../../../../platform/environment/common/
 import { TestCopilotHomeService } from '../../../../../platform/environment/test/common/testCopilotHomeService.js';
 import { TestPathService, TestProgressService } from '../../../../../workbench/test/browser/workbenchTestServices.js';
 import { TestLifecycleService } from '../../../../../workbench/test/common/workbenchTestServices.js';
-import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../common/session.js';
+import { SessionTypeAuthRequirement, ChatInteractivity, ChatOriginKind, IChat, ISession, ISessionCanvas, ISessionCanvasDefinition, ISessionType, ISessionWorkspace, ISideChatSelection, SESSION_WORKSPACE_GROUP_REMOTE, SessionRemoteConnectionFailureReason, SessionRemoteConnectionStatus, SessionStatus } from '../../../../../workbench/services/sessions/common/session.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IAutomationSessionTemplate } from '../../../../../workbench/contrib/chat/common/automations/automation.js';
-import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../common/sessionsProvider.js';
-import { SessionsManagementService } from '../../browser/sessionsManagementService.js';
-import { VisibleSessions } from '../../browser/visibleSessions.js';
-import { ISessionsManagementService, IActiveSession, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, ISendRequestSentEvent, WorkspaceNotTrustedError } from '../../common/sessionsManagement.js';
-import { ISessionsService, SessionsService } from '../../browser/sessionsService.js';
-import { ISessionGridState } from '../../browser/sessionGridState.js';
-import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../../browser/sessionOpenTelemetryService.js';
-import { ISessionGridSlot, ISessionsPartService, SessionGridRequest } from '../../browser/sessionsPartService.js';
-import { AbstractCustomView } from '../../../customView/browser/customView.js';
-import { CustomViewService, ICustomViewService } from '../../../customView/browser/customViewService.js';
-import { IWindowCanvasDescriptor, IWindowCanvasService } from '../../../canvas/browser/windowCanvasService.js';
+import { IChatMovedEvent, ISessionChatMoveDestination, type IForkChatOptions, type INestedChatWorkspace, NestedChatWorkspaceError, ISessionChangeEvent, ISessionChangesetOperationInvokedEvent, ISendRequestOptions, ISessionModelsSnapshot, ISessionModelPickerOptions, ISessionsProvider, ISessionsProviderCreateSessionOptions, type ISessionsProviderCanvasDraft, ISessionWorktreeConfiguration, type ICreateNewChatOptions } from '../../../../../workbench/contrib/sessions/common/sessionsProvider.js';
+import { SessionsManagementService } from '../../../../../workbench/contrib/sessions/browser/sessionsManagementService.js';
+import { VisibleSessions } from '../../../../../workbench/services/sessions/browser/visibleSessions.js';
+import { ISessionsManagementService, IChatDeletedEvent, ICreateNewSessionOptions, inheritableSessionTarget, INewSessionDraftSlot, ISendRequestSentEvent, trackNewSessionRequestEnd, WorkspaceNotTrustedError } from '../../../../../workbench/contrib/sessions/common/sessionsManagement.js';
+import { IOpenNewSessionOptions, IOpenSessionOptions, ISessionsService, SessionsService } from '../../../../../workbench/contrib/sessions/browser/sessionsService.js';
+import { SessionDraftsService } from '../../../../../workbench/contrib/sessions/browser/sessionDraftsService.js';
+import { ISessionGroupsService } from '../../../../../workbench/contrib/sessions/browser/sessionGroupsService.js';
+import { ISessionGridState } from '../../../../../workbench/browser/parts/sessions/sessionGridState.js';
+import { ISessionOpenTelemetryService, SessionOpenTelemetryService } from '../../../../../workbench/contrib/sessions/browser/sessionOpenTelemetryService.js';
+import { ISessionGridSlot, ISessionsPartService, SessionGridRequest } from '../../../../../workbench/services/sessions/browser/sessionsPartService.js';
+import { AbstractCustomView, ICustomViewService } from '../../../../../workbench/contrib/sessions/browser/customView.js';
+import { CustomViewService } from '../../../customView/browser/customViewService.js';
+import { IWindowCanvasDescriptor, IWindowCanvasService } from '../../../../../workbench/contrib/sessions/browser/windowCanvas.js';
+import { ISessionGridPane, SessionGridPaneKind } from '../../../../../workbench/services/sessions/browser/sessionGridPane.js';
 import { TestWindowCanvasService } from '../../../canvas/test/browser/testWindowCanvasService.js';
-import { ISessionsProvidersChangeEvent, ISessionsProvidersService, SessionsProvidersService } from '../../browser/sessionsProvidersService.js';
-import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../common/agentHostSessionsProvider.js';
-import { SessionsHasClosedItemContext } from '../../../../common/contextkeys.js';
+import { ISessionsProvidersChangeEvent, ISessionsProvidersService, SessionsProvidersService } from '../../../../../workbench/contrib/sessions/browser/sessionsProvidersService.js';
+import { LOCAL_AGENT_HOST_PROVIDER_ID } from '../../../../../workbench/contrib/sessions/common/agentHostSessionsProvider.js';
+import { SessionsHasClosedItemContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
 import { COPILOT_CLI_EH_SCHEME, COPILOT_CLI_LOCAL_AH_SCHEME } from '../../../../../workbench/contrib/chat/browser/copilotCliEventsUri.js';
-import type { SessionView } from '../../../../browser/parts/sessionView.js';
+import type { SessionView } from '../../../../../workbench/contrib/sessions/browser/parts/sessionView.js';
 import { Direction } from '../../../../../base/browser/ui/grid/grid.js';
-import { SessionsPart } from '../../../../browser/parts/sessionsPart.js';
-import { SessionGridLayout } from '../../../../browser/parts/sessionGridLayout.js';
+import { SessionsGridContent } from '../../../../../workbench/contrib/sessions/browser/parts/sessionsGridContent.js';
+import { SessionGridLayout } from '../../../../../workbench/browser/parts/sessions/sessionGridLayout.js';
 import { createSessionsPartTestHarness } from '../../../../test/browser/sessionViewTestUtils.js';
 import { getChatLayoutOwnerAfterReplacement } from '../../../../common/chatLayout.js';
-import { SESSIONS_CHAT_TABS_SETTING, SessionsChatTabsMode } from '../../../../common/sessionConfig.js';
-import { DraggedSessionIdentifier, fillSessionChatDragData, getSessionChatDragData, SessionsDataTransfers } from '../../../../browser/dnd.js';
+import { SESSIONS_CHAT_TABS_SETTING, SESSIONS_DRAFTS_ENABLED_SETTING, SESSIONS_SPLIT_SIZING_SETTING, SessionsChatTabsMode } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
+import { DraggedSessionIdentifier, fillSessionChatDragData, getSessionChatDragData, SessionsDataTransfers } from '../../../../../workbench/contrib/sessions/browser/dnd.js';
 import { IWorkbenchLayoutService, Parts } from '../../../../../workbench/services/layout/browser/layoutService.js';
+import { ChatHostOpenerService, IChatHostOpenerService } from '../../../../../workbench/services/sessions/browser/chatHostOpener.js';
+import { ISideChatPlacementService } from '../../../../../workbench/contrib/sessions/browser/sideChatPlacement.js';
+import { SessionActivatingActionRunner } from '../../../../../workbench/contrib/sessions/browser/sessionActionRunner.js';
+import { navigationServiceOf } from '../../../../../workbench/contrib/sessions/test/browser/sessionHostTestUtils.js';
+import { SessionHostService } from '../../../../../workbench/contrib/sessions/browser/sessionHostService.js';
+import { createMainWindowInstantiationService, getMainWindowHost, ISessionHost, ISessionHostService, SessionHost, SessionHostKind } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
+import { IEditorGroupsService } from '../../../../../workbench/services/editor/common/editorGroupsService.js';
+import { getSingletonServiceDescriptors } from '../../../../../platform/instantiation/common/extensions.js';
+import { EditorWindowMainSessionHost } from '../../../../../workbench/contrib/sessions/browser/agentsView/editorWindowMainSessionHost.js';
+import { InstantiationService } from '../../../../../platform/instantiation/common/instantiationService.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
+import { ISessionPaneContent } from '../../../../../workbench/services/sessions/common/sessionPane.js';
+import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
 
 const stubChat = {
 	resource: URI.parse('test:///chat'),
@@ -237,6 +258,9 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	}
 
 	override getSessions(): ISession[] { return [this._session]; }
+	override getSession(resource: URI): ISession | undefined {
+		return (this.getAllSessions?.() ?? this.getSessions()).find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+	}
 	override resolveWorkspace(_folderUri: URI): ISessionWorkspace | undefined { return undefined; }
 	override createNewSession(_folderUri?: URI, _sessionTypeId?: string): ISession { return this._session; }
 	override getSessionTypes(_folderUri: URI): ISessionType[] { return [...this.sessionTypes]; }
@@ -245,7 +269,7 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	override getModelPickerOptions(): ISessionModelPickerOptions { return { showUnavailableFeatured: false, showManageModelsAction: false }; }
 	override readonly onDidChangeModels = Event.None;
 	override setModel(_sessionId: string, _chatResource: URI, _modelId: string): void { }
-	override async archiveSession(): Promise<void> { }
+	override async archiveSession(_sessionId: string): Promise<void> { }
 	override async unarchiveSession(): Promise<void> { }
 	override async setSessionReadState(_sessionId: string, _isRead: boolean): Promise<void> { }
 	override async deleteSession(): Promise<void> { }
@@ -258,6 +282,12 @@ class TestSessionsProvider extends mock<ISessionsProvider>() {
 	override async createSideChat(_sessionId: string, _sourceChat: URI, _turnId: string, _selection?: ISideChatSelection): Promise<IChat> { throw new Error('not implemented'); }
 }
 
+/** A scheme whose file system ignores path casing, as one registered without the `PathCaseSensitive` capability. */
+const CASE_INSENSITIVE_SCHEME = 'test-case-insensitive';
+
+/** As the URI identity service compares: file paths by the platform's casing, other schemes exactly unless their file system ignores path casing. */
+const testExtUri = new ExtUri(uri => uri.scheme === Schemas.file ? !isLinux : uri.scheme === CASE_INSENSITIVE_SCHEME);
+
 function createSessionsManagementService(
 	session: ISession,
 	disposables: ReturnType<typeof ensureNoDisposablesAreLeakedInTestSuite>,
@@ -268,7 +298,7 @@ function createSessionsManagementService(
 	partServiceOverride?: TestSessionsPartService,
 	storageOverride?: InMemoryStorageService,
 	openTelemetryService?: ISessionOpenTelemetryService,
-): { service: ISessionsManagementService; view: SessionsService; chatWidgetService: TestChatWidgetService; chatService: TestChatService; contextKeyService: MockContextKeyService; customViewService: ICustomViewService; canvasService: TestWindowCanvasService; layoutService: IWorkbenchLayoutService; focusSession: Emitter<string | undefined>; sessionsPartService: TestSessionsPartService; notifications: (NotificationMessage | NotificationMessage[])[] } {
+): { service: ISessionsManagementService; view: SessionsService; chatWidgetService: TestChatWidgetService; chatService: TestChatService; contextKeyService: MockContextKeyService; customViewService: ICustomViewService; canvasService: TestWindowCanvasService; layoutService: IWorkbenchLayoutService; focusPane: Emitter<string>; sessionsPartService: TestSessionsPartService; notifications: (NotificationMessage | NotificationMessage[])[] } {
 	const instantiationService = disposables.add(new TestInstantiationService());
 	const notifications: (NotificationMessage | NotificationMessage[])[] = [];
 	instantiationService.stub(INotificationService, { error: message => notifications.push(message) });
@@ -276,7 +306,7 @@ function createSessionsManagementService(
 	const chatService = disposables.add(new TestChatService());
 	const providersService = provider instanceof TestSessionsProvidersService || provider instanceof SessionsProvidersService ? provider : new TestSessionsProvidersService(Array.isArray(provider) ? provider : [provider]);
 	const contextKeyService = disposables.add(new MockContextKeyService());
-	const customViewService = disposables.add(new CustomViewService(new NullLogService(), disposables.add(new InMemoryStorageService())));
+	const customViewService = disposables.add(new CustomViewService(new NullLogService(), storageOverride ?? disposables.add(new InMemoryStorageService())));
 	const canvasService = new TestWindowCanvasService(customViewService);
 	const layoutService = createSessionLayoutService();
 
@@ -285,7 +315,7 @@ function createSessionsManagementService(
 	instantiationService.stub(IConfigurationService, configurationService);
 	instantiationService.stub(IContextKeyService, contextKeyService);
 	instantiationService.stub(ISessionsProvidersService, providersService);
-	instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
+	instantiationService.stub(IUriIdentityService, { extUri: testExtUri });
 	instantiationService.stub(IChatWidgetService, chatWidgetService);
 	instantiationService.stub(IProgressService, new TestProgressService());
 	instantiationService.stub(IChatService, chatService);
@@ -296,15 +326,16 @@ function createSessionsManagementService(
 	instantiationService.stub(ICopilotHomeService, new TestCopilotHomeService(URI.file('/home/test')));
 	instantiationService.stub(IRemoteAgentHostService, upcastPartial<IRemoteAgentHostService>({ connections: [] }));
 	instantiationService.stub(IWorkspaceTrustManagementService, workspaceTrustManagementService);
+	instantiationService.stub(IWorkbenchEnvironmentService, { untitledWorkspacesHome: URI.file('/untitled-workspaces') } as Partial<IWorkbenchEnvironmentService>);
 	if (workspaceTrustRequestService) {
 		instantiationService.stub(IWorkspaceTrustRequestService, workspaceTrustRequestService);
 	}
 
 	const service = disposables.add(instantiationService.createInstance(SessionsManagementService));
-	const focusSession = disposables.add(new Emitter<string | undefined>());
-	const sessionsPartService = partServiceOverride ?? new TestSessionsPartService(focusSession.event);
+	const focusPane = disposables.add(new Emitter<string>());
+	const sessionsPartService = partServiceOverride ?? new TestSessionsPartService(focusPane.event);
 	const view = createView(instantiationService, service, disposables, customViewService, sessionsPartService, openTelemetryService, canvasService, layoutService);
-	return { service, view, chatWidgetService, chatService, contextKeyService, customViewService, canvasService, layoutService, focusSession, sessionsPartService, notifications };
+	return { service, view, chatWidgetService, chatService, contextKeyService, customViewService, canvasService, layoutService, focusPane, sessionsPartService, notifications };
 }
 
 function createSessionLayoutService(): IWorkbenchLayoutService {
@@ -320,26 +351,79 @@ class TestSessionsPartService extends mock<ISessionsPartService>() {
 	readonly sessionViews = new Map<string | undefined, SessionView>();
 	readonly focusedSessions: (string | undefined)[] = [];
 	focusedSessionView: SessionView | undefined;
-	constructor(override readonly onDidFocusSession: Event<string | undefined> = Event.None, private readonly part?: SessionsPart) {
+	constructor(override readonly onDidFocusPane: Event<string> = Event.None, private readonly content?: SessionsGridContent) {
 		super();
 	}
 	override readonly onDidToggleMaximizeSession = Event.None;
-	override readonly onDidFocusWindowSession = Event.None;
-	override get onDidInteractWithGrid() { return this.part?.onDidInteractWithGrid ?? Event.None; }
-	override getGridLayout() { return this.part?.getGridLayout(); }
-	override getSessionAtPosition(index: number) { return this.part?.getSessionAtPosition(index); }
-	override getSessionPlacement(id: string) { return this.part?.getSessionPlacement(id); }
-	override getNeighborSession(id: string | undefined, direction: Direction) { return this.part?.getNeighborSession(id, direction); }
-	override resizeSession(id: string | undefined, direction: Direction, amount: number): void { this.part?.resizeSession(id, direction, amount); }
-	override updateVisibleSessions(visible: readonly (IActiveSession | undefined)[], active: IActiveSession | undefined, slots?: readonly ISessionGridSlot[], request?: SessionGridRequest): void {
-		this.part?.updateVisibleSessions(visible, active, slots, request);
+	override get onDidInteractWithGrid() { return this.content?.onDidInteractWithGrid ?? Event.None; }
+	override getGridLayout() { return this.content?.getGridLayout(); }
+	override getPaneAtPosition(index: number) { return this.content?.getPaneAtPosition(index); }
+	override getNeighborPane(pane: ISessionGridPane, direction: Direction) { return this.content?.getNeighborPane(pane, direction); }
+	override getViewOfPane(pane: ISessionGridPane) { return this.content?.getViewOfPane(pane); }
+	override toggleMaximizePane(pane: ISessionGridPane): void { this.content?.toggleMaximizePane(pane); }
+	override resizePane(pane: ISessionGridPane, direction: Direction, amount: number): void { this.content?.resizePane(pane, direction, amount); }
+	override getSessionPlacement(id: string) { return this.content?.getSessionPlacement(id); }
+	override resizeSession(id: string | undefined, direction: Direction, amount: number): void { this.content?.resizeSession(id, direction, amount); }
+	override updatePanes(panes: readonly ISessionGridPane[], activePane: ISessionGridPane | undefined, slots?: readonly ISessionGridSlot[], request?: SessionGridRequest): void {
+		this.content?.updatePanes(panes, activePane, slots, request);
 	}
-	override focusSession(session: IActiveSession | undefined): void {
-		this.focusedSessions.push(session?.sessionId);
-		this.part?.focusSession(session?.sessionId, session?.scopedChatResource);
+	override focusNewSessionSlot(): void {
+		this.focusedSessions.push(undefined);
+		this.content?.focusNewSessionSlot();
 	}
-	override getSessionView(sessionId: string | undefined): SessionView | undefined { return this.part?.getSessionView(sessionId) ?? this.sessionViews.get(sessionId); }
-	override getFocusedSessionView(): SessionView | undefined { return this.part?.getFocusedSessionView() ?? this.focusedSessionView; }
+	override focusPane(pane: ISessionGridPane): void {
+		this.focusedSessions.push(pane.session.get()?.sessionId);
+		this.content?.focusPane(pane.id);
+	}
+	override getSessionView(session: string | ISession | undefined): SessionView | undefined {
+		const sessionId = typeof session === 'object' ? session.sessionId : session;
+		return this.content?.getSessionView(sessionId) ?? this.sessionViews.get(sessionId);
+	}
+	override getFocusedSessionView(): SessionView | undefined { return this.content?.getFocusedSessionView() ?? this.focusedSessionView; }
+	override getActiveSessionView(): SessionView | undefined { return this.content?.getActiveSessionView(); }
+	override getSessionViewOfHost(host: ISessionHost): SessionView | undefined { return this.content?.getSessionViewOfHost(host); }
+	override getPaneIdOfHost(host: ISessionHost): string | undefined { return this.content?.getPaneIdOfHost(host); }
+}
+
+/** The session the grid's active pane shows: `undefined` for the new-session slot, and while no pane is active. */
+function activeSessionOf(grid: Pick<ISessionsService, 'activePane'>, reader?: IReader): ISession | undefined {
+	return grid.activePane.read(reader)?.session.read(reader);
+}
+
+/** The chat the grid's active pane shows. */
+function activeChatOf(grid: Pick<ISessionsService, 'activePane'>, reader?: IReader): IChat | undefined {
+	return grid.activePane.read(reader)?.chat.read(reader);
+}
+
+/** The chat `pane` shows while it is a detached pane: `undefined` for a slot. */
+function detachedChatOf(pane: ISessionGridPane | undefined, reader?: IReader): URI | undefined {
+	return pane?.kind === SessionGridPaneKind.Detached ? pane.chat.read(reader)?.resource : undefined;
+}
+
+/** The sessions the grid's slots show, in order: `undefined` for the new-session slot. */
+function slotSessionsOf(grid: Pick<ISessionsService, 'slotPanes'>, reader?: IReader): readonly (ISession | undefined)[] {
+	return grid.slotPanes.read(reader).map(pane => pane.session.read(reader));
+}
+
+/** The slot of the grid that shows the session `sessionId`. */
+function slotPaneOf(grid: Pick<ISessionsService, 'slotPanes'>, sessionId: string): ISessionGridPane | undefined {
+	return grid.slotPanes.get().find(pane => pane.session.get()?.sessionId === sessionId);
+}
+
+/** The new-session slot of the grid. */
+function newSessionSlotOf(grid: Pick<ISessionsService, 'slotPanes'>): ISessionGridPane | undefined {
+	return grid.slotPanes.get().find(pane => !pane.session.get());
+}
+
+/** The pane of the grid slot `id`. */
+function paneWithId(grid: Pick<ISessionsService, 'panes'>, id: string): ISessionGridPane | undefined {
+	return grid.panes.get().find(pane => pane.id === id);
+}
+
+/** The id of the session the pane next to the slot of `sessionId` shows, in `direction`. */
+function neighborOfSlot(grid: Pick<ISessionsService, 'slotPanes'>, content: SessionsGridContent, sessionId: string, direction: Direction): string | undefined {
+	const pane = grid.slotPanes.get().find(candidate => candidate.session.get()?.sessionId === sessionId);
+	return pane && content.getNeighborPane(pane, direction)?.session.get()?.sessionId;
 }
 
 class TestCustomView extends AbstractCustomView {
@@ -383,13 +467,24 @@ function createView(
 	instantiationService.stub(IHostService, new class extends mock<IHostService>() {
 		override readonly onDidChangeActiveWindow = onDidChangeActiveWindow.event;
 	}());
+	const chatHostOpenerService = new ChatHostOpenerService();
+	instantiationService.stub(IChatHostOpenerService, chatHostOpenerService);
+	const inSidePane = observableValue('sideChatsInSidePane', false);
+	instantiationService.stub(ISideChatPlacementService, { _serviceBrand: undefined, inSidePane } satisfies ISideChatPlacementService);
 	const view = disposables.add(instantiationService.createInstance(SessionsService));
 	activeWindowChanges.set(view, onDidChangeActiveWindow);
+	chatHostOpeners.set(view, chatHostOpenerService);
+	sideChatsInSidePane.set(view, inSidePane);
 	return view;
 }
 
 /** Makes a window the active one, for the {@link SessionsService} {@link createView} built. */
 const activeWindowChanges = new WeakMap<SessionsService, Emitter<number>>();
+
+/** Where chats another surface shows open and close, for the {@link SessionsService} {@link createView} built. */
+const chatHostOpeners = new WeakMap<SessionsService, IChatHostOpenerService>();
+/** Whether side chats show in the side pane, for the view; false until a test sets it. */
+const sideChatsInSidePane = new WeakMap<SessionsService, ISettableObservable<boolean>>();
 
 suite('SessionsManagementService', () => {
 
@@ -428,6 +523,151 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('routes worktree cleanup and capability checks by owner rather than filesystem path', async () => {
+		const session = stubSession({ sessionId: 'session', providerId: 'first' });
+		const calls: string[] = [];
+		const providers = ['first', 'second'].map(id => new class extends TestSessionsProvider {
+			override readonly id = id;
+			override readonly supportsWorktreeCleanup = id === 'first';
+			override readonly supportsManagedWorktreeCleanup = id === 'second';
+			override async cleanupManagedWorktree(): Promise<void> {
+				calls.push(this.id);
+			}
+		}(session));
+		const { service } = createSessionsManagementService(session, disposables, providers);
+		const owners = providers.map(provider => ({
+			providerId: provider.id, repository: 'vscode-remote://host/repo', worktree: 'vscode-remote://host/repo.worktrees/task',
+			branch: 'agents/task', cleanupStatus: { state: 'unknown' as const },
+		}));
+		for (const owner of owners) {
+			await service.cleanupManagedWorktree!(owner);
+		}
+		assert.deepStrictEqual({ calls, capabilities: [service.canCleanupWorktree!(session), ...owners.map(owner => service.canCleanupWorktree!(owner))] }, {
+			calls: ['first', 'second'], capabilities: [true, false, true],
+		});
+	});
+
+	test('lists the sessions as their providers list them, and finds and reports the changes of also those outside a listing scope', () => {
+		const listed = stubSession({ sessionId: 'listed', providerId: 'scoped' });
+		const hidden = stubSession({ sessionId: 'hidden', providerId: 'scoped' });
+		const onDidChangeAllSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+		const scoped = new class extends TestSessionsProvider {
+			override readonly id = 'scoped';
+			override readonly onDidChangeAllSessions = onDidChangeAllSessions.event;
+			override getAllSessions(): ISession[] { return [listed, hidden]; }
+		}(listed);
+		const { service } = createSessionsManagementService(listed, disposables, [scoped]);
+		const changes: string[] = [];
+		disposables.add(service.onDidChangeSession(batch => changes.push(batch.map(({ session, kind }) => `${kind} ${session.sessionId}`).join(', '))));
+		onDidChangeAllSessions.fire({ added: [], removed: [], changed: [hidden] });
+
+		assert.deepStrictEqual({
+			listed: service.getSessions().map(session => session.sessionId),
+			maintenance: service.getSessions({ includeHidden: true }).map(session => session.sessionId),
+			found: service.getSession(hidden.resource)?.sessionId,
+			changes,
+		}, { listed: ['listed'], maintenance: ['listed', 'hidden'], found: 'hidden', changes: ['changed hidden'] });
+	});
+
+	test('resource lookups ask providers in order and never enumerate their sessions', () => {
+		const previousResource = URI.parse('test:///previous');
+		const shared = URI.parse('test:///shared');
+		let enumerations = 0;
+		const lookups: string[] = [];
+		const createProvider = (id: string, order: number, sessions: ISession[]) => new class extends TestSessionsProvider {
+			override readonly id = id;
+			override readonly order = order;
+			override getSessions(): ISession[] {
+				enumerations++;
+				return sessions;
+			}
+			override getAllSessions(): ISession[] {
+				enumerations++;
+				return sessions;
+			}
+			override getSession(resource: URI): ISession | undefined {
+				lookups.push(`${id}:${resource.path}`);
+				return sessions.find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+			}
+		}(sessions[0]);
+		const first = createProvider('first', 0, [
+			stubSession({ sessionId: 'first-shared', providerId: 'first', resource: shared }),
+			stubSession({ sessionId: 'renamed', providerId: 'first', previousIdentities: [{ resource: previousResource, sessionId: 'previous' }] }),
+		]);
+		const second = createProvider('second', 1, [
+			stubSession({ sessionId: 'second-shared', providerId: 'second', resource: shared }),
+			stubSession({ sessionId: 'second-only', providerId: 'second' }),
+		]);
+		const { service } = createSessionsManagementService(stubSession({ sessionId: 'first-shared', providerId: 'first', resource: shared }), disposables, [second, first]);
+		enumerations = 0;
+		lookups.length = 0;
+		const found = [shared, previousResource, URI.parse('test:///second-only'), URI.parse('test:///missing')].map(resource => service.getSession(resource)?.sessionId);
+		assert.deepStrictEqual({ enumerations, found, lookups }, {
+			enumerations: 0,
+			found: ['first-shared', 'renamed', 'second-only', undefined],
+			lookups: ['first:/shared', 'first:/previous', 'first:/second-only', 'second:/second-only', 'first:/missing', 'second:/missing'],
+		});
+	});
+
+	test('resource lookups find a case variant of a session resource only where its scheme ignores path casing', () => {
+		const insensitive = stubSession({ sessionId: 'insensitive', providerId: 'test', resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/Session' }), previousIdentities: [{ resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/Previous' }), sessionId: 'previous' }] });
+		const sensitive = stubSession({ sessionId: 'sensitive', providerId: 'test', resource: URI.parse('test:///Session') });
+		const provider = new class extends TestSessionsProvider {
+			override getAllSessions(): ISession[] { return [insensitive, sensitive]; }
+			override getSession(resource: URI): ISession | undefined {
+				return this.getAllSessions().find(session => isEqual(session.resource, resource) || session.previousIdentities?.some(previous => isEqual(previous.resource, resource)));
+			}
+		}(insensitive);
+		const { service } = createSessionsManagementService(insensitive, disposables, provider);
+
+		const found = [
+			URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/session' }),
+			URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/previous' }),
+			URI.parse('test:///session'),
+		].map(resource => service.getSession(resource)?.sessionId);
+
+		assert.deepStrictEqual(found, ['insensitive', 'insensitive', undefined]);
+	});
+
+	test('resource lookups see the sessions a provider reports after a change', () => {
+		const first = stubSession({ sessionId: 'first', providerId: 'test' });
+		const added = stubSession({ sessionId: 'added', providerId: 'test' });
+		const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+		let sessions = [first];
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidChangeSessions = onDidChangeSessions.event;
+			override getSessions(): ISession[] { return sessions; }
+		}(first);
+		const { service } = createSessionsManagementService(first, disposables, provider);
+		const before = service.getSession(added.resource)?.sessionId;
+		sessions = [first, added];
+		onDidChangeSessions.fire({ added: [added], removed: [], changed: [] });
+		const afterAdd = service.getSession(added.resource)?.sessionId;
+		sessions = [added];
+		onDidChangeSessions.fire({ added: [], removed: [first], changed: [] });
+		assert.deepStrictEqual({ before, afterAdd, afterRemove: service.getSession(first.resource)?.sessionId }, {
+			before: undefined, afterAdd: 'added', afterRemove: undefined,
+		});
+	});
+
+	test('a chat move listener finds the destination session the provider lists when it reports the move', () => {
+		const source = stubSession({ sessionId: 'source', providerId: 'test' });
+		const destination = stubSession({ sessionId: 'destination', providerId: 'test' });
+		const onDidMoveChat = disposables.add(new Emitter<IChatMovedEvent>());
+		let sessions = [source];
+		const provider = new class extends TestSessionsProvider {
+			override readonly onDidMoveChat = onDidMoveChat.event;
+			override getSessions(): ISession[] { return sessions; }
+		}(source);
+		const { service } = createSessionsManagementService(source, disposables, provider);
+		const before = service.getSession(destination.resource)?.sessionId;
+		const found: (string | undefined)[] = [];
+		disposables.add(service.onDidMoveChat(({ to }) => found.push(service.getSession(to.session.resource)?.sessionId)));
+		sessions = [source, destination];
+		onDidMoveChat.fire({ from: { session: source, chat: source.mainChat.get().resource }, to: { session: destination, chat: destination.mainChat.get().resource } });
+		assert.deepStrictEqual({ before, found }, { before: undefined, found: ['destination'] });
+	});
+
 	suite('session grid integration', () => {
 		function created(id: string): ISession {
 			const chat: IChat = { ...stubChat, resource: URI.parse(`test:///${id}/chat`), status: constObservable(SessionStatus.Completed) };
@@ -450,7 +690,7 @@ suite('SessionsManagementService', () => {
 				override async resolveSessionResource(resource: URI): Promise<URI | undefined> { return options.resolve?.(resource); }
 				override async createNewChat(): Promise<IChat> { return options.createChat ? options.createChat() : super.createNewChat(); }
 			}(sessions[0]);
-			const partService = new TestSessionsPartService(ui.part.onDidFocusSession, ui.part);
+			const partService = new TestSessionsPartService(ui.content.onDidFocusPane, ui.content);
 			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
 				override async requestResourcesTrust(): Promise<boolean> { return options.trust?.() ?? true; }
 			};
@@ -464,6 +704,368 @@ suite('SessionsManagementService', () => {
 			return { ...ui, ...services, sessionsChanged };
 		}
 
+		test('opens exact chats of one session in a grid and retains the selected chat on reopening', async () => {
+			const session = created('parent');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const parent = { ...session, chats: constObservable([main, child]) };
+			const { view } = harness([parent]);
+			const targets = [main, child].map(chat => ({ session: parent, chatResource: chat.resource }));
+			await view.openChatsInGrid(targets);
+			view.activatePane(view.panes.get()[1]);
+			await view.openChatsInGrid([...targets, targets[0]]);
+			assert.deepStrictEqual({
+				chats: view.panes.get().map(pane => pane.chat.get()?.resource.toString()),
+				active: activeChatOf(view)?.resource.toString(),
+			}, { chats: [main.resource.toString(), child.resource.toString()], active: child.resource.toString() });
+		});
+
+		test('the main window focuses the active session only while no other window holds focus', async () => {
+			const a = created('a');
+			const b = created('b');
+			const { view, sessionsPartService } = harness([a, b]);
+			const chatWindowId = mainWindow.vscodeWindowId + 1;
+			await view.openSession(a.resource);
+			sessionsPartService.focusedSessions.length = 0;
+
+			activeWindowChanges.get(view)!.fire(chatWindowId);
+			await view.openSession(b.resource);
+			const whileChatWindowFocused = [...sessionsPartService.focusedSessions];
+			sessionsPartService.focusedSessions.length = 0;
+
+			// Becoming active applies the skipped focus (b), then a normal open focuses.
+			activeWindowChanges.get(view)!.fire(mainWindow.vscodeWindowId);
+			await view.openSession(a.resource);
+
+			assert.deepStrictEqual({ whileChatWindowFocused, whileMainFocused: sessionsPartService.focusedSessions }, { whileChatWindowFocused: [], whileMainFocused: ['b', 'a'] });
+		});
+
+		for (const [focusAfterMove, expected] of [['went away', ['a']], ['unchanged', ['a']], ['removed', ['a']], ['moved elsewhere', []]] as const) {
+			test(`after a chat moves into a chat window, the main window ${expected.length ? 'focuses its active session once' : 'keeps its focused element'} when it becomes active and its focus ${focusAfterMove}`, async () => {
+				const a = created('a');
+				const b = created('b');
+				const { view, sessionsPartService } = harness([a, b]);
+				const list = mainWindow.document.body.appendChild(mainWindow.document.createElement('input'));
+				const other = mainWindow.document.body.appendChild(mainWindow.document.createElement('input'));
+				disposables.add(toDisposable(() => { list.remove(); other.remove(); }));
+				await view.openSession(a.resource);
+				await view.openSessionsAt([b], a.sessionId, 'right');
+				if (focusAfterMove === 'went away') {
+					(mainWindow.document.activeElement as HTMLElement | null)?.blur();
+				} else {
+					list.focus();
+				}
+				disposables.add(view.hideChatFromGrid(b, b.mainChat.get().resource));
+				if (focusAfterMove === 'removed') {
+					// Detached focus: reported as the list only by the recorded reference.
+					list.remove();
+				}
+				sessionsPartService.focusedSessions.length = 0;
+
+				const windowChanges = activeWindowChanges.get(view)!;
+				windowChanges.fire(mainWindow.vscodeWindowId + 1);
+				const whileChatWindowFocused = [...sessionsPartService.focusedSessions];
+				if (focusAfterMove === 'moved elsewhere') {
+					other.focus();
+				}
+				windowChanges.fire(mainWindow.vscodeWindowId);
+				windowChanges.fire(mainWindow.vscodeWindowId);
+
+				assert.deepStrictEqual({ whileChatWindowFocused, afterMainActive: sessionsPartService.focusedSessions }, { whileChatWindowFocused: [], afterMainActive: expected });
+			});
+		}
+
+		test('a session that is not active leaving the grid for a chat window does not move the main window\'s focus when it becomes active', async () => {
+			const a = created('a');
+			const b = created('b');
+			const { view, sessionsPartService } = harness([a, b]);
+			await view.openSession(a.resource);
+			await view.openSessionsAt([b], a.sessionId, 'right');
+			await view.openSession(a.resource);
+			const activeBefore = activeSessionOf(view)?.sessionId;
+			const windowChanges = activeWindowChanges.get(view)!;
+			windowChanges.fire(mainWindow.vscodeWindowId + 1);
+			disposables.add(view.hideChatFromGrid(b, b.mainChat.get().resource));
+			sessionsPartService.focusedSessions.length = 0;
+
+			windowChanges.fire(mainWindow.vscodeWindowId);
+
+			assert.deepStrictEqual({ activeBefore, focused: sessionsPartService.focusedSessions }, { activeBefore: 'a', focused: [] });
+		});
+
+		test('a chat that leaves the grid for a chat window does not move focus into the main window\'s next session', async () => {
+			const a = created('a');
+			const b = created('b');
+			const { view, sessionsPartService } = harness([a, b]);
+			await view.openSession(a.resource);
+			await view.openSessionsAt([b], a.sessionId, 'right');
+			sessionsPartService.focusedSessions.length = 0;
+
+			const hold = view.hideChatFromGrid(b, b.mainChat.get().resource);
+			disposables.add(hold);
+
+			assert.deepStrictEqual({
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				active: activeSessionOf(view)?.sessionId,
+				focused: sessionsPartService.focusedSessions,
+			}, { visible: ['a'], active: 'a', focused: [] });
+		});
+
+		test('hosts stand for grid panes: the grid host for the active pane, a view\'s host for its slot or detached pane, other hosts for none', async () => {
+			const session = created('parent');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const parent = { ...session, chats: constObservable([main, child]) };
+			const { content, view } = harness([parent]);
+			const paneOf = (host: ISessionHost) => {
+				const pane = view.getPaneOfHost(host);
+				const chat = pane?.chat.get();
+				return pane && `${pane.kind}:${pane.session.get()?.sessionId ?? 'new session'}:${chat ? chat.resource.fragment || 'main' : 'no chat'}`;
+			};
+			const of = (host: ISessionHost | undefined) => host && { active: view.isActivePane(host), detached: view.isDetachedPane(host), grid: !!view.getPaneOfHost(host) || host === view.gridHost, pane: paneOf(host) };
+			const empty = { grid: of(view.gridHost), emptySlot: of(content.getSessionView(undefined)?.host) };
+			await view.openSession(parent.resource);
+			await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[0].id, 'right');
+			const [slot, detached] = view.panes.get();
+			const chatWindow = new SessionHost({ kind: SessionHostKind.ChatWindow, parent: undefined, session: constObservable(detached?.session.get()), chat: constObservable(detached?.chat.get()), contextKeyService: upcastPartial<IContextKeyService>({}) });
+
+			assert.deepStrictEqual({
+				empty,
+				grid: of(view.gridHost),
+				slot: of(content.getViewOfPane(slot)?.host),
+				detached: of(content.getViewOfPane(detached)?.host),
+				chatWindow: of(chatWindow),
+			}, {
+				empty: { grid: { active: true, detached: false, grid: true, pane: 'slot:new session:no chat' }, emptySlot: { active: true, detached: false, grid: true, pane: 'slot:new session:no chat' } },
+				grid: { active: true, detached: true, grid: true, pane: 'detached:parent:child' },
+				slot: { active: false, detached: false, grid: true, pane: 'slot:parent:main' },
+				detached: { active: true, detached: true, grid: true, pane: 'detached:parent:child' },
+				chatWindow: { active: false, detached: false, grid: false, pane: undefined },
+			});
+		});
+
+		test('a pill activates the pane of the grid its host is in, also from a host nested in it; from the main window outside a pane, such as the Inbox, the pane of this grid that shows its chat, else its session\'s slot; a pill in a chat window leaves the grid as it is; the action runs', async () => {
+			const session = created('a');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const a = { ...session, chats: constObservable([main, child]) };
+			const [b, c] = ['b', 'c'].map(created);
+			const { content, view } = harness([a, b, c]);
+			await view.openSessionsInGrid([a, b]);
+			await view.moveChatToGrid(a.sessionId, child.resource, view.slotPanes.get()[0].id, 'right');
+			const name = (pane: ISessionGridPane | undefined) => pane && `${pane.kind}:${pane.session.get()?.sessionId}`;
+			const paneB = view.slotPanes.get().find(pane => pane.session.get()?.sessionId === 'b')!;
+			const hostOfA = content.getViewOfPane(slotPaneOf(view, 'a')!)!.host;
+			const hostIn = (kind: SessionHostKind, parent: ISessionHost | undefined) => new SessionHost({ kind, parent, session: constObservable(a), chat: constObservable(undefined), contextKeyService: upcastPartial<IContextKeyService>({}) });
+			const run = async (host: ISessionHost, target?: { session: ISession; chatResource: URI }) => {
+				view.activatePane(paneB);
+				const ran: string[] = [];
+				await disposables.add(new SessionActivatingActionRunner(host, view, () => ({ session: target?.session, chatResource: target?.chatResource }))).run(toAction({ id: 'pill', label: 'Pill', run: () => { ran.push('pill'); } }));
+				return `${ran.join()} ${name(view.activePane.get())}`;
+			};
+			const ofA = { session: a, chatResource: main.resource };
+			const ofChild = { session: a, chatResource: child.resource };
+
+			assert.deepStrictEqual({
+				pane: await run(hostOfA),
+				composerInPane: await run(hostIn(SessionHostKind.Composer, hostOfA)),
+				inbox: await run(view.gridHost, ofA),
+				inboxOfDetachedChat: await run(view.gridHost, ofChild),
+				nestedInMainWindow: await run(hostIn(SessionHostKind.Composer, view.gridHost), ofA),
+				inboxOfSessionNotInGrid: await run(view.gridHost, { session: c, chatResource: c.mainChat.get().resource }),
+				inboxWithoutTarget: await run(view.gridHost),
+				chatWindow: await run(hostIn(SessionHostKind.ChatWindow, undefined), ofA),
+				chatWindowEditor: await run(hostIn(SessionHostKind.Pane, hostIn(SessionHostKind.ChatWindow, undefined)), ofA),
+			}, {
+				pane: 'pill slot:a',
+				composerInPane: 'pill slot:a',
+				inbox: 'pill slot:a',
+				inboxOfDetachedChat: 'pill detached:a',
+				nestedInMainWindow: 'pill slot:a',
+				inboxOfSessionNotInGrid: 'pill slot:b',
+				inboxWithoutTarget: 'pill slot:b',
+				chatWindow: 'pill slot:b',
+				chatWindowEditor: 'pill slot:b',
+			});
+		});
+
+		test('the pane members act on the panes the grid shows: a pane that has left the grid is a no-op, the live new-session slot\'s pane closes', async () => {
+			const [a, b] = ['a', 'b'].map(created);
+			const { view } = harness([a, b]);
+			await view.openSessionsInGrid([a, b]);
+			await view.openNewSession({ toSide: true });
+			const removed = view.slotPanes.get()[0];
+			view.closePane(removed);
+			const grid = () => ({
+				slots: view.slotPanes.get().map(pane => pane.session.get()?.sessionId ?? 'new session'),
+				active: view.activePane.get()?.session.get()?.sessionId ?? 'new session',
+			});
+			const afterClosing = grid();
+			view.activatePane(removed);
+			view.focusPaneInDirection(removed, Direction.Right);
+			view.movePaneInDirection(removed, Direction.Right);
+			view.resizePaneInDirection(removed, Direction.Right);
+			view.collapseToPane(removed);
+			view.closePane(removed);
+			const afterRemovedPane = grid();
+			const slotOf = (sessionId: string | undefined) => view.slotPanes.get().find(pane => pane.session.get()?.sessionId === sessionId)!;
+			view.activatePane(slotOf('b'));
+			view.closePane(slotOf(undefined));
+
+			assert.deepStrictEqual({ afterClosing, afterRemovedPane, afterClosingNewSessionPane: grid() }, {
+				afterClosing: { slots: ['new session', 'b'], active: 'new session' },
+				afterRemovedPane: { slots: ['new session', 'b'], active: 'new session' },
+				afterClosingNewSessionPane: { slots: ['b'], active: 'b' },
+			});
+		});
+
+		test('a pane\'s content closes its own pane: a detached pane returns its chat, a slot leaves the grid, and a stale content, of a replaced session or a pane that left, closes nothing', async () => {
+			const session = created('parent');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const parent = { ...session, chats: constObservable([main, child]) };
+			const other = created('other');
+			const replacement = created('replacement');
+			const { content, view } = harness([parent, other, replacement]);
+			await view.openSessionsInGrid([parent, other]);
+			await view.moveChatToGrid(parent.sessionId, child.resource, view.panes.get()[0].id, 'right');
+			const grid = () => view.panes.get().map(pane => `${pane.kind}:${pane.session.get()?.sessionId ?? 'new session'}${pane.kind === 'detached' ? `:${pane.chat.get()?.resource.fragment}` : ''}`);
+			const contentOf = (sessionId: string, detached = false) => {
+				const pane = view.panes.get().find(candidate => candidate.session.get()?.sessionId === sessionId && (candidate.kind === SessionGridPaneKind.Detached) === detached);
+				return (Reflect.get(content.getViewOfPane(pane!)!, '_contentObs') as IObservable<ISessionPaneContent | undefined>).get()!;
+			};
+			const detachedContent = contentOf('parent', true);
+			const before = grid();
+			detachedContent.close();
+			const afterDetached = grid();
+			// The provider replaces the session of a slot: the content of the replaced session is stale.
+			const replacedContent = contentOf('other');
+			(Reflect.get(view, '_visibility') as VisibleSessions).updateSession(other, replacement);
+			replacedContent.close();
+			const afterStaleReplaced = grid();
+			contentOf('replacement').close();
+			const afterSlot = grid();
+			// A live new-session slot, which no stale content may close.
+			await view.openNewSession({ toSide: true });
+			const withNewSession = grid();
+			detachedContent.close();
+			replacedContent.close();
+
+			assert.deepStrictEqual({ before, afterDetached, afterStaleReplaced, afterSlot, withNewSession, afterStale: grid() }, {
+				before: ['slot:parent', 'slot:other', 'detached:parent:child'],
+				afterDetached: ['slot:parent', 'slot:other'],
+				afterStaleReplaced: ['slot:parent', 'slot:replacement'],
+				afterSlot: ['slot:parent'],
+				withNewSession: ['slot:parent', 'slot:new session'],
+				afterStale: ['slot:parent', 'slot:new session'],
+			});
+		});
+
+		test('the hosts of a slot and a detached pane of one session, and the grid host, show the provider\'s session object, each with its own chat', async () => {
+			const session = created('parent');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const parent = { ...session, chats: constObservable([main, child]) };
+			const { content, view } = harness([parent]);
+			await view.openSession(parent.resource);
+			await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[0].id, 'right');
+			const [slot, detached] = view.panes.get();
+			const hosts = [view.gridHost, content.getViewOfPane(slot)!.host, content.getViewOfPane(detached)!.host];
+
+			assert.deepStrictEqual(hosts.map(host => ({
+				provider: host.session.get() === parent,
+				chat: host.chat.get()?.resource.fragment || 'main',
+			})), [
+				{ provider: true, chat: 'child' },
+				{ provider: true, chat: 'main' },
+				{ provider: true, chat: 'child' },
+			]);
+		});
+
+		test('the grid host is one instance: the one the host lookups register and the main window\'s UI injects, showing the grid\'s active pane; the root has none', async () => {
+			const a = created('a');
+			const b = created('b');
+			const { view } = harness([a, b]);
+			const sessionHostService = disposables.add(new SessionHostService(navigationServiceOf(view), upcastPartial<IEditorGroupsService>({ getGroup: () => undefined })));
+			// Resolved as the main window's UI resolves it: through the main window's instantiation service.
+			// Strict, as the workbench's: it rejects a service it does not know.
+			const root = disposables.add(new InstantiationService(new ServiceCollection([ISessionsService, view], [ISessionHostService, sessionHostService]), true));
+			const injected = disposables.add(createMainWindowInstantiationService(root)).invokeFunction(accessor => accessor.get(ISessionHost));
+			class RootConsumer {
+				constructor(@ISessionHost readonly host: ISessionHost) { }
+			}
+			let rootInjection: string;
+			try {
+				root.createInstance(RootConsumer);
+				rootInjection = 'created';
+			} catch {
+				rootInjection = 'throws';
+			}
+			await view.openSession(a.resource);
+			await view.openSessionsAt([b], a.sessionId, 'right', { activate: false });
+			const shownBefore = view.gridHost.session.get()?.sessionId;
+			view.activatePane(slotPaneOf(view, 'b'));
+
+			assert.deepStrictEqual({
+				registered: sessionHostService.getHostOfWindow(mainWindow.vscodeWindowId) === view.gridHost,
+				mainWindowHost: getMainWindowHost(sessionHostService) === view.gridHost,
+				disposable: (view.gridHost as Partial<IDisposable>).dispose !== undefined,
+				hosts: sessionHostService.hosts.get().filter(host => host.kind === SessionHostKind.MainWindow).length,
+				injected: injected === view.gridHost,
+				// Editor windows register their own root host, which shows what a feature binds; the Agents window registers none
+				rootRegistration: getSingletonServiceDescriptors().some(([id, descriptor]) => id === ISessionHost && descriptor.ctor !== EditorWindowMainSessionHost),
+				rootInjection,
+				shownBefore,
+				shownAfter: view.gridHost.session.get()?.sessionId,
+			}, { registered: true, mainWindowHost: true, disposable: false, hosts: 1, injected: true, rootRegistration: false, rootInjection: 'throws', shownBefore: 'a', shownAfter: 'b' });
+		});
+
+		test('the active pane is always one of the grid panes: a detached pane, a draft and a quick chat', async () => {
+			const session = created('parent');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const parent = { ...session, chats: constObservable([main, child]) };
+			const { view } = harness([parent]);
+			await view.openChatsInGrid([main, child].map(chat => ({ session: parent, chatResource: chat.resource })));
+			view.activatePane(view.panes.get()[1]);
+			const detached = view.activePane.get();
+
+			const folderUri = URI.file('/workspace');
+			const workspace: ISessionWorkspace = {
+				uri: folderUri, label: 'workspace', icon: Codicon.folder,
+				folders: [{ root: folderUri, workingDirectory: folderUri, name: 'workspace', description: undefined }],
+				requiresWorkspaceTrust: false, isVirtualWorkspace: false,
+			};
+			const drafts = [];
+			for (const quickChat of [false, true]) {
+				const draft = stubSession({
+					sessionId: quickChat ? 'quick-chat' : 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled),
+					isQuickChat: constObservable(quickChat), workspace: constObservable(quickChat ? undefined : workspace),
+				});
+				const provider = new class extends TestSessionsProvider {
+					override readonly supportsQuickChats = true;
+					override resolveWorkspace(): ISessionWorkspace { return workspace; }
+					override createQuickChat(): ISession { return draft; }
+				}(draft);
+				const services = createSessionsManagementService(draft, disposables, provider);
+				if (quickChat) {
+					services.view.openQuickChat({ providerId: provider.id });
+				} else {
+					await services.view.openNewSession({ folderUri, providerId: provider.id });
+				}
+				const active = activeSessionOf(services.view);
+				drafts.push({ active: active?.sessionId, inPanes: !!active && services.view.panes.get().includes(services.view.activePane.get()!) });
+			}
+
+			assert.deepStrictEqual({
+				detached: { chat: detachedChatOf(detached)?.toString(), inPanes: !!detached && view.panes.get().includes(detached) },
+				drafts,
+			}, {
+				detached: { chat: child.resource.toString(), inPanes: true },
+				drafts: [{ active: 'draft', inPanes: true }, { active: 'quick-chat', inPanes: true }],
+			});
+		});
+
 		test('a child tab can be dragged outside its parent into an independent pane beside another session', async () => {
 			const a = created('a');
 			const b = created('b');
@@ -472,25 +1074,25 @@ suite('SessionsManagementService', () => {
 				origin: { kind: ChatOriginKind.SideChat, parentChat: a.mainChat.get().resource },
 			};
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part, container } = harness([parent, b]);
+			const { content, view, container } = harness([parent, b]);
 			await view.openSessionsInGrid([parent, b]);
-			const tab = part.getSessionView('a')!.element.querySelector<HTMLElement>(`.chat-composite-bar-tab[data-chat-resource="${child.resource}"]`)!;
+			const tab = content.getSessionView('a')!.element.querySelector<HTMLElement>(`.chat-composite-bar-tab[data-chat-resource="${child.resource}"]`)!;
 			const dataTransfer = new DataTransfer();
 			tab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
-			part.getSessionView('b')!.element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer }));
+			content.getSessionView('b')!.element.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer }));
 			const overlay = container.querySelector<HTMLElement>('#monaco-workbench-session-drop-overlay');
 			assert.ok(overlay, 'the outer grid must accept a child chat drag');
 			overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
 			tab.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer }));
 			await timeout(0);
-			const detached = part.getFocusedSessionView();
+			const detached = content.getFocusedSessionView();
 			assert.deepStrictEqual({
-				owners: view.visibleSessions.get().map(session => session?.sessionId),
+				owners: slotSessionsOf(view).map(session => session?.sessionId),
 				panes: container.querySelectorAll('.session-view').length,
 				owner: detached?.getSession()?.sessionId,
-				chat: detached?.getSession()?.scopedChatResource?.toString(),
+				chat: detached?.pane.get()?.kind === SessionGridPaneKind.Detached ? detached.pane.get()?.chat.get()?.resource.toString() : undefined,
 				parent: child.origin?.parentChat?.toString(),
-				shown: part.shownChatCount.get(),
+				shown: content.shownChatCount.get(),
 			}, {
 				owners: ['a', 'b'], panes: 3, owner: 'a', chat: child.resource.toString(),
 				parent: a.mainChat.get().resource.toString(), shown: 3,
@@ -503,21 +1105,21 @@ suite('SessionsManagementService', () => {
 				const b = created('b');
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child'), title: constObservable('Child') };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-				const { view, part } = harness([parent, b]);
+				const { content, view } = harness([parent, b]);
 				await view.openSessionsInGrid([parent, b]);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[1].id, 'down');
-				const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource?.toString() === child.resource.toString())!;
+				const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id))?.toString() === child.resource.toString())!;
 				const source = sourceIsParent ? parent : b;
 				const sourceSlot = visibility.getGridSlots()[visibility.getSlot(source.sessionId)!.index];
 				await view.moveChatToGrid(source.sessionId, source.mainChat.get().resource, childSlot.id, 'right');
-				const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 				assert.deepStrictEqual({
 					leftNeighbor: grid.neighbor(sourceSlot.id, Direction.Left),
-					mainChat: view.activeSession.get()?.activeChat.get().resource.toString(),
-					activeOwner: view.activeSession.get()?.sessionId,
+					mainChat: activeChatOf(view)?.resource.toString(),
+					activeOwner: activeSessionOf(view)?.sessionId,
 					sourcePaneRetained: visibility.getGridSlots()[visibility.getSlot(source.sessionId)!.index].id,
-					detachedChild: visibility.getGridSession(childSlot.id)?.scopedChatResource?.toString(),
+					detachedChild: detachedChatOf(paneWithId(view, childSlot.id))?.toString(),
 					panes: grid.order.length,
 				}, {
 					leftNeighbor: childSlot.id,
@@ -536,24 +1138,24 @@ suite('SessionsManagementService', () => {
 				const b = created('b');
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child'), title: constObservable('Child') };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-				const { view, part } = harness([parent, b]);
+				const { content, view } = harness([parent, b]);
 				await view.openSessionsInGrid([parent, b]);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[1].id, 'down');
-				const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!;
+				const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!;
 				const source = sourceIsParent ? parent : b;
 				view.toggleSessionStickiness(source);
 				await view.moveChatToGrid(source.sessionId, source.mainChat.get().resource, childSlot.id, 'right');
 				const sourceSlot = visibility.getGridSlots()[visibility.getSlot(source.sessionId)!.index];
-				const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 				assert.strictEqual(grid.neighbor(sourceSlot.id, Direction.Left), childSlot.id);
-				view.moveSessionInDirection(view.activeSession.get(), Direction.Left);
+				view.movePaneInDirection(view.activePane.get()!, Direction.Left);
 				assert.deepStrictEqual({
 					rightNeighbor: grid.neighbor(sourceSlot.id, Direction.Right),
-					activeSession: view.activeSession.get()?.sessionId,
-					activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
-					pinned: view.activeSession.get()?.sticky.get(),
-					child: visibility.getGridSession(childSlot.id)?.scopedChatResource?.toString(),
+					activeSession: activeSessionOf(view)?.sessionId,
+					activeChat: activeChatOf(view)?.resource.toString(),
+					pinned: view.activePane.get()?.sticky.get(),
+					child: detachedChatOf(paneWithId(view, childSlot.id))?.toString(),
 					panes: grid.order.length,
 				}, {
 					rightNeighbor: childSlot.id,
@@ -570,10 +1172,10 @@ suite('SessionsManagementService', () => {
 			const a = created('a');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part } = harness([parent]);
+			const { content, view } = harness([parent]);
 			await view.openSession(parent.resource);
 			await view.openChatToSide(parent, child.resource);
-			const pane = part.getSessionView(parent.sessionId)!;
+			const pane = content.getSessionView(parent.sessionId)!;
 			const sharedHeader = pane.element.querySelector<HTMLElement>('.session-view-centered-content > .session-header-bar')!;
 			assert.deepStrictEqual({
 				sharedHeaderHidden: sharedHeader.style.display,
@@ -586,17 +1188,17 @@ suite('SessionsManagementService', () => {
 			const b = created('b');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part } = harness([parent, b]);
+			const { content, view } = harness([parent, b]);
 			await view.openSessionsInGrid([parent, b]);
 			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 			await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[1].id, 'down');
-			const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!;
+			const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!;
 			visibility.insertAtGridSlot(undefined, childSlot.id, 'right', true);
 			const composerSlot = visibility.getGridSlots()[visibility.getSlot(undefined)!.index];
-			const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 			assert.strictEqual(grid.neighbor(composerSlot.id, Direction.Left), childSlot.id);
-			view.moveSessionInDirection(undefined, Direction.Left);
-			assert.deepStrictEqual({ neighbor: grid.neighbor(composerSlot.id, Direction.Right), active: view.activeSession.get(), panes: grid.order.length }, {
+			view.movePaneInDirection(newSessionSlotOf(view)!, Direction.Left);
+			assert.deepStrictEqual({ neighbor: grid.neighbor(composerSlot.id, Direction.Right), active: activeSessionOf(view), panes: grid.order.length }, {
 				neighbor: childSlot.id, active: undefined, panes: 4,
 			});
 		});
@@ -618,25 +1220,24 @@ suite('SessionsManagementService', () => {
 				const sessions: ISession[] = [parent];
 				const second = harness(sessions, { storage });
 				const restoring = second.view.restoreVisibleSessions();
-				await waitForState(second.view.activeSession, session => session?.scopedChatResource?.toString() === child.resource.toString());
+				await waitForState(second.view.activePane, pane => detachedChatOf(pane)?.toString() === child.resource.toString());
 				await timeout(0);
-				const childPane = second.view.activeSession.get()!;
+				const childPane = second.view.activePane.get()!;
 				const beforeClose = second.container.querySelectorAll('.session-view').length;
 				if (closeRoute === 'tab') {
-					await second.view.closeChat(childPane, child);
+					await second.view.closeChat(childPane.session.get()!, child);
 				} else {
-					second.view.closeSession(childPane);
+					second.view.closePane(childPane);
 				}
 				const afterClose = second.container.querySelectorAll('.session-view').length;
 				sessions.push(b);
 				second.sessionsChanged.fire({ added: [b], removed: [], changed: [] });
 				await restoring;
-				const visibility = Reflect.get(second.view, '_visibility') as VisibleSessions;
 				assert.deepStrictEqual({
 					beforeClose, afterClose,
 					afterLateSession: second.container.querySelectorAll('.session-view').length,
-					visible: second.view.visibleSessions.get().map(session => session?.sessionId),
-					detached: visibility.gridSessions.get().some(session => !!session?.scopedChatResource),
+					visible: slotSessionsOf(second.view).map(session => session?.sessionId),
+					detached: second.view.panes.get().some(pane => !!detachedChatOf(pane)),
 				}, { beforeClose: 2, afterClose: 1, afterLateSession: 1, visible: [parent.sessionId], detached: false });
 			});
 		}
@@ -645,18 +1246,18 @@ suite('SessionsManagementService', () => {
 			const a = created('a');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part, container } = harness([parent]);
+			const { content, view, container } = harness([parent]);
 			await view.openSession(parent.resource);
 			await view.openChat(parent, child.resource);
-			await view.detachChat(view.activeSession.get()!, child.resource);
-			const pane = part.getFocusedSessionView();
+			await view.detachChat(view.activePane.get()!, child.resource);
+			const pane = content.getFocusedSessionView();
 			view.closeSession(parent);
-			await view.detachChat(view.activeSession.get()!, child.resource);
+			await view.detachChat(view.activePane.get()!, child.resource);
 			assert.deepStrictEqual({
-				roots: view.visibleSessions.get().length,
+				roots: slotSessionsOf(view).length,
 				panes: container.querySelectorAll('.session-view').length,
-				active: view.activeSession.get()?.scopedChatResource?.toString(),
-				retained: part.getFocusedSessionView() === pane,
+				active: detachedChatOf(view.activePane.get())?.toString(),
+				retained: content.getFocusedSessionView() === pane,
 			}, { roots: 0, panes: 1, active: child.resource.toString(), retained: true });
 		});
 
@@ -669,48 +1270,104 @@ suite('SessionsManagementService', () => {
 				const draft: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/draft'), status: constObservable(SessionStatus.Untitled) };
 				const chats = observableValue<readonly IChat[]>('chats', [a.mainChat.get(), child, sibling]);
 				const parent = { ...a, chats };
-				const { view, part, container } = harness([parent, b], {
+				const { content, view, container } = harness([parent, b], {
 					createChat: async () => {
 						chats.set([...chats.get(), draft], undefined);
 						return draft;
 					},
 				});
 				await view.openSessionsInGrid([parent, b]);
-				await view.closeChat(view.visibleSessions.get()[0]!, sibling);
+				await view.closeChat(slotSessionsOf(view)[0]!, sibling);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[1].id, 'down');
-				const childPane = view.activeSession.get()!;
-				const childView = part.getFocusedSessionView();
-				const otherView = part.getSessionView(b.sessionId);
+				const childPane = view.activePane.get()!;
+				const childView = content.getFocusedSessionView();
+				const otherView = content.getSessionView(b.sessionId);
 				view.closeSession(parent);
+				// From the views of the detached pane, which navigate within it.
+				const from = content.getViewOfPane(childPane)!.host;
 				if (createDraft) {
-					await view.openNewChatInSession(childPane, { forceNew: true });
+					await view.openNewChatInSession(parent, { forceNew: true, from });
 				} else {
-					await view.openChat(childPane, sibling.resource);
+					await view.openChat(parent, sibling.resource, { from });
 				}
 				const requested = createDraft ? draft : sibling;
 				assert.deepStrictEqual({
-					activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
-					scope: view.activeSession.get()?.scopedChatResource,
+					activeChat: activeChatOf(view)?.resource.toString(),
+					scope: detachedChatOf(view.activePane.get()),
 					panes: container.querySelectorAll('.session-view').length,
 					childRetained: childView?.element.isConnected,
-					otherRetained: part.getSessionView(b.sessionId) === otherView,
-					requestedVisible: view.activeSession.get()?.visibleChatTabs.get().some(chat => chat.resource.toString() === requested.resource.toString()),
+					otherRetained: content.getSessionView(b.sessionId) === otherView,
+					requestedVisible: view.activePane.get()?.tabs.visibleChatTabs.get().some(chat => chat.resource.toString() === requested.resource.toString()),
 				}, { activeChat: requested.resource.toString(), scope: undefined, panes: 3, childRetained: true, otherRetained: true, requestedVisible: true });
 			});
 		}
+
+		for (const origin of ['detached view', 'grid host', 'none'] as const) {
+			test(`opening another chat of a session whose slot is closed, from ${origin === 'none' ? 'no host, as the sessions list does, replaces a slot' : `the ${origin} of its detached pane, puts its slot beside that pane and replaces none`}`, async () => {
+				const a = created('a');
+				const b = created('b');
+				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
+				const sibling: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/sibling') };
+				const parent = { ...a, chats: constObservable([a.mainChat.get(), child, sibling]) };
+				const { content, view } = harness([parent, b]);
+				await view.openSessionsInGrid([parent, b]);
+				await view.closeChat(parent, sibling);
+				await view.moveChatToGrid(parent.sessionId, child.resource, slotPaneOf(view, b.sessionId)!.id, 'down');
+				const childPane = view.activePane.get()!;
+				view.closeSession(parent);
+				const from = origin === 'detached view' ? content.getViewOfPane(childPane)!.host : origin === 'grid host' ? view.gridHost : undefined;
+
+				await view.openChat(parent, sibling.resource, { from });
+
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
+				const slotOfA = slotPaneOf(view, parent.sessionId);
+				assert.deepStrictEqual({
+					panes: view.panes.get().map(pane => `${pane.kind}:${pane.session.get()?.sessionId}${detachedChatOf(pane) ? `:${detachedChatOf(pane)!.path}` : ''}`),
+					active: `${view.activePane.get()?.kind}:${activeChatOf(view)?.resource.path}`,
+					besideChild: !!slotOfA && grid.neighbor(childPane.id, Direction.Right) === slotOfA.id,
+				}, origin === 'none' ? {
+					panes: ['slot:a', 'detached:a:/a/child'],
+					active: 'slot:/a/sibling',
+					besideChild: false,
+				} : {
+					panes: ['slot:b', 'slot:a', 'detached:a:/a/child'],
+					active: 'slot:/a/sibling',
+					besideChild: true,
+				});
+			});
+		}
+
+		test('closing the chat of a detached pane with showNewSession closes the pane and keeps the other sessions', async () => {
+			const a = created('a');
+			const b = created('b');
+			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
+			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
+			const { view } = harness([parent, b]);
+			await view.openSessionsInGrid([parent, b]);
+			await view.moveChatToGrid(parent.sessionId, child.resource, slotPaneOf(view, b.sessionId)!.id, 'down');
+			const childPane = view.activePane.get()!;
+			view.closeSession(parent);
+
+			await view.closeChat(childPane.session.get()!, child, { showNewSession: true });
+
+			assert.deepStrictEqual({
+				panes: view.panes.get().map(pane => `${pane.kind}:${pane.session.get()?.sessionId}${detachedChatOf(pane) ? `:${detachedChatOf(pane)!.path}` : ''}`),
+				active: activeSessionOf(view)?.sessionId,
+			}, { panes: ['slot:b'], active: 'b' });
+		});
 
 		test('a whole-session drag can place its main pane beside its own standalone child', async () => {
 			const a = created('a');
 			const b = created('b');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part } = harness([parent, b]);
+			const { content, view } = harness([parent, b]);
 			await view.openSessionsInGrid([parent, b]);
 			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 			await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[1].id, 'down');
-			const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!;
-			const childPane = part.getFocusedSessionView()!.element;
+			const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!;
+			const childPane = content.getFocusedSessionView()!.element;
 			const transfer = LocalSelectionTransfer.getInstance<DraggedSessionIdentifier>();
 			disposables.add(toDisposable(() => transfer.clearData(DraggedSessionIdentifier.prototype)));
 			transfer.setData([new DraggedSessionIdentifier(parent.sessionId, parent.resource)], DraggedSessionIdentifier.prototype);
@@ -725,10 +1382,10 @@ suite('SessionsManagementService', () => {
 			overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX, clientY }));
 			await timeout(0);
 			const mainSlot = visibility.getGridSlots()[visibility.getSlot(parent.sessionId)!.index];
-			const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 			assert.deepStrictEqual({
 				target: grid.neighbor(mainSlot.id, Direction.Left),
-				child: visibility.getGridSession(childSlot.id)?.scopedChatResource?.toString(),
+				child: detachedChatOf(paneWithId(view, childSlot.id))?.toString(),
 				panes: grid.order.length,
 			}, { target: childSlot.id, child: child.resource.toString(), panes: 3 });
 		});
@@ -739,14 +1396,14 @@ suite('SessionsManagementService', () => {
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
 				const draft = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled) });
-				const { view, part, service } = harness([parent]);
+				const { content, view, service } = harness([parent]);
 				await view.openSession(parent.resource);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'down');
-				const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!;
-				const target = part.getFocusedSessionView()!.element;
+				const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!;
+				const target = content.getFocusedSessionView()!.element;
 				view.insertAt(hasDraft ? draft : undefined, parent.sessionId, 'right');
-				const source = part.getFocusedSessionView()!;
+				const source = content.getFocusedSessionView()!;
 				const composer = source.element.querySelector('textarea')!;
 				composer.value = 'Keep this draft prompt';
 				const sourceSlot = visibility.getGridSlots()[visibility.getSlot(hasDraft ? draft.sessionId : undefined)!.index];
@@ -765,12 +1422,12 @@ suite('SessionsManagementService', () => {
 				overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX, clientY }));
 				await timeout(0);
 				dragArea.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
-				const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 				assert.deepStrictEqual({
 					started: !drag.defaultPrevented,
 					draftIsUnlisted: service.getSession(draft.resource) === undefined,
 					target: grid.neighbor(sourceSlot.id, Direction.Left),
-					retained: part.getFocusedSessionView() === source,
+					retained: content.getFocusedSessionView() === source,
 					prompt: source.element.querySelector('textarea')?.value,
 					panes: grid.order.length,
 					cleaned: !LocalSelectionTransfer.getInstance<DraggedSessionIdentifier>().hasData(DraggedSessionIdentifier.prototype),
@@ -780,11 +1437,11 @@ suite('SessionsManagementService', () => {
 
 		test('an existing session can be dropped beside the empty new-session pane', async () => {
 			const a = created('a');
-			const { view, part } = harness([a]);
+			const { content, view } = harness([a]);
 			await view.openSession(a.resource);
-			const source = part.getFocusedSessionView()!;
+			const source = content.getFocusedSessionView()!;
 			view.insertAt(undefined, a.sessionId, 'right');
-			const target = part.getFocusedSessionView()!;
+			const target = content.getFocusedSessionView()!;
 			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 			const targetSlot = visibility.getGridSlots()[visibility.getSlot(undefined)!.index];
 			const transfer = LocalSelectionTransfer.getInstance<DraggedSessionIdentifier>();
@@ -799,12 +1456,12 @@ suite('SessionsManagementService', () => {
 			assert.ok(overlay);
 			overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX, clientY }));
 			await timeout(0);
-			const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 			const sourceSlot = visibility.getGridSlots()[visibility.getSlot(a.sessionId)!.index];
 			assert.deepStrictEqual({
 				target: grid.neighbor(sourceSlot.id, Direction.Left),
-				retainedSource: part.getFocusedSessionView() === source,
-				retainedTarget: part.getSessionView(undefined) === target,
+				retainedSource: content.getFocusedSessionView() === source,
+				retainedTarget: content.getSessionView(undefined) === target,
 				panes: grid.order.length,
 			}, { target: targetSlot.id, retainedSource: true, retainedTarget: true, panes: 2 });
 		});
@@ -814,15 +1471,15 @@ suite('SessionsManagementService', () => {
 				const a = created('a');
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-				const { view, part } = harness([parent]);
+				const { content, view } = harness([parent]);
 				await view.openSession(parent.resource);
-				const parentView = part.getFocusedSessionView()!;
+				const parentView = content.getFocusedSessionView()!;
 				if (detached) {
-					await view.detachChat(view.activeSession.get()!, child.resource);
+					await view.detachChat(view.activePane.get()!, child.resource);
 				}
-				const childView = detached ? part.getFocusedSessionView() : undefined;
+				const childView = detached ? content.getFocusedSessionView() : undefined;
 				view.insertAt(undefined, parent.sessionId, 'right');
-				const target = part.getFocusedSessionView()!;
+				const target = content.getFocusedSessionView()!;
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				const targetSlot = visibility.getGridSlots()[visibility.getSlot(undefined)!.index];
 				const bounds = target.element.getBoundingClientRect();
@@ -835,15 +1492,14 @@ suite('SessionsManagementService', () => {
 				assert.ok(overlay);
 				overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX, clientY }));
 				await timeout(0);
-				const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
-				const childPane = visibility.gridSessions.get().find(session => session?.scopedChatResource?.toString() === child.resource.toString());
-				const childSlot = visibility.getRenderedGridSlots()[visibility.gridSessions.get().indexOf(childPane)];
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
+				const childSlot = view.panes.get().find(pane => detachedChatOf(pane)?.toString() === child.resource.toString())!;
 				assert.deepStrictEqual({
 					target: grid.neighbor(childSlot.id, Direction.Left),
 					retainedParent: parentView.element.isConnected,
-					retainedTarget: part.getSessionView(undefined) === target,
-					retainedChild: !detached || part.getFocusedSessionView() === childView,
-					activeChat: view.activeSession.get()?.scopedChatResource?.toString(),
+					retainedTarget: content.getSessionView(undefined) === target,
+					retainedChild: !detached || content.getFocusedSessionView() === childView,
+					activeChat: detachedChatOf(view.activePane.get())?.toString(),
 					panes: grid.order.length,
 				}, { target: targetSlot.id, retainedParent: true, retainedTarget: true, retainedChild: true, activeChat: child.resource.toString(), panes: 3 });
 			});
@@ -862,7 +1518,7 @@ suite('SessionsManagementService', () => {
 						...selectedChild, resource: URI.parse('test:///a/detached-child'), title: constObservable('Detached child'),
 					};
 					const parent = { ...a, chats: constObservable([a.mainChat.get(), selectedChild, detachedChild]) };
-					const { view, part, container, configurationService } = harness([parent, b]);
+					const { content, view, container, configurationService } = harness([parent, b]);
 					await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, mode);
 					configurationService.onDidChangeConfigurationEmitter.fire({
 						source: ConfigurationTarget.USER,
@@ -875,13 +1531,13 @@ suite('SessionsManagementService', () => {
 					if (alreadyVisible) {
 						await view.moveChatToGrid(parent.sessionId, detachedChild.resource, visibility.getGridSlots()[1].id, 'down');
 					}
-					const standalone = visibility.gridSessions.get().find(session => session?.scopedChatResource);
+					const standalone = view.panes.get().find(pane => detachedChatOf(pane));
 					await view.openChat(parent, selectedChild.resource);
-					assert.strictEqual(view.activeSession.get()?.activeChat.get().resource.toString(), selectedChild.resource.toString());
+					assert.strictEqual(activeChatOf(view)?.resource.toString(), selectedChild.resource.toString());
 					if (!alreadyVisible) {
 						view.closeSession(parent);
 					}
-					const target = part.getSessionView(b.sessionId)!.element;
+					const target = content.getSessionView(b.sessionId)!.element;
 					const transfer = LocalSelectionTransfer.getInstance<DraggedSessionIdentifier>();
 					disposables.add(toDisposable(() => transfer.clearData(DraggedSessionIdentifier.prototype)));
 					transfer.setData([new DraggedSessionIdentifier(parent.sessionId, parent.resource)], DraggedSessionIdentifier.prototype);
@@ -896,10 +1552,10 @@ suite('SessionsManagementService', () => {
 					overlay.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer, clientX, clientY }));
 					await timeout(0);
 					assert.deepStrictEqual({
-						activeOwner: view.activeSession.get()?.sessionId,
-						activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
-						paneChat: part.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
-						standaloneRetained: visibility.gridSessions.get().find(session => session?.scopedChatResource) === standalone,
+						activeOwner: activeSessionOf(view)?.sessionId,
+						activeChat: activeChatOf(view)?.resource.toString(),
+						paneChat: content.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
+						standaloneRetained: view.panes.get().find(pane => detachedChatOf(pane)) === standalone,
 						panes: container.querySelectorAll('.session-view').length,
 					}, {
 						activeOwner: parent.sessionId,
@@ -921,7 +1577,7 @@ suite('SessionsManagementService', () => {
 					origin: { kind: ChatOriginKind.SideChat, parentChat: a.mainChat.get().resource },
 				}));
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), ...children]) };
-				const { view, part, container, chatViews, configurationService } = harness([parent, b]);
+				const { content, view, container, chatViews, configurationService } = harness([parent, b]);
 				await configurationService.setUserConfiguration(SESSIONS_CHAT_TABS_SETTING, mode);
 				configurationService.onDidChangeConfigurationEmitter.fire({
 					source: ConfigurationTarget.USER,
@@ -932,7 +1588,7 @@ suite('SessionsManagementService', () => {
 				await view.openSessionsInGrid([parent, b]);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				const dropChild = async (chat: IChat) => {
-					const target = part.getSessionView(b.sessionId)!.element;
+					const target = content.getSessionView(b.sessionId)!.element;
 					const dataTransfer = new DataTransfer();
 					fillSessionChatDragData(new DragEvent('dragstart', { dataTransfer }), parent.sessionId, chat.resource);
 					const bounds = target.getBoundingClientRect();
@@ -945,33 +1601,33 @@ suite('SessionsManagementService', () => {
 					await timeout(0);
 				};
 				await dropChild(children[0]);
-				const pane = part.getFocusedSessionView();
+				const pane = content.getFocusedSessionView();
 				const chatView = chatViews.find(chat => chat.chat?.resource.toString() === children[0].resource.toString())!;
 				chatView.input.value = 'keep my draft';
 				view.closeSession(parent);
 				await view.openChat(parent, children[0].resource);
 				const afterParentClose = {
-					roots: view.visibleSessions.get().map(session => session?.sessionId),
-					retained: part.getFocusedSessionView() === pane,
+					roots: slotSessionsOf(view).map(session => session?.sessionId),
+					retained: content.getFocusedSessionView() === pane,
 					disposed: chatView.disposed,
 					input: chatView.input.value,
 					panes: container.querySelectorAll('.session-view').length,
 				};
-				view.closeSession(view.activeSession.get()!);
+				view.closeSession(activeSessionOf(view)!);
 				await dropChild(children[0]);
 				await dropChild(children[1]);
 				const withoutParent = {
-					roots: view.visibleSessions.get().map(session => session?.sessionId),
-					children: visibility.gridSessions.get().filter(session => session?.scopedChatResource).map(session => session?.scopedChatResource?.toString()),
+					roots: slotSessionsOf(view).map(session => session?.sessionId),
+					children: view.panes.get().map(pane => detachedChatOf(pane)?.toString()).filter(chat => !!chat),
 					panes: container.querySelectorAll('.session-view').length,
 				};
-				const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!;
+				const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!;
 				await view.openSessionsAt([parent], parent.sessionId, 'down', { referenceSlotId: childSlot.id, forceMainChat: true });
 				assert.deepStrictEqual({
 					afterParentClose,
 					withoutParent,
-					reopenedParent: part.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
-					parentTabs: view.activeSession.get()?.visibleChatTabs.get().map(chat => chat.resource.toString()),
+					reopenedParent: content.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
+					parentTabs: view.activePane.get()?.tabs.visibleChatTabs.get().map(chat => chat.resource.toString()),
 					panes: container.querySelectorAll('.session-view').length,
 				}, {
 					afterParentClose: { roots: ['b'], retained: true, disposed: false, input: 'keep my draft', panes: 2 },
@@ -995,19 +1651,19 @@ suite('SessionsManagementService', () => {
 				await first.view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'right');
 			}
 			first.view.closeSession(parent);
-			const geometry = first.part.getGridLayout();
+			const geometry = first.content.getGridLayout();
 			await storage.flush();
 			first.view.dispose();
 			const restored = harness([parent], { storage });
 			await restored.view.restoreVisibleSessions();
 			const before = {
-				roots: restored.view.visibleSessions.get().map(session => session?.sessionId),
+				roots: slotSessionsOf(restored.view).map(session => session?.sessionId),
 				panes: restored.container.querySelectorAll('.session-view').length,
-				geometry: restored.part.getGridLayout(),
-				active: restored.view.activeSession.get()?.scopedChatResource?.toString(),
+				geometry: restored.content.getGridLayout(),
+				active: detachedChatOf(restored.view.activePane.get())?.toString(),
 			};
 			restored.view.closeAllSessions();
-			assert.deepStrictEqual({ before, active: restored.view.activeSession.get(), shown: restored.part.shownChatCount.get() }, {
+			assert.deepStrictEqual({ before, active: activeSessionOf(restored.view), shown: restored.content.shownChatCount.get() }, {
 				before: { roots: [], panes: 2, geometry, active: children[1].resource.toString() },
 				active: undefined, shown: 1,
 			});
@@ -1033,10 +1689,10 @@ suite('SessionsManagementService', () => {
 			const restored = harness([parent], { storage });
 			await restored.view.restoreVisibleSessions();
 			assert.deepStrictEqual({
-				roots: restored.view.visibleSessions.get().length,
-				panes: restored.view.visibleSessionPanes.get().map(session => session?.scopedChatResource?.toString()),
-				active: restored.view.activeSession.get()?.scopedChatResource?.toString(),
-				focused: restored.part.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
+				roots: slotSessionsOf(restored.view).length,
+				panes: restored.view.panes.get().map(pane => detachedChatOf(pane)?.toString()),
+				active: detachedChatOf(restored.view.activePane.get())?.toString(),
+				focused: restored.content.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
 			}, { roots: 0, panes: [children[0].resource.toString()], active: children[0].resource.toString(), focused: children[0].resource.toString() });
 		});
 
@@ -1046,21 +1702,21 @@ suite('SessionsManagementService', () => {
 				const b = created('b');
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-				const { view, part, container } = harness([parent, b]);
+				const { content, view, container } = harness([parent, b]);
 				await view.openSessionsInGrid([parent]);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'right');
-				const pane = part.getFocusedSessionView();
+				const pane = content.getFocusedSessionView();
 				if (!parentVisible) {
 					view.closeSession(parent);
 				}
-				const childSlot = visibility.getRenderedGridSlots().find(slot => visibility.getGridSession(slot.id)?.scopedChatResource)!.id;
-				await view.openSessionsAt([b], view.activeSession.get()?.sessionId, 'down', { source: 'sessionsList', activate: 'last' });
-				const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+				const childSlot = visibility.getRenderedGridSlots().find(slot => detachedChatOf(paneWithId(view, slot.id)))!.id;
+				await view.openSessionsAt([b], activeSessionOf(view)?.sessionId, 'down', { source: 'sessionsList', activate: 'last' });
+				const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 				const targetSlot = visibility.getGridSlots()[visibility.getSlot(b.sessionId)!.index].id;
 				assert.deepStrictEqual({
 					above: grid.neighbor(targetSlot, Direction.Up),
-					active: view.activeSession.get()?.sessionId,
+					active: activeSessionOf(view)?.sessionId,
 					panes: container.querySelectorAll('.session-view').length,
 					childRetained: pane?.element.isConnected,
 				}, { above: childSlot, active: b.sessionId, panes: parentVisible ? 3 : 2, childRetained: true });
@@ -1071,24 +1727,77 @@ suite('SessionsManagementService', () => {
 			const a = created('a');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part, container } = harness([parent]);
+			const { content, view, container } = harness([parent]);
 			await view.openSession(parent.resource);
 			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 			await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'down');
 			view.closeSession(parent);
-			const pane = part.getFocusedSessionView();
+			const pane = content.getFocusedSessionView();
 			const childSlot = visibility.getRenderedGridSlots()[0].id;
 			await view.openNewSession({ toSide: true });
-			const grid = Reflect.get(part, '_gridWidget') as SessionGridLayout;
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
 			const composer = visibility.getGridSlots()[0].id;
 			assert.deepStrictEqual({
 				panes: container.querySelectorAll('.session-view').length,
-				active: view.activeSession.get(),
-				retained: visibility.getGridSession(childSlot)?.scopedChatResource?.toString(),
+				active: activeSessionOf(view),
+				retained: detachedChatOf(paneWithId(view, childSlot))?.toString(),
 				connected: pane?.element.isConnected,
 				leftNeighbor: grid.neighbor(composer, Direction.Left),
 			}, { panes: 2, active: undefined, retained: child.resource.toString(), connected: true, leftNeighbor: childSlot });
 		});
+
+		test('a detached child of the session staying active when its root moves into a chat window does not move the main window\'s focus when it becomes active', async () => {
+			const a = created('a');
+			const main = a.mainChat.get();
+			const child: IChat = { ...main, resource: URI.parse('test:///a/child') };
+			const parent = { ...a, chats: constObservable([main, child]) };
+			const { view, sessionsPartService } = harness([parent]);
+			const list = mainWindow.document.body.appendChild(mainWindow.document.createElement('input'));
+			disposables.add(toDisposable(() => list.remove()));
+			await view.openSession(parent.resource);
+			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+			await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'down');
+			const childPane = view.panes.get().find(pane => pane.kind === SessionGridPaneKind.Detached)!;
+			view.activatePane(childPane);
+			list.focus();
+			const windowChanges = activeWindowChanges.get(view)!;
+			windowChanges.fire(mainWindow.vscodeWindowId + 1);
+			disposables.add(view.hideChatFromGrid(parent, main.resource));
+			sessionsPartService.focusedSessions.length = 0;
+
+			windowChanges.fire(mainWindow.vscodeWindowId);
+
+			assert.deepStrictEqual({ stillActive: view.activePane.get() === childPane, focused: sessionsPartService.focusedSessions }, { stillActive: true, focused: [] });
+		});
+
+		for (const activePane of ['child', 'parent'] as const) {
+			test(`a session whose last tab moves into a chat window, with a chat in a pane of its own and a subagent chat it does not show, leaves only its own slot: the child keeps its pane, and becomes active without a composer (${activePane} active)`, async () => {
+				const a = created('a');
+				const main = a.mainChat.get();
+				const child: IChat = { ...main, resource: URI.parse('test:///a/child') };
+				const subagent: IChat = { ...main, resource: URI.parse('test:///a/subagent'), origin: { kind: ChatOriginKind.Tool } };
+				const parent = { ...a, chats: constObservable([main, child, subagent]) };
+				const { content, view, container } = harness([parent]);
+				await view.openSession(parent.resource);
+				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+				await view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'down');
+				const childPane = view.panes.get().find(pane => pane.kind === SessionGridPaneKind.Detached)!;
+				const childSlot = childPane.id;
+				const childView = content.getViewOfPane(childPane);
+				view.activatePane(activePane === 'child' ? childPane : view.slotPanes.get()[0]);
+
+				disposables.add(view.hideChatFromGrid(parent, main.resource));
+
+				assert.deepStrictEqual({
+					roots: slotSessionsOf(view).length,
+					slots: visibility.getRenderedGridSlots().map(slot => slot.id),
+					child: paneWithId(view, childSlot) === childPane && detachedChatOf(childPane)?.toString(),
+					view: content.getViewOfPane(childPane) === childView && childView?.element.isConnected,
+					panes: container.querySelectorAll('.session-view').length,
+					active: view.activePane.get() === childPane,
+				}, { roots: 0, slots: [childSlot], child: child.resource.toString(), view: true, panes: 1, active: true });
+			});
+		}
 
 		for (const operation of ['remove', 'collapse'] as const) {
 			test(`${operation} handles owners that have only standalone child panes without reopening their parents`, async () => {
@@ -1098,7 +1807,7 @@ suite('SessionsManagementService', () => {
 					return { ...session, chats: constObservable([session.mainChat.get(), child]) };
 				});
 				const [a, b] = sessions;
-				const { view, part, container, sessionsChanged } = harness(sessions);
+				const { content, view, container, sessionsChanged } = harness(sessions);
 				await view.openSessionsInGrid(sessions);
 				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 				for (const session of sessions) {
@@ -1106,21 +1815,21 @@ suite('SessionsManagementService', () => {
 				}
 				view.closeSession(a);
 				view.closeSession(b);
-				const survivingPane = part.getFocusedSessionView();
-				const survivingSession = view.activeSession.get()!;
+				const survivingPane = content.getFocusedSessionView();
+				const survivingSession = view.activePane.get()!;
 				if (operation === 'remove') {
 					await view.openChat(a, a.chats.get()[1].resource);
 					sessions.splice(0, 1);
 					sessionsChanged.fire({ added: [], removed: [a], changed: [] });
 					await timeout(0);
 				} else {
-					view.collapseToSession(survivingSession);
+					view.collapseToPane(survivingSession);
 				}
 				assert.deepStrictEqual({
-					roots: view.visibleSessions.get().length,
+					roots: slotSessionsOf(view).length,
 					panes: container.querySelectorAll('.session-view').length,
-					active: view.activeSession.get()?.scopedChatResource?.toString(),
-					retained: part.getFocusedSessionView() === survivingPane,
+					active: detachedChatOf(view.activePane.get())?.toString(),
+					retained: content.getFocusedSessionView() === survivingPane,
 				}, { roots: 0, panes: 1, active: b.chats.get()[1].resource.toString(), retained: true });
 			});
 		}
@@ -1141,6 +1850,7 @@ suite('SessionsManagementService', () => {
 					}
 				},
 			});
+
 			await view.openSession(b.resource);
 			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
 			const opening = view.moveChatToGrid(parent.sessionId, child.resource, visibility.getGridSlots()[0].id, 'right');
@@ -1150,11 +1860,40 @@ suite('SessionsManagementService', () => {
 			finish.complete();
 			await opening;
 			assert.deepStrictEqual({
-				active: view.activeSession.get()?.sessionId,
+				active: activeSessionOf(view)?.sessionId,
 				panes: container.querySelectorAll('.session-view').length,
-				children: visibility.gridSessions.get().filter(session => session?.scopedChatResource).length,
+				children: view.panes.get().filter(pane => detachedChatOf(pane)).length,
 			}, { active: b.sessionId, panes: 1, children: 0 });
 		});
+
+		for (const survivorKind of ['parent', 'child'] as const) {
+			test(`collapse retains only the exact ${survivorKind} pane when chats share an owner`, async () => {
+				const session = created('parent');
+				const chats = ['attempt', 'judge'].map(id => ({ ...session.mainChat.get(), resource: URI.parse(`test:///parent/${id}`) }));
+				const parent = { ...session, chats: constObservable([session.mainChat.get(), ...chats]) };
+				const { content, view, container } = harness([parent]);
+				await view.openSession(parent.resource);
+				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+				for (const chat of chats) {
+					await view.moveChatToGrid(parent.sessionId, chat.resource, visibility.getGridSlots()[0].id, 'right');
+				}
+				await view.openChat(parent, survivorKind === 'child' ? chats[1].resource : parent.mainChat.get().resource);
+				const survivor = view.activePane.get()!;
+				const pane = content.getFocusedSessionView();
+				view.collapseToPane(survivor);
+				assert.deepStrictEqual({
+					panes: container.querySelectorAll('.session-view').length,
+					resources: view.panes.get().map(candidate => candidate.chat.get()?.resource.toString()),
+					retained: content.getFocusedSessionView() === pane,
+					active: view.activePane.get() === survivor,
+				}, {
+					panes: 1,
+					resources: [(survivorKind === 'child' ? chats[1] : parent.mainChat.get()).resource.toString()],
+					retained: true,
+					active: true,
+				});
+			});
+		}
 
 		test('a hidden-parent child drag is cancelled if its destination closes during provider preparation', async () => {
 			const a = created('a');
@@ -1179,9 +1918,9 @@ suite('SessionsManagementService', () => {
 			finish.complete();
 			await opening;
 			assert.deepStrictEqual({
-				active: view.activeSession.get(),
+				active: activeSessionOf(view),
 				panes: container.querySelectorAll('.session-view').length,
-				children: visibility.gridSessions.get().filter(session => session?.scopedChatResource).length,
+				children: view.panes.get().filter(pane => detachedChatOf(pane)).length,
 			}, { active: undefined, panes: 1, children: 0 });
 		});
 
@@ -1196,25 +1935,25 @@ suite('SessionsManagementService', () => {
 			const targetId = (Reflect.get(first.view, '_visibility') as VisibleSessions).getGridSlots()[1].id;
 			await first.view.moveChatToGrid(parent.sessionId, child.resource, targetId, 'down');
 			await storage.flush();
-			const geometry = first.part.getGridLayout();
+			const geometry = first.content.getGridLayout();
 			const parentView = first.container.querySelectorAll<HTMLElement>('.session-view')[0];
 			parentView.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-			assert.strictEqual(first.view.activeSession.get()?.scopedChatResource, undefined, 'focusing the parent must not reactivate the independent child');
+			assert.strictEqual(detachedChatOf(first.view.activePane.get()), undefined, 'focusing the parent must not reactivate the independent child');
 			const restored = harness([parent, b], { storage });
 			await restored.view.restoreVisibleSessions();
 			await restored.view.openChat(parent, child.resource);
-			const pane = restored.part.getFocusedSessionView();
+			const pane = restored.content.getFocusedSessionView();
 			const before = {
 				panes: restored.container.querySelectorAll('.session-view').length,
-				geometry: restored.part.getGridLayout(),
-				scope: restored.view.activeSession.get()?.scopedChatResource?.toString(),
+				geometry: restored.content.getGridLayout(),
+				scope: detachedChatOf(restored.view.activePane.get())?.toString(),
 				chat: pane?.getActiveChat()?.resource.toString(),
 			};
-			await restored.view.closeChat(restored.view.activeSession.get()!, child);
+			await restored.view.closeChat(activeSessionOf(restored.view)!, child);
 			assert.deepStrictEqual({
 				before,
 				remaining: restored.container.querySelectorAll('.session-view').length,
-				owners: restored.view.visibleSessions.get().map(session => session?.sessionId),
+				owners: slotSessionsOf(restored.view).map(session => session?.sessionId),
 			}, {
 				before: { panes: 3, geometry, scope: child.resource.toString(), chat: child.resource.toString() },
 				remaining: 2, owners: ['a', 'b'],
@@ -1226,10 +1965,10 @@ suite('SessionsManagementService', () => {
 			const b = created('b');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child'), origin: { kind: ChatOriginKind.SideChat, parentChat: a.mainChat.get().resource } };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part, container } = harness([parent, b]);
+			const { content, view, container } = harness([parent, b]);
 			await view.openSessionsInGrid([parent, b]);
 			await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[1].id, 'down');
-			const detached = part.getFocusedSessionView()!;
+			const detached = content.getFocusedSessionView()!;
 			const tab = detached.element.querySelector<HTMLElement>('.chat-composite-bar-tab')!;
 			const dataTransfer = new DataTransfer();
 			tab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
@@ -1242,8 +1981,8 @@ suite('SessionsManagementService', () => {
 			await timeout(0);
 			assert.deepStrictEqual({
 				panes: container.querySelectorAll('.session-view').length,
-				activeScope: view.activeSession.get()?.scopedChatResource,
-				owner: view.activeSession.get()?.sessionId,
+				activeScope: detachedChatOf(view.activePane.get()),
+				owner: activeSessionOf(view)?.sessionId,
 				parent: child.origin?.parentChat?.toString(),
 			}, { panes: 2, activeScope: undefined, owner: parent.sessionId, parent: a.mainChat.get().resource.toString() });
 		});
@@ -1253,7 +1992,7 @@ suite('SessionsManagementService', () => {
 			const b = created('b');
 			const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child'), title: constObservable('Child') };
 			const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-			const { view, part, container, configurationService } = harness([parent, b]);
+			const { content, view, container, configurationService } = harness([parent, b]);
 			await view.openSessionsInGrid([parent, b]);
 			await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[1].id, 'down');
 			const setMode = async (mode: SessionsChatTabsMode) => {
@@ -1266,7 +2005,7 @@ suite('SessionsManagementService', () => {
 				});
 			};
 			await setMode(SessionsChatTabsMode.Single);
-			const detached = part.getFocusedSessionView()!;
+			const detached = content.getFocusedSessionView()!;
 			const header = detached.element.querySelector<HTMLElement>('.session-header-bar')!;
 			const headerDrag = new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
 			header.dispatchEvent(headerDrag);
@@ -1276,7 +2015,7 @@ suite('SessionsManagementService', () => {
 			const single = {
 				hasOverlay: !!parentView.querySelector('#monaco-workbench-chat-group-drop-overlay'),
 				panes: container.querySelectorAll('.session-view').length,
-				detached: view.activeSession.get()?.scopedChatResource?.toString(),
+				detached: detachedChatOf(view.activePane.get())?.toString(),
 				payload: getSessionChatDragData(headerDrag),
 				marked: headerDrag.dataTransfer!.types.includes(SessionsDataTransfers.DETACHED_CHAT),
 			};
@@ -1298,7 +2037,7 @@ suite('SessionsManagementService', () => {
 			await timeout(0);
 			assert.deepStrictEqual({
 				single, tabMarked,
-				multiple: { panes: container.querySelectorAll('.session-view').length, detached: view.activeSession.get()?.scopedChatResource },
+				multiple: { panes: container.querySelectorAll('.session-view').length, detached: detachedChatOf(view.activePane.get()) },
 			}, {
 				single: {
 					hasOverlay: false, panes: 3, detached: child.resource.toString(),
@@ -1315,7 +2054,7 @@ suite('SessionsManagementService', () => {
 				const b = created('b');
 				const child: IChat = { ...a.mainChat.get(), resource: URI.parse('test:///a/child'), title: constObservable('Child'), origin: { kind: ChatOriginKind.SideChat, parentChat: a.mainChat.get().resource } };
 				const parent = { ...a, chats: constObservable([a.mainChat.get(), child]) };
-				const { view, part, container } = harness([parent, b]);
+				const { content, view, container } = harness([parent, b]);
 				await view.openSessionsInGrid([parent, b]);
 				await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[1].id, 'down');
 				const parentView = container.querySelectorAll<HTMLElement>('.session-view')[0];
@@ -1324,7 +2063,7 @@ suite('SessionsManagementService', () => {
 				assert.ok(bounds.width > 0 && bounds.height > 0, 'the parent tab strip stays visible while its child is detached');
 				const clientX = position === 'left' ? bounds.left + 4 : position === 'right' ? bounds.right - 4 : bounds.left + bounds.width / 2;
 				const clientY = bounds.top + bounds.height / 2;
-				const childTab = part.getFocusedSessionView()!.element.querySelector<HTMLElement>('.chat-composite-bar-tab')!;
+				const childTab = content.getFocusedSessionView()!.element.querySelector<HTMLElement>('.chat-composite-bar-tab')!;
 				const dataTransfer = new DataTransfer();
 				childTab.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
 				tabArea.dispatchEvent(new DragEvent('dragenter', { bubbles: true, dataTransfer, clientX, clientY }));
@@ -1341,7 +2080,7 @@ suite('SessionsManagementService', () => {
 					parentGroups: parentView.querySelectorAll('.chat-group-view').length,
 					tabs: [...parentView.querySelectorAll('.chat-composite-bar-tab')].map(tab => tab.getAttribute('data-chat-resource')),
 					active: parentView.querySelector('.chat-composite-bar-tab.active')?.getAttribute('data-chat-resource'),
-					standalone: view.activeSession.get()?.scopedChatResource,
+					standalone: detachedChatOf(view.activePane.get()),
 				}, {
 					preview: { width: '100%', height: '100%' }, panes: 2, parentGroups: 1,
 					tabs: [a.mainChat.get().resource.toString(), child.resource.toString()],
@@ -1372,26 +2111,119 @@ suite('SessionsManagementService', () => {
 			await restoring;
 			assert.deepStrictEqual({
 				panes: restored.container.querySelectorAll('.session-view').length,
-				scope: restored.view.activeSession.get()?.scopedChatResource?.toString(),
-				focused: restored.part.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
+				scope: detachedChatOf(restored.view.activePane.get())?.toString(),
+				focused: restored.content.getFocusedSessionView()?.getActiveChat()?.resource.toString(),
 			}, { panes: 3, scope: child.resource.toString(), focused: child.resource.toString() });
+		});
+
+		test('a detached pane that is active remembers its chat as the session\'s active chat, which saving replaces by its slot\'s; closed tabs stay the slot\'s', async () => {
+			const a = created('a');
+			const main = a.mainChat.get();
+			const child: IChat = { ...main, resource: URI.parse('test:///a/child') };
+			const peer: IChat = { ...main, resource: URI.parse('test:///a/peer') };
+			const parent = { ...a, chats: constObservable([main, child, peer]) };
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = harness([parent], { storage });
+			await view.openSession(parent.resource);
+			const slot = slotSessionsOf(view)[0]!;
+			await view.closeChat(slot, peer);
+			await view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(view, '_visibility') as VisibleSessions).getGridSlots()[0].id, 'right');
+			const remembered = (Reflect.get(view, '_sessionStates') as ResourceMap<{ activeChatResource?: string }>).get(parent.resource)?.activeChatResource;
+			await storage.flush();
+			const states = JSON.parse(storage.get('agentSessions.activeSessionStates', StorageScope.WORKSPACE) ?? '[]') as { sessionResource: string; activeChatResource?: string; closedChatResources?: string[] }[];
+			const state = states.find(entry => entry.sessionResource === parent.resource.toString());
+
+			assert.deepStrictEqual({
+				activePaneChat: detachedChatOf(view.activePane.get())?.toString(),
+				remembered,
+				saved: state?.activeChatResource,
+				closed: state?.closedChatResources,
+			}, { activePaneChat: child.resource.toString(), remembered: child.resource.toString(), saved: main.resource.toString(), closed: [peer.resource.toString()] });
+		});
+
+		test('a layout of only a detached pane is saved and restored; closing it attaches its chat, which reopening the session shows', async () => {
+			const a = created('a');
+			const main = a.mainChat.get();
+			const child: IChat = { ...main, resource: URI.parse('test:///a/child') };
+			const parent = { ...a, chats: constObservable([main, child]) };
+			const storage = disposables.add(new InMemoryStorageService());
+			const first = harness([parent], { storage });
+			await first.view.openSession(parent.resource);
+			await first.view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(first.view, '_visibility') as VisibleSessions).getGridSlots()[0].id, 'right');
+			first.view.closeSession(slotSessionsOf(first.view)[0]);
+			const saved = first.view.panes.get().map(pane => detachedChatOf(pane)?.toString());
+			await storage.flush();
+
+			const restored = harness([parent], { storage });
+			await restored.view.restoreVisibleSessions();
+			const afterReload = {
+				panes: restored.view.panes.get().map(pane => detachedChatOf(pane)?.toString()),
+				active: detachedChatOf(restored.view.activePane.get())?.toString(),
+			};
+			restored.view.closePane(restored.view.activePane.get()!);
+			await restored.view.openSession(parent.resource);
+
+			assert.deepStrictEqual({ saved, afterReload, reopened: activeChatOf(restored.view)?.resource.toString() }, {
+				saved: [child.resource.toString()],
+				afterReload: { panes: [child.resource.toString()], active: child.resource.toString() },
+				reopened: child.resource.toString(),
+			});
+		});
+
+		test('a stored grid of slots and a detached chat restores and saves back byte for byte (v1)', async () => {
+			const [a, b] = ['a', 'b'].map(created);
+			const main = a.mainChat.get();
+			const child: IChat = { ...main, resource: URI.parse('test:///a/child') };
+			const parent = { ...a, chats: constObservable([main, child]) };
+			const storage = disposables.add(new InMemoryStorageService());
+			const first = harness([parent, b], { storage });
+			await first.view.openSessionsInGrid([parent, b]);
+			first.view.toggleSessionStickiness(b);
+			await first.view.moveChatToGrid(parent.sessionId, child.resource, (Reflect.get(first.view, '_visibility') as VisibleSessions).getGridSlots()[1].id, 'down');
+			await storage.flush();
+			const stored = storage.get('agentSessions.gridState', StorageScope.WORKSPACE)!;
+			first.view.dispose();
+
+			const restored = harness([parent, b], { storage });
+			await restored.view.restoreVisibleSessions();
+			// What the restored grid writes itself, not what it was restored from.
+			storage.remove('agentSessions.gridState', StorageScope.WORKSPACE);
+			await storage.flush();
+			const resaved = storage.get('agentSessions.gridState', StorageScope.WORKSPACE);
+			const state = JSON.parse(stored) as ISessionGridState;
+
+			assert.deepStrictEqual({
+				bindings: state.sessions.map(binding => ({ resource: binding.resource, chat: binding.chatResource, sticky: binding.sticky })),
+				panes: restored.view.panes.get().map(pane => ({ id: pane.id, kind: pane.kind, chat: detachedChatOf(pane)?.toString() })),
+				active: restored.view.activePane.get()?.id,
+				saved: resaved === stored,
+			}, {
+				bindings: [
+					{ resource: parent.resource.toString(), chat: undefined, sticky: false },
+					{ resource: b.resource.toString(), chat: undefined, sticky: true },
+					{ resource: parent.resource.toString(), chat: child.resource.toString(), sticky: false },
+				],
+				panes: state.sessions.map(binding => ({ id: binding.id, kind: binding.chatResource ? SessionGridPaneKind.Detached : SessionGridPaneKind.Slot, chat: binding.chatResource })),
+				active: state.active,
+				saved: true,
+			});
 		});
 
 		test('directional batch moves deduplicate, preserve pins, and retain created chat inputs', async () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
-			const { view, part, chatViews } = harness([a, b, c]);
+			const { content, view, chatViews } = harness([a, b, c]);
 			await view.openSessionsInGrid([a, b]);
 			view.toggleSessionStickiness(a);
-			const aView = part.getSessionView('a');
+			const aView = content.getSessionView('a');
 			const aChat = chatViews.find(chat => chat.chat?.resource.toString() === a.mainChat.get().resource.toString())!;
 			aChat.input.value = 'still here';
 			await view.openSessionsAt([a, a, c, b], 'b', 'down');
 			assert.deepStrictEqual({
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
-				sticky: view.visibleSessions.get().map(session => session?.sticky.get()),
-				active: view.activeSession.get()?.sessionId,
-				above: part.getNeighborSession('a', Direction.Up)?.sessionId,
-				same: part.getSessionView('a') === aView,
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				sticky: view.slotPanes.get().map(pane => pane.session.get() ? pane.sticky.get() : undefined),
+				active: activeSessionOf(view)?.sessionId,
+				above: neighborOfSlot(view, content, 'a', Direction.Up),
+				same: content.getSessionView('a') === aView,
 				disposed: aChat.disposed, input: aChat.input.value,
 			}, { visible: ['b', 'a', 'c'], sticky: [false, true, false], active: 'a', above: 'b', same: true, disposed: false, input: 'still here' });
 		});
@@ -1404,7 +2236,7 @@ suite('SessionsManagementService', () => {
 				remoteConnectionStatus: connectionStatus,
 			};
 			const preparation = new DeferredPromise<void>();
-			const { view, part, container } = harness([active, target], {
+			const { content, view, container } = harness([active, target], {
 				prepare: async session => {
 					if (session === target) {
 						connectionStatus.set({ kind: 'connecting' }, undefined);
@@ -1416,137 +2248,66 @@ suite('SessionsManagementService', () => {
 			const opening = view.openSession(target.resource);
 			await timeout(0);
 			const before = {
-				active: view.activeSession.get()?.sessionId,
-				mounted: part.getSessionView('target')?.getSession()?.sessionId,
-				focused: part.getSessionView('target')?.element.contains(container.ownerDocument.activeElement),
+				active: activeSessionOf(view)?.sessionId,
+				mounted: content.getSessionView('target')?.getSession()?.sessionId,
+				focused: content.getSessionView('target')?.element.contains(container.ownerDocument.activeElement),
 				progress: container.querySelector('.remote-host-unavailable-empty-state-progress')?.textContent,
 			};
 			preparation.complete();
 			await opening;
 			assert.deepStrictEqual({
 				before,
-				after: view.activeSession.get()?.sessionId,
+				after: activeSessionOf(view)?.sessionId,
 			}, {
 				before: { active: 'target', mounted: 'target', focused: true, progress: 'Waiting for agent host connection...' },
 				after: 'target',
 			});
 		});
 
-		test('activating another object of the active session records no navigation when no window shows it', async () => {
+		test('activating the active pane again records no navigation when no window shows it', async () => {
 			const [first, second] = ['first', 'second'].map(created);
 			const { view } = harness([first, second]);
 			await view.openSessionsInGrid([first, second]);
-			view.setActive(view.visibleSessions.get().find(session => session?.sessionId === second.sessionId));
+			view.activatePane(slotPaneOf(view, second.sessionId));
 			const navigation = view.navigationRequest.get();
-			const active = view.activeSession.get();
-			view.setActive(second as IActiveSession);
-			assert.deepStrictEqual({ active: view.activeSession.get()?.sessionId, sameWrapper: view.activeSession.get() === active, preservedNavigation: view.navigationRequest.get() === navigation }, {
-				active: 'second', sameWrapper: true, preservedNavigation: true,
+			const active = view.activePane.get();
+			view.activatePane(slotPaneOf(view, second.sessionId));
+			assert.deepStrictEqual({ active: activeSessionOf(view)?.sessionId, samePane: view.activePane.get() === active, preservedNavigation: view.navigationRequest.get() === navigation }, {
+				active: 'second', samePane: true, preservedNavigation: true,
 			});
 		});
 
-		test('without sessions shown in other windows, the main window follows the active session', async () => {
+		test('the main window\'s host follows the grid\'s active session', async () => {
 			const [first, second, third] = ['first', 'second', 'third'].map(created);
 			const { view } = harness([first, second, third]);
-			const steps: { active: string | undefined; mainWindow: string | undefined; same: boolean; windows: number }[] = [];
+			const steps: { active: string | undefined; mainWindow: string | undefined }[] = [];
 			const record = () => steps.push({
-				active: view.activeSession.get()?.sessionId,
-				mainWindow: view.mainWindowActiveSession.get()?.sessionId,
-				same: view.mainWindowActiveSession.get() === view.activeSession.get(),
-				windows: view.windowSessions.get().length,
+				active: activeSessionOf(view)?.sessionId,
+				mainWindow: view.gridHost.session.get()?.sessionId,
 			});
 			await view.openSession(first.resource);
 			record();
 			await view.openSessionsInGrid([first, second]);
-			view.setActive(view.visibleSessions.get().find(session => session?.sessionId === second.sessionId));
+			view.activatePane(slotPaneOf(view, second.sessionId));
 			record();
 			await view.openSession(third.resource);
 			record();
-			view.closeSession(view.activeSession.get());
+			view.closeSession(activeSessionOf(view));
 			record();
 			assert.deepStrictEqual(steps, [
-				{ active: 'first', mainWindow: 'first', same: true, windows: 0 },
-				{ active: 'second', mainWindow: 'second', same: true, windows: 0 },
-				{ active: 'third', mainWindow: 'third', same: true, windows: 0 },
-				{ active: 'first', mainWindow: 'first', same: true, windows: 0 },
+				{ active: 'first', mainWindow: 'first' },
+				{ active: 'second', mainWindow: 'second' },
+				{ active: 'third', mainWindow: 'third' },
+				{ active: 'first', mainWindow: 'first' },
 			]);
-		});
-
-		test('a session shown in another window stays active only while that window has focus, without moving focus in the main window', async () => {
-			const [first, second] = ['first', 'second'].map(created);
-			const { view, sessionsPartService } = harness([first, second]);
-			await view.openSession(first.resource);
-			const windowSession = view.showSessionInWindow(second, { chatResource: second.mainChat.get().resource });
-			view.setActive(windowSession);
-			const read = () => ({ active: view.activeSession.get()?.sessionId, mainWindow: view.mainWindowActiveSession.get()?.sessionId, windowActive: view.activeSession.get() === windowSession });
-			const focusRequests = sessionsPartService.focusedSessions.length;
-			const inWindow = read();
-			activeWindowChanges.get(view)!.fire(mainWindow.vscodeWindowId + 1);
-			const anotherWindow = read();
-			activeWindowChanges.get(view)!.fire(mainWindow.vscodeWindowId);
-			assert.deepStrictEqual({ inWindow, anotherWindow, mainWindowActive: read(), focusMoves: sessionsPartService.focusedSessions.length - focusRequests }, {
-				inWindow: { active: 'second', mainWindow: 'first', windowActive: true },
-				anotherWindow: { active: 'second', mainWindow: 'first', windowActive: true },
-				mainWindowActive: { active: 'first', mainWindow: 'first', windowActive: false },
-				focusMoves: 0,
-			});
-		});
-
-		test('focus moving into another window activates its session passively: what the main window opens, restores and shows, such as its canvas, goes on', async () => {
-			const [first, second] = ['first', 'second'].map(created);
-			const loading = observableValue('loading', true);
-			const mainChat: IChat = { ...stubChat, resource: URI.parse('test:///third/chat'), status: constObservable(SessionStatus.Completed) };
-			const otherChat: IChat = { ...stubChat, resource: URI.parse('test:///third/other'), status: constObservable(SessionStatus.Completed) };
-			const third = stubSession({ sessionId: 'third', providerId: 'test', status: constObservable(SessionStatus.Completed), loading, mainChat: constObservable(mainChat), chats: constObservable([mainChat, otherChat]) });
-			const { view, canvasService } = harness([first, second, third]);
-			disposables.add(canvasService.registerCanvas(upcastPartial<IWindowCanvasDescriptor>({ id: 'inbox' })));
-			await view.openSession(first.resource);
-			const windowSession = view.showSessionInWindow(second, { chatResource: second.mainChat.get().resource });
-			view.setActive(view.mainWindowActiveSession.get());
-
-			// The main window shows its canvas as focus moves into the other window, such as its title row.
-			await canvasService.openCanvas('inbox');
-			const navigation = view.navigationRequest.get();
-			view.setActive(windowSession, true);
-			const overCanvas = { active: view.activeSession.get() === windowSession, canvas: canvasService.activeCanvasOpen.get()?.id, sameNavigation: view.navigationRequest.get() === navigation };
-
-			// The main window opens a chat as focus moves into the other window.
-			view.setActive(view.mainWindowActiveSession.get());
-			const opening = view.openChat(third, otherChat.resource);
-			await timeout(0);
-			view.setActive(windowSession, true);
-			loading.set(false, undefined);
-			await opening;
-
-			assert.deepStrictEqual({ overCanvas, opened: { session: view.mainWindowActiveSession.get()?.sessionId, chat: view.mainWindowActiveSession.get()?.activeChat.get().resource.toString() } }, {
-				overCanvas: { active: true, canvas: 'inbox', sameNavigation: true },
-				opened: { session: 'third', chat: otherChat.resource.toString() },
-			});
-		});
-
-		test('closing the session of another window leaves alone what the main window is opening', async () => {
-			const [first, second] = ['first', 'second'].map(created);
-			const loading = observableValue('loading', true);
-			const mainChat: IChat = { ...stubChat, resource: URI.parse('test:///third/chat'), status: constObservable(SessionStatus.Completed) };
-			const otherChat: IChat = { ...stubChat, resource: URI.parse('test:///third/other'), status: constObservable(SessionStatus.Completed) };
-			const third = stubSession({ sessionId: 'third', providerId: 'test', status: constObservable(SessionStatus.Completed), loading, mainChat: constObservable(mainChat), chats: constObservable([mainChat, otherChat]) });
-			const { view } = harness([first, second, third]);
-			await view.openSession(first.resource);
-			const windowSession = view.showSessionInWindow(second, { chatResource: second.mainChat.get().resource, activates: false });
-			const opening = view.openChat(third, otherChat.resource);
-			await timeout(0);
-			view.closeSession(windowSession);
-			loading.set(false, undefined);
-			await opening;
-			assert.deepStrictEqual({ active: view.activeSession.get()?.sessionId, chat: view.activeSession.get()?.activeChat.get().resource.toString(), windows: view.windowSessions.get().length }, { active: 'third', chat: otherChat.resource.toString(), windows: 0 });
 		});
 
 		test('explicitly reopening a retained inactive session reaches only its mounted group', async () => {
 			const [first, second] = ['first', 'second'].map(created);
-			const { view, part, chatViews } = harness([first, second]);
+			const { content, view, chatViews } = harness([first, second]);
 			await view.openSessionsInGrid([first, second]);
-			view.setActive(view.visibleSessions.get().find(session => session?.sessionId === second.sessionId));
-			const retained = part.getSessionView(first.sessionId);
+			view.activatePane(slotPaneOf(view, second.sessionId));
+			const retained = content.getSessionView(first.sessionId);
 			const reopened: { selected: string | undefined; requested: string }[] = [];
 			for (const leaf of chatViews) {
 				Object.assign(leaf, {
@@ -1558,7 +2319,7 @@ suite('SessionsManagementService', () => {
 
 			await view.openSession(first.resource);
 
-			assert.deepStrictEqual({ sameView: part.getSessionView(first.sessionId) === retained, reopened }, {
+			assert.deepStrictEqual({ sameView: content.getSessionView(first.sessionId) === retained, reopened }, {
 				sameView: true, reopened: [{ selected: first.mainChat.get().resource.toString(), requested: first.mainChat.get().resource.toString() }],
 			});
 		});
@@ -1570,9 +2331,9 @@ suite('SessionsManagementService', () => {
 				sessionId: 'session', providerId: 'test', status: constObservable(SessionStatus.Completed),
 				mainChat: constObservable(main), chats: constObservable([main, side]), capabilities: constObservable({ supportsMultipleChats: true }),
 			});
-			const { view, part, chatViews } = harness([session]);
+			const { content, view, chatViews } = harness([session]);
 			await view.openChat(session, side.resource);
-			const mounted = part.getSessionView(session.sessionId);
+			const mounted = content.getSessionView(session.sessionId);
 			assert.ok(mounted);
 			mounted.toggleActiveChatPin();
 			await view.openChat(session, main.resource);
@@ -1602,9 +2363,9 @@ suite('SessionsManagementService', () => {
 		for (const open of ['openSession', 'openChat'] as const) {
 			test(`${open} stops awaiting a retained chat retry after newer navigation`, async () => {
 				const [first, second] = ['first', 'second'].map(created);
-				const { view, part, chatViews } = harness([first, second]);
+				const { content, view, chatViews } = harness([first, second]);
 				await view.openSessionsInGrid([first, second]);
-				const retained = part.getSessionView(first.sessionId);
+				const retained = content.getSessionView(first.sessionId);
 				const leaf = chatViews.find(chat => chat.chat?.resource.toString() === first.mainChat.get().resource.toString());
 				assert.ok(leaf);
 				const retryStarted = new DeferredPromise<void>();
@@ -1629,15 +2390,15 @@ suite('SessionsManagementService', () => {
 				const afterNavigation = {
 					openingSettled,
 					retryFinished: retryFinished.isSettled,
-					sameView: part.getSessionView(first.sessionId) === retained,
+					sameView: content.getSessionView(first.sessionId) === retained,
 					disposed: leaf.disposed,
-					visible: view.visibleSessions.get().map(session => session?.sessionId),
-					active: view.activeSession.get()?.sessionId,
+					visible: slotSessionsOf(view).map(session => session?.sessionId),
+					active: activeSessionOf(view)?.sessionId,
 				};
 				releaseRetry.complete();
 				await Promise.all([opening, retryFinished.p]);
 
-				assert.deepStrictEqual({ afterNavigation, input: leaf.input.value, active: view.activeSession.get()?.sessionId }, {
+				assert.deepStrictEqual({ afterNavigation, input: leaf.input.value, active: activeSessionOf(view)?.sessionId }, {
 					afterNavigation: { openingSettled: true, retryFinished: false, sameView: true, disposed: false, visible: ['first', 'second'], active: 'second' },
 					input: 'history restored', active: 'second',
 				});
@@ -1664,46 +2425,60 @@ suite('SessionsManagementService', () => {
 			await preparationStarted.p;
 
 			await view.openSession(second.resource);
-			const afterNavigation = { openingSettled, active: view.activeSession.get()?.sessionId };
+			const afterNavigation = { openingSettled, active: activeSessionOf(view)?.sessionId };
 			preparation.complete();
 			await opening;
 
-			assert.deepStrictEqual({ afterNavigation, openingSettled, active: view.activeSession.get()?.sessionId }, {
+			assert.deepStrictEqual({ afterNavigation, openingSettled, active: activeSessionOf(view)?.sessionId }, {
 				afterNavigation: { openingSettled: false, active: 'second' }, openingSettled: true, active: 'second',
 			});
 		});
 
 		test('balanced subset changes preserve caller order and retained widgets', async () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
-			const { view, part, chatViews } = harness([a, b, c]);
+			const { content, view, chatViews } = harness([a, b, c]);
 			await view.openSessionsInGrid([a, b, c]);
-			view.setActive(view.visibleSessions.get()[1]);
+			view.activatePane(view.slotPanes.get()[1]);
 			view.toggleSessionStickiness(c);
-			const bView = part.getSessionView('b');
-			const cView = part.getSessionView('c');
+			const bView = content.getSessionView('b');
+			const cView = content.getSessionView('c');
 			const chats = chatViews.filter(chat => chat.kind === 'chat');
 			await view.openSessionsInGrid([c, b, c]);
 			assert.deepStrictEqual({
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
-				active: view.activeSession.get()?.sessionId, sticky: view.visibleSessions.get().map(session => session?.sticky.get()),
-				views: [part.getSessionView('b') === bView, part.getSessionView('c') === cView],
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				active: activeSessionOf(view)?.sessionId, sticky: view.slotPanes.get().map(pane => pane.session.get() ? pane.sticky.get() : undefined),
+				views: [content.getSessionView('b') === bView, content.getSessionView('c') === cView],
 				disposals: chats.map(chat => chat.disposeCount),
 			}, { visible: ['c', 'b'], active: 'b', sticky: [true, false], views: [true, true], disposals: [1, 0, 0] });
 		});
 
+		test('a session opened over the one the active slot shows takes over its chat view, without building a view in between', async () => {
+			const [a, b] = ['a', 'b'].map(created);
+			const { view, chatViews } = harness([a, b]);
+			await view.openSession(a.resource);
+			const shown = chatViews.filter(chat => chat.kind === 'chat' && !chat.disposed);
+			const before = chatViews.length;
+			await view.openSession(b.resource);
+			assert.deepStrictEqual({
+				created: chatViews.slice(before).map(chat => chat.kind),
+				reused: shown.length === 1 && !shown[0].disposed,
+				chat: shown[0]?.chat?.resource.toString(),
+			}, { created: [], reused: true, chat: b.mainChat.get().resource.toString() });
+		});
+
 		test('ordinary external opening replaces only its leaf without resetting nested geometry', async () => {
 			const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(created);
-			const { view, part } = harness([a, b, c, d]);
+			const { content, view } = harness([a, b, c, d]);
 			await view.openSessionsInGrid([a, b]);
 			await view.openSessionsAt([c], 'b', 'down');
-			part.resizeSession('a', Direction.Left, 100);
-			const geometry = part.getGridLayout();
-			const aView = part.getSessionView('a');
-			const cView = part.getSessionView('c');
+			content.resizePane(slotPaneOf(view, 'a')!, Direction.Left, 100);
+			const geometry = content.getGridLayout();
+			const aView = content.getSessionView('a');
+			const cView = content.getSessionView('c');
 			await view.openSession(d.resource);
 			assert.deepStrictEqual({
-				geometry: part.getGridLayout(), visible: view.visibleSessions.get().map(session => session?.sessionId),
-				retained: part.getSessionView('a') === aView, replacedInPlace: part.getSessionView('d') === cView,
+				geometry: content.getGridLayout(), visible: slotSessionsOf(view).map(session => session?.sessionId),
+				retained: content.getSessionView('a') === aView, replacedInPlace: content.getSessionView('d') === cView,
 			}, { geometry, visible: ['a', 'b', 'd'], retained: true, replacedInPlace: true });
 		});
 
@@ -1711,7 +2486,7 @@ suite('SessionsManagementService', () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
 			const started = new DeferredPromise<void>();
 			const finish = new DeferredPromise<void>();
-			const { view, part } = harness([a, b, c], {
+			const { content, view } = harness([a, b, c], {
 				prepare: async session => {
 					if (session === c) {
 						started.complete();
@@ -1720,27 +2495,27 @@ suite('SessionsManagementService', () => {
 				}
 			});
 			await view.openSessionsInGrid([a, b]);
-			const geometry = part.getGridLayout();
+			const geometry = content.getGridLayout();
 			const pending = view.openSessionsAt([c], 'a', 'up');
 			await started.p;
 			await view.openSession(b.resource);
 			finish.complete();
 			await pending;
-			assert.deepStrictEqual({ geometry: part.getGridLayout(), visible: view.visibleSessions.get().map(session => session?.sessionId), active: view.activeSession.get()?.sessionId },
+			assert.deepStrictEqual({ geometry: content.getGridLayout(), visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId },
 				{ geometry, visible: ['a', 'b'], active: 'b' });
 		});
 
 		test('closing and reopening a nested session uses its surviving neighbor', async () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
-			const { view, part } = harness([a, b, c]);
+			const { content, view } = harness([a, b, c]);
 			await view.openSessionsInGrid([a, b]);
 			await view.openSessionsAt([c], 'b', 'down');
 			view.closeSession(c);
 			await view.reopenLastClosedItem();
 			assert.deepStrictEqual({
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
-				above: part.getNeighborSession('c', Direction.Up)?.sessionId,
-				active: view.activeSession.get()?.sessionId,
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				above: neighborOfSlot(view, content, 'c', Direction.Up),
+				active: activeSessionOf(view)?.sessionId,
 			}, { visible: ['a', 'b', 'c'], above: 'b', active: 'c' });
 		});
 
@@ -1752,20 +2527,20 @@ suite('SessionsManagementService', () => {
 			await first.view.openSessionsAt([c], 'b', 'down');
 			first.view.insertAt(undefined, 'a', 'left');
 			first.view.toggleSessionStickiness(a);
-			first.view.setActive(first.view.visibleSessions.get().find(session => session?.sessionId === 'c'));
-			first.part.resizeSession('a', Direction.Right, 70);
-			first.part.toggleMaximizeSession('c');
+			first.view.activatePane(slotPaneOf(first.view, 'c'));
+			first.content.resizePane(slotPaneOf(first.view, 'a')!, Direction.Right, 70);
+			first.content.toggleMaximizePane(slotPaneOf(first.view, 'c')!);
 			first.container.classList.add('phone-layout');
 			first.part.layout(390, 780, 0, 0);
-			const geometry = first.part.getGridLayout();
+			const geometry = first.content.getGridLayout();
 			await storage.flush();
 			const second = harness([a, b, c], { storage });
 			await second.view.restoreVisibleSessions();
 			assert.deepStrictEqual({
-				geometry: second.part.getGridLayout(),
-				visible: second.view.visibleSessions.get().map(session => session?.sessionId),
-				active: second.view.activeSession.get()?.sessionId,
-				sticky: second.view.visibleSessions.get().map(session => session?.sticky.get() ?? false),
+				geometry: second.content.getGridLayout(),
+				visible: slotSessionsOf(second.view).map(session => session?.sessionId),
+				active: activeSessionOf(second.view)?.sessionId,
+				sticky: second.view.slotPanes.get().map(pane => pane.sticky.get()),
 			}, { geometry, visible: [undefined, 'a', 'b', 'c'], active: 'c', sticky: [false, true, false, false] });
 		});
 
@@ -1774,38 +2549,141 @@ suite('SessionsManagementService', () => {
 			const { view } = harness([a]);
 			await view.openSession(a.resource);
 			view.insertAt(undefined, 'a', 'down');
-			view.focusSessionInDirection(undefined, Direction.Up);
-			const first = view.activeSession.get();
-			view.focusSessionInDirection(first, Direction.Down);
-			assert.deepStrictEqual({ first: first?.sessionId, active: view.activeSession.get(), visible: view.visibleSessions.get().map(session => session?.sessionId) },
+			view.focusPaneInDirection(newSessionSlotOf(view)!, Direction.Up);
+			const first = view.activePane.get();
+			view.focusPaneInDirection(first!, Direction.Down);
+			assert.deepStrictEqual({ first: first?.session.get()?.sessionId, active: activeSessionOf(view), visible: slotSessionsOf(view).map(session => session?.sessionId) },
 				{ first: 'a', active: undefined, visible: ['a', undefined] });
 		});
 
 		test('phone activation does not refocus the hidden previous session', async () => {
 			const [a, b] = ['a', 'b'].map(created);
-			const { view, part, container, chatViews } = harness([a, b]);
+			const { view, part, content, container, chatViews } = harness([a, b]);
 			await view.openSessionsInGrid([a, b]);
 			container.classList.add('phone-layout');
 			part.layout(390, 780, 0, 0);
-			part.focusSession('a');
-			view.setActive(view.visibleSessions.get()[1]);
+			content.focusPane(slotPaneOf(view, 'a')!.id);
+			view.activatePane(view.slotPanes.get()[1]);
 			assert.deepStrictEqual({
-				active: view.activeSession.get()?.sessionId,
+				active: activeSessionOf(view)?.sessionId,
 				chats: chatViews.filter(chat => chat.kind === 'chat').map(chat => ({ visible: chat.visible, focused: document.activeElement === chat.input, disposed: chat.disposed })),
 			}, { active: 'b', chats: [{ visible: false, focused: false, disposed: false }, { visible: true, focused: true, disposed: false }] });
 		});
 
 		test('directional focus restores maximized geometry before navigating', async () => {
 			const [a, b] = ['a', 'b'].map(created);
-			const { view, part } = harness([a, b]);
+			const { content, view } = harness([a, b]);
 			await view.openSessionsInGrid([a, b]);
-			const geometry = part.getGridLayout();
-			const bView = part.getSessionView('b');
-			part.toggleMaximizeSession('a');
-			view.focusSessionInDirection(view.activeSession.get(), Direction.Right);
+			const geometry = content.getGridLayout();
+			const bView = content.getSessionView('b');
+			content.toggleMaximizePane(slotPaneOf(view, 'a')!);
+			view.focusPaneInDirection(view.activePane.get()!, Direction.Right);
 			assert.deepStrictEqual({
-				active: view.activeSession.get()?.sessionId, geometry: part.getGridLayout(), same: part.getSessionView('b') === bView,
+				active: activeSessionOf(view)?.sessionId, geometry: content.getGridLayout(), same: content.getSessionView('b') === bView,
 			}, { active: 'b', geometry, same: true });
+		});
+
+		/** Each pane of the grid in visual order: the session it shows, with the size of its place. */
+		function placesOf(content: SessionsGridContent): string[] {
+			const grid = Reflect.get(content, '_gridWidget') as SessionGridLayout;
+			const places: string[] = [];
+			for (let index = 0, pane = content.getPaneAtPosition(0); pane; pane = content.getPaneAtPosition(++index)) {
+				const size = grid.getSize(pane.id)!;
+				places.push(`${pane.session.get()?.sessionId ?? 'new'} ${size.width}x${size.height}`);
+			}
+			return places;
+		}
+
+		/** Whether the places of the grid have equal widths, but for rounding. */
+		function hasEvenWidths(content: SessionsGridContent): boolean {
+			const widths = placesOf(content).map(place => Number(place.split(' ')[1].split('x')[0]));
+			return Math.max(...widths) - Math.min(...widths) <= 2;
+		}
+
+		test('moving a pane swaps it with the pane in that direction: a 2x2 grid keeps its shape, sizes and live views, and survives a reload', async () => {
+			const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(created);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { content, view } = harness([a, b, c, d], { storage });
+			await view.openSessionsInGrid([a, b, c, d]);
+			content.resizePane(slotPaneOf(view, 'a')!, Direction.Right, 80);
+			const sizesOf = (places: string[]) => places.map(place => place.split(' ')[1]).join();
+			const before = placesOf(content);
+			const views = ['a', 'b', 'c', 'd'].map(id => content.getSessionView(id));
+
+			const orders = [Direction.Right, Direction.Down, Direction.Right].map(direction => {
+				view.movePaneInDirection(slotPaneOf(view, 'a')!, direction);
+				return placesOf(content).map(place => place.split(' ')[0]).join('');
+			});
+			const moved = placesOf(content);
+			await storage.flush();
+			const second = harness([a, b, c, d], { storage });
+			await second.view.restoreVisibleSessions();
+
+			assert.deepStrictEqual({
+				orders,
+				sizesKept: sizesOf(moved) === sizesOf(before),
+				sameViews: ['a', 'b', 'c', 'd'].map((id, index) => content.getSessionView(id) === views[index]),
+				active: activeSessionOf(view)?.sessionId,
+				reloaded: placesOf(second.content),
+				reloadedActive: activeSessionOf(second.view)?.sessionId,
+			}, { orders: ['bacd', 'bdca', 'bdca'], sizesKept: true, sameViews: [true, true, true, true], active: 'a', reloaded: moved, reloadedActive: 'a' });
+		});
+
+		test('docking a pane places it beside the pane in that direction, or beside one across it when there is none, changing the grid\'s shape', async () => {
+			const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(created);
+			const { content, view } = harness([a, b, c, d]);
+			await view.openSessionsInGrid([a, b, c, d]);
+			view.movePaneInDirection(slotPaneOf(view, 'a')!, Direction.Down, true);
+			const pair = harness([a, b]);
+			await pair.view.openSessionsInGrid([a, b]);
+			pair.view.movePaneInDirection(slotPaneOf(pair.view, 'a')!, Direction.Up, true);
+			assert.deepStrictEqual({
+				docked: ['c', 'b'].map(id => [Direction.Down, Direction.Left].map(direction => neighborOfSlot(view, content, id, direction))),
+				stacked: neighborOfSlot(pair.view, pair.content, 'b', Direction.Up),
+			}, { docked: [['a', undefined], ['c', undefined]], stacked: 'a' });
+		});
+
+		test('moving a pane swaps it with a detached pane too, each place keeping its size', async () => {
+			const session = created('a');
+			const main = session.mainChat.get();
+			const child = { ...main, resource: main.resource.with({ fragment: 'child' }) };
+			const a = { ...session, chats: constObservable([main, child]) };
+			const [b, c] = ['b', 'c'].map(created);
+			const { content, view } = harness([a, b, c]);
+			await view.openSessionsInGrid([a, b, c]);
+			await view.moveChatToGrid(a.sessionId, child.resource, slotPaneOf(view, 'b')!.id, 'right');
+			const before = placesOf(content);
+			view.movePaneInDirection(slotPaneOf(view, 'b')!, Direction.Right);
+			const swapped = placesOf(content);
+			const detached = view.panes.get().find(pane => pane.kind === SessionGridPaneKind.Detached)!;
+			view.movePaneInDirection(detached, Direction.Right);
+			assert.deepStrictEqual({ before, swapped, back: placesOf(content) }, { before, swapped: ['a 600x400', 'a 300x400', 'b 300x400', 'c 1200x400'], back: before });
+		});
+
+		test('even sizes give uneven panes equal sizes', async () => {
+			const [a, b] = ['a', 'b'].map(created);
+			const { content, view } = harness([a, b]);
+			await view.openSessionsInGrid([a, b]);
+			content.resizePane(slotPaneOf(view, 'a')!, Direction.Right, 150);
+			const uneven = !hasEvenWidths(content);
+			view.evenSessionSizes();
+			assert.deepStrictEqual({ uneven, even: hasEvenWidths(content) }, { uneven: true, even: true });
+		});
+
+		test('changing the split sizing setting applies to the next pane that opens, without reload', async () => {
+			const [a, b, c] = ['a', 'b', 'c'].map(created);
+			const { content, view, configurationService } = harness([a, b, c]);
+			await view.openSessionsInGrid([a, b]);
+			const opensEven = async () => {
+				await view.openSessionsAt([c], 'b', 'right');
+				const even = hasEvenWidths(content);
+				view.closeSession(c);
+				return even;
+			};
+
+			const split = await opensEven();
+			await configurationService.setUserConfiguration(SESSIONS_SPLIT_SIZING_SETTING, 'distribute');
+			assert.deepStrictEqual({ split, distributed: await opensEven() }, { split: false, distributed: true });
 		});
 
 		test('batch opening preserves background activation and the last-selection side-open convention', async () => {
@@ -1813,10 +2691,22 @@ suite('SessionsManagementService', () => {
 			const { view } = harness([a, b, c]);
 			await view.openSession(a.resource);
 			await view.openSessionsAt([b, c], 'a', 'right', { activate: false });
-			const background = view.activeSession.get()?.sessionId;
+			const background = activeSessionOf(view)?.sessionId;
 			await view.openSessionsAt([b, c], 'a', 'down', { activate: 'last' });
-			assert.deepStrictEqual({ background, active: view.activeSession.get()?.sessionId, visible: view.visibleSessions.get().map(session => session?.sessionId) },
+			assert.deepStrictEqual({ background, active: activeSessionOf(view)?.sessionId, visible: slotSessionsOf(view).map(session => session?.sessionId) },
 				{ background: 'a', active: 'c', visible: ['a', 'b', 'c'] });
+		});
+
+		test('chats that move into the main window show there: the session of the first one active, the sessions of the others beside it, without each becoming active in turn', async () => {
+			const [a, b, c] = ['a', 'b', 'c'].map(created);
+			const { view } = harness([a, b, c]);
+			await view.openSession(a.resource);
+			const activated: (string | undefined)[] = [];
+			disposables.add(autorun(reader => activated.push(activeSessionOf(view, reader)?.sessionId)));
+
+			await view.openMovedChats([b, c].map(session => ({ session, chatResource: session.mainChat.get().resource })));
+
+			assert.deepStrictEqual({ activated, visible: slotSessionsOf(view).map(session => session?.sessionId) }, { activated: ['a', 'b'], visible: ['b', 'c'] });
 		});
 
 		test('reopening uses ordinary replacement after the recorded neighbor leaves', async () => {
@@ -1827,7 +2717,7 @@ suite('SessionsManagementService', () => {
 			view.closeSession(c);
 			await view.openSessionsInGrid([a]);
 			await view.reopenLastClosedItem();
-			assert.deepStrictEqual(view.visibleSessions.get().map(session => session?.sessionId), ['c']);
+			assert.deepStrictEqual(slotSessionsOf(view).map(session => session?.sessionId), ['c']);
 		});
 
 		test('resource redirection merges sticky and active state and transfers maximization', async () => {
@@ -1835,45 +2725,72 @@ suite('SessionsManagementService', () => {
 			const storage = disposables.add(new InMemoryStorageService());
 			const first = harness([a, b, c], { storage });
 			await first.view.openSessionsInGrid([a, b, c]);
-			first.view.setActive(first.view.visibleSessions.get()[2]);
+			first.view.activatePane(first.view.slotPanes.get()[2]);
 			first.view.toggleSessionStickiness(c);
-			first.part.toggleMaximizeSession('c');
+			first.content.toggleMaximizePane(slotPaneOf(first.view, 'c')!);
 			await storage.flush();
 			const second = harness([a, b], { storage, resolve: async resource => resource.toString() === c.resource.toString() ? b.resource : undefined });
 			await second.view.restoreVisibleSessions();
 			assert.deepStrictEqual({
-				visible: second.view.visibleSessions.get().map(session => ({ id: session?.sessionId, sticky: session?.sticky.get() })),
-				active: second.view.activeSession.get()?.sessionId, wasMaximized: second.part.toggleMaximizeSession('b') === false,
+				visible: second.view.slotPanes.get().map(pane => ({ id: pane.session.get()?.sessionId, sticky: pane.session.get() ? pane.sticky.get() : undefined })),
+				active: activeSessionOf(second.view)?.sessionId, wasMaximized: second.content.toggleMaximizePane(slotPaneOf(second.view, 'b')!) === false,
 			}, { visible: [{ id: 'a', sticky: false }, { id: 'b', sticky: true }], active: 'b', wasMaximized: true });
 		});
 
-		for (const cancel of [false, true]) {
-			test(`late restored leaves ${cancel ? 'cannot override a user arrangement' : 'recover saved geometry without replacing live widgets'}`, async () => {
+		for (const intent of ['none', 'arrange', 'reset'] as const) {
+			test(`late restored leaves ${{ none: 'recover saved geometry without replacing live widgets', arrange: 'cannot override a user arrangement', reset: 'still return after Reset Session Sizes, at even sizes' }[intent]}`, async () => {
 				const [a, b] = ['a', 'b'].map(created);
 				const storage = disposables.add(new InMemoryStorageService());
 				const first = harness([a, b], { storage });
 				await first.view.openSessionsInGrid([a, b]);
-				first.part.resizeSession('a', Direction.Right, 80);
-				const geometry = first.part.getGridLayout();
+				first.content.resizePane(slotPaneOf(first.view, 'a')!, Direction.Right, 80);
+				const geometry = first.content.getGridLayout();
 				await storage.flush();
 				const sessions = [a];
 				const second = harness(sessions, { storage });
 				const restored = second.view.restoreVisibleSessions();
-				await waitForState(second.view.visibleSessions, sessions => sessions.some(session => session?.sessionId === 'a'));
-				const aView = second.part.getSessionView('a');
-				if (cancel) {
+				await waitForState(derived(reader => slotSessionsOf(second.view, reader)), sessions => sessions.some(session => session?.sessionId === 'a'));
+				const aView = second.content.getSessionView('a');
+				if (intent === 'arrange') {
 					second.view.arrangeSessions();
+				} else if (intent === 'reset') {
+					second.view.evenSessionSizes();
 				}
 				sessions.push(b);
 				second.sessionsChanged.fire({ added: [b], removed: [], changed: [] });
 				await restored;
 				assert.deepStrictEqual({
-					visible: second.view.visibleSessions.get().map(session => session?.sessionId),
-					sameView: second.part.getSessionView('a') === aView,
-					geometry: cancel ? undefined : second.part.getGridLayout(),
-				}, { visible: cancel ? ['a'] : ['a', 'b'], sameView: true, geometry: cancel ? undefined : geometry });
+					visible: slotSessionsOf(second.view).map(session => session?.sessionId),
+					sameView: second.content.getSessionView('a') === aView,
+					geometry: intent === 'none' ? second.content.getGridLayout() : undefined,
+					even: intent === 'reset' ? hasEvenWidths(second.content) : undefined,
+				}, { visible: intent === 'arrange' ? ['a'] : ['a', 'b'], sameView: true, geometry: intent === 'none' ? geometry : undefined, even: intent === 'reset' ? true : undefined });
 			});
 		}
+
+		test('late restored leaves of a nested grid stay even after Reset Session Sizes while another saved session is still missing', async () => {
+			const [a, m, b, c] = ['a', 'm', 'b', 'c'].map(created);
+			const storage = disposables.add(new InMemoryStorageService());
+			const first = harness([a, m, b, c], { storage });
+			await first.view.openSessionsInGrid([a, m]);
+			await first.view.openSessionsAt([b], 'm', 'down');
+			await first.view.openSessionsAt([c], 'b', 'right');
+			first.view.activatePane(slotPaneOf(first.view, 'a')!);
+			await storage.flush();
+			const sessions = [a];
+			const second = harness(sessions, { storage });
+			const restored = second.view.restoreVisibleSessions();
+			const slotIds = derived(reader => slotSessionsOf(second.view, reader).map(session => session?.sessionId));
+			await waitForState(slotIds, ids => ids.includes('a'));
+			second.view.evenSessionSizes();
+			sessions.push(b, c);
+			second.sessionsChanged.fire({ added: [b, c], removed: [], changed: [] });
+			await waitForState(slotIds, ids => ids.includes('b') && ids.includes('c'));
+			const even = hasEvenWidths(second.content);
+			second.view.arrangeSessions(); // Ends the restore still waiting for `m`.
+			await restored;
+			assert.strictEqual(even, true);
+		});
 
 		test('invalid grid state falls back to the legacy ordered session array', async () => {
 			const [a, b] = ['a', 'b'].map(created);
@@ -1883,11 +2800,11 @@ suite('SessionsManagementService', () => {
 				{ sessionResource: b.resource.toString(), visibleOrder: 1, isActive: true, gridLayout: 'grid' },
 			]), StorageScope.WORKSPACE, StorageTarget.MACHINE);
 			storage.store('agentSessions.gridState', '{"version":99}', StorageScope.WORKSPACE, StorageTarget.MACHINE);
-			const { view, part } = harness([a, b], { storage });
+			const { content, view } = harness([a, b], { storage });
 			await view.restoreVisibleSessions();
 			assert.deepStrictEqual({
-				visible: view.visibleSessions.get().map(session => ({ id: session?.sessionId, sticky: session?.sticky.get() })),
-				active: view.activeSession.get()?.sessionId, right: part.getNeighborSession('a', Direction.Right)?.sessionId,
+				visible: view.slotPanes.get().map(pane => ({ id: pane.session.get()?.sessionId, sticky: pane.session.get() ? pane.sticky.get() : undefined })),
+				active: activeSessionOf(view)?.sessionId, right: neighborOfSlot(view, content, 'a', Direction.Right),
 			}, { visible: [{ id: 'a', sticky: true }, { id: 'b', sticky: false }], active: 'b', right: 'b' });
 		});
 
@@ -1910,7 +2827,7 @@ suite('SessionsManagementService', () => {
 							started.complete();
 							await finish.p;
 						};
-						const { view, part, sessionsChanged } = harness(sessions, {
+						const { content, view, sessionsChanged } = harness(sessions, {
 							resolve: async resource => {
 								if (phase === 'resolution' && resource.toString() === c.resource.toString()) { await pause(); }
 								return resource;
@@ -1924,7 +2841,7 @@ suite('SessionsManagementService', () => {
 							},
 						});
 						await view.openSessionsInGrid([a, b]);
-						const geometry = part.getGridLayout();
+						const geometry = content.getGridLayout();
 						const opening = operation === 'side' ? view.openSessionToSide(c)
 							: operation === 'balanced' ? view.openSessionsInGrid([a, c, d]) : view.openSessionsAt([c, d], 'a', 'down');
 						await started.p;
@@ -1942,9 +2859,9 @@ suite('SessionsManagementService', () => {
 						const committed = change === 'unrelated';
 						const opened = operation === 'side' ? ['a', 'b', 'c'] : operation === 'balanced' ? ['a', 'c', 'd'] : ['a', 'c', 'd', 'b'];
 						assert.deepStrictEqual({
-							visible: view.visibleSessions.get().map(session => session?.sessionId),
-							active: view.activeSession.get()?.sessionId,
-							geometry: committed ? undefined : part.getGridLayout(),
+							visible: slotSessionsOf(view).map(session => session?.sessionId),
+							active: activeSessionOf(view)?.sessionId,
+							geometry: committed ? undefined : content.getGridLayout(),
 						}, { visible: committed ? opened : ['a', 'b'], active: committed && operation !== 'balanced' ? 'c' : 'a', geometry: committed ? undefined : geometry });
 					});
 				}
@@ -1972,19 +2889,19 @@ suite('SessionsManagementService', () => {
 			sessionsChanged.fire({ added: [], removed: [], changed: [replacement] });
 			finish.complete();
 			await opening;
-			assert.deepStrictEqual(view.visibleSessions.get().map(session => session?.sessionId), ['a', 'b']);
+			assert.deepStrictEqual(slotSessionsOf(view).map(session => session?.sessionId), ['a', 'b']);
 		});
 
 		test('side-open activates a selected reference without moving it or losing the last selected target', async () => {
 			const [a, b, c] = ['a', 'b', 'c'].map(created);
-			const { view, part } = harness([a, b, c]);
+			const { content, view } = harness([a, b, c]);
 			await view.openSessionsInGrid([a, b]);
-			const geometry = part.getGridLayout();
+			const geometry = content.getGridLayout();
 			await view.openSessionsAt([b], 'b', 'right', { activate: 'last' });
-			const single = { active: view.activeSession.get()?.sessionId, geometry: part.getGridLayout() };
-			view.setActive(view.visibleSessions.get()[0]);
+			const single = { active: activeSessionOf(view)?.sessionId, geometry: content.getGridLayout() };
+			view.activatePane(view.slotPanes.get()[0]);
 			await view.openSessionsAt([c, b], 'b', 'right', { activate: 'last' });
-			assert.deepStrictEqual({ single, active: view.activeSession.get()?.sessionId, visible: view.visibleSessions.get().map(session => session?.sessionId) },
+			assert.deepStrictEqual({ single, active: activeSessionOf(view)?.sessionId, visible: slotSessionsOf(view).map(session => session?.sessionId) },
 				{ single: { active: 'b', geometry }, active: 'b', visible: ['a', 'b', 'c'] });
 		});
 
@@ -1995,7 +2912,7 @@ suite('SessionsManagementService', () => {
 			view.closeSession(a);
 			await view.openSession(b.resource);
 			await view.reopenLastClosedItem();
-			assert.deepStrictEqual(view.visibleSessions.get().map(session => session?.sessionId), ['a']);
+			assert.deepStrictEqual(slotSessionsOf(view).map(session => session?.sessionId), ['a']);
 		});
 
 		for (const cancel of [false, true]) {
@@ -2004,14 +2921,14 @@ suite('SessionsManagementService', () => {
 				const storage = disposables.add(new InMemoryStorageService());
 				const first = harness([a, b], { storage });
 				await first.view.openSessionsInGrid([a, b]);
-				first.view.setActive(first.view.visibleSessions.get()[0]);
-				first.part.toggleMaximizeSession('a');
+				first.view.activatePane(first.view.slotPanes.get()[0]);
+				first.content.toggleMaximizePane(slotPaneOf(first.view, 'a')!);
 				await storage.flush();
 				first.view.dispose();
 				const saved = storage.get('agentSessions.gridState', StorageScope.WORKSPACE);
 				const second = harness([a], { storage });
 				const restoring = second.view.restoreVisibleSessions();
-				await waitForState(second.view.visibleSessions, sessions => sessions.some(session => session?.sessionId === 'a'));
+				await waitForState(derived(reader => slotSessionsOf(second.view, reader)), sessions => sessions.some(session => session?.sessionId === 'a'));
 				if (cancel) {
 					second.view.arrangeSessions();
 				}
@@ -2024,8 +2941,8 @@ suite('SessionsManagementService', () => {
 				await third.view.restoreVisibleSessions();
 				assert.deepStrictEqual({
 					retained: partial === saved,
-					visible: third.view.visibleSessions.get().map(session => session?.sessionId),
-					wasMaximized: third.part.toggleMaximizeSession('a') === false,
+					visible: slotSessionsOf(third.view).map(session => session?.sessionId),
+					wasMaximized: third.content.toggleMaximizePane(slotPaneOf(third.view, 'a')!) === false,
 				}, { retained: !cancel, visible: cancel ? ['a'] : ['a', 'b'], wasMaximized: !cancel });
 			});
 		}
@@ -2127,6 +3044,61 @@ suite('SessionsManagementService', () => {
 				}
 			}(providers);
 		}
+
+		test('without a listing scope, the changes of each session are those of the listed sessions', () => {
+			const first = stubSession({ sessionId: 'first', providerId: 'test' });
+			const second = stubSession({ sessionId: 'second', providerId: 'test' });
+			const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+			const provider = new class extends TestSessionsProvider {
+				override readonly onDidChangeSessions = onDidChangeSessions.event;
+			}(first);
+			const providersService = createProvidersService();
+			const { service } = createSessionsManagementService(first, disposables, providersService);
+			const listed: ISessionChangeEvent[] = [];
+			const each: string[] = [];
+			disposables.add(service.onDidChangeSessions(e => listed.push(e)));
+			disposables.add(service.onDidChangeSession(batch => each.push(batch.map(({ session, kind }) => `${kind} ${session.sessionId}`).join(', '))));
+
+			disposables.add(providersService.registerProvider(provider));
+			onDidChangeSessions.fire({ added: [second], removed: [first], changed: [] });
+
+			// One batch for each change of the listed sessions
+			const fromListed = listed.map(e => [...e.added.map(s => `added ${s.sessionId}`), ...e.removed.map(s => `removed ${s.sessionId}`), ...e.changed.map(s => `changed ${s.sessionId}`)].join(', '));
+			assert.deepStrictEqual({ each, count: listed.length }, { each: fromListed, count: 2 });
+		});
+
+		test('reports an empty change of a provider, such as its invalidation of what it lists, as an empty batch', () => {
+			const session = stubSession({ sessionId: 'only', providerId: 'test' });
+			const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+			const provider = new class extends TestSessionsProvider {
+				override readonly onDidChangeSessions = onDidChangeSessions.event;
+			}(session);
+			const providersService = createProvidersService();
+			const { service } = createSessionsManagementService(session, disposables, providersService);
+			disposables.add(providersService.registerProvider(provider));
+			const batches: number[] = [];
+			disposables.add(service.onDidChangeSession(batch => batches.push(batch.length)));
+
+			onDidChangeSessions.fire({ added: [], removed: [], changed: [] });
+
+			assert.deepStrictEqual(batches, [0]);
+		});
+
+		test('reports the sessions of a provider that registers, also those outside its listing scope, in one change', () => {
+			const sessions = ['a', 'b', 'c'].map(sessionId => stubSession({ sessionId, providerId: 'test' }));
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return sessions.slice(0, 1); }
+				override getAllSessions(): ISession[] { return sessions; }
+			}(sessions[0]);
+			const providersService = createProvidersService();
+			const { service } = createSessionsManagementService(sessions[0], disposables, providersService);
+			const batches: string[][] = [];
+			disposables.add(service.onDidChangeSession(batch => batches.push(batch.map(({ session, kind }) => `${kind} ${session.sessionId}`))));
+
+			disposables.add(providersService.registerProvider(provider));
+
+			assert.deepStrictEqual(batches, [['added a', 'added b', 'added c']]);
+		});
 
 		test('announces cached sessions when a provider registers', () => {
 			const session = stubSession({ sessionId: 'cached', providerId: 'test' });
@@ -2383,8 +3355,8 @@ suite('SessionsManagementService', () => {
 				listed: service.getSessions(),
 				draft: service.newSession.get(),
 				automation: service.automationSession.get(),
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
-				active: view.activeSession.get()?.sessionId,
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				active: activeSessionOf(view)?.sessionId,
 				deleted,
 			}, {
 				changes: [{ added: [], removed: [], changed: [] }],
@@ -2438,17 +3410,18 @@ suite('SessionsManagementService', () => {
 
 	test('activates an existing empty composer from part focus without replacing its sibling session', async () => {
 		const session = stubSession({ sessionId: 'existing', providerId: 'test' });
-		const { view, focusSession } = createSessionsManagementService(session, disposables);
+		const { view, focusPane } = createSessionsManagementService(session, disposables);
 		await view.openSession(session.resource);
 		await view.openNewSession({ toSide: true });
-		focusSession.fire(session.sessionId);
-		const before = view.activeSession.get()?.sessionId;
-		focusSession.fire(undefined);
+		const [existingPane, emptyPane] = view.slotPanes.get();
+		focusPane.fire(existingPane.id);
+		const before = activeSessionOf(view)?.sessionId;
+		focusPane.fire(emptyPane.id);
 
 		assert.deepStrictEqual({
 			before,
-			active: view.activeSession.get()?.sessionId,
-			visible: view.visibleSessions.get().map(session => session?.sessionId),
+			active: activeSessionOf(view)?.sessionId,
+			visible: slotSessionsOf(view).map(session => session?.sessionId),
 		}, {
 			before: 'existing',
 			active: undefined,
@@ -2658,6 +3631,97 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual(calls, []);
 	});
 
+	test('bulk archive bounds concurrency and waits for every outcome, including failures', () => runWithFakedTimers({ useFakeTimers: true }, async () => {
+		const sessions = Array.from({ length: 90 }, (_, index) => stubSession({ sessionId: `session-${index}`, providerId: 'test' }));
+		let active = 0;
+		let maximumActive = 0;
+		const failure = new Error('archive failed');
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSession(sessionId: string): Promise<void> {
+				active++;
+				maximumActive = Math.max(maximumActive, active);
+				await timeout(10);
+				active--;
+				if (sessionId === sessions[1].sessionId) {
+					throw failure;
+				}
+			}
+		}(sessions[0]);
+		const { service } = createSessionsManagementService(sessions[0], disposables, provider);
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions(sessions);
+
+		assert.deepStrictEqual({ active, maximumActive, results, archived }, {
+			active: 0,
+			maximumActive: 4,
+			results: sessions.map((_, index) => index === 1 ? { status: 'rejected', reason: failure } : { status: 'fulfilled', value: undefined }),
+			archived: sessions.filter((_, index) => index !== 1).map(session => session.sessionId),
+		});
+	}));
+
+	test('bulk archive routes provider batches and excludes sessions whose cancellation fails', async () => {
+		const running = stubSession({ sessionId: 'running', providerId: 'test', status: constObservable(SessionStatus.InProgress) });
+		const idle = stubSession({ sessionId: 'idle', providerId: 'test' });
+		const other = stubSession({ sessionId: 'other', providerId: 'other' });
+		const failure = new Error('cancel failed');
+		const batches: string[][] = [];
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSessions(sessionIds: readonly string[]): Promise<readonly PromiseSettledResult<void>[]> {
+				batches.push([...sessionIds]);
+				return sessionIds.map(() => ({ status: 'fulfilled', value: undefined }));
+			}
+			override async archiveSession(): Promise<void> {
+				assert.fail('Expected the provider bulk archive operation');
+			}
+		}(running);
+		const individuallyArchived: string[] = [];
+		const otherProvider = new class extends TestSessionsProvider {
+			override readonly id = 'other';
+			override async archiveSession(sessionId: string): Promise<void> {
+				individuallyArchived.push(sessionId);
+			}
+		}(other);
+		const { service, chatService } = createSessionsManagementService(running, disposables, [provider, otherProvider]);
+		chatService.cancelError = failure;
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions([running, idle, other]);
+
+		assert.deepStrictEqual({ results, batches, individuallyArchived, archived }, {
+			results: [{ status: 'rejected', reason: failure }, { status: 'fulfilled', value: undefined }, { status: 'fulfilled', value: undefined }],
+			batches: [['idle']],
+			individuallyArchived: ['other'],
+			archived: ['idle', 'other'],
+		});
+	});
+
+	test('bulk archive reports a provider batch failure without suppressing another provider', async () => {
+		const first = stubSession({ sessionId: 'first', providerId: 'test' });
+		const second = stubSession({ sessionId: 'second', providerId: 'other' });
+		const failure = new Error('provider disconnected');
+		const provider = new class extends TestSessionsProvider {
+			override async archiveSessions(): Promise<readonly PromiseSettledResult<void>[]> {
+				throw failure;
+			}
+		}(first);
+		const otherProvider = new class extends TestSessionsProvider {
+			override readonly id = 'other';
+		}(second);
+		const { service } = createSessionsManagementService(first, disposables, [provider, otherProvider]);
+		const archived: string[] = [];
+		disposables.add(service.onDidArchiveSession(session => archived.push(session.sessionId)));
+
+		const results = await service.archiveSessions([first, second]);
+
+		assert.deepStrictEqual({ results, archived }, {
+			results: [{ status: 'rejected', reason: failure }, { status: 'fulfilled', value: undefined }],
+			archived: ['second'],
+		});
+	});
+
 	test('openSession waits for a loading session before opening chat content', async () => {
 		const loading = observableValue('loading', true);
 		const session = stubSession({ sessionId: 'loading', providerId: 'test', loading });
@@ -2694,15 +3758,15 @@ suite('SessionsManagementService', () => {
 
 		const openPromise = view.openChat(target, peer.resource);
 		await Promise.resolve();
-		view.collapseToSession(view.activeSession.get());
+		view.collapseToPane(view.activePane.get()!);
 
 		loading.set(false, undefined);
 		await openPromise;
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(session => session?.sessionId),
-			active: view.activeSession.get()?.sessionId,
-			activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+			visible: slotSessionsOf(view).map(session => session?.sessionId),
+			active: activeSessionOf(view)?.sessionId,
+			activeChat: activeChatOf(view)?.resource.toString(),
 		}, {
 			visible: ['target'],
 			active: 'target',
@@ -2735,7 +3799,7 @@ suite('SessionsManagementService', () => {
 			await view.openSession(session.resource);
 
 			assert.deepStrictEqual(
-				{ readBeforeActive, readWhileActive: session.isRead.get(), activeId: view.activeSession.get()?.sessionId, readChanges },
+				{ readBeforeActive, readWhileActive: session.isRead.get(), activeId: activeSessionOf(view)?.sessionId, readChanges },
 				{ readBeforeActive: false, readWhileActive: false, activeId: 'unread', readChanges: [] },
 			);
 		});
@@ -3105,7 +4169,7 @@ suite('SessionsManagementService', () => {
 			peerIsRead.set(false, undefined);
 
 			assert.deepStrictEqual({
-				activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+				activeChat: activeChatOf(view)?.resource.toString(),
 				mainIsRead: mainIsRead.get(),
 				peerIsReadAfterOpen,
 				peerIsReadAfterStaleEcho,
@@ -3131,7 +4195,7 @@ suite('SessionsManagementService', () => {
 			await view.openSession(other.resource);
 
 			assert.deepStrictEqual(
-				{ activeId: view.activeSession.get()?.sessionId, otherRead: session.isRead.get(), readChanges },
+				{ activeId: activeSessionOf(view)?.sessionId, otherRead: session.isRead.get(), readChanges },
 				{ activeId: 'other', otherRead: false, readChanges: [] },
 			);
 		});
@@ -3215,7 +4279,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			activeCustomView: customViewService.activeCustomView.get()?.id,
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 		}, {
 			activeCustomView: 'test.customView',
 			activeSession: undefined,
@@ -3237,12 +4301,52 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			activeCustomView: customViewService.activeCustomView.get()?.id,
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 		}, {
 			activeCustomView: 'test.customView',
 			activeSession: undefined,
 		});
 	});
+
+	for (const end of ['archiving', 'removing'] as const) {
+		for (const focusInSession of [false, true]) {
+			test(`${end} the active session ${focusInSession ? 'moves focus out of its view into the new session' : 'leaves focus outside the grid, such as in the sessions list'}`, async () => {
+				const isArchived = observableValue('isArchived', false);
+				const session = stubSession({ sessionId: 'active', providerId: 'test', isArchived });
+				const draft = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), isQuickChat: constObservable(true) });
+				const onDidChangeSessions = disposables.add(new Emitter<ISessionChangeEvent>());
+				const provider = new class extends TestSessionsProvider {
+					override readonly onDidChangeSessions = onDidChangeSessions.event;
+					override readonly supportsQuickChats = true;
+					override createQuickChat(): ISession { return draft; }
+				}(session);
+				const { view, sessionsPartService } = createSessionsManagementService(session, disposables, provider);
+				await view.openSession(session.resource);
+				sessionsPartService.focusedSessionView = focusInSession ? new class extends mock<SessionView>() { }() : undefined;
+				const focusTarget = mainWindow.document.body.appendChild(mainWindow.document.createElement('button'));
+				disposables.add(toDisposable(() => focusTarget.remove()));
+				focusTarget.focus();
+				sessionsPartService.focusedSessions.length = 0;
+
+				if (end === 'archiving') {
+					isArchived.set(true, undefined);
+				} else {
+					onDidChangeSessions.fire({ added: [], removed: [session], changed: [] });
+				}
+				await timeout(0);
+				// As the new-session composer does once it shows: it creates its draft on its own
+				view.openQuickChat(undefined, true);
+
+				assert.deepStrictEqual({
+					active: activeSessionOf(view)?.sessionId,
+					focused: sessionsPartService.focusedSessions,
+				}, {
+					active: 'draft',
+					focused: focusInSession ? [undefined, 'draft'] : [],
+				});
+			});
+		}
+	}
 
 	test('automatic no-fallback removal stays inert during pending explicit navigation', async () => {
 		const active = stubSession({ sessionId: 'active', providerId: 'test' });
@@ -3270,7 +4374,7 @@ suite('SessionsManagementService', () => {
 		targetResolution.complete(undefined);
 		await openTarget;
 
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'target');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'target');
 	});
 
 	test('removing the active session with a fallback keeps the custom view open', async () => {
@@ -3291,7 +4395,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			activeCustomView: customViewService.activeCustomView.get()?.id,
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 		}, {
 			activeCustomView: 'test.customView',
 			activeSession: 'fallback',
@@ -3303,11 +4407,11 @@ suite('SessionsManagementService', () => {
 		const { view } = createSessionsManagementService(session, disposables);
 
 		await view.openSession(session.resource);
-		assert.deepStrictEqual(view.visibleSessions.get().map(s => s?.sessionId ?? null), ['active']);
+		assert.deepStrictEqual(slotSessionsOf(view).map(s => s?.sessionId ?? null), ['active']);
 
 		await view.openNewSession({ toSide: true });
-		assert.deepStrictEqual(view.visibleSessions.get().map(s => s?.sessionId ?? null), ['active', null]);
-		assert.strictEqual(view.activeSession.get(), undefined);
+		assert.deepStrictEqual(slotSessionsOf(view).map(s => s?.sessionId ?? null), ['active', null]);
+		assert.strictEqual(activeSessionOf(view), undefined);
 	});
 
 	test('openNewSession with toSide places an empty composer beside the active quick-chat draft', async () => {
@@ -3326,8 +4430,8 @@ suite('SessionsManagementService', () => {
 		const result = await view.openNewSession({ toSide: true });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(session => session?.sessionId ?? null),
-			active: view.activeSession.get(),
+			visible: slotSessionsOf(view).map(session => session?.sessionId ?? null),
+			active: activeSessionOf(view),
 			preservedDraft: service.newSession.get()?.sessionId,
 			result: result.session,
 		}, {
@@ -3360,7 +4464,7 @@ suite('SessionsManagementService', () => {
 			view.openQuickChat(undefined, preserveNavigation, preserveFocus);
 
 			assert.deepStrictEqual({
-				activeSession: view.activeSession.get()?.sessionId,
+				activeSession: activeSessionOf(view)?.sessionId,
 				preservedNavigation: view.navigationRequest.get() === navigation,
 				focused: sessionsPartService.focusedSessions,
 			}, {
@@ -3419,8 +4523,8 @@ suite('SessionsManagementService', () => {
 
 			assert.deepStrictEqual({
 				draft: service.newSession.get()?.sessionId,
-				active: view.activeSession.get()?.sessionId,
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
+				active: activeSessionOf(view)?.sessionId,
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
 				deleted, replacements, customView,
 				navigationPreserved: view.navigationRequest.get() === navigation,
 				focused: sessionsPartService.focusedSessions,
@@ -3442,7 +4546,7 @@ suite('SessionsManagementService', () => {
 			await view.openNewSession({ preserveCustomView });
 			const first = customViewService.activeCustomView.get()?.id;
 			await view.openNewSession({ preserveCustomView });
-			assert.deepStrictEqual({ first, repeated: customViewService.activeCustomView.get()?.id, active: view.activeSession.get()?.sessionId, focused: sessionsPartService.focusedSessions }, {
+			assert.deepStrictEqual({ first, repeated: customViewService.activeCustomView.get()?.id, active: activeSessionOf(view)?.sessionId, focused: sessionsPartService.focusedSessions }, {
 				first: preserveCustomView ? 'test.customView' : undefined,
 				repeated: preserveCustomView ? 'test.customView' : undefined,
 				active: preserveCustomView ? 'active' : undefined,
@@ -3478,7 +4582,7 @@ suite('SessionsManagementService', () => {
 			const result = await view.openNewSession({ folderUri, preserveCustomView: true });
 			assert.deepStrictEqual({
 				trustRequests, creates, trustDeclined: result.trustDeclined, draft: service.newSession.get()?.sessionId,
-				active: view.activeSession.get()?.sessionId, visible: view.visibleSessions.get().map(session => session?.sessionId),
+				active: activeSessionOf(view)?.sessionId, visible: slotSessionsOf(view).map(session => session?.sessionId),
 				navigationPreserved: view.navigationRequest.get() === navigation,
 				customView: customViewService.activeCustomView.get()?.id, focused: sessionsPartService.focusedSessions,
 			}, {
@@ -3496,8 +4600,8 @@ suite('SessionsManagementService', () => {
 		await view.openNewSession();
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get(),
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view),
 		}, { visible: [null], active: undefined });
 	});
 
@@ -3515,12 +4619,12 @@ suite('SessionsManagementService', () => {
 		view.insertAt(middle, first.sessionId, 'right', false);
 		view.insertAt(last, middle.sessionId, 'right', false);
 		await view.openNewSession({ toSide: true });
-		const inserted = view.visibleSessions.get().map(s => s?.sessionId ?? null);
+		const inserted = slotSessionsOf(view).map(s => s?.sessionId ?? null);
 		await view.openNewSession({ toSide: true });
-		const repeated = view.visibleSessions.get().map(s => s?.sessionId ?? null);
+		const repeated = slotSessionsOf(view).map(s => s?.sessionId ?? null);
 		await view.openSession(last.resource);
 		await view.openNewSession({ toSide: true });
-		const movedRight = view.visibleSessions.get().map(s => s?.sessionId ?? null);
+		const movedRight = slotSessionsOf(view).map(s => s?.sessionId ?? null);
 		await view.openSession(first.resource);
 		await view.openNewSession({ toSide: true });
 
@@ -3528,8 +4632,8 @@ suite('SessionsManagementService', () => {
 			inserted,
 			repeated,
 			movedRight,
-			movedLeft: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get(),
+			movedLeft: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view),
 		}, {
 			inserted: ['first', null, 'middle', 'last'],
 			repeated: ['first', null, 'middle', 'last'],
@@ -3555,8 +4659,8 @@ suite('SessionsManagementService', () => {
 		await view.openNewSession();
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get(),
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view),
 		}, {
 			visible: ['first', null, 'last'],
 			active: undefined,
@@ -3576,8 +4680,8 @@ suite('SessionsManagementService', () => {
 		await view.openNewSession({ toSide: true });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get()?.sessionId ?? null,
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			visible: ['active', null],
 			active: null,
@@ -3604,11 +4708,11 @@ suite('SessionsManagementService', () => {
 		const { view } = createSessionsManagementService(session, disposables, provider);
 
 		await view.openSession(session.resource);
-		assert.deepStrictEqual(view.visibleSessions.get().map(s => s?.sessionId ?? null), ['active']);
+		assert.deepStrictEqual(slotSessionsOf(view).map(s => s?.sessionId ?? null), ['active']);
 
 		await view.openNewSession({ folderUri, toSide: true });
-		assert.deepStrictEqual(view.visibleSessions.get().map(s => s?.sessionId ?? null), ['active', 'new-draft']);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'new-draft');
+		assert.deepStrictEqual(slotSessionsOf(view).map(s => s?.sessionId ?? null), ['active', 'new-draft']);
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'new-draft');
 	});
 
 	test('openNewSession requires Dev Container execution before activating the draft', async () => {
@@ -3637,7 +4741,7 @@ suite('SessionsManagementService', () => {
 		}(newDraftSession);
 		const { view } = createSessionsManagementService(newDraftSession, disposables, provider);
 		disposables.add(autorun(reader => {
-			const session = view.activeSession.read(reader);
+			const session = activeSessionOf(view, reader);
 			if (session) {
 				events.push(`activate:${session.sessionId}`);
 			}
@@ -3648,7 +4752,7 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual({
 			events,
 			result: result.session?.sessionId,
-			active: view.activeSession.get()?.sessionId,
+			active: activeSessionOf(view)?.sessionId,
 		}, {
 			events: ['require:new-draft:true', 'activate:new-draft'],
 			result: 'new-draft',
@@ -3679,10 +4783,26 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			activeCustomView: customViewService.activeCustomView.get()?.id,
-			activeChat: view.activeSession.get()?.activeChat.get()?.resource.toString(),
+			activeChat: activeChatOf(view)?.resource.toString(),
 		}, {
 			activeCustomView: 'test.customView',
 			activeChat: stubChat.resource.toString(),
+		});
+	});
+
+	test('records explicit custom view opens as navigation, but not restored ones', async () => {
+		const session = stubSession({ sessionId: 'active', providerId: 'test' });
+		const storage = disposables.add(new InMemoryStorageService());
+		storage.store('sessions.activeCustomView', 'test.customView', StorageScope.WORKSPACE, StorageTarget.MACHINE);
+		const { customViewService, view } = createSessionsManagementService(session, disposables, undefined, undefined, undefined, undefined, undefined, storage);
+
+		disposables.add(customViewService.registerCustomView({ id: 'test.customView', ctor: new SyncDescriptor(TestCustomView) }));
+		const restored = { view: customViewService.activeCustomViewOpen.get()?.source, navigated: view.navigationRequest.get() !== undefined };
+		customViewService.showCustomView('test.customView');
+
+		assert.deepStrictEqual({ restored, explicitNavigated: view.navigationRequest.get() !== undefined }, {
+			restored: { view: 'restore', navigated: false },
+			explicitNavigated: true,
 		});
 	});
 
@@ -3719,6 +4839,87 @@ suite('SessionsManagementService', () => {
 	});
 
 	suite('session navigation', () => {
+		for (const surface of ['customView', 'canvas'] as const) {
+			test(`restores a saved quick-chat draft above a ${surface} without an intermediate composer or lost history`, async () => {
+				const quickChat = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), isQuickChat: constObservable(true) });
+				let creations = 0;
+				const provider = new class extends TestSessionsProvider {
+					override readonly supportsQuickChats = true;
+					override createQuickChat(): ISession { creations++; return quickChat; }
+				}(quickChat);
+				const { service, view, customViewService, canvasService } = createSessionsManagementService(quickChat, disposables, provider);
+				const drafts = disposables.add(new SessionDraftsService(
+					disposables.add(new InMemoryStorageService()),
+					new TestConfigurationService({ [SESSIONS_DRAFTS_ENABLED_SETTING]: true }),
+					view, service, new TestDialogService(),
+					upcastPartial<INotificationService>({ error: error => assert.fail(String(error)) }),
+					new NullLogService(),
+					upcastPartial<ISessionGroupsService>({ getPendingNewSessionGroup: () => undefined, setPendingNewSessionGroup: () => { } }),
+					upcastPartial<IChatEntitlementService>({ sentiment: {}, onDidChangeSentiment: Event.None }),
+					disposables.add(new TestLifecycleService()),
+				));
+				const composer = drafts.createComposer();
+				const saved = drafts.save({ inputText: 'saved prompt', attachments: [] }, {});
+				disposables.add(drafts.registerComposer(composer, async draft => {
+					view.openQuickChat(undefined, true);
+					composer.updateInput(draft.input);
+				}, () => { }));
+				if (surface === 'customView') {
+					showTestCustomView(customViewService, disposables);
+				} else {
+					disposables.add(canvasService.registerCanvas(upcastPartial<IWindowCanvasDescriptor>({ id: 'test.canvas' })));
+					await canvasService.openCanvas('test.canvas');
+				}
+				const destination = () => customViewService.activeCustomView.get()?.id ?? canvasService.activeCanvasOpen.get()?.id ?? composer.id;
+				await drafts.open(saved.id);
+				const opened = destination();
+				await view.openPreviousSession();
+				const previous = destination();
+				await view.openNextSession();
+				assert.deepStrictEqual({ opened, previous, next: destination(), creations, input: composer.input.inputText }, {
+					opened: saved.id, previous: surface === 'customView' ? 'test.customView' : 'test.canvas', next: saved.id, creations: 1, input: 'saved prompt',
+				});
+			});
+		}
+
+		test('restores saved drafts through a disposable opener without promoting MRU', async () => {
+			const first = stubSession({ sessionId: 'first', providerId: 'test', status: constObservable(SessionStatus.Completed) });
+			const second = stubSession({ sessionId: 'second', providerId: 'test', status: constObservable(SessionStatus.Completed) });
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return [first, second]; }
+			}(first);
+			const { view } = createSessionsManagementService(first, disposables, provider);
+			const restored: string[] = [];
+			const registration = disposables.add(view.registerSavedDraftOpener(async (id, token) => {
+				restored.push(id);
+				view.setCurrentDraftId(id);
+				await view.openNewSession({ preserveNavigation: true }, token);
+				return true;
+			}));
+			await view.openSession(first.resource);
+			view.setCurrentDraftId('saved');
+			await view.openNewSession();
+			await view.openSession(second.resource);
+			const recentBefore = view.getRecentlyOpenedSessions().recent.map(session => session.sessionId);
+			await view.openPreviousSession();
+			const draftActive = activeSessionOf(view) === undefined;
+			await view.openPreviousSession();
+			const previous = activeSessionOf(view)?.sessionId;
+			await view.openNextSession();
+			await view.openNextSession();
+			const forward = activeSessionOf(view)?.sessionId;
+			const recentAfter = view.getRecentlyOpenedSessions().recent.map(session => session.sessionId);
+			registration.dispose();
+			await view.openPreviousSession();
+			assert.deepStrictEqual({
+				restored, draftActive, previous, forward, recentBefore, recentAfter,
+				afterDisposal: activeSessionOf(view)?.sessionId,
+			}, {
+				restored: ['saved', 'saved'], draftActive: true, previous: 'first', forward: 'second',
+				recentBefore: ['second', 'first'], recentAfter: ['second', 'first'], afterDisposal: 'first',
+			});
+		});
+
 		test('visits custom views and the composer without recording the covered session again', async () => {
 			const first = stubSession({ sessionId: 'first', providerId: 'test', status: constObservable(SessionStatus.Completed) });
 			const second = stubSession({ sessionId: 'second', providerId: 'test', status: constObservable(SessionStatus.Completed) });
@@ -3726,7 +4927,7 @@ suite('SessionsManagementService', () => {
 				override getSessions(): ISession[] { return [first, second]; }
 			}(first);
 			const { customViewService, view, contextKeyService } = createSessionsManagementService(first, disposables, provider);
-			const destination = () => customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.sessionId ?? 'newSession';
+			const destination = () => customViewService.activeCustomView.get()?.id ?? activeSessionOf(view)?.sessionId ?? 'newSession';
 
 			await view.openSession(first.resource);
 			showTestCustomView(customViewService, disposables);
@@ -3769,7 +4970,7 @@ suite('SessionsManagementService', () => {
 				const { customViewService, view, contextKeyService } = createSessionsManagementService(first, disposables, provider);
 				disposables.add(customViewService.registerCustomView({ id: 'test.customView', ctor: new SyncDescriptor(TestCustomView) }));
 				const open = async () => newSession ? view.openNewSession() : customViewService.showCustomView('test.customView');
-				const destination = () => customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.sessionId ?? 'newSession';
+				const destination = () => customViewService.activeCustomView.get()?.id ?? activeSessionOf(view)?.sessionId ?? 'newSession';
 
 				await view.openSession(first.resource);
 				await open();
@@ -3823,14 +5024,14 @@ suite('SessionsManagementService', () => {
 				deferResolution = false;
 				resolution.complete(undefined);
 				await navigating;
-				const afterResolution = customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.sessionId ?? 'newSession';
+				const afterResolution = customViewService.activeCustomView.get()?.id ?? activeSessionOf(view)?.sessionId ?? 'newSession';
 				const canGoForward = contextKeyService.getContextKeyValue('sessionsCanGoForward');
 				await view.openPreviousSession();
 
 				assert.deepStrictEqual({
 					afterResolution,
 					canGoForward,
-					previous: view.activeSession.get()?.sessionId,
+					previous: activeSessionOf(view)?.sessionId,
 					customView: customViewService.activeCustomView.get()?.id,
 				}, {
 					afterResolution: newSession ? 'newSession' : 'test.customView',
@@ -3855,7 +5056,7 @@ suite('SessionsManagementService', () => {
 				assert.deepStrictEqual({
 					previous,
 					customView: customViewService.activeCustomView.get()?.id,
-					session: view.activeSession.get()?.sessionId,
+					session: activeSessionOf(view)?.sessionId,
 				}, {
 					previous: 'test.customView',
 					customView: undefined,
@@ -3892,20 +5093,20 @@ suite('SessionsManagementService', () => {
 				} else {
 					showTestCustomView(customViewService, disposables);
 				}
-				const afterNavigation = customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.sessionId ?? 'newSession';
+				const afterNavigation = customViewService.activeCustomView.get()?.id ?? activeSessionOf(view)?.sessionId ?? 'newSession';
 				await view.openSession(third.resource);
 				resolution.complete(undefined);
 				await navigating;
-				const afterResolution = view.activeSession.get()?.sessionId;
+				const afterResolution = activeSessionOf(view)?.sessionId;
 				await view.openPreviousSession();
-				const previousView = customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.sessionId ?? 'newSession';
+				const previousView = customViewService.activeCustomView.get()?.id ?? activeSessionOf(view)?.sessionId ?? 'newSession';
 				await view.openPreviousSession();
 
 				assert.deepStrictEqual({
 					afterNavigation,
 					afterResolution,
 					previousView,
-					previous: view.activeSession.get()?.sessionId,
+					previous: activeSessionOf(view)?.sessionId,
 				}, {
 					afterNavigation: newSession ? 'newSession' : 'test.customView',
 					afterResolution: 'third',
@@ -3926,7 +5127,7 @@ suite('SessionsManagementService', () => {
 					chats, mainChat: constObservable(firstChat), loading, capabilities: constObservable({ supportsMultipleChats: true }),
 				});
 				const { customViewService, view, contextKeyService } = createSessionsManagementService(session, disposables);
-				const destination = () => customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.activeChat.get().resource.toString() ?? 'newSession';
+				const destination = () => customViewService.activeCustomView.get()?.id ?? activeChatOf(view)?.resource.toString() ?? 'newSession';
 
 				await view.openChat(session, firstChat.resource);
 				showTestCustomView(customViewService, disposables);
@@ -3988,7 +5189,7 @@ suite('SessionsManagementService', () => {
 						openChatToSide: resource => view.openChat(target, resource),
 						reopenChat: async () => { },
 					}));
-					const destination = () => customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.activeChat.get().resource.toString() ?? 'newSession';
+					const destination = () => customViewService.activeCustomView.get()?.id ?? activeChatOf(view)?.resource.toString() ?? 'newSession';
 
 					await view.openSession(first.resource);
 					showTestCustomView(customViewService, disposables);
@@ -4044,7 +5245,7 @@ suite('SessionsManagementService', () => {
 				openChatToSide: resource => view.openChat(target, resource),
 				reopenChat: async () => { },
 			}));
-			const destination = () => customViewService.activeCustomView.get()?.id ?? view.activeSession.get()?.activeChat.get().resource.toString() ?? 'newSession';
+			const destination = () => customViewService.activeCustomView.get()?.id ?? activeChatOf(view)?.resource.toString() ?? 'newSession';
 
 			await view.openChat(target, peer.resource);
 			await view.openSessionToSide(first);
@@ -4093,7 +5294,7 @@ suite('SessionsManagementService', () => {
 
 			assert.deepStrictEqual({
 				customView: customViewService.activeCustomView.get()?.id,
-				chat: view.activeSession.get()?.activeChat.get().resource.toString(),
+				chat: activeChatOf(view)?.resource.toString(),
 				refocused: sessionsPartService.focusedSessions.length > focusCount,
 			}, { customView: 'test.customView', chat: mainChat.resource.toString(), refocused: false });
 		});
@@ -4113,12 +5314,12 @@ suite('SessionsManagementService', () => {
 			view.showSession(legacy.resource);
 			await view.openSession(next.resource);
 			await view.openPreviousSession();
-			const previous = view.activeSession.get()?.sessionId;
+			const previous = activeSessionOf(view)?.sessionId;
 			await view.openNextSession();
 
 			assert.deepStrictEqual({
 				previous,
-				next: view.activeSession.get()?.sessionId,
+				next: activeSessionOf(view)?.sessionId,
 				recent: view.getRecentlyOpenedSessions().recent.map(session => session.sessionId),
 			}, { previous: 'replacement', next: 'next', recent: ['next', 'legacy'] });
 		});
@@ -4142,7 +5343,7 @@ suite('SessionsManagementService', () => {
 			await opening;
 
 			assert.deepStrictEqual({
-				active: view.activeSession.get()?.sessionId,
+				active: activeSessionOf(view)?.sessionId,
 				recent: view.getRecentlyOpenedSessions().recent.map(session => session.sessionId),
 			}, { active: undefined, recent: [] });
 		});
@@ -4164,7 +5365,7 @@ suite('SessionsManagementService', () => {
 				const opened = {
 					canvas: canvasService.activeCanvasOpen.get(),
 					focused: [...sessionsPartService.focusedSessions],
-					visible: view.visibleSessions.get().map(session => session?.sessionId),
+					visible: slotSessionsOf(view).map(session => session?.sessionId),
 				};
 				await view.openPreviousSession();
 				const back = canvasService.activeCanvasOpen.get()?.id;
@@ -4173,7 +5374,7 @@ suite('SessionsManagementService', () => {
 				assert.deepStrictEqual({
 					opened, back,
 					canvas: canvasService.activeCanvasOpen.get(),
-					chat: view.activeSession.get()?.activeChat.get().resource.toString(),
+					chat: activeChatOf(view)?.resource.toString(),
 					canGoForward: contextKeyService.getContextKeyValue('sessionsCanGoForward'),
 					recent: view.getRecentlyOpenedSessions().recent.map(session => session.sessionId),
 				}, {
@@ -4206,7 +5407,7 @@ suite('SessionsManagementService', () => {
 					assert.deepStrictEqual({
 						visible: layoutService.isVisible(Parts.SESSIONS_PART),
 						canvas: canvasService.activeCanvasOpen.get(),
-						chat: view.activeSession.get()?.activeChat.get().resource.toString(),
+						chat: activeChatOf(view)?.resource.toString(),
 						focused: sessionsPartService.focusedSessions,
 					}, { visible: true, canvas: undefined, chat: (target === 'session' ? main : peer).resource.toString(), focused: preserveFocus ? [] : ['session'] });
 				});
@@ -4273,7 +5474,7 @@ suite('SessionsManagementService', () => {
 			const opened = canvasService.activeCanvasOpen.get()?.id;
 			await view.openPreviousSession();
 			assert.deepStrictEqual({
-				opened, active: view.activeSession.get()?.sessionId,
+				opened, active: activeSessionOf(view)?.sessionId,
 				canvas: canvasService.activeCanvasOpen.get(),
 				recent: view.getRecentlyOpenedSessions().recent.map(session => session.sessionId),
 			}, { opened: 'inbox', active: undefined, canvas: undefined, recent: [] });
@@ -4281,13 +5482,14 @@ suite('SessionsManagementService', () => {
 
 		test('focusing an already-visible session leaves canvas navigation without replacing its pane', async () => {
 			const session = stubSession({ sessionId: 'session', providerId: 'test', status: constObservable(SessionStatus.Completed) });
-			const { view, canvasService, focusSession } = createSessionsManagementService(session, disposables);
+			const { view, canvasService, focusPane } = createSessionsManagementService(session, disposables);
 			disposables.add(canvasService.registerCanvas(upcastPartial<IWindowCanvasDescriptor>({ id: 'inbox' })));
 			await view.openSession(session.resource);
-			const active = view.activeSession.get();
+			const active = view.activePane.get();
+			const activeSession = activeSessionOf(view);
 			await canvasService.openCanvas('inbox');
-			focusSession.fire(session.sessionId);
-			const unchanged = active === view.activeSession.get();
+			focusPane.fire(view.activePane.get()!.id);
+			const unchanged = !!active && active === view.activePane.get() && activeSession === activeSessionOf(view);
 			await view.openPreviousSession();
 			assert.deepStrictEqual({ unchanged, canvas: canvasService.activeCanvasOpen.get()?.id }, { unchanged: true, canvas: 'inbox' });
 		});
@@ -4348,8 +5550,8 @@ suite('SessionsManagementService', () => {
 				await restoring;
 				const covered = {
 					visible: layoutService.isVisible(Parts.SESSIONS_PART),
-					sessions: view.visibleSessions.get().map(session => ({ id: session?.sessionId, sticky: session?.sticky.get() })),
-					active: view.activeSession.get()?.sessionId,
+					sessions: view.slotPanes.get().map(pane => ({ id: pane.session.get()?.sessionId, sticky: pane.session.get() ? pane.sticky.get() : undefined })),
+					active: activeSessionOf(view)?.sessionId,
 					focused: [...sessionsPartService.focusedSessions],
 					canvas: canvasService.navigationRequest.get()?.id,
 					sameNavigation: view.navigationRequest.get() === navigation,
@@ -4360,7 +5562,7 @@ suite('SessionsManagementService', () => {
 					covered,
 					returned: {
 						visible: layoutService.isVisible(Parts.SESSIONS_PART),
-						sessions: view.visibleSessions.get().map(session => session?.sessionId),
+						sessions: slotSessionsOf(view).map(session => session?.sessionId),
 						focused: sessionsPartService.focusedSessions,
 						canvas: canvasService.activeCanvasOpen.get(),
 					},
@@ -4387,7 +5589,7 @@ suite('SessionsManagementService', () => {
 			sessionsPartService.focusedSessions.length = 0;
 			await view.openSessionToSide(second, { preserveFocus: true });
 			const opened = {
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
 				focused: [...sessionsPartService.focusedSessions],
 			};
 			await view.openPreviousSession();
@@ -4416,7 +5618,7 @@ suite('SessionsManagementService', () => {
 			await view.openPreviousSession();
 
 			assert.deepStrictEqual({
-				active: view.activeSession.get()?.sessionId,
+				active: activeSessionOf(view)?.sessionId,
 				draftPreserved: service.newSession.get() === draft,
 				canGoBack: contextKeyService.getContextKeyValue('sessionsCanGoBack'),
 				canGoForward: contextKeyService.getContextKeyValue('sessionsCanGoForward'),
@@ -4440,7 +5642,7 @@ suite('SessionsManagementService', () => {
 		await view.openNewSession();
 		await view.openNewSession();
 
-		assert.deepStrictEqual({ tokens, activeSession: view.activeSession.get() }, {
+		assert.deepStrictEqual({ tokens, activeSession: activeSessionOf(view) }, {
 			tokens: [request.token, CancellationToken.None, CancellationToken.None],
 			activeSession: undefined,
 		});
@@ -4465,7 +5667,7 @@ suite('SessionsManagementService', () => {
 
 		await view.openNewSession({ folderUri, preserveNavigation: true });
 		const draftCreation = {
-			sessionId: view.activeSession.get()?.sessionId,
+			sessionId: activeSessionOf(view)?.sessionId,
 			preservedNavigation: view.navigationRequest.get() === initialNavigation,
 		};
 		await view.openNewSession();
@@ -4474,6 +5676,101 @@ suite('SessionsManagementService', () => {
 			draftCreation: { sessionId: 'draft', preservedNavigation: true },
 			explicitNavigation: true,
 		});
+	});
+
+	suite('composer drafts created in the background', () => {
+		const folderUri = URI.file('/test/workspace');
+		const workspace: ISessionWorkspace = {
+			uri: folderUri, label: 'workspace', icon: Codicon.vm,
+			folders: [{ root: folderUri, workingDirectory: folderUri, name: 'workspace', description: undefined }],
+			requiresWorkspaceTrust: false, isVirtualWorkspace: false,
+		};
+
+		function createBackgroundHarness() {
+			const drafts = ['draft', 'replacement'].map(sessionId => stubSession({
+				sessionId, providerId: 'test', workspace: constObservable(workspace), status: constObservable(SessionStatus.Untitled),
+			}));
+			const other = stubSession({ sessionId: 'other', providerId: 'test' });
+			let created = 0;
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return [other]; }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+				override createNewSession(): ISession { return drafts[created++]; }
+			}(drafts[0]);
+			const harness = createSessionsManagementService(drafts[0], disposables, provider);
+			disposables.add(harness.canvasService.registerCanvas(upcastPartial<IWindowCanvasDescriptor>({ id: 'inbox' })));
+			return { ...harness, other };
+		}
+
+		for (const { background, focusInSlot } of [{ background: false, focusInSlot: false }, { background: true, focusInSlot: false }, { background: true, focusInSlot: true }]) {
+			test(`a draft takes the active new-session slot, moving focus into it unless created in the background outside it (background: ${background}, focusInSlot: ${focusInSlot})`, async () => {
+				const { view, sessionsPartService } = createBackgroundHarness();
+				await view.openNewSession();
+				const slotView = new class extends mock<SessionView>() { }();
+				sessionsPartService.sessionViews.set(undefined, slotView);
+				sessionsPartService.focusedSessionView = focusInSlot ? slotView : undefined;
+				sessionsPartService.focusedSessions.length = 0;
+
+				await view.openNewSession({ folderUri, preserveNavigation: true, background });
+
+				assert.deepStrictEqual({ activeSession: activeSessionOf(view)?.sessionId, focused: sessionsPartService.focusedSessions }, {
+					activeSession: 'draft',
+					focused: background && !focusInSlot ? [] : ['draft'],
+				});
+			});
+		}
+
+		for (const draftShown of [true, false]) {
+			test(`a background draft replacement keeps another active pane active (draftShown: ${draftShown})`, async () => {
+				const { view, service, sessionsPartService, other } = createBackgroundHarness();
+				await view.openSession(other.resource);
+				if (draftShown) {
+					await view.openNewSession({ folderUri, toSide: true });
+					await view.openSession(other.resource);
+				}
+				sessionsPartService.focusedSessions.length = 0;
+				const navigation = view.navigationRequest.get();
+
+				await view.openNewSession({ folderUri, background: true });
+
+				assert.deepStrictEqual({
+					draft: service.newSession.get()?.sessionId,
+					active: activeSessionOf(view)?.sessionId,
+					visible: slotSessionsOf(view).map(session => session?.sessionId),
+					focused: sessionsPartService.focusedSessions,
+					navigationPreserved: view.navigationRequest.get() === navigation,
+				}, {
+					draft: draftShown ? 'replacement' : 'draft',
+					active: 'other',
+					visible: draftShown ? ['other', 'replacement'] : ['other'],
+					focused: [],
+					navigationPreserved: true,
+				});
+			});
+		}
+
+		for (const cover of ['customView', 'canvas'] as const) {
+			test(`a background draft keeps the ${cover} shown`, async () => {
+				const { view, customViewService, canvasService, sessionsPartService } = createBackgroundHarness();
+				await view.openNewSession();
+				if (cover === 'customView') {
+					showTestCustomView(customViewService, disposables);
+				} else {
+					await canvasService.openCanvas('inbox');
+				}
+				sessionsPartService.focusedSessions.length = 0;
+
+				await view.openNewSession({ folderUri, background: true });
+				const shown = { customView: customViewService.activeCustomView.get()?.id, canvas: canvasService.activeCanvasOpen.get()?.id };
+				customViewService.hideCustomView();
+
+				assert.deepStrictEqual({ shown, active: activeSessionOf(view)?.sessionId, focused: sessionsPartService.focusedSessions }, {
+					shown: cover === 'customView' ? { customView: 'test.customView', canvas: undefined } : { customView: undefined, canvas: 'inbox' },
+					active: 'draft',
+					focused: [],
+				});
+			});
+		}
 	});
 
 	test('does not change active session when added session is not displayed in any widget', async () => {
@@ -4503,7 +5800,7 @@ suite('SessionsManagementService', () => {
 
 		// Open the original session so it becomes the active session
 		await view.openSession(originalSession.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'original');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'original');
 
 		// A new session appears but is NOT displayed in any widget
 		const otherSession = stubSession({ sessionId: 'other', providerId: 'test' });
@@ -4512,12 +5809,12 @@ suite('SessionsManagementService', () => {
 		onDidChangeSessions.fire({ added: [otherSession], removed: [], changed: [] });
 
 		// The active session should remain unchanged
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'original');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'original');
 	});
 
 	test('getSessionForChatResource returns the session that owns the chat', () => {
-		const chatA: IChat = { ...stubChat, resource: URI.parse('test:///chat-a') };
-		const chatB: IChat = { ...stubChat, resource: URI.parse('test:///CHAT-B') };
+		const chatA: IChat = { ...stubChat, resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/chat-a' }) };
+		const chatB: IChat = { ...stubChat, resource: URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/CHAT-B' }) };
 		const sessionA = stubSession({
 			sessionId: 'a',
 			providerId: 'test',
@@ -4536,16 +5833,49 @@ suite('SessionsManagementService', () => {
 		};
 		const { service } = createSessionsManagementService(sessionA, disposables, provider);
 
-		const ownedChat = service.getSessionForChatResource(URI.parse('test:///chat-b'));
+		const ownedChat = service.getSessionForChatResource(URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/chat-b' }));
 
 		assert.deepStrictEqual({
 			sessionId: ownedChat?.session.sessionId,
 			chat: ownedChat?.chat,
-			missing: service.getSessionForChatResource(URI.parse('test:///missing')),
+			missing: service.getSessionForChatResource(URI.from({ scheme: CASE_INSENSITIVE_SCHEME, path: '/missing' })),
 		}, {
 			sessionId: 'b',
 			chat: chatB,
 			missing: undefined,
+		});
+	});
+
+	test('getSessionForChatResource resolves an unpublished session during its first request', async () => {
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///first-request') };
+		const session = stubSession({
+			sessionId: 'draft',
+			providerId: 'test',
+			status: constObservable(SessionStatus.Untitled),
+			mainChat: constObservable(chat),
+		});
+		let duringRequest: { session: ISession; chat: IChat } | undefined;
+		let unknownDuringRequest: { session: ISession; chat: IChat } | undefined;
+		const provider = new class extends TestSessionsProvider {
+			override getSessions(): ISession[] { return []; }
+			override async sendRequest(): Promise<ISession> {
+				duringRequest = service.getSessionForChatResource(chat.resource);
+				unknownDuringRequest = service.getSessionForChatResource(URI.parse('test:///unknown'));
+				return session;
+			}
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+
+		await service.sendNewChatRequest(session, { query: 'Open a browser page' });
+
+		assert.deepStrictEqual({
+			duringRequest,
+			unknownDuringRequest,
+			afterRequest: service.getSessionForChatResource(chat.resource),
+		}, {
+			duringRequest: { session, chat },
+			unknownDuringRequest: undefined,
+			afterRequest: undefined,
 		});
 	});
 
@@ -4593,7 +5923,7 @@ suite('SessionsManagementService', () => {
 		await Promise.resolve();
 		await view.openNewSession({ preserveCustomView: true });
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().filter((s): s is NonNullable<typeof s> => !!s).map(s => s.sessionId),
+			visible: slotSessionsOf(view).filter((s): s is NonNullable<typeof s> => !!s).map(s => s.sessionId),
 			restoreComplete: view.initialRestoreComplete.get(),
 		}, {
 			visible: [],
@@ -4608,7 +5938,7 @@ suite('SessionsManagementService', () => {
 
 		await restorePromise;
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId),
+			visible: slotSessionsOf(view).map(s => s?.sessionId),
 			restoreComplete: view.initialRestoreComplete.get(),
 		}, {
 			visible: [targetSession.sessionId],
@@ -4649,7 +5979,7 @@ suite('SessionsManagementService', () => {
 		// First window: open the session, then simulate shutdown (flush storage).
 		const first = makeService();
 		await first.view.openSession(session.resource);
-		assert.strictEqual(first.view.activeSession.get()?.sessionId, 'x');
+		assert.strictEqual(activeSessionOf(first.view)?.sessionId, 'x');
 		await storage.flush();
 
 		// Second window: restore from persisted state.
@@ -4657,8 +5987,8 @@ suite('SessionsManagementService', () => {
 		await second.view.restoreVisibleSessions();
 
 		assert.deepStrictEqual({
-			visible: second.view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: second.view.activeSession.get()?.sessionId ?? null,
+			visible: slotSessionsOf(second.view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(second.view)?.sessionId ?? null,
 		}, {
 			visible: ['x'],
 			active: 'x',
@@ -4715,8 +6045,8 @@ suite('SessionsManagementService', () => {
 		await restorePromise;
 
 		assert.deepStrictEqual({
-			hasTarget: view.visibleSessions.get().some(s => s?.sessionId === 'target'),
-			active: view.activeSession.get()?.sessionId ?? null,
+			hasTarget: slotSessionsOf(view).some(s => s?.sessionId === 'target'),
+			active: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			hasTarget: true,
 			active: 'target',
@@ -4766,8 +6096,8 @@ suite('SessionsManagementService', () => {
 		await restorePromise;
 
 		assert.deepStrictEqual({
-			hasTarget: view.visibleSessions.get().some(session => session?.sessionId === 'target'),
-			active: view.activeSession.get()?.sessionId,
+			hasTarget: slotSessionsOf(view).some(session => session?.sessionId === 'target'),
+			active: activeSessionOf(view)?.sessionId,
 		}, {
 			hasTarget: false,
 			active: 'fresh',
@@ -4802,15 +6132,15 @@ suite('SessionsManagementService', () => {
 
 		// Make the established session active.
 		await view.openSession(openSession.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'open');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'open');
 
 		// Opening a new session view inherits the active session's workspace.
 		view.openNewSession();
 
 		assert.deepStrictEqual({
 			createdFor: createdFolderUri?.toString() ?? null,
-			activeSession: view.activeSession.get()?.sessionId ?? null,
-			activeWorkspace: view.activeSession.get()?.workspace.get()?.folders[0]?.root.toString() ?? null,
+			activeSession: activeSessionOf(view)?.sessionId ?? null,
+			activeWorkspace: activeSessionOf(view)?.workspace.get()?.folders[0]?.root.toString() ?? null,
 		}, {
 			createdFor: workspaceB.toString(),
 			activeSession: 'inherited',
@@ -4846,7 +6176,7 @@ suite('SessionsManagementService', () => {
 		const { view } = createSessionsManagementService(openSession, disposables, provider);
 
 		await view.openSession(openSession.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'open');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'open');
 
 		// Without the inherit option, no new session is created from the active
 		// session's workspace; the empty new-session view is shown instead.
@@ -4854,7 +6184,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			createNewSessionCalled,
-			activeSession: view.activeSession.get()?.sessionId ?? null,
+			activeSession: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			createNewSessionCalled: false,
 			activeSession: null,
@@ -4882,8 +6212,8 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			pendingSession: service.newSession.get()?.sessionId,
-			activeSession: view.activeSession.get()?.sessionId,
-			isQuickChat: view.activeSession.get()?.isQuickChat?.get(),
+			activeSession: activeSessionOf(view)?.sessionId,
+			isQuickChat: activeSessionOf(view)?.isQuickChat?.get(),
 		}, {
 			pendingSession: 'quick',
 			activeSession: 'quick',
@@ -5046,6 +6376,119 @@ suite('SessionsManagementService', () => {
 		});
 	});
 
+	test('openNewSession asks to trust all the folders of the session in one request, and creates no session when declined', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const open = async (answer: boolean, folders: readonly URI[] | undefined, workspaceConfig?: { uri: URI; name: string; folders: readonly URI[] }) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const requests: { uris: string[]; workspaceFile: string | undefined; messages: boolean }[] = [];
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+					// The trust service asks for those not yet trusted, and its dialog says one message or the other for them
+					requests.push({ uris: (options.uris ?? [options.uri]).map(uri => uri.path), workspaceFile: options.workspaceFile?.path, messages: !!options.message && !!options.pluralMessage });
+					return answer;
+				}
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, folders, workspaceConfig });
+			return { requests, trustDeclined: result.trustDeclined, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			folders: await open(true, [alpha, beta]),
+			// As an editor window trusts a workspace: its saved file with its folders, not an untitled one's
+			savedWorkspace: await open(true, undefined, { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			untitledWorkspace: await open(true, undefined, { uri: URI.file('/untitled-workspaces/1/workspace.code-workspace'), name: 'ab', folders: [alpha, beta] }),
+			// The Agents window wrote it itself, so only its folders are asked for
+			ownedWorkspace: await open(true, undefined, { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] }),
+			oneFolder: await open(true, undefined),
+			declined: await open(false, [alpha, beta]),
+		}, {
+			folders: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			savedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: '/ab.code-workspace', messages: true }], trustDeclined: false, created: true },
+			untitledWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			ownedWorkspace: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			oneFolder: { requests: [{ uris: ['/alpha'], workspaceFile: undefined, messages: true }], trustDeclined: false, created: true },
+			declined: { requests: [{ uris: ['/alpha', '/beta'], workspaceFile: undefined, messages: true }], trustDeclined: true, created: false },
+		});
+	});
+
+	test('openNewSession asks to trust the explicit folders over the workspace configuration\'s, as given, with its saved file', async () => {
+		const [alpha, beta, gamma] = ['/alpha', '/beta', '/gamma'].map(path => URI.file(path));
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+		const provider = new class extends TestSessionsProvider {
+			constructor() { super(session); }
+			override resolveWorkspace(): ISessionWorkspace { return workspace; }
+		};
+		const requests: { uri: string; uris: string[] | undefined; workspaceFile: string | undefined }[] = [];
+		const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+			override async requestResourcesTrust(options: ResourceTrustRequestOptions) {
+				requests.push({ uri: options.uri.path, uris: options.uris?.map(uri => uri.path), workspaceFile: options.workspaceFile?.path });
+				return true;
+			}
+		};
+		const { view } = createSessionsManagementService(session, disposables, provider, undefined, trustRequest);
+		await view.openNewSession({ folderUri: alpha, folders: [alpha, gamma, gamma], workspaceConfig: { uri: URI.file('/ab.code-workspace'), name: 'ab', folders: [alpha, beta] } });
+		assert.deepStrictEqual(requests, [{ uri: '/alpha', uris: ['/alpha', '/gamma', '/gamma'], workspaceFile: '/ab.code-workspace' }]);
+	});
+
+	test('openNewSession with promptForTrust: false reports trustRequired without prompting when any folder or saved workspace file is untrusted', async () => {
+		const alpha = URI.file('/alpha');
+		const beta = URI.file('/beta');
+		const savedFile = URI.file('/ab.code-workspace');
+		const workspace: ISessionWorkspace = {
+			uri: alpha, label: 'alpha', icon: Codicon.folder,
+			folders: [{ root: alpha, workingDirectory: alpha, name: 'alpha', description: undefined }],
+			requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+		};
+		const run = async (trustedUris: readonly URI[], options: Partial<IOpenNewSessionOptions>) => {
+			const session = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+			};
+			const trustedSet = new Set(trustedUris.map(uri => uri.toString()));
+			const trustManagement = new class extends TestWorkspaceTrustManagementService {
+				override async getUriTrustInfo(uri: URI) { return { uri, trusted: trustedSet.has(uri.toString()) }; }
+			};
+			let prompts = 0;
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust() { prompts++; return true; }
+			};
+			const { view } = createSessionsManagementService(session, disposables, provider, trustManagement, trustRequest);
+			const result = await view.openNewSession({ folderUri: alpha, promptForTrust: false, ...options });
+			return { prompts, trustDeclined: result.trustDeclined, trustRequired: result.trustRequired, created: !!result.session };
+		};
+
+		assert.deepStrictEqual({
+			untrustedFolder: await run([], {}),
+			partiallyTrustedFolders: await run([alpha], { folders: [alpha, beta] }),
+			untrustedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			fullyTrusted: await run([alpha, beta, savedFile], { workspaceConfig: { uri: savedFile, name: 'ab', folders: [alpha, beta] } }),
+			untrustedOwnedWorkspaceFile: await run([alpha, beta], { workspaceConfig: { uri: URI.file('/AgentsWorkspaces/1/AB.code-workspace'), name: 'AB', folders: [alpha, beta] } }),
+		}, {
+			untrustedFolder: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			partiallyTrustedFolders: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: true, created: false },
+			untrustedOwnedWorkspaceFile: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
+			fullyTrusted: { prompts: 0, trustDeclined: false, trustRequired: undefined, created: true },
+		});
+	});
+
 	test('cancelled openNewSession does not replace a newer draft after workspace trust resolves', async () => {
 		const staleFolder = URI.file('/stale');
 		const latestFolder = URI.file('/latest');
@@ -5094,7 +6537,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			createdFolders,
-			activeSessionId: view.activeSession.get()?.sessionId,
+			activeSessionId: activeSessionOf(view)?.sessionId,
 			latestSessionId: latestResult.session?.sessionId,
 			staleSessionId: staleResult.session?.sessionId,
 		}, {
@@ -5134,11 +6577,11 @@ suite('SessionsManagementService', () => {
 
 		// Compose an in-progress new session (pending draft) for workspace A.
 		view.openNewSession({ folderUri: workspaceA });
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'pending');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'pending');
 
 		// Navigate to the established session, which shares workspace A.
 		await view.openSession(openSession.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'open');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'open');
 
 		// Opening a new session view inherits workspace A and always creates a
 		// fresh draft for it (no workspace de-duplication).
@@ -5146,7 +6589,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			createNewSessionCount,
-			activeSession: view.activeSession.get()?.sessionId ?? null,
+			activeSession: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			createNewSessionCount: 2,
 			activeSession: 'pending',
@@ -5195,15 +6638,78 @@ suite('SessionsManagementService', () => {
 		await view.restoreVisibleSessions();
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			sticky: view.visibleSessions.get().map(s => s?.sticky.get() ?? false),
-			active: view.activeSession.get()?.sessionId,
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			sticky: view.slotPanes.get().map(pane => pane.sticky.get()),
+			active: activeSessionOf(view)?.sessionId,
 		}, {
 			visible: ['a', 'b', 'c'],
 			sticky: [true, false, false],
 			active: 'b',
 		});
 	});
+
+	for (const { timing, preserveCustomView } of [
+		{ timing: 'before', preserveCustomView: false },
+		{ timing: 'during', preserveCustomView: false },
+		{ timing: 'during', preserveCustomView: true },
+	] as const) {
+		test(`restoreVisibleSessions ${preserveCustomView ? 'does not surface the hidden' : 'retains the visible'} workspace draft created ${timing} startup restoration`, async () => {
+			const folderUri = URI.file('/project');
+			const workspace: ISessionWorkspace = {
+				uri: folderUri,
+				label: 'project',
+				icon: Codicon.folder,
+				folders: [{ root: folderUri, workingDirectory: folderUri, name: 'project', description: undefined }],
+				requiresWorkspaceTrust: false,
+				isVirtualWorkspace: false,
+			};
+			const draft = stubSession({
+				sessionId: 'workspace-draft',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Untitled),
+				workspace: constObservable(workspace),
+			});
+			const requests: { sessionId: string; chatResource: URI; query: string }[] = [];
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return []; }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+				override async sendRequest(sessionId: string, chatResource: URI, options: ISendRequestOptions): Promise<ISession> {
+					requests.push({ sessionId, chatResource, query: options.query });
+					return draft;
+				}
+			}(draft);
+			const { service, view } = createSessionsManagementService(draft, disposables, provider);
+			let restoring: Promise<void> | undefined;
+			if (timing === 'during') {
+				restoring = view.restoreVisibleSessions();
+			}
+			await view.openNewSession({ folderUri, preserveNavigation: true, preserveCustomView });
+			await (restoring ?? view.restoreVisibleSessions());
+
+			const active = activeSessionOf(view);
+			const restored = {
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				active: active?.sessionId,
+				workspace: active?.workspace.get(),
+				pending: service.newSession.get()?.sessionId,
+				restoreComplete: view.initialRestoreComplete.get(),
+			};
+			if (!preserveCustomView && active) {
+				await service.sendNewChatRequest(active, { query: 'hello' });
+			}
+
+			assert.deepStrictEqual({ restored, requests }, {
+				restored: {
+					visible: [preserveCustomView ? undefined : draft.sessionId],
+					active: preserveCustomView ? undefined : draft.sessionId,
+					workspace: preserveCustomView ? undefined : workspace,
+					pending: draft.sessionId,
+					restoreComplete: true,
+				},
+				requests: preserveCustomView ? [] : [{ sessionId: draft.sessionId, chatResource: draft.mainChat.get().resource, query: 'hello' }],
+			});
+		});
+	}
 
 	test('restoreVisibleSessions prepares only the active session', async () => {
 		const session = stubSession({
@@ -5242,7 +6748,7 @@ suite('SessionsManagementService', () => {
 		await view.restoreVisibleSessions();
 
 		assert.deepStrictEqual({
-			active: view.activeSession.get()?.sessionId,
+			active: activeSessionOf(view)?.sessionId,
 			preparations,
 		}, {
 			active: 'remote',
@@ -5263,11 +6769,11 @@ suite('SessionsManagementService', () => {
 			if (sideChat) {
 				await view.openChat(session, side.resource);
 			}
-			const activeSession = view.activeSession.get();
+			const activePane = view.activePane.get();
 			const reopened: { resource: string; selected: string | undefined }[] = [];
 			sessionsPartService.sessionViews.set(session.sessionId, upcastPartial<SessionView>({
 				reopenChat: async resource => {
-					reopened.push({ resource: resource.toString(), selected: view.activeSession.get()?.activeChat.get().resource.toString() });
+					reopened.push({ resource: resource.toString(), selected: activeChatOf(view)?.resource.toString() });
 				},
 			}));
 
@@ -5278,8 +6784,8 @@ suite('SessionsManagementService', () => {
 			}
 
 			const resource = (sideChat ? side : main).resource.toString();
-			assert.deepStrictEqual({ sameActiveSession: view.activeSession.get() === activeSession, reopened }, {
-				sameActiveSession: true, reopened: [{ resource, selected: resource }],
+			assert.deepStrictEqual({ sameActivePane: view.activePane.get() === activePane, reopened }, {
+				sameActivePane: true, reopened: [{ resource, selected: resource }],
 			});
 		});
 	}
@@ -5299,13 +6805,13 @@ suite('SessionsManagementService', () => {
 		await view.openSession(active.resource);
 		const opening = view.openSession(target.resource);
 		await timeout(0);
-		const activeBeforePreparation = view.activeSession.get()?.sessionId;
+		const activeBeforePreparation = activeSessionOf(view)?.sessionId;
 		preparation.complete();
 		await opening;
 
 		assert.deepStrictEqual({
 			activeBeforePreparation,
-			activeAfterPreparation: view.activeSession.get()?.sessionId,
+			activeAfterPreparation: activeSessionOf(view)?.sessionId,
 		}, {
 			activeBeforePreparation: 'target',
 			activeAfterPreparation: 'target',
@@ -5325,11 +6831,11 @@ suite('SessionsManagementService', () => {
 		const { view } = createSessionsManagementService(target, disposables, provider);
 		const opening = view.openSession(target.resource);
 		await timeout(0);
-		const duringPreparation = view.activeSession.get()?.sessionId;
+		const duringPreparation = activeSessionOf(view)?.sessionId;
 		await view.openSession(next.resource);
 		preparation.complete();
 		await opening;
-		assert.deepStrictEqual({ duringPreparation, afterNavigation: view.activeSession.get()?.sessionId }, {
+		assert.deepStrictEqual({ duringPreparation, afterNavigation: activeSessionOf(view)?.sessionId }, {
 			duringPreparation: 'target', afterNavigation: 'next',
 		});
 	});
@@ -5361,8 +6867,8 @@ suite('SessionsManagementService', () => {
 		await view.openSessionToSide(target, { forceMainChat: true });
 
 		assert.deepStrictEqual({
-			active: view.activeSession.get()?.sessionId,
-			activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+			active: activeSessionOf(view)?.sessionId,
+			activeChat: activeChatOf(view)?.resource.toString(),
 			preparations,
 		}, {
 			active: 'target',
@@ -5390,8 +6896,8 @@ suite('SessionsManagementService', () => {
 		await view.openSessionToSide(session, { forceMainChat: true });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(candidate => candidate?.sessionId),
-			activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+			visible: slotSessionsOf(view).map(candidate => candidate?.sessionId),
+			activeChat: activeChatOf(view)?.resource.toString(),
 			openedToSide,
 		}, {
 			visible: [session.sessionId],
@@ -5420,9 +6926,9 @@ suite('SessionsManagementService', () => {
 		await view.openSessionsAt([added, session], neighbor.sessionId, 'right', { activate: 'last', forceMainChat: true });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(candidate => candidate?.sessionId),
-			active: view.activeSession.get()?.sessionId,
-			activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+			visible: slotSessionsOf(view).map(candidate => candidate?.sessionId),
+			active: activeSessionOf(view)?.sessionId,
+			activeChat: activeChatOf(view)?.resource.toString(),
 			openedToSide,
 		}, {
 			visible: [session.sessionId, neighbor.sessionId, added.sessionId],
@@ -5511,7 +7017,7 @@ suite('SessionsManagementService', () => {
 		// Record every grid state published while restoring.
 		const states: (string | null)[][] = [];
 		disposables.add(autorun(reader => {
-			states.push(view.visibleSessions.read(reader).map(s => s?.sessionId ?? null));
+			states.push(slotSessionsOf(view, reader).map(s => s?.sessionId ?? null));
 		}));
 
 		await view.restoreVisibleSessions();
@@ -5522,8 +7028,8 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			showedActiveAlone,
-			final: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get()?.sessionId,
+			final: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view)?.sessionId,
 		}, {
 			showedActiveAlone: false,
 			final: ['a', 'b'],
@@ -5543,15 +7049,15 @@ suite('SessionsManagementService', () => {
 
 		// Open the session so it becomes the active session.
 		await view.openSession(session.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 's1');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 's1');
 
 		// A foreground new-chat send keeps the started session active (the view
 		// follows the send and never resets the active slot).
 		await service.sendNewChatRequest(session, { query: 'hi' });
-		assert.strictEqual(view.activeSession.get()?.sessionId, 's1');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 's1');
 	});
 
-	test('only appends the session log to the exact troubleshoot command', async () => {
+	test('forwards prompts and session references unchanged without special troubleshoot augmentation', async () => {
 		const chat: IChat = { ...stubChat, resource: URI.parse('test:///chat') };
 		const session = stubSession({
 			sessionId: 'session',
@@ -5560,28 +7066,20 @@ suite('SessionsManagementService', () => {
 			chats: constObservable([chat]),
 			mainChat: constObservable(chat),
 		});
-		const sentQueries: string[] = [];
+		const sent: ISendRequestOptions[] = [];
 		const provider = new class extends TestSessionsProvider {
 			override async sendRequest(_sessionId: string, _chatResource: URI, options: ISendRequestOptions): Promise<ISession> {
-				sentQueries.push(options.query);
+				sent.push(options);
 				return session;
 			}
 		}(session);
 		const { service } = createSessionsManagementService(session, disposables, provider);
-
-		for (const query of ['/troubleshoot', '  /troubleshoot investigate this', '/troubleshoot-flaky-tests build', '/troubleshooter']) {
-			await service.sendRequest(session, chat, { query });
+		const attachment = { kind: 'sessionReference' as const, id: 'target', name: 'Target', value: URI.parse('agent-host-copilotcli:/target') };
+		const requests: ISendRequestOptions[] = ['/troubleshoot', 'Compare #session:Target', '/troubleshoot-flaky-tests build'].map(query => ({ query, attachedContext: [attachment] }));
+		for (const options of requests) {
+			await service.sendRequest(session, chat, options);
 		}
-
-		assert.deepStrictEqual(sentQueries.map(query => ({
-			command: query.split('\n', 1)[0],
-			hasSessionLog: query.includes('\n\nSession log:'),
-		})), [
-			{ command: '/troubleshoot', hasSessionLog: true },
-			{ command: '  /troubleshoot investigate this', hasSessionLog: true },
-			{ command: '/troubleshoot-flaky-tests build', hasSessionLog: false },
-			{ command: '/troubleshooter', hasSessionLog: false },
-		]);
+		assert.deepStrictEqual(sent, requests);
 	});
 
 	for (const newSession of [true, false]) {
@@ -5658,6 +7156,63 @@ suite('SessionsManagementService', () => {
 					calls: sendKind === 'headless' ? ['capture:draft', 'send'] : ['capture:draft', 'prepare', 'send'],
 					session: committed, newSessionConfig,
 					isNewSession: true, sameOptions: true,
+				});
+			});
+		}
+	}
+
+	for (const background of [false, true]) {
+		for (const fails of [false, true]) {
+			test(`resolves an unpublished prepared session during ${background ? 'background' : 'foreground'} dispatch and cleans up on ${fails ? 'failure' : 'success'}`, async () => {
+				const folder = URI.file('/workspace');
+				const original = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled) });
+				const chat: IChat = { ...stubChat, resource: URI.parse('test:/prepared-chat') };
+				const prepared = stubSession({
+					sessionId: 'prepared', providerId: 'test', status: constObservable(SessionStatus.Untitled),
+					mainChat: constObservable(chat), chats: constObservable([chat]),
+				});
+				const dispatch = new DeferredPromise<void>();
+				const release = new DeferredPromise<void>();
+				const failure = new Error('Dispatch failed');
+				let found: { session: ISession; chat: IChat } | undefined;
+				const provider = new class extends TestSessionsProvider {
+					override getSessions(): ISession[] { return []; }
+					override resolveWorkspace(): ISessionWorkspace {
+						return { uri: folder, label: 'repo', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+					}
+					override async prepareNewSession() { return { session: prepared }; }
+					override async createNewChat(): Promise<IChat> { return chat; }
+					override async sendRequest(): Promise<ISession> {
+						found = service.getSessionForChatResource(chat.resource);
+						await dispatch.complete();
+						await release.p;
+						if (fails) {
+							throw failure;
+						}
+						return prepared;
+					}
+				}(original);
+				const { service } = createSessionsManagementService(original, disposables, provider);
+				const slot = disposables.add(service.createNewSessionSlot());
+				slot.createNewSession(folder, { providerId: provider.id });
+				const ended = Event.toPromise(service.onDidEndNewSessionRequest);
+				const sending = service.sendNewChatRequest(original, { query: 'Open a browser page', background });
+				await dispatch.p;
+				const duringDispatch = service.getInFlightNewSessionRequests();
+				await release.complete();
+				if (fails && !background) {
+					await assert.rejects(sending, error => error === failure);
+				} else {
+					await sending;
+				}
+				await ended;
+				assert.deepStrictEqual({
+					found,
+					duringDispatch,
+					afterRequest: service.getSessionForChatResource(chat.resource),
+					inFlight: service.getInFlightNewSessionRequests(),
+				}, {
+					found: { session: prepared, chat }, duringDispatch: [prepared], afterRequest: undefined, inFlight: [],
 				});
 			});
 		}
@@ -5743,9 +7298,9 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual({
 			statusDuringPreparation: original.status.get(),
 			requestInProgressDuringPreparation: original.isNewSessionRequestInProgress?.get(),
-			activeSessionDuringPreparation: view.activeSession.get()?.sessionId,
-			activeRequestInProgressDuringPreparation: view.activeSession.get()?.isNewSessionRequestInProgress?.get(),
-			activeSessionCreatedDuringPreparation: view.activeSession.get()?.isCreated.get(),
+			activeSessionDuringPreparation: activeSessionOf(view)?.sessionId,
+			activeRequestInProgressDuringPreparation: activeSessionOf(view)?.isNewSessionRequestInProgress?.get(),
+			activeSessionCreatedDuringPreparation: activeSessionOf(view) && activeSessionOf(view)!.status.get() !== SessionStatus.Untitled,
 		}, {
 			statusDuringPreparation: SessionStatus.Untitled,
 			requestInProgressDuringPreparation: true,
@@ -5761,8 +7316,8 @@ suite('SessionsManagementService', () => {
 			preparedQuery,
 			replacements,
 			sent,
-			visibleSessions: view.visibleSessions.get().map(session => session?.sessionId ?? null),
-			activeSession: view.activeSession.get()?.sessionId,
+			visibleSessions: slotSessionsOf(view).map(session => session?.sessionId ?? null),
+			activeSession: activeSessionOf(view)?.sessionId,
 			replacementStatus: replacement.status.get(),
 			replacementRequestInProgress: replacement.isNewSessionRequestInProgress?.get(),
 		}, {
@@ -5817,7 +7372,7 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual({
 			status: status.get(),
 			requestInProgress: requestInProgress.get(),
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 		}, {
 			status: SessionStatus.Untitled,
 			requestInProgress: false,
@@ -5944,6 +7499,46 @@ suite('SessionsManagementService', () => {
 		assert.deepStrictEqual(service.getInFlightNewSessionRequests(), []);
 	});
 
+	for (const background of [false, true]) {
+		for (const quickChat of [false, true]) {
+			test(`rejects an unavailable ${quickChat ? 'quick-chat' : 'workspace'} type before consuming a ${background ? 'background' : 'foreground'} draft`, async () => {
+				const session = stubSession({
+					sessionId: 'draft', providerId: 'test',
+					status: constObservable(SessionStatus.Untitled),
+					isQuickChat: constObservable(quickChat),
+				});
+				const calls: string[] = [];
+				const provider = new class extends TestSessionsProvider {
+					override readonly sessionTypes: ISessionType[] = [{ id: 'test', label: 'Test', icon: Codicon.vm, authRequirement: SessionTypeAuthRequirement.GitHub }];
+					override readonly supportsQuickChats = true;
+					override createQuickChat() { return session; }
+					override resolveWorkspace(folderUri: URI): ISessionWorkspace {
+						return { uri: folderUri, label: 'Workspace', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+					}
+					override async prepareNewSession(): Promise<never> {
+						calls.push('prepare');
+						throw new Error('unavailable');
+					}
+					override deleteNewSession() { calls.push('delete'); }
+					override async sendRequest() { calls.push('send'); return session; }
+				}(session);
+				const { service } = createSessionsManagementService(session, disposables, provider);
+				const draft = quickChat ? service.createQuickChat() : service.createNewSession(URI.file('/workspace'));
+				provider.sessionTypes.splice(0);
+				const draftChanges: (string | undefined)[] = [];
+				disposables.add(autorun(reader => draftChanges.push(service.newSession.read(reader)?.sessionId)));
+
+				await assert.rejects(service.sendNewChatRequest(draft, { query: 'keep my prompt', background }), /Test is no longer available for new sessions/);
+
+				assert.deepStrictEqual({
+					calls, draftChanges,
+					draft: service.newSession.get()?.sessionId,
+					inFlight: service.getInFlightNewSessionRequests(),
+				}, { calls: [], draftChanges: ['draft'], draft: 'draft', inFlight: [] });
+			});
+		}
+	}
+
 	test('sendNewChatRequest with background resolves before preparation and routes the replacement in the background', async () => {
 		const chat: IChat = { ...stubChat, resource: URI.parse('test:///chat') };
 		const session = stubSession({
@@ -6037,7 +7632,7 @@ suite('SessionsManagementService', () => {
 			afterSend: service.getInFlightNewSessionRequests(),
 		}, {
 			sendRequestStarted: true,
-			whileSending: ['s1'],
+			whileSending: ['s2'],
 			afterSend: [],
 		});
 	});
@@ -6249,15 +7844,15 @@ suite('SessionsManagementService', () => {
 		await view.openChat(session, sideChat.resource);
 		await service.sendRequest(session, toolChat, { query: 'hidden tool' });
 		await Promise.resolve();
-		const afterHiddenSend = view.activeSession.get()?.activeChat.get().resource.toString();
+		const afterHiddenSend = activeChatOf(view)?.resource.toString();
 
 		await view.openChat(session, toolChat.resource);
 		await service.sendRequest(session, toolChat, { query: 'visible tool' });
 		await Promise.resolve();
-		const afterVisibleSend = view.activeSession.get()?.activeChat.get().resource.toString();
+		const afterVisibleSend = activeChatOf(view)?.resource.toString();
 
 		assert.deepStrictEqual({
-			visibleTabs: view.activeSession.get()?.visibleChatTabs.get().map(chat => chat.title.get()),
+			visibleTabs: view.activePane.get()?.tabs.visibleChatTabs.get().map(chat => chat.title.get()),
 			afterHiddenSend,
 			afterVisibleSend,
 		}, {
@@ -6286,13 +7881,137 @@ suite('SessionsManagementService', () => {
 		const { service, view } = createSessionsManagementService(session, disposables, provider);
 
 		// No active session and no pending composer before the headless send.
-		assert.strictEqual(view.activeSession.get(), undefined);
+		assert.strictEqual(activeSessionOf(view), undefined);
 
 		await service.createAndSendNewChatRequest(URI.parse('test:///folder'), { query: 'hi' });
 
 		// The request was sent, but the user's view was not navigated into the session.
 		assert.strictEqual(sendRequestStarted, true);
-		assert.strictEqual(view.activeSession.get(), undefined);
+		assert.strictEqual(activeSessionOf(view), undefined);
+	});
+
+	test('createAndSendNewChatRequest creates a session of several folders in a workspace, after checking every folder is trusted and that the session folder is the default one', async () => {
+		const main = URI.file('/work/vscode');
+		const docs = URI.file('/work/vscode-docs');
+		const workspaceConfig = { uri: URI.file('/work/agents.code-workspace'), name: 'Agents', folders: [main, docs] };
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		const created: (ISessionsProviderCreateSessionOptions | undefined)[] = [];
+		const provider = new class extends TestSessionsProvider {
+			override resolveWorkspace(folderUri: URI): ISessionWorkspace {
+				return { uri: folderUri, label: 'vscode', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: true, isVirtualWorkspace: false };
+			}
+			override createNewSession(_folderUri?: URI, _sessionTypeId?: string, options?: ISessionsProviderCreateSessionOptions): ISession {
+				created.push(options);
+				return session;
+			}
+			override async sendRequest(): Promise<ISession> { return session; }
+		}(session);
+		const trusted = new Set([main.toString(), docs.toString()]);
+		const trust = new class extends TestWorkspaceTrustManagementService {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: trusted.has(uri.toString()) }; }
+		};
+		const { service } = createSessionsManagementService(session, disposables, provider, trust);
+		const outcome = (promise: Promise<unknown>) => promise.then(() => 'created', (error: Error) => error instanceof WorkspaceNotTrustedError ? 'untrusted' : error.message);
+
+		const results = {
+			inWorkspace: await outcome(service.createAndSendNewChatRequest(main, { query: 'hi' }, { workspaceConfig })),
+			someFolders: await outcome(service.createAndSendNewChatRequest(docs, { query: 'hi' }, { workspaceConfig, folders: [docs] })),
+			notDefault: await outcome(service.createAndSendNewChatRequest(docs, { query: 'hi' }, { workspaceConfig })),
+			untrusted: await outcome(service.createAndSendNewChatRequest(main, { query: 'hi' }, { folders: [main, URI.file('/elsewhere')] })),
+		};
+
+		assert.deepStrictEqual({ results, created: created.map(options => ({ workspaceConfig: options?.workspaceConfig?.name, folders: options?.folders?.map(folder => folder.path) })) }, {
+			results: {
+				inWorkspace: 'created',
+				someFolders: 'created',
+				notDefault: `The session folder ${docs.toString()} is not the default folder of the session's folders.`,
+				untrusted: 'untrusted',
+			},
+			created: [
+				{ workspaceConfig: 'Agents', folders: undefined },
+				{ workspaceConfig: 'Agents', folders: ['/work/vscode-docs'] },
+			],
+		});
+	});
+
+	test('adding and removing a chat\'s folders goes to the provider only for a session that supports chat folders, adding only a trusted folder and removing any but the default folder', async () => {
+		const chat = URI.parse('test:///chat');
+		const folder = URI.file('/work/vscode-docs');
+		const untrusted = URI.file('/elsewhere');
+		const calls: string[] = [];
+		const provider = new class extends TestSessionsProvider {
+			override async addChatFolder(sessionId: string, _chat: URI, added: URI): Promise<void> { calls.push(`add ${sessionId} ${added.path}`); }
+			override async removeChatFolder(sessionId: string, _chat: URI, removed: URI): Promise<void> { calls.push(`remove ${sessionId} ${removed.path}`); }
+		}(stubSession({ sessionId: 'unused', providerId: 'test' }));
+		const main = URI.file('/work/vscode');
+		const supported = stubSession({
+			sessionId: 'supported', providerId: 'test',
+			capabilities: constObservable({ supportsMultipleChats: false, supportsChatFolders: true }),
+			workspace: constObservable({ uri: main, label: 'vscode', icon: Codicon.folder, folders: [{ root: main, workingDirectory: main, name: 'vscode', description: undefined }], requiresWorkspaceTrust: true, isVirtualWorkspace: false }),
+		});
+		const unsupported = stubSession({ sessionId: 'unsupported', providerId: 'test' });
+		const trust = new class extends TestWorkspaceTrustManagementService {
+			override async getUriTrustInfo(uri: URI) { return { uri, trusted: uri.toString() !== untrusted.toString() }; }
+		};
+		const { service } = createSessionsManagementService(supported, disposables, provider, trust);
+		const outcome = (promise: Promise<unknown>) => promise.then(() => 'done', (error: Error) => error instanceof WorkspaceNotTrustedError ? 'untrusted' : 'unsupported');
+
+		const results = [
+			await outcome(service.addChatFolder(supported, chat, folder)),
+			await outcome(service.removeChatFolder(supported, chat, folder)),
+			await outcome(service.addChatFolder(supported, chat, untrusted)),
+			await outcome(service.addChatFolder(unsupported, chat, folder)),
+			// The default folder stays
+			await outcome(service.removeChatFolder(supported, chat, main)),
+		];
+
+		assert.deepStrictEqual({ calls, results }, {
+			calls: ['add supported /work/vscode-docs', 'remove supported /work/vscode-docs'],
+			results: ['done', 'done', 'untrusted', 'unsupported', 'unsupported'],
+		});
+	});
+
+	test('the default folder of a session\'s folders matches the session folder as the file system compares paths, such as a Windows drive letter in another case', () => {
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		const provider = new class extends TestSessionsProvider {
+			override resolveWorkspace(folderUri: URI): ISessionWorkspace {
+				return { uri: folderUri, label: 'vscode', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+			}
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+		const lower = URI.parse('file:///c%3A/work/vscode');
+		const upper = URI.parse('file:///C%3A/Work/VSCode');
+
+		let accepted: boolean;
+		try {
+			service.createNewSession(lower, { folders: [upper, URI.parse('file:///c%3A/work/vscode-docs')] });
+			accepted = true;
+		} catch {
+			accepted = false;
+		}
+
+		// File paths ignore case where the platform's file systems do
+		assert.strictEqual(accepted, !isLinux);
+	});
+
+	test('a quick chat cannot be created in a workspace or in folders, and its provider creates nothing', async () => {
+		const main = URI.file('/work/vscode');
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		let created = 0;
+		const provider = new class extends TestSessionsProvider {
+			override createQuickChat(): ISession { created++; return session; }
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+		const workspaceConfig = { uri: URI.file('/work/agents.code-workspace'), name: 'Agents', folders: [main] };
+		const error = (run: () => unknown) => { try { run(); return undefined; } catch (e) { return (e as Error).message; } };
+
+		const errors = [
+			error(() => service.createQuickChat({ workspaceConfig })),
+			error(() => service.createAutomationQuickChat({ folders: [main] })),
+			await service.createAndSendQuickChatRequest({ query: 'hi' }, { folders: [main] }).then(() => undefined, (e: Error) => e.message),
+		];
+
+		assert.deepStrictEqual({ errors, created }, { errors: new Array(3).fill('A quick chat has no folders: it cannot be created in a workspace or in folders.'), created: 0 });
 	});
 
 	test('createAndSendNewChatRequest publishes the session while its first request is in flight', async () => {
@@ -6506,6 +8225,25 @@ suite('SessionsManagementService', () => {
 		assert.strictEqual(createCount, 0);
 	});
 
+	test('ordinary draft configuration does not require Automation support', () => {
+		const session = stubSession({ sessionId: 's1', providerId: 'test' });
+		const draftConfiguration = { sessionTemplate: { modelId: 'model', config: { providerChoice: true } } };
+		let captured: ISessionsProviderCreateSessionOptions | undefined;
+		const provider = new class extends TestSessionsProvider {
+			override resolveWorkspace(): ISessionWorkspace {
+				return { uri: URI.parse('test:///folder'), label: 'Test', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+			}
+			override getDraftSessionConfiguration() { return draftConfiguration; }
+			override createNewSession(_folder: URI, _type: string, options?: ISessionsProviderCreateSessionOptions): ISession {
+				captured = options;
+				return session;
+			}
+		}(session);
+		const { service } = createSessionsManagementService(session, disposables, provider);
+		service.createNewSession(URI.parse('test:///folder'), { draftConfiguration });
+		assert.deepStrictEqual(captured, { metadata: undefined, draftConfiguration });
+	});
+
 	test('createAndSendNewChatRequest prepares request options while configuring the provisional session', async () => {
 		const session = stubSession({
 			sessionId: 's1',
@@ -6561,7 +8299,7 @@ suite('SessionsManagementService', () => {
 			metadata: { github: { pullRequestUrl: 'https://github.com/owner/repo/pull/42' } },
 			onSessionCreated: created => {
 				view.showSession(created.resource);
-				events.push(`show:${view.activeSession.get()?.sessionId}`);
+				events.push(`show:${activeSessionOf(view)?.sessionId}`);
 			},
 		});
 		await Promise.all([requestPreparationStarted.p, configurationCompleted.p]);
@@ -6908,7 +8646,7 @@ suite('SessionsManagementService', () => {
 		const view = createView(instantiationService, service, disposables);
 		await view.openSession(extHostSession.resource);
 
-		const active = view.activeSession.get();
+		const active = activeSessionOf(view);
 		const result = await view.openNewSession({
 			folderUri,
 			...inheritableSessionTarget(service, active, folderUri),
@@ -6964,7 +8702,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			sessionId: result?.sessionId,
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 			newSession: service.newSession.get(),
 			calls,
 		}, {
@@ -7026,6 +8764,90 @@ suite('SessionsManagementService', () => {
 			onSessionCreated: async () => { throw new Error('Preparation failed'); },
 		}), /Preparation failed/);
 		assert.deepStrictEqual(calls, ['delete']);
+	});
+
+	test('a canvas draft lists its canvases and resolves to the canvas the new session publishes, observing it until released, without touching the composer draft', async () => {
+		const canvases = observableValue<readonly ISessionCanvas[] | undefined>('canvases', undefined);
+		let observers = 0;
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///canvas-chat'), canvases, observeCanvases: () => { observers++; return toDisposable(() => observers--); } };
+		const activeSession = stubSession({ sessionId: 'active', providerId: 'test' });
+		const canvasSession = stubSession({ sessionId: 'canvas-session', providerId: 'test', chats: constObservable([chat]), mainChat: constObservable(chat) });
+		const opened: string[] = [];
+		const plan: ISessionCanvasDefinition = { canvasId: 'plan', extensionId: 'agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: '', requiresInput: false };
+		const provider = new class extends TestSessionsProvider {
+			override readonly supportsQuickChats = true;
+			override createCanvasDraft(): ISessionsProviderCanvasDraft {
+				return {
+					sessionId: 'canvas-draft',
+					canvases: Promise.resolve([plan]),
+					open: async (canvas, instanceId) => {
+						opened.push(`${canvas.canvasId}:${instanceId}`);
+						return canvasSession;
+					},
+					dispose: () => opened.push('disposed'),
+				};
+			}
+		}(activeSession);
+		const { service } = createSessionsManagementService(activeSession, disposables, provider);
+
+		const draft = service.createCanvasDraft();
+		const draftSessionId = draft.sessionId;
+		const listed = (await draft.canvases)?.map(canvas => canvas.canvasId);
+		const reference = draft.open(plan);
+		await timeout(0);
+		const observersWhileOpening = observers;
+		canvases.set([{ resource: URI.parse('ahp-canvas:/other'), instanceId: 'other', title: 'Other', source: undefined }], undefined);
+		canvases.set([
+			{ resource: URI.parse('ahp-canvas:/other'), instanceId: 'other', title: 'Other', source: undefined },
+			{ resource: URI.parse('ahp-canvas:/plan'), instanceId: 'agent-plan-plan', title: 'Agent Plan', source: undefined },
+		], undefined);
+		const result = await reference;
+		const observersWhileHeld = observers;
+		const canvasReference = result?.object;
+		result?.dispose();
+		draft.dispose();
+
+		assert.deepStrictEqual({
+			draftSessionId,
+			listed,
+			opened,
+			observersWhileOpening,
+			observersWhileHeld,
+			observersAfterRelease: observers,
+			reference: canvasReference && { providerId: canvasReference.providerId, session: canvasReference.session.toString(), chat: canvasReference.chat.toString(), canvas: canvasReference.canvas.toString() },
+			newSession: service.newSession.get(),
+		}, {
+			draftSessionId: 'canvas-draft',
+			listed: ['plan'],
+			opened: ['plan:agent-plan-plan', 'disposed'],
+			observersWhileOpening: 1,
+			observersWhileHeld: 1,
+			observersAfterRelease: 0,
+			reference: { providerId: 'test', session: canvasSession.resource.toString(), chat: chat.resource.toString(), canvas: 'ahp-canvas:/plan' },
+			newSession: undefined,
+		});
+	});
+
+	test('a canvas draft stops waiting for its canvas and releases its observation when the service is disposed', async () => {
+		let observers = 0;
+		const chat: IChat = { ...stubChat, resource: URI.parse('test:///canvas-chat'), canvases: observableValue<readonly ISessionCanvas[] | undefined>('canvases', undefined), observeCanvases: () => { observers++; return toDisposable(() => observers--); } };
+		const activeSession = stubSession({ sessionId: 'active', providerId: 'test' });
+		const canvasSession = stubSession({ sessionId: 'canvas-session', providerId: 'test', chats: constObservable([chat]), mainChat: constObservable(chat) });
+		const plan: ISessionCanvasDefinition = { canvasId: 'plan', extensionId: 'agent-plan', extensionSource: 'user', displayName: 'Agent Plan', description: '', requiresInput: false };
+		const provider = new class extends TestSessionsProvider {
+			override readonly supportsQuickChats = true;
+			override createCanvasDraft(): ISessionsProviderCanvasDraft {
+				return { sessionId: 'canvas-draft', canvases: Promise.resolve([plan]), open: async () => canvasSession, dispose: () => { } };
+			}
+		}(activeSession);
+		const { service } = createSessionsManagementService(activeSession, disposables, provider);
+
+		const reference = service.createCanvasDraft().open(plan);
+		await timeout(0);
+		const observersWhileOpening = observers;
+		(service as SessionsManagementService).dispose();
+
+		assert.deepStrictEqual({ observersWhileOpening, reference: await reference, observersAfterDispose: observers }, { observersWhileOpening: 1, reference: undefined, observersAfterDispose: 0 });
 	});
 
 	test('createAndSendQuickChatRequest cancels commit detection and disposes the provisional draft', async () => {
@@ -7158,7 +8980,7 @@ suite('SessionsManagementService', () => {
 
 		assert.deepStrictEqual({
 			calls,
-			activeSession: view.activeSession.get()?.sessionId,
+			activeSession: activeSessionOf(view)?.sessionId,
 		}, {
 			calls: [
 				'created:s1:s1',
@@ -7737,7 +9559,7 @@ suite('SessionsManagementService', () => {
 
 			await view.openNewSession({ folderUri, preserveNavigation: true });
 			const afterReplacement = {
-				active: view.activeSession.get()?.sessionId,
+				active: activeSessionOf(view)?.sessionId,
 				focused: [...sessionsPartService.focusedSessions],
 			};
 			await view.openSession(other.resource);
@@ -7745,7 +9567,7 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({
 				afterReplacement,
 				afterExplicitOpen: {
-					active: view.activeSession.get()?.sessionId,
+					active: activeSessionOf(view)?.sessionId,
 					focused: sessionsPartService.focusedSessions,
 				},
 			}, {
@@ -7904,7 +9726,7 @@ suite('SessionsManagementService', () => {
 
 		// Open the draft so it becomes the active session.
 		await view.openSession(draft.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'draft');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'draft');
 
 		// The provider atomically replaces the draft with a committed session
 		// (e.g. after the first turn). The complete flow must: swap the visible
@@ -7913,8 +9735,8 @@ suite('SessionsManagementService', () => {
 		onDidReplaceSession.fire({ from: draft, to: committed });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get()?.sessionId ?? null,
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			visible: ['committed'],
 			active: 'committed',
@@ -7944,7 +9766,7 @@ suite('SessionsManagementService', () => {
 			view.insertAt(other, after.sessionId, 'right', false);
 
 			assert.deepStrictEqual({
-				activeResource: view.activeSession.get()?.resource.toString(),
+				activeResource: activeSessionOf(view)?.resource.toString(),
 				focusedSessions: sessionsPartService.focusedSessions,
 			}, {
 				activeResource: after.resource.toString(),
@@ -7969,15 +9791,15 @@ suite('SessionsManagementService', () => {
 		// activating, so `draft` is visible but not the active session.
 		await view.openSession(active.resource);
 		view.insertAt(draft, 'active', 'right', false);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'active');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'active');
 
 		// Replacing the non-active `draft` swaps its grid slot to `committed`
 		// but must not hijack the active session.
 		onDidReplaceSession.fire({ from: draft, to: committed });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			active: view.activeSession.get()?.sessionId ?? null,
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			active: activeSessionOf(view)?.sessionId ?? null,
 		}, {
 			visible: ['active', 'committed'],
 			active: 'active',
@@ -8000,9 +9822,9 @@ suite('SessionsManagementService', () => {
 		await view.openSessionToSide(target, { chatResource: targetPeer.resource });
 
 		assert.deepStrictEqual({
-			visible: view.visibleSessions.get().map(session => session?.sessionId),
-			activeSession: view.activeSession.get()?.sessionId,
-			activeChat: view.activeSession.get()?.activeChat.get().resource.toString(),
+			visible: slotSessionsOf(view).map(session => session?.sessionId),
+			activeSession: activeSessionOf(view)?.sessionId,
+			activeChat: activeChatOf(view)?.resource.toString(),
 		}, {
 			visible: ['first', 'target'],
 			activeSession: 'target',
@@ -8034,9 +9856,9 @@ suite('SessionsManagementService', () => {
 			});
 
 			assert.deepStrictEqual({
-				visible: view.visibleSessions.get().map(session => session?.sessionId),
-				sourceChat: view.visibleSessions.get().find(session => session?.sessionId === source.sessionId)?.activeChat.get().resource.toString(),
-				active: view.activeSession.get()?.sessionId,
+				visible: slotSessionsOf(view).map(session => session?.sessionId),
+				sourceChat: slotPaneOf(view, source.sessionId)?.chat.get()?.resource.toString(),
+				active: activeSessionOf(view)?.sessionId,
 			}, {
 				visible: placement === 'source' ? ['source', 'fork', 'neighbor'] : placement === 'closedSource' ? ['neighbor', 'fork'] : ['source', 'neighbor', 'fork'],
 				sourceChat: placement === 'closedSource' ? undefined : peer.resource.toString(),
@@ -8058,15 +9880,15 @@ suite('SessionsManagementService', () => {
 		const { view } = createSessionsManagementService(a, disposables, provider);
 
 		await view.openSession(a.resource);
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'a');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'a');
 
 		// `from` does not match the active session: active stays put.
 		onDidReplaceSession.fire({ from: other, to: b });
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'a');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'a');
 
 		// `from` matches the active session: active is replaced with `to`.
 		onDidReplaceSession.fire({ from: a, to: b });
-		assert.strictEqual(view.activeSession.get()?.sessionId, 'b');
+		assert.strictEqual(activeSessionOf(view)?.sessionId, 'b');
 	});
 
 	suite('deleteSessions', () => {
@@ -8474,29 +10296,33 @@ suite('SessionsManagementService', () => {
 
 	suite('createSideChatInSession', () => {
 
-		test('asks the provider to create the side chat when the session supports it', async () => {
+		test('asks the provider to create side chats with the requested source context', async () => {
 			const sourceChat = URI.parse('test:///source');
 			const sideChat: IChat = { ...stubChat, resource: URI.parse('test:///side') };
 			const session = stubSession({ sessionId: 'side', providerId: 'test', capabilities: constObservable({ supportsMultipleChats: true, supportsSideChat: true }) });
 			const selection = { text: '  selected text  ' };
-			let createSideChatArgs: readonly [string, URI, string, ISideChatSelection | undefined] | undefined;
+			const createSideChatArgs: [string, URI, string, ISideChatSelection | undefined, boolean | undefined][] = [];
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(session); }
-				override async createSideChat(sessionId: string, sourceChat: URI, turnId: string, selection?: ISideChatSelection): Promise<IChat> {
-					createSideChatArgs = [sessionId, sourceChat, turnId, selection];
+				override async createSideChat(sessionId: string, sourceChat: URI, turnId: string, selection?: ISideChatSelection, includeSourceContext?: boolean): Promise<IChat> {
+					createSideChatArgs.push([sessionId, sourceChat, turnId, selection, includeSourceContext]);
 					return sideChat;
 				}
 			};
 			const { service } = createSessionsManagementService(session, disposables, provider);
 
 			const result = await service.createSideChatInSession(session, sourceChat, 'turn-1', selection);
+			await service.createSideChatInSession(session, sourceChat, 'turn-1', undefined, false);
 
 			assert.deepStrictEqual({
 				result: result.resource.toString(),
-				args: createSideChatArgs?.map(arg => URI.isUri(arg) ? arg.toString() : arg),
+				args: createSideChatArgs.map(args => args.map(arg => URI.isUri(arg) ? arg.toString() : arg)),
 			}, {
 				result: sideChat.resource.toString(),
-				args: ['side', sourceChat.toString(), 'turn-1', selection],
+				args: [
+					['side', sourceChat.toString(), 'turn-1', selection, undefined],
+					['side', sourceChat.toString(), 'turn-1', undefined, false],
+				],
 			});
 		});
 
@@ -8528,26 +10354,35 @@ suite('SessionsManagementService', () => {
 			};
 		}
 
-		function multiChatSession(id: string, chats: IChat[]): ISession {
+		function multiChatSession(id: string, chats: IChat[], status?: SessionStatus): ISession {
 			return stubSession({
 				sessionId: id,
 				providerId: 'test',
+				...(status === undefined ? {} : { status: constObservable(status) }),
 				chats: constObservable(chats),
 				mainChat: constObservable(chats[0]),
 				capabilities: constObservable({ supportsMultipleChats: true }),
 			});
 		}
 
-		function setup(sessions: ISession[]) {
+		function setup(sessions: ISession[], storage?: InMemoryStorageService) {
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(sessions[0]); }
 				override getSessions(): ISession[] { return sessions; }
 			};
-			return createSessionsManagementService(sessions[0], disposables, provider);
+			return createSessionsManagementService(sessions[0], disposables, provider, undefined, undefined, undefined, undefined, storage);
 		}
 
 		const closedTitles = (view: SessionsService) =>
-			(view.activeSession.get()?.closedChats.get() ?? []).map(c => c.title.get());
+			(view.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get());
+
+		/** The titles of the chats of `session` saved as closed, as a reload restores them. */
+		const savedClosedTitles = async (storage: InMemoryStorageService, session: ISession) => {
+			await storage.flush();
+			const states = JSON.parse(storage.get('agentSessions.activeSessionStates', StorageScope.WORKSPACE) ?? '[]') as { sessionResource: string; closedChatResources?: string[] }[];
+			const closed = states.find(state => state.sessionResource === session.resource.toString())?.closedChatResources ?? [];
+			return session.chats.get().filter(c => closed.includes(c.resource.toString())).map(c => c.title.get());
+		};
 
 		test('the active side chat is restored after switching sessions', async () => {
 			const sessionA = multiChatSession('A', [chat('mainA'), chat('sideA', SessionStatus.Completed, ChatOriginKind.SideChat)]);
@@ -8559,7 +10394,81 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionB.resource);
 			await view.openSession(sessionA.resource, { restoreOnlySideOrToolChat: true });
 
-			assert.strictEqual(view.activeSession.get()?.activeChat.get().title.get(), 'sideA');
+			assert.strictEqual(activeChatOf(view)?.title.get(), 'sideA');
+		});
+
+		test('while side chats show in the side pane, the grid shows the chat a side chat came from instead of it, and a surface that claims it opens it', async () => {
+			const peerA = chat('peerA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: peerA.resource } };
+			const sessionA = multiChatSession('A', [chat('mainA'), peerA, sideA]);
+			const { view } = setup([sessionA]);
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: () => false,
+				claimsChat: claimed => sideChatsInSidePane.get(view)!.get() && claimed.toString() === sideA.resource.toString(),
+				reveal: async shown => { revealed.push(shown.path); },
+				openBeside: async () => { },
+				close: async () => undefined,
+			}));
+			const grid = () => ({ active: activeChatOf(view)?.title.get(), tabs: view.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()) });
+
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, sideA.resource);
+			const before = grid();
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			const inSidePane = grid();
+			await view.openChat(sessionA, sideA.resource);
+			const opened = { ...grid(), revealed: [...revealed] };
+			sideChatsInSidePane.get(view)!.set(false, undefined);
+
+			assert.deepStrictEqual({ before, inSidePane, opened, after: grid() }, {
+				before: { active: 'sideA', tabs: ['mainA', 'peerA', 'sideA'] },
+				inSidePane: { active: 'peerA', tabs: ['mainA', 'peerA'] },
+				opened: { active: 'peerA', tabs: ['mainA', 'peerA'], revealed: ['/chat/sideA'] },
+				after: { active: 'peerA', tabs: ['mainA', 'peerA', 'sideA'] },
+			});
+		});
+
+		test('a side chat opened before its session loads opens where a surface claims it once it loads, not in the grid', async () => {
+			const mainA = chat('mainA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: mainA.resource } };
+			const chats = observableValue<readonly IChat[]>('chats', [mainA]);
+			const loading = observableValue('loading', true);
+			const sessionA = { ...multiChatSession('A', [mainA]), chats, loading };
+			const { view } = setup([sessionA]);
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: () => false,
+				claimsChat: claimed => chats.get().includes(sideA) && claimed.toString() === sideA.resource.toString(),
+				reveal: async shown => { revealed.push(shown.path); },
+				openBeside: async () => { },
+				close: async () => undefined,
+			}));
+
+			const opening = view.openChat(sessionA, sideA.resource);
+			await timeout(0);
+			chats.set([mainA, sideA], undefined);
+			loading.set(false, undefined);
+			await opening;
+
+			assert.deepStrictEqual({ revealed, active: activeChatOf(view)?.title.get() }, { revealed: ['/chat/sideA'], active: 'mainA' });
+		});
+
+		test('a side chat that was the active chat restores as the chat it came from while side chats show in the side pane', async () => {
+			const peerA = chat('peerA');
+			const sideA: IChat = { ...chat('sideA'), origin: { kind: ChatOriginKind.SideChat, parentChat: peerA.resource } };
+			const sessionA = multiChatSession('A', [chat('mainA'), peerA, sideA]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view } = setup([sessionA, sessionB]);
+
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, sideA.resource);
+			await view.openSession(sessionB.resource);
+			sideChatsInSidePane.get(view)!.set(true, undefined);
+			await view.openSession(sessionA.resource);
+
+			assert.strictEqual(activeChatOf(view)?.title.get(), 'peerA');
 		});
 
 		test('the active subagent chat is restored after switching sessions', async () => {
@@ -8573,12 +10482,374 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionA.resource, { restoreOnlySideOrToolChat: true });
 
 			assert.deepStrictEqual({
-				activeChat: view.activeSession.get()?.activeChat.get().title.get(),
-				visibleTabs: view.activeSession.get()?.visibleChatTabs.get().map(chat => chat.title.get()),
+				activeChat: activeChatOf(view)?.title.get(),
+				visibleTabs: view.activePane.get()?.tabs.visibleChatTabs.get().map(chat => chat.title.get()),
 			}, {
 				activeChat: 'subagentA',
 				visibleTabs: ['mainA', 'subagentA'],
 			});
+		});
+
+		test('chats that move into the main window from a chat window show as tabs of their sessions, also a closed one and a subagent the main window never showed; only the session of the first one becomes active, and they stay so as their session shows again', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat), chat('subagentB', SessionStatus.Completed, ChatOriginKind.Tool)]);
+			const [mainB, peerB, subagentB] = sessionB.chats.get();
+			const { view } = setup([sessionA, sessionB]);
+			// The peer of B was closed in the main window before; its subagent opened beside it in a chat window only.
+			await view.openSession(sessionB.resource);
+			await view.openChat(sessionB, peerB.resource);
+			await view.closeChat(activeSessionOf(view)!, peerB);
+			await view.openSession(sessionA.resource);
+			const tabsOf = (sessionId: string) => slotPaneOf(view, sessionId)?.tabs.visibleChatTabs.get().map(chat => chat.title.get());
+
+			await view.openMovedChats([{ session: sessionA, chatResource: sessionA.mainChat.get().resource }, { session: sessionB, chatResource: peerB.resource }, { session: sessionB, chatResource: subagentB.resource }]);
+			const moved = { active: activeSessionOf(view)?.sessionId, tabsOfB: tabsOf('B'), activeChatOfB: slotPaneOf(view, 'B')?.chat.get()?.title.get() };
+			// Its session shows again, as after a reload: from what was remembered of it.
+			view.closeSession(slotSessionsOf(view).find(session => session?.sessionId === 'B'));
+			await view.openSession(sessionB.resource);
+
+			assert.deepStrictEqual({ moved, again: tabsOf('B'), mainB: mainB.title.get() }, {
+				moved: { active: 'A', tabsOfB: ['mainB', 'peerB', 'subagentB'], activeChatOfB: 'peerB' },
+				again: ['mainB', 'peerB', 'subagentB'],
+				mainB: 'mainB',
+			});
+		});
+
+		test('a session whose only visible chat moves into a chat window leaves the grid, though it has a subagent chat it does not show; that subagent chat still opens in the grid afterwards', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('subagentA', SessionStatus.Completed, ChatOriginKind.Tool)]);
+			const [mainA, subagentA] = sessionA.chats.get();
+			const { view } = setup([sessionA]);
+			await view.openSession(sessionA.resource);
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === mainA.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			const grid = () => {
+				const active = view.activePane.get();
+				return { visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId, tabs: active?.session.get() ? active.tabs.visibleChatTabs.get().map(chat => chat.title.get()) : undefined };
+			};
+
+			disposables.add(view.hideChatFromGrid(sessionA, mainA.resource));
+			const moved = grid();
+			await view.openChat(sessionA, subagentA.resource);
+
+			assert.deepStrictEqual({ moved, opened: grid() }, {
+				moved: { visible: [undefined], active: undefined, tabs: undefined },
+				opened: { visible: ['A'], active: 'A', tabs: ['subagentA'] },
+			});
+		});
+
+		test('a session whose main chat is closed leaves the grid when its only other chat moves into a chat window', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			const [mainA, chatB] = sessionA.chats.get();
+			const { view } = setup([sessionA]);
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === chatB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			const grid = () => {
+				const active = view.activePane.get();
+				return { visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId, tabs: active?.session.get() ? active.tabs.visibleChatTabs.get().map(chat => chat.title.get()) : undefined };
+			};
+			const before = grid();
+
+			disposables.add(view.hideChatFromGrid(sessionA, chatB.resource));
+
+			assert.deepStrictEqual({ before, moved: grid() }, {
+				before: { visible: ['A'], active: 'A', tabs: ['b'] },
+				moved: { visible: [undefined], active: undefined, tabs: undefined },
+			});
+		});
+
+		test('closing a chat that a chat editor shows closes its editor, and leaves the grid alone, which shows the same session', async () => {
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+			const [, peerB] = sessionB.chats.get();
+			const { view } = setup([sessionB]);
+			await view.openSession(sessionB.resource);
+			await view.openChat(sessionB, peerB.resource);
+			const closes: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === peerB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async closed => {
+					closes.push(closed.path);
+					return { restore: async () => { } };
+				},
+			}));
+			const grid = () => ({ visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId, activeChat: activeChatOf(view)?.title.get(), closed: closedTitles(view) });
+			const before = grid();
+
+			await view.closeChat(sessionB, peerB);
+			await timeout(0);
+
+			assert.deepStrictEqual({ closes, grid: grid() }, { closes: ['/chat/peerB'], grid: before });
+		});
+
+		for (const vetoed of [false, true]) {
+			test(`a chat that a chat window shows, dropped into the grid, leaves its window first and shows in the grid as that chat, not revealed in its window; while its close is vetoed, it stays in its window, out of the grid (vetoed: ${vetoed})`, async () => {
+				const sessionA = multiChatSession('A', [chat('mainA')]);
+				const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+				const [, peerB] = sessionB.chats.get();
+				const { view } = setup([sessionA, sessionB]);
+				await view.openSession(sessionA.resource);
+				let inWindow = true;
+				const calls: string[] = [];
+				disposables.add(chatHostOpeners.get(view)!.register({
+					showsChat: shown => inWindow && shown.toString() === peerB.resource.toString(),
+					reveal: async shown => { calls.push(`reveal ${shown.path}`); },
+					openBeside: async () => { },
+					close: async closed => {
+						calls.push(`close ${closed.path}`);
+						inWindow = vetoed;
+						return vetoed ? undefined : { restore: async () => { } };
+					},
+				}));
+				const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+
+				await view.moveChatToGrid('B', peerB.resource, visibility.getGridSlots()[0].id, 'right');
+				await timeout(0);
+
+				// The panes of the grid that show a chat of their own, as a chat dropped into it shows
+				const chatPanes = view.panes.get().filter(pane => pane.kind === SessionGridPaneKind.Detached).map(pane => `${pane.session.get()?.sessionId} ${pane.chat.get()?.resource.path}`);
+				assert.deepStrictEqual({ calls, chatPanes }, { calls: ['close /chat/peerB'], chatPanes: vetoed ? [] : ['B /chat/peerB'] });
+			});
+		}
+
+		test('a chat that a chat window shows, dropped onto a pane that is gone, stays in its window: nothing closes', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+			const [, peerB] = sessionB.chats.get();
+			const { view } = setup([sessionA, sessionB]);
+			await view.openSession(sessionA.resource);
+			const calls: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === peerB.resource.toString(),
+				reveal: async shown => { calls.push(`reveal ${shown.path}`); },
+				openBeside: async () => { },
+				close: async closed => {
+					calls.push(`close ${closed.path}`);
+					return { restore: async () => { } };
+				},
+			}));
+
+			await view.moveChatToGrid('B', peerB.resource, 'gone', 'right');
+
+			assert.deepStrictEqual(calls, []);
+		});
+
+		test('a chat that a chat window shows, dropped onto a pane that goes away as the chat leaves its window, goes back there rather than being lost', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+			const sessionC = multiChatSession('C', [chat('mainC')]);
+			const [, peerB] = sessionB.chats.get();
+			const { view } = setup([sessionA, sessionB, sessionC]);
+			await view.openSessionsInGrid([sessionA, sessionC]);
+			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+			const target = visibility.getGridSlots()[visibility.getSlot('C')!.index];
+			let inWindow = true;
+			const calls: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => inWindow && shown.toString() === peerB.resource.toString(),
+				reveal: async shown => { calls.push(`reveal ${shown.path}`); },
+				openBeside: async () => { },
+				close: async closed => {
+					calls.push(`close ${closed.path}`);
+					inWindow = false;
+					// The pane it is dropped onto goes away meanwhile
+					view.closeSession(slotSessionsOf(view).find(session => session?.sessionId === 'C'));
+					return {
+						restore: async () => {
+							calls.push(`restore ${closed.path}`);
+							inWindow = true;
+						},
+					};
+				},
+			}));
+
+			await view.moveChatToGrid('B', peerB.resource, target.id, 'right');
+			await timeout(0);
+
+			const chatPanes = view.panes.get().filter(pane => pane.kind === SessionGridPaneKind.Detached).map(pane => `${pane.session.get()?.sessionId} ${pane.chat.get()?.resource.path}`);
+			assert.deepStrictEqual({ calls, inWindow, chatPanes }, { calls: ['close /chat/peerB', 'restore /chat/peerB'], inWindow: true, chatPanes: [] });
+		});
+
+		test('the main chat of a session that a chat window shows, dropped onto a pane that goes away as the grid opens the session, goes back to its window rather than being lost', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const sessionC = multiChatSession('C', [chat('mainC')]);
+			const [mainB] = sessionB.chats.get();
+			const { view } = setup([sessionA, sessionB, sessionC]);
+			await view.openSessionsInGrid([sessionA, sessionC]);
+			const visibility = Reflect.get(view, '_visibility') as VisibleSessions;
+			const target = visibility.getGridSlots()[visibility.getSlot('C')!.index];
+			let inWindow = true;
+			const calls: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => inWindow && shown.toString() === mainB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async () => { },
+				close: async closed => {
+					calls.push(`close ${closed.path}`);
+					inWindow = false;
+					return {
+						restore: async () => {
+							calls.push(`restore ${closed.path}`);
+							inWindow = true;
+						},
+					};
+				},
+			}));
+			// The pane it is dropped onto goes away as the grid opens the session there, once the chat left its window
+			type Prepare = (sessions: readonly ISession[], token: CancellationToken) => Promise<ISession[] | undefined>;
+			const prepare = (Reflect.get(view, 'prepareGridSessions') as Prepare).bind(view);
+			let prepares = 0;
+			Reflect.set(view, 'prepareGridSessions', async (sessions: readonly ISession[], token: CancellationToken) => {
+				const prepared = await prepare(sessions, token);
+				if (++prepares === 2) {
+					view.closeSession(slotSessionsOf(view).find(session => session?.sessionId === 'C'));
+				}
+				return prepared;
+			});
+
+			await view.moveChatToGrid('B', mainB.resource, target.id, 'right');
+			await timeout(0);
+
+			assert.deepStrictEqual({ calls, inWindow, inGrid: view.panes.get().some(pane => pane.session.get()?.sessionId === 'B') }, { calls: ['close /chat/mainB', 'restore /chat/mainB'], inWindow: true, inGrid: false });
+		});
+
+		test('opening a session whose chat another surface shows, such as a chat window, reveals it there, and leaves the grid and its selection as they are', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view } = setup([sessionA, sessionB]);
+			await view.openSession(sessionA.resource);
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === sessionB.mainChat.get().resource.toString(),
+				reveal: async (shown, options) => { revealed.push(`${shown.path}${options?.preserveFocus ? ' preserving focus' : ''}`); },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			const grid = () => ({ visible: slotSessionsOf(view).map(session => session?.sessionId), active: activeSessionOf(view)?.sessionId });
+			const before = grid();
+
+			await view.openSession(sessionB.resource);
+			await view.openSession(sessionB.resource, { forceMainChat: true, preserveFocus: true });
+			view.showSession(sessionB.resource);
+			await timeout(0);
+
+			assert.deepStrictEqual({ revealed, grid: grid() }, { revealed: ['/chat/mainB', '/chat/mainB preserving focus', '/chat/mainB'], grid: before });
+		});
+
+		test('opening a session whose main chat a chat window shows, while the grid shows another of its chats, reveals the window for its main chat, and shows the session in the grid otherwise', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA')]);
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('peerB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+			const [, peerB] = sessionB.chats.get();
+			const { view } = setup([sessionA, sessionB]);
+			await view.openSession(sessionB.resource);
+			await view.openChat(sessionB, peerB.resource);
+			// B stays in the grid, with its peer, as A opens beside it.
+			view.toggleSessionStickiness(activeSessionOf(view)!);
+			await view.openSession(sessionA.resource);
+			const grid = { visible: slotSessionsOf(view).map(session => session?.sessionId).sort(), active: activeSessionOf(view)?.sessionId, chatOfB: slotPaneOf(view, 'B')?.chat.get()?.title.get() };
+			const revealed: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === sessionB.mainChat.get().resource.toString(),
+				reveal: async shown => { revealed.push(shown.path); },
+				openBeside: async () => { },
+				close: async () => ({ restore: async () => { } }),
+			}));
+
+			await view.openSession(sessionB.resource, { forceMainChat: true });
+			const forMainChat = { revealed: [...revealed], active: activeSessionOf(view)?.sessionId };
+			await view.openSession(sessionB.resource);
+
+			assert.deepStrictEqual({ grid, forMainChat, otherwise: { revealed, active: activeSessionOf(view)?.sessionId, activeChat: activeChatOf(view)?.title.get() } }, {
+				grid: { visible: ['A', 'B'], active: 'A', chatOfB: 'peerB' },
+				forMainChat: { revealed: ['/chat/mainB'], active: 'A' },
+				otherwise: { revealed: ['/chat/mainB'], active: 'B', activeChat: 'peerB' },
+			});
+		});
+
+		for (const origin of [ChatOriginKind.SideChat, ChatOriginKind.Fork, ChatOriginKind.Tool]) {
+			for (const toSide of [false, true]) {
+				test(`a ${origin} chat opened ${toSide ? 'to the side ' : ''}with a reference chat that a chat window shows opens beside it in that window, not in the grid`, async () => {
+					const sessionB = multiChatSession('B', [chat('mainB'), chat('newB', SessionStatus.Completed, origin)]);
+					const [mainB, newB] = sessionB.chats.get();
+					const { view } = setup([sessionB]);
+					await view.openSession(sessionB.resource);
+					const beside: string[] = [];
+					disposables.add(chatHostOpeners.get(view)!.register({
+						showsChat: shown => shown.toString() === mainB.resource.toString(),
+						reveal: async () => { },
+						openBeside: async (opened, reference) => { beside.push(`${opened.path} beside ${reference.path}`); },
+						close: async () => ({ restore: async () => { } }),
+					}));
+					const gridBefore = { active: activeChatOf(view)?.title.get(), closed: closedTitles(view) };
+
+					if (toSide) {
+						await view.openChatToSide(sessionB, newB.resource, { referenceChatResource: mainB.resource });
+					} else {
+						await view.openChat(sessionB, newB.resource, { referenceChatResource: mainB.resource });
+					}
+
+					assert.deepStrictEqual({ beside, grid: { active: activeChatOf(view)?.title.get(), closed: closedTitles(view) } }, {
+						beside: ['/chat/newB beside /chat/mainB'],
+						grid: gridBefore,
+					});
+				});
+			}
+		}
+
+		test('a chat opened with a reference chat that no opener shows any more opens in the grid, whatever other openers show', async () => {
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('newB', SessionStatus.Completed, ChatOriginKind.SideChat)]);
+			const [mainB, newB] = sessionB.chats.get();
+			const { view } = setup([sessionB]);
+			await view.openSession(sessionB.resource);
+			const beside: string[] = [];
+			let windowShowsReference = true;
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => windowShowsReference && shown.toString() === mainB.resource.toString(),
+				reveal: async () => { },
+				openBeside: async opened => { beside.push(`closing window ${opened.path}`); },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === 'test:///other',
+				reveal: async () => { },
+				openBeside: async opened => { beside.push(`other window ${opened.path}`); },
+				close: async () => ({ restore: async () => { } }),
+			}));
+			windowShowsReference = false;
+
+			await view.openChat(sessionB, newB.resource, { referenceChatResource: mainB.resource });
+
+			assert.deepStrictEqual({ beside, active: activeChatOf(view)?.title.get() }, { beside: [], active: 'newB' });
+		});
+
+		test('a chat opened with a reference chat that a surface shows but does not open beside it opens in the grid', async () => {
+			const sessionB = multiChatSession('B', [chat('mainB'), chat('forkB', SessionStatus.Completed, ChatOriginKind.Fork)]);
+			const [mainB, forkB] = sessionB.chats.get();
+			const { view } = setup([sessionB]);
+			await view.openSession(sessionB.resource);
+			const beside: string[] = [];
+			disposables.add(chatHostOpeners.get(view)!.register({
+				showsChat: shown => shown.toString() === mainB.resource.toString(),
+				opensBeside: () => false,
+				reveal: async () => { },
+				openBeside: async opened => { beside.push(opened.path); },
+				close: async () => ({ restore: async () => { } }),
+			}));
+
+			await view.openChat(sessionB, forkB.resource, { referenceChatResource: mainB.resource });
+
+			assert.deepStrictEqual({ beside, active: activeChatOf(view)?.title.get() }, { beside: [], active: 'forkB' });
 		});
 
 		test('a session-list open selects the main chat instead of the previously active chat', async () => {
@@ -8591,7 +10862,7 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionB.resource);
 			await view.openSession(sessionA.resource, { forceMainChat: true });
 
-			assert.strictEqual(view.activeSession.get()?.activeChat.get().title.get(), 'mainA');
+			assert.strictEqual(activeChatOf(view)?.title.get(), 'mainA');
 		});
 
 		test('a chat closed in one session stays closed after switching away and back', async () => {
@@ -8600,7 +10871,7 @@ suite('SessionsManagementService', () => {
 			const { view } = setup([sessionA, sessionB]);
 
 			await view.openSession(sessionA.resource);
-			const activeA = view.activeSession.get()!;
+			const activeA = activeSessionOf(view)!;
 			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
 			await view.closeChat(activeA, chatB);
 			assert.deepStrictEqual(closedTitles(view), ['b']);
@@ -8619,17 +10890,17 @@ suite('SessionsManagementService', () => {
 			const { view } = setup([sessionA, sessionB]);
 
 			await view.openSession(sessionA.resource);
-			const activeA = view.activeSession.get()!;
+			const activeA = activeSessionOf(view)!;
 			const middle = sessionA.chats.get().find(c => c.title.get() === 'c2')!;
 			await view.closeChat(activeA, middle);
 
 			await view.openSession(sessionB.resource);
 			await view.openSession(sessionA.resource);
 
-			const reActiveA = view.activeSession.get()!;
+			const reActiveA = view.activePane.get()!;
 			assert.deepStrictEqual({
-				open: reActiveA.openChats.get().map(c => c.title.get()),
-				closed: reActiveA.closedChats.get().map(c => c.title.get()),
+				open: reActiveA.tabs.openChats.get().map(c => c.title.get()),
+				closed: reActiveA.tabs.closedChats.get().map(c => c.title.get()),
 			}, {
 				open: ['c1', 'c3'],
 				closed: ['c2'],
@@ -8644,12 +10915,97 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionA.resource);
 			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
 			await view.openChat(sessionA, chatB.resource);
-			await view.closeChat(view.activeSession.get()!, chatB);
+			await view.closeChat(activeSessionOf(view)!, chatB);
 
 			await view.openSession(sessionB.resource);
 			await view.openSession(sessionA.resource);
 
 			assert.deepStrictEqual(closedTitles(view), ['b']);
+		});
+
+		/**
+		 * Session A, in a folder that asks for workspace trust, and session B, without one. Trust resolves on the next
+		 * turn, as it does for a folder the user trusted before, or when `trust.pending` completes while it is set.
+		 */
+		function setupInTrustedFolder() {
+			const folderUri = URI.file('/workspace');
+			const workspace: ISessionWorkspace = {
+				uri: folderUri, label: 'workspace', icon: Codicon.folder,
+				folders: [{ root: folderUri, workingDirectory: folderUri, name: 'workspace', description: undefined }],
+				requiresWorkspaceTrust: true, isVirtualWorkspace: false,
+			};
+			const sessionA = stubSession({
+				sessionId: 'A', providerId: 'test',
+				workspace: constObservable(workspace),
+				chats: constObservable([chat('mainA'), chat('b'), chat('c')]),
+				mainChat: constObservable(chat('mainA')),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const draft = stubSession({ sessionId: 'draft', providerId: 'test', status: constObservable(SessionStatus.Untitled), workspace: constObservable(workspace) });
+			const drafts: string[] = [];
+			const provider = new class extends TestSessionsProvider {
+				override getSessions(): ISession[] { return [sessionA, sessionB]; }
+				override resolveWorkspace(): ISessionWorkspace { return workspace; }
+				override createNewSession(): ISession { drafts.push(draft.sessionId); return draft; }
+			}(sessionA);
+			const trust: { pending?: DeferredPromise<boolean> } = {};
+			const trustRequest = new class extends mock<IWorkspaceTrustRequestService>() {
+				override async requestResourcesTrust(): Promise<boolean> {
+					if (trust.pending) {
+						return trust.pending.p;
+					}
+					await timeout(0);
+					return true;
+				}
+			};
+			const { view } = createSessionsManagementService(sessionA, disposables, provider, undefined, trustRequest);
+			return { view, sessionA, sessionB, drafts, trust };
+		}
+
+		test('closing the shown chat with showNewSession shows the new-session view instead of another chat, and keeps the chat closed', async () => {
+			const { view, sessionA } = setupInTrustedFolder();
+			const [, chatB, chatC] = sessionA.chats.get();
+			const closeAsDone = async (shown: IChat, closed: IChat) => {
+				await view.openSession(sessionA.resource);
+				await view.openChat(sessionA, shown.resource);
+				const seen: string[] = [];
+				const observer = autorun(reader => { seen.push(`${activeSessionOf(view, reader)?.sessionId}/${activeChatOf(view, reader)?.title.read(reader)}`); });
+				await view.closeChat(activeSessionOf(view)!, closed, { showNewSession: true });
+				observer.dispose();
+				return seen;
+			};
+
+			const notShown = await closeAsDone(chatB, chatC);
+			const shown = await closeAsDone(chatB, chatB);
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ notShown, shown, reopened: { activeChat: activeChatOf(view)?.title.get(), closed: closedTitles(view) } }, {
+				notShown: ['A/b'],
+				shown: ['A/b', 'draft/Chat'],
+				reopened: { activeChat: 'mainA', closed: ['b', 'c'] },
+			});
+		});
+
+		test('opening another session while showNewSession waits for workspace trust keeps that session, and the chat still closes', async () => {
+			const { view, sessionA, sessionB, drafts, trust } = setupInTrustedFolder();
+			const [, chatB] = sessionA.chats.get();
+			await view.openSession(sessionA.resource);
+			await view.openChat(sessionA, chatB.resource);
+			const pendingTrust = trust.pending = new DeferredPromise<boolean>();
+
+			const closing = view.closeChat(activeSessionOf(view)!, chatB, { showNewSession: true });
+			await view.openSession(sessionB.resource);
+			trust.pending = undefined;
+			pendingTrust.complete(true);
+			await closing;
+			const afterTrust = { active: activeSessionOf(view)?.sessionId, drafts: [...drafts] };
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ afterTrust, reopened: { activeChat: activeChatOf(view)?.title.get(), closed: closedTitles(view) } }, {
+				afterTrust: { active: 'B', drafts: [] },
+				reopened: { activeChat: 'mainA', closed: ['b'] },
+			});
 		});
 
 		test('reopening a closed chat is also persisted across a switch', async () => {
@@ -8658,7 +11014,7 @@ suite('SessionsManagementService', () => {
 			const { view } = setup([sessionA, sessionB]);
 
 			await view.openSession(sessionA.resource);
-			const activeA = view.activeSession.get()!;
+			const activeA = activeSessionOf(view)!;
 			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
 			await view.closeChat(activeA, chatB);
 			await view.openChat(sessionA, chatB.resource); // reopen
@@ -8675,7 +11031,7 @@ suite('SessionsManagementService', () => {
 			const { view } = setup([sessionA, sessionB]);
 
 			await view.openSession(sessionA.resource);
-			const activeA = view.activeSession.get()!;
+			const activeA = activeSessionOf(view)!;
 			const sideChat = sessionA.chats.get().find(c => c.title.get() === 'side')!;
 			await view.closeChat(activeA, sideChat);
 			assert.deepStrictEqual(closedTitles(view), ['side']);
@@ -8684,6 +11040,58 @@ suite('SessionsManagementService', () => {
 			await view.openSession(sessionA.resource);
 
 			assert.deepStrictEqual(closedTitles(view), ['side']);
+		});
+
+		test('a closed main chat stays closed after switching away and back, until its session opens from its row', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+			const grid = () => ({ closed: closedTitles(view), active: activeChatOf(view)?.title.get() });
+			const switchAwayAndBack = async (options?: IOpenSessionOptions) => {
+				await view.openSession(sessionB.resource);
+				await view.openSession(sessionA.resource, options);
+			};
+
+			// Saving state in between would write the closed chats from the grid and hide a missing sync.
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = grid();
+			await switchAwayAndBack();
+			const switchedBack = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack({ forceMainChat: true });
+			const fromItsRow = { ...grid(), saved: await savedClosedTitles(storage, sessionA) };
+			await switchAwayAndBack();
+
+			assert.deepStrictEqual({ closed, switchedBack, fromItsRow, switchedBackAgain: grid() }, {
+				closed: { closed: ['mainA'], active: 'b' },
+				switchedBack: { closed: ['mainA'], active: 'b', saved: ['mainA'] },
+				fromItsRow: { closed: [], active: 'mainA', saved: [] },
+				switchedBackAgain: { closed: [], active: 'mainA' },
+			});
+		});
+
+		test('a closed main chat that opens again stays open after switching away and back', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')], SessionStatus.Completed);
+			const sessionB = multiChatSession('B', [chat('mainB')], SessionStatus.Completed);
+			const storage = disposables.add(new InMemoryStorageService());
+			const { view } = setup([sessionA, sessionB], storage);
+			const [mainA] = sessionA.chats.get();
+
+			await view.openSession(sessionA.resource);
+			await view.closeChat(activeSessionOf(view)!, mainA, { allowMainChat: true });
+			const closed = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openChat(sessionA, mainA.resource);
+			const reopened = { closed: closedTitles(view), saved: await savedClosedTitles(storage, sessionA) };
+			await view.openSession(sessionB.resource);
+			await view.openSession(sessionA.resource);
+
+			assert.deepStrictEqual({ closed, reopened, switchedBack: closedTitles(view) }, {
+				closed: { closed: ['mainA'], saved: ['mainA'] },
+				reopened: { closed: [], saved: [] },
+				switchedBack: [],
+			});
 		});
 
 		test('a closed chat stays closed across a restart', async () => {
@@ -8720,13 +11128,54 @@ suite('SessionsManagementService', () => {
 			// First window: close chat B, then simulate shutdown (flush storage).
 			const first = makeView();
 			await first.openSession(sessionA.resource);
-			await first.closeChat(first.activeSession.get()!, chatB);
+			await first.closeChat(activeSessionOf(first)!, chatB);
 			await storage.flush();
 
 			// Second window: restore and confirm B is still closed.
 			const second = makeView();
 			await second.restoreVisibleSessions();
-			assert.deepStrictEqual((second.activeSession.get()?.closedChats.get() ?? []).map(c => c.title.get()), ['b']);
+			assert.deepStrictEqual((second.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get()), ['b']);
+		});
+
+		test('a closed main chat stays closed across a restart', async () => {
+			const mainA = chat('mainA');
+			const chatB = chat('b');
+			const sessionA = stubSession({
+				sessionId: 'A', providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats: constObservable([mainA, chatB]),
+				mainChat: constObservable(mainA),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(sessionA); }
+				override getSessions(): ISession[] { return [sessionA]; }
+			};
+			const makeView = () => {
+				const instantiationService = disposables.add(new TestInstantiationService());
+				instantiationService.stub(IStorageService, storage);
+				instantiationService.stub(ILogService, new NullLogService());
+				instantiationService.stub(IContextKeyService, disposables.add(new MockContextKeyService()));
+				instantiationService.stub(ISessionsProvidersService, new TestSessionsProvidersService([provider]));
+				instantiationService.stub(IUriIdentityService, { extUri: extUriBiasedIgnorePathCase });
+				instantiationService.stub(IChatWidgetService, new TestChatWidgetService());
+				instantiationService.stub(IProgressService, new TestProgressService());
+				instantiationService.stub(IChatService, new class extends mock<IChatService>() {
+					override readonly onDidSubmitRequest = Event.None;
+				});
+				const service = disposables.add(instantiationService.createInstance(SessionsManagementService));
+				return createView(instantiationService, service, disposables);
+			};
+
+			const first = makeView();
+			await first.openSession(sessionA.resource);
+			await first.closeChat(activeSessionOf(first)!, mainA, { allowMainChat: true });
+			await storage.flush();
+
+			const second = makeView();
+			await second.restoreVisibleSessions();
+			assert.deepStrictEqual({ closed: closedTitles(second), active: activeChatOf(second)?.title.get() }, { closed: ['mainA'], active: 'b' });
 		});
 
 		test('a chat closed in a non-active session stays closed across a restart', async () => {
@@ -8773,16 +11222,16 @@ suite('SessionsManagementService', () => {
 			// no longer visible, then simulate shutdown (flush storage).
 			const first = makeView();
 			await first.openSession(sessionB.resource);
-			await first.closeChat(first.activeSession.get()!, chatB2);
+			await first.closeChat(activeSessionOf(first)!, chatB2);
 			await first.openSession(sessionA.resource);
-			await first.closeChat(first.activeSession.get()!, chatA2);
+			await first.closeChat(activeSessionOf(first)!, chatA2);
 			await storage.flush();
 
 			// Second window: restore, then switch to B and confirm its chat is still closed.
 			const second = makeView();
 			await second.restoreVisibleSessions();
 			await second.openSession(sessionB.resource);
-			assert.deepStrictEqual((second.activeSession.get()?.closedChats.get() ?? []).map(c => c.title.get()), ['b2']);
+			assert.deepStrictEqual((second.activePane.get()?.tabs.closedChats.get() ?? []).map(c => c.title.get()), ['b2']);
 		});
 
 		test('restores an active subagent tab when it appears after the session', async () => {
@@ -8827,14 +11276,14 @@ suite('SessionsManagementService', () => {
 			});
 			const second = makeView(restoredSession);
 			await second.restoreVisibleSessions();
-			const beforeDiscovery = second.activeSession.get()?.visibleChatTabs.get().map(c => c.title.get());
+			const beforeDiscovery = second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get());
 
 			chats.set([main, subagent], undefined);
 
 			assert.deepStrictEqual({
 				beforeDiscovery,
-				afterDiscovery: second.activeSession.get()?.visibleChatTabs.get().map(c => c.title.get()),
-				activeChat: second.activeSession.get()?.activeChat.get().title.get(),
+				afterDiscovery: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()),
+				activeChat: activeChatOf(second)?.title.get(),
 			}, {
 				beforeDiscovery: ['main'],
 				afterDiscovery: ['main', 'subagent'],
@@ -8883,8 +11332,8 @@ suite('SessionsManagementService', () => {
 			await second.restoreVisibleSessions();
 
 			assert.deepStrictEqual({
-				tabs: second.activeSession.get()?.visibleChatTabs.get().map(c => c.title.get()),
-				activeChat: second.activeSession.get()?.activeChat.get().title.get(),
+				tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()),
+				activeChat: activeChatOf(second)?.title.get(),
 			}, {
 				tabs: ['main', 'side', 'subagent'],
 				activeChat: 'main',
@@ -8936,7 +11385,7 @@ suite('SessionsManagementService', () => {
 			});
 			const second = makeView(restoredSession);
 			await second.restoreVisibleSessions();
-			const beforeSave = second.activeSession.get()?.activeChat.get().resource.toString();
+			const beforeSave = activeChatOf(second)?.resource.toString();
 			await storage.flush();
 			second.dispose();
 
@@ -8951,18 +11400,103 @@ suite('SessionsManagementService', () => {
 			});
 			const third = makeView(restartedSession);
 			await third.restoreVisibleSessions();
-			const afterSaveBeforeCatalog = third.activeSession.get()?.activeChat.get().resource.toString();
+			const afterSaveBeforeCatalog = activeChatOf(third)?.resource.toString();
 
 			chatsAfterRestart.set([main, side], undefined);
 
 			assert.deepStrictEqual({
 				beforeSave,
 				afterSaveBeforeCatalog,
-				afterCatalog: third.activeSession.get()?.activeChat.get().resource.toString(),
+				afterCatalog: activeChatOf(third)?.resource.toString(),
 			}, {
 				beforeSave: main.resource.toString(),
 				afterSaveBeforeCatalog: main.resource.toString(),
 				afterCatalog: side.resource.toString(),
+			});
+		});
+
+		test('a closed main chat hides again when the chat the session was left on appears after the session', async () => {
+			const main = chat('main');
+			const side = chat('side', SessionStatus.Completed, ChatOriginKind.SideChat);
+			const storage = disposables.add(new InMemoryStorageService());
+			const sessionWith = (chats: IObservable<readonly IChat[]>) => stubSession({
+				sessionId: 'delayed-closed-main',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+
+			const firstSession = sessionWith(constObservable([main, side]));
+			const first = setup([firstSession], storage).view;
+			await first.openSession(firstSession.resource);
+			await first.openChat(firstSession, side.resource);
+			await first.closeChat(activeSessionOf(first)!, main, { allowMainChat: true });
+			await storage.flush();
+			first.dispose();
+
+			const chats = observableValue<readonly IChat[]>('delayedChats', [main]);
+			const restoredSession = sessionWith(chats);
+			const second = setup([restoredSession], storage).view;
+			await second.restoreVisibleSessions();
+			const shown = () => ({
+				tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()),
+				closed: closedTitles(second),
+				activeChat: activeChatOf(second)?.title.get(),
+			});
+			const beforeCatalog = shown();
+
+			chats.set([main, side], undefined);
+
+			assert.deepStrictEqual({ beforeCatalog, afterCatalog: shown(), saved: await savedClosedTitles(storage, restoredSession) }, {
+				beforeCatalog: { tabs: ['main'], closed: [], activeChat: 'main' },
+				afterCatalog: { tabs: ['side'], closed: ['main'], activeChat: 'side' },
+				saved: ['main'],
+			});
+		});
+
+		test('a closed main chat that shows again when the last other chat is deleted stays shown across a restart', async () => {
+			const main = chat('main');
+			const nested = chat('nested');
+			const created = chat('created');
+			const chats = observableValue<readonly IChat[]>('chats', [main, nested]);
+			const session = stubSession({
+				sessionId: 'deleted-last-chat',
+				providerId: 'test',
+				status: constObservable(SessionStatus.Completed),
+				chats,
+				mainChat: constObservable(main),
+				capabilities: constObservable({ supportsMultipleChats: true }),
+			});
+			const storage = disposables.add(new InMemoryStorageService());
+			const provider = new class extends TestSessionsProvider {
+				constructor() { super(session); }
+				override getSessions(): ISession[] { return [session]; }
+				override async createNewChat(): Promise<IChat> {
+					chats.set([main, created], undefined);
+					return created;
+				}
+			};
+
+			const first = createSessionsManagementService(session, disposables, provider, undefined, undefined, undefined, undefined, storage).view;
+			await first.openSession(session.resource);
+			await first.openChat(session, nested.resource);
+			await first.closeChat(session, main, { allowMainChat: true });
+			const closed = closedTitles(first);
+			chats.set([main], undefined);
+			const afterDelete = { closed: closedTitles(first), active: activeChatOf(first)?.title.get(), saved: await savedClosedTitles(storage, session) };
+			await first.openNewChatInSession(session);
+			await storage.flush();
+			first.dispose();
+
+			const second = setup([session], storage).view;
+			await second.restoreVisibleSessions();
+
+			assert.deepStrictEqual({ closed, afterDelete, restored: { tabs: second.activePane.get()?.tabs.visibleChatTabs.get().map(c => c.title.get()), closed: closedTitles(second) } }, {
+				closed: ['main'],
+				afterDelete: { closed: [], active: 'main', saved: [] },
+				restored: { tabs: ['main', 'created'], closed: [] },
 			});
 		});
 	});
@@ -9067,9 +11601,9 @@ suite('SessionsManagementService', () => {
 		}
 
 		const shown = (view: SessionsService) => ({
-			session: view.activeSession.get()?.sessionId,
-			chat: view.activeSession.get()?.activeChat.get().resource.toString(),
-			visible: view.visibleSessions.get().map(session => session?.sessionId),
+			session: activeSessionOf(view)?.sessionId,
+			chat: activeChatOf(view)?.resource.toString(),
+			visible: slotSessionsOf(view).map(session => session?.sessionId),
 		});
 
 		test('the slot showing a chat that moved shows its new session with the chat active, also after falling back', async () => {
@@ -9155,7 +11689,7 @@ suite('SessionsManagementService', () => {
 
 			// The source drops the chat first: the view falls back; then the user picks another chat, and the fallback again.
 			chatsA.set([mainA, side], undefined);
-			const fallback = view.activeSession.get()!.activeChat.get();
+			const fallback = activeChatOf(view)!;
 			await view.openChat(sessionA, (fallback.resource.toString() === side.resource.toString() ? mainA : side).resource);
 			await view.openChat(sessionA, fallback.resource);
 			chatsB.set([...chatsB.get(), arrived], undefined);
@@ -9199,13 +11733,15 @@ suite('SessionsManagementService', () => {
 			});
 		}
 
-		function setup(sessions: ISession[]) {
+		function setup(sessions: ISession[], listed: (session: ISession) => boolean = () => true) {
 			const provider = new class extends TestSessionsProvider {
 				constructor() { super(sessions[0]); }
-				override getSessions(): ISession[] { return sessions; }
+				// Its listing scope may hide a session it still knows, such as one of another folder in an editor window
+				override getSessions(): ISession[] { return sessions.filter(listed); }
+				override getAllSessions(): ISession[] { return sessions; }
 			};
-			const { part } = createSessionsPartTestHarness(disposables);
-			const partService = new TestSessionsPartService(part.onDidFocusSession, part);
+			const { part, content } = createSessionsPartTestHarness(disposables);
+			const partService = new TestSessionsPartService(content.onDidFocusPane, content);
 			const { view, contextKeyService } = createSessionsManagementService(sessions[0], disposables, provider, undefined, undefined, undefined, partService);
 			part.layout(1202, 802, 0, 0);
 			// The context key drives the command's palette visibility, and is the
@@ -9214,9 +11750,9 @@ suite('SessionsManagementService', () => {
 		}
 
 		const grid = (view: SessionsService) => ({
-			visible: view.visibleSessions.get().map(s => s?.sessionId ?? null),
-			sticky: view.visibleSessions.get().map(s => s?.sticky.get() ?? false),
-			active: view.activeSession.get()?.sessionId ?? null,
+			visible: slotSessionsOf(view).map(s => s?.sessionId ?? null),
+			sticky: view.slotPanes.get().map(pane => pane.sticky.get()),
+			active: activeSessionOf(view)?.sessionId ?? null,
 		});
 
 		test('reopens a closed chat, consuming the entry', async () => {
@@ -9225,15 +11761,15 @@ suite('SessionsManagementService', () => {
 
 			await view.openSession(sessionA.resource);
 			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
-			await view.closeChat(view.activeSession.get()!, chatB);
+			await view.closeChat(activeSessionOf(view)!, chatB);
 			const afterClose = canReopen();
 
 			await view.reopenLastClosedItem();
 
 			assert.deepStrictEqual({
 				afterClose,
-				closed: view.activeSession.get()!.closedChats.get().map(c => c.title.get()),
-				open: view.activeSession.get()!.openChats.get().map(c => c.title.get()),
+				closed: view.activePane.get()!.tabs.closedChats.get().map(c => c.title.get()),
+				open: view.activePane.get()!.tabs.openChats.get().map(c => c.title.get()),
 				canReopenAgain: canReopen(),
 			}, {
 				afterClose: true,
@@ -9241,6 +11777,20 @@ suite('SessionsManagementService', () => {
 				open: ['mainA', 'b'],
 				canReopenAgain: false,
 			});
+		});
+
+		test('reopens a closed chat of a session that its provider no longer lists, but still knows', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			let inScope = true;
+			const { view } = setup([sessionA], () => inScope);
+
+			await view.openSession(sessionA.resource);
+			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
+			await view.closeChat(activeSessionOf(view)!, chatB);
+			inScope = false;
+			await view.reopenLastClosedItem();
+
+			assert.deepStrictEqual(view.activePane.get()!.tabs.openChats.get().map(c => c.title.get()), ['mainA', 'b']);
 		});
 
 		test('an explicitly closed session returns to its grid index', async () => {
@@ -9261,6 +11811,33 @@ suite('SessionsManagementService', () => {
 			assert.deepStrictEqual({ afterClose, afterReopen: grid(view) }, {
 				afterClose: { visible: ['B'], sticky: [false], active: 'B' },
 				afterReopen: { visible: ['A', 'B'], sticky: [true, false], active: 'A' },
+			});
+		});
+
+		test('a session that is going away, such as while deleting it can be undone, is neither remembered as it closes nor reopened once forgotten, and what was closed before stays reopenable', async () => {
+			const sessionA = multiChatSession('A', [chat('mainA'), chat('b')]);
+			const sessionB = multiChatSession('B', [chat('mainB')]);
+			const { view, canReopen } = setup([sessionA, sessionB]);
+
+			// Pin B so opening A adds a second slot instead of replacing it.
+			await view.openSession(sessionB.resource);
+			view.toggleSessionStickiness(sessionB);
+			await view.openSession(sessionA.resource);
+			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
+			await view.closeChat(activeSessionOf(view)!, chatB);
+			view.closeSession(sessionB, { skipHistory: true });
+			await view.reopenLastClosedItem();
+			const afterSkippedClose = { grid: grid(view), open: view.activePane.get()!.tabs.openChats.get().map(c => c.title.get()) };
+
+			view.closeSession(sessionA);
+			view.forgetClosedSession(sessionB);
+			const afterForgettingAnother = canReopen();
+			view.forgetClosedSession(sessionA);
+
+			assert.deepStrictEqual({ afterSkippedClose, afterForgettingAnother, afterForgetting: canReopen() }, {
+				afterSkippedClose: { grid: { visible: ['A'], sticky: [false], active: 'A' }, open: ['mainA', 'b'] },
+				afterForgettingAnother: true,
+				afterForgetting: false,
 			});
 		});
 
@@ -9288,7 +11865,7 @@ suite('SessionsManagementService', () => {
 
 			await view.openSession(sessionA.resource);
 			const chatB = sessionA.chats.get().find(c => c.title.get() === 'b')!;
-			await view.closeChat(view.activeSession.get()!, chatB);
+			await view.closeChat(activeSessionOf(view)!, chatB);
 			// Opening B pushes A out of the grid, superseding the closed-chat entry.
 			await view.openSession(sessionB.resource);
 
@@ -9299,7 +11876,7 @@ suite('SessionsManagementService', () => {
 
 			assert.deepStrictEqual({
 				...grid(view),
-				closedChats: view.activeSession.get()!.closedChats.get().map(c => c.title.get()),
+				closedChats: view.activePane.get()!.tabs.closedChats.get().map(c => c.title.get()),
 			}, {
 				visible: ['A'],
 				sticky: [false],
@@ -9313,7 +11890,7 @@ suite('SessionsManagementService', () => {
 			const { view, canReopen } = setup([sessionA]);
 
 			await view.openSession(sessionA.resource);
-			const active = view.activeSession.get()!;
+			const active = activeSessionOf(view)!;
 			// Mirrors "Close All Chats", which closes every non-main chat.
 			for (const target of ['b', 'c']) {
 				await view.closeChat(active, sessionA.chats.get().find(c => c.title.get() === target)!, { skipHistory: true });
@@ -9323,7 +11900,7 @@ suite('SessionsManagementService', () => {
 
 			assert.deepStrictEqual({
 				canReopen: canReopen(),
-				closed: view.activeSession.get()!.closedChats.get().map(c => c.title.get()),
+				closed: view.activePane.get()!.tabs.closedChats.get().map(c => c.title.get()),
 			}, {
 				canReopen: false,
 				closed: ['b', 'c'],
@@ -9342,7 +11919,7 @@ suite('SessionsManagementService', () => {
 			const canReopen = () => contextKeyService.getContextKeyValue(SessionsHasClosedItemContext.key) === true;
 
 			await view.openSession(sessionA.resource);
-			await view.closeChat(view.activeSession.get()!, sessionA.chats.get().find(c => c.title.get() === 'b')!);
+			await view.closeChat(activeSessionOf(view)!, sessionA.chats.get().find(c => c.title.get() === 'b')!);
 
 			// The provider drops the session from its catalog without firing
 			// onDidDeleteSession, so the recorded entry can never be reopened.
@@ -9462,7 +12039,7 @@ suite('SessionsManagementService', () => {
 			view.openQuickChat();
 			assert.throws(() => service.createQuickChat(), /create failed/);
 			assert.deepStrictEqual({
-				draft: service.newSession.get()?.sessionId, active: view.activeSession.get()?.sessionId, deleted, replacements,
+				draft: service.newSession.get()?.sessionId, active: activeSessionOf(view)?.sessionId, deleted, replacements,
 			}, { draft: 'draft', active: 'draft', deleted: [], replacements: [] });
 		});
 
@@ -9536,6 +12113,578 @@ suite('SessionsManagementService', () => {
 					{ providerId: 'quick-provider', sessionTypeId: 'other' },
 				],
 			);
+		});
+	});
+
+	suite('new-session draft slots', () => {
+
+		const folder = URI.parse('test:///folder');
+		const listed = stubSession({ sessionId: 'listed', providerId: 'test' });
+
+		function draft(sessionId: string): ISession {
+			return stubSession({ sessionId, providerId: 'test', status: constObservable(SessionStatus.Untitled) });
+		}
+
+		/** Creates the given drafts in order, and records deleted drafts. */
+		class DraftsProvider extends TestSessionsProvider {
+			readonly deleted: string[] = [];
+			readonly created: ISession[] = [];
+			readonly changes = new Emitter<ISessionChangeEvent>();
+			override readonly onDidChangeSessions = this.changes.event;
+			/** Runs while a request is being sent; throwing fails the send. */
+			onSend: (sessionId: string) => void = () => { };
+			private readonly _drafts: ISession[];
+
+			constructor(drafts: readonly ISession[]) {
+				super(listed);
+				this._drafts = [...drafts];
+			}
+
+			override resolveWorkspace(): ISessionWorkspace {
+				return { uri: folder, label: 'Folder', icon: Codicon.folder, folders: [], requiresWorkspaceTrust: false, isVirtualWorkspace: false };
+			}
+
+			override readonly supportsQuickChats = true;
+
+			override createNewSession(): ISession {
+				return this._next();
+			}
+
+			override createQuickChat(): ISession {
+				return this._next();
+			}
+
+			private _next(): ISession {
+				const next = this._drafts.shift();
+				if (!next) {
+					throw new Error('No more drafts');
+				}
+				this.created.push(next);
+				return next;
+			}
+
+			override deleteNewSession(sessionId: string): void {
+				this.deleted.push(sessionId);
+			}
+
+			override async sendRequest(sessionId: string): Promise<ISession> {
+				this.onSend(sessionId);
+				return this.created.find(session => session.sessionId === sessionId)!;
+			}
+
+			dispose(): void {
+				this.changes.dispose();
+			}
+		}
+
+		/** A provider whose preparation replaces each draft with `<id>-prepared`, once `preparation` completes. */
+		class PreparingProvider extends DraftsProvider {
+			preparation: Promise<void> = Promise.resolve();
+			override async prepareNewSession(sessionId: string) {
+				await this.preparation;
+				const prepared = draft(`${sessionId}-prepared`);
+				this.created.push(prepared);
+				return { session: prepared };
+			}
+		}
+
+		/** Names the slots in the event log: `main` for the default slot, `none` for no owner. */
+		function recordEvents(service: ISessionsManagementService, names: Map<INewSessionDraftSlot, string>): { log: string[]; ownerOf: (sessionId: string) => string } {
+			const nameOf = (slot: INewSessionDraftSlot | undefined) => !slot ? 'none' : slot === service.defaultNewSessionSlot ? 'main' : names.get(slot) ?? 'unknown';
+			const ownerOf = (sessionId: string) => nameOf(service.getNewSessionOwner(sessionId));
+			const log: string[] = [];
+			disposables.add(service.onDidAcceptNewSessionRequest(e => log.push(`accept ${e.session.sessionId} ${nameOf(e.owner)} ${e.background ? 'background' : 'foreground'}, its draft still ${e.owner.newSession.get()?.sessionId}`)));
+			disposables.add(service.onWillSendRequest(session => log.push(`willSend ${session.sessionId} ${ownerOf(session.sessionId)}`)));
+			disposables.add(service.onDidEndNewSessionRequest(e => log.push(`end ${e.session.sessionId} ${nameOf(e.owner)} started=${e.started} readopted=${e.readopted}${e.error ? ` error=${e.error instanceof Error ? e.error.message : String(e.error)}` : ''}`)));
+			disposables.add(service.onDidDiscardNewSession(session => log.push(`discard ${session.sessionId} ${ownerOf(session.sessionId)}`)));
+			disposables.add(service.onDidReplaceNewDraftSession(({ from, to }) => log.push(`replace ${from.sessionId}->${to.sessionId} ${ownerOf(to.sessionId)}`)));
+			return { log, ownerOf };
+		}
+
+		test('a slot holds its own draft: creating, replacing, discarding and disposing it leave the main composer\'s draft alone', () => {
+			const provider = disposables.add(new DraftsProvider([draft('main'), draft('a1'), draft('a2'), draft('a3')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const names = new Map<INewSessionDraftSlot, string>();
+			const { log, ownerOf } = recordEvents(service, names);
+			service.createNewSession(folder);
+			const slot = service.createNewSessionSlot();
+			names.set(slot, 'A');
+
+			slot.createNewSession(folder);
+			slot.createNewSession(folder);
+			const owners = ['main', 'a1', 'a2'].map(ownerOf);
+			slot.discardNewSession();
+			slot.createNewSession(folder);
+			slot.dispose();
+
+			assert.deepStrictEqual({
+				main: service.newSession.get()?.sessionId,
+				slot: slot.newSession.get()?.sessionId,
+				owners,
+				ownersAfter: ['main', 'a2', 'a3'].map(ownerOf),
+				deleted: provider.deleted,
+				log,
+			}, {
+				main: 'main',
+				slot: undefined,
+				owners: ['main', 'none', 'A'],
+				ownersAfter: ['main', 'none', 'none'],
+				deleted: ['a1', 'a2', 'a3'],
+				log: ['replace a1->a2 A', 'discard a2 A', 'discard a3 A'],
+			});
+		});
+
+		test('a background send from a slot is accepted before the slot lets go of its draft, follows its preparation and ends once', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('main'), draft('a1'), draft('a2')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
+			const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+			const names = new Map<INewSessionDraftSlot, string>();
+			const { log, ownerOf } = recordEvents(service, names);
+			service.createNewSession(folder);
+			const slot = disposables.add(service.createNewSessionSlot());
+			names.set(slot, 'A');
+			slot.createNewSession(folder);
+
+			await service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi', background: true });
+			const whilePreparing = { slot: slot.newSession.get()?.sessionId, owner: ownerOf('a1') };
+			slot.createNewSession(folder);
+			const ended = Event.toPromise(service.onDidEndNewSessionRequest);
+			preparation.complete();
+			await ended;
+
+			assert.deepStrictEqual({
+				whilePreparing,
+				main: service.newSession.get()?.sessionId,
+				slot: slot.newSession.get()?.sessionId,
+				owners: ['a1', 'a1-prepared'].map(ownerOf),
+				deleted: provider.deleted,
+				notifications,
+				log,
+			}, {
+				whilePreparing: { slot: undefined, owner: 'A' },
+				main: 'main',
+				slot: 'a2',
+				owners: ['none', 'none'],
+				deleted: ['a1'],
+				notifications: [],
+				log: [
+					'accept a1 A background, its draft still a1',
+					'replace a1->a1-prepared A',
+					'willSend a1-prepared A',
+					'end a1-prepared A started=true readopted=false',
+				],
+			});
+		});
+
+		test('a foreground send from a slot is accepted after its preparation, with the prepared session', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('main'), draft('a1')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const names = new Map<INewSessionDraftSlot, string>();
+			const { log } = recordEvents(service, names);
+			service.createNewSession(folder);
+			const slot = disposables.add(service.createNewSessionSlot());
+			names.set(slot, 'A');
+			slot.createNewSession(folder);
+
+			await service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi' });
+
+			assert.deepStrictEqual({
+				main: service.newSession.get()?.sessionId,
+				slot: slot.newSession.get()?.sessionId,
+				log,
+			}, {
+				main: 'main',
+				slot: undefined,
+				log: [
+					'replace a1->a1-prepared A',
+					'accept a1-prepared A foreground, its draft still a1',
+					'willSend a1-prepared A',
+					'end a1-prepared A started=true readopted=false',
+				],
+			});
+		});
+
+		const failureCases: { readonly name: string; readonly readopt: boolean; readonly duringSend?: (slot: INewSessionDraftSlot & IDisposable, provider: DraftsProvider) => void; readonly expected: { readonly slot: string | undefined; readonly owner: string; readonly deleted: readonly string[]; readonly readopted: boolean; readonly asked: readonly string[] } }[] = [
+			{ name: 'a live slot that accepts it gets the session back as its draft', readopt: true, expected: { slot: 'a1', owner: 'A', deleted: [], readopted: true, asked: ['a1'] } },
+			{ name: 'a slot that declines it deletes it', readopt: false, expected: { slot: undefined, owner: 'none', deleted: ['a1'], readopted: false, asked: ['a1'] } },
+			{ name: 'a slot holding another draft deletes it', readopt: true, duringSend: slot => slot.createNewSession(folder), expected: { slot: 'a2', owner: 'none', deleted: ['a1'], readopted: false, asked: [] } },
+			{ name: 'a closed slot deletes it', readopt: true, duringSend: slot => slot.dispose(), expected: { slot: undefined, owner: 'none', deleted: ['a1'], readopted: false, asked: [] } },
+			{ name: 'a session its provider removed is neither re-adopted nor deleted', readopt: true, duringSend: (_slot, provider) => provider.changes.fire({ added: [], removed: [provider.created[1]], changed: [] }), expected: { slot: undefined, owner: 'none', deleted: [], readopted: false, asked: [] } },
+		];
+		for (const { name, readopt, duringSend, expected } of failureCases) {
+			test(`a failed foreground send of a slot: ${name}`, async () => {
+				const provider = disposables.add(new DraftsProvider([draft('main'), draft('a1'), draft('a2')]));
+				const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+				const names = new Map<INewSessionDraftSlot, string>();
+				const { log, ownerOf } = recordEvents(service, names);
+				service.createNewSession(folder);
+				const asked: string[] = [];
+				const slot = disposables.add(service.createNewSessionSlot({ readoptOnFailure: session => { asked.push(session.sessionId); return readopt; } }));
+				names.set(slot, 'A');
+				slot.createNewSession(folder);
+				provider.onSend = () => {
+					duringSend?.(slot, provider);
+					throw new Error('send failed');
+				};
+
+				await assert.rejects(service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi' }), /send failed/);
+
+				assert.deepStrictEqual({
+					main: service.newSession.get()?.sessionId,
+					slot: slot.newSession.get()?.sessionId,
+					owner: ownerOf('a1'),
+					deleted: provider.deleted,
+					asked,
+					notifications,
+					end: log.filter(entry => entry.startsWith('end ')),
+				}, {
+					main: 'main',
+					slot: expected.slot,
+					owner: expected.owner,
+					deleted: expected.deleted,
+					asked: expected.asked,
+					notifications: [],
+					end: [`end a1 A started=false readopted=${expected.readopted} error=send failed`],
+				});
+			});
+		}
+
+		test('a failed foreground send of the main composer keeps its behavior: neither re-adopted nor deleted', async () => {
+			const provider = disposables.add(new DraftsProvider([draft('main')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const { log, ownerOf } = recordEvents(service, new Map());
+			service.createNewSession(folder);
+			provider.onSend = () => { throw new Error('send failed'); };
+
+			await assert.rejects(service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' }), /send failed/);
+
+			assert.deepStrictEqual({
+				main: service.newSession.get()?.sessionId,
+				owner: ownerOf('main'),
+				deleted: provider.deleted,
+				log,
+			}, {
+				main: undefined,
+				owner: 'none',
+				deleted: [],
+				log: [
+					'accept main main foreground, its draft still main',
+					'willSend main main',
+					'end main main started=false readopted=false error=send failed',
+				],
+			});
+		});
+
+		test('a failed background send of a slot is reported on its end event, not as a notification', async () => {
+			const provider = disposables.add(new class extends DraftsProvider {
+				override async prepareNewSession(): Promise<never> {
+					throw new Error('setup failed');
+				}
+			}([draft('a1'), draft('a2')]));
+			const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+			const names = new Map<INewSessionDraftSlot, string>();
+			const { log } = recordEvents(service, names);
+			const slot = disposables.add(service.createNewSessionSlot());
+			names.set(slot, 'A');
+			slot.createNewSession(folder);
+			const ended = Event.toPromise(service.onDidEndNewSessionRequest);
+
+			await service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi', background: true });
+			slot.createNewSession(folder);
+			await ended;
+
+			assert.deepStrictEqual({
+				slot: slot.newSession.get()?.sessionId,
+				deleted: provider.deleted,
+				notifications,
+				log,
+			}, {
+				slot: 'a2',
+				deleted: ['a1'],
+				notifications: [],
+				log: [
+					'accept a1 A background, its draft still a1',
+					'end a1 A started=false readopted=false error=setup failed',
+				],
+			});
+		});
+
+		test('closing a slot while its draft is being prepared lets the request go on: accepted in the background, neither discarded nor cancelled, it ends once', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('a1')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const names = new Map<INewSessionDraftSlot, string>();
+			const { log } = recordEvents(service, names);
+			const slot = service.createNewSessionSlot();
+			names.set(slot, 'A');
+			slot.createNewSession(folder);
+
+			const sending = service.sendNewChatRequest(slot.newSession.get()!, { query: 'hi' });
+			await timeout(0);
+			slot.dispose();
+			const whilePreparing = { deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId) };
+			preparation.complete();
+			await sending;
+
+			assert.deepStrictEqual({ whilePreparing, deleted: provider.deleted, log }, {
+				whilePreparing: { deleted: [], inFlight: ['a1'] },
+				deleted: ['a1'],
+				log: [
+					'accept a1 A background, its draft still a1',
+					'replace a1->a1-prepared A',
+					'willSend a1-prepared A',
+					'end a1-prepared A started=true readopted=false',
+				],
+			});
+		});
+
+		for (const { name, leave, composer } of [
+			{ name: 'New Session replaces it', leave: (service: ISessionsManagementService) => { service.createNewSession(folder); }, composer: 'next' },
+			{ name: 'a quick chat replaces it', leave: (service: ISessionsManagementService) => { service.createQuickChat(); }, composer: 'next' },
+			{ name: 'the main composer discards it', leave: (service: ISessionsManagementService) => service.discardNewSession(), composer: undefined },
+		]) {
+			test(`the main composer's draft whose first request is being prepared goes on when ${name}, and leaves the composer's next draft alone`, async () => {
+				const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+				const preparation = new DeferredPromise<void>();
+				provider.preparation = preparation.p;
+				const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+				const { log, ownerOf } = recordEvents(service, new Map());
+				service.createNewSession(folder);
+
+				const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+				await timeout(0);
+				leave(service);
+				const whilePreparing = { composer: service.newSession.get()?.sessionId, deleted: [...provider.deleted], inFlight: service.getInFlightNewSessionRequests().map(session => session.sessionId), owner: ownerOf('main') };
+				preparation.complete();
+				await sending;
+
+				assert.deepStrictEqual({ whilePreparing, composer: service.newSession.get()?.sessionId, deleted: provider.deleted, notifications, log }, {
+					whilePreparing: { composer, deleted: [], inFlight: ['main'], owner: 'main' },
+					composer,
+					deleted: ['main'],
+					notifications: [],
+					log: [
+						'accept main main background, its draft still main',
+						'replace main->main-prepared main',
+						'willSend main-prepared main',
+						'end main-prepared main started=true readopted=false',
+					],
+				});
+			});
+		}
+
+		test('the request of a draft that the main composer let go of while it was being prepared deletes the draft when it fails', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('main'), draft('next')]));
+			const preparation = new DeferredPromise<void>();
+			provider.preparation = preparation.p;
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const { log, ownerOf } = recordEvents(service, new Map());
+			service.createNewSession(folder);
+
+			const sending = service.sendNewChatRequest(service.newSession.get()!, { query: 'hi' });
+			await timeout(0);
+			service.createNewSession(folder);
+			preparation.error(new Error('container failed'));
+			await assert.rejects(sending, /container failed/);
+
+			assert.deepStrictEqual({
+				composer: service.newSession.get()?.sessionId,
+				deleted: provider.deleted,
+				inFlight: service.getInFlightNewSessionRequests(),
+				owner: ownerOf('main'),
+				log,
+			}, {
+				composer: 'next',
+				deleted: ['main'],
+				inFlight: [],
+				owner: 'none',
+				log: [
+					'accept main main background, its draft still main',
+					'end main main started=false readopted=false error=container failed',
+				],
+			});
+		});
+
+		test('a disposed slot creates no drafts, with either creation API', () => {
+			const provider = disposables.add(new DraftsProvider([draft('a1'), draft('a2')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const slot = service.createNewSessionSlot();
+			slot.dispose();
+
+			assert.deepStrictEqual({
+				newSession: (() => { try { slot.createNewSession(folder); return 'created'; } catch { return 'rejected'; } })(),
+				quickChat: (() => { try { slot.createQuickChat(); return 'created'; } catch { return 'rejected'; } })(),
+				created: provider.created.map(session => session.sessionId),
+				slot: slot.newSession.get()?.sessionId,
+			}, {
+				newSession: 'rejected',
+				quickChat: 'rejected',
+				created: [],
+				slot: undefined,
+			});
+		});
+
+		test('openNewSession creates no draft for a slot disposed while the folder\'s trust is requested', async () => {
+			const provider = disposables.add(new class extends DraftsProvider {
+				override resolveWorkspace(): ISessionWorkspace {
+					return { ...super.resolveWorkspace(), requiresWorkspaceTrust: true };
+				}
+			}([draft('a1')]));
+			const trust = new DeferredPromise<boolean>();
+			let trustRequested = false;
+			const trustRequestService = upcastPartial<IWorkspaceTrustRequestService>({
+				requestResourcesTrust: () => { trustRequested = true; return trust.p; },
+			});
+			const { service, view } = createSessionsManagementService(listed, disposables, provider, undefined, trustRequestService);
+			const slot = service.createNewSessionSlot();
+
+			const opening = view.openNewSession({ folderUri: folder, draftSlot: slot });
+			await timeout(0);
+			slot.dispose();
+			trust.complete(true);
+			const result = await opening;
+
+			assert.deepStrictEqual({ trustRequested, result: result.session?.sessionId, created: provider.created.map(session => session.sessionId) }, { trustRequested: true, result: undefined, created: [] });
+		});
+
+		test('a send of another session lets the main composer go of its draft without deleting it or reporting it as its own', async () => {
+			const provider = disposables.add(new DraftsProvider([draft('main'), draft('other')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const { log, ownerOf } = recordEvents(service, new Map());
+			service.createNewSession(folder);
+			const other = draft('other');
+			provider.created.push(other);
+
+			await service.sendNewChatRequest(other, { query: 'hi' });
+
+			assert.deepStrictEqual({
+				main: service.newSession.get()?.sessionId,
+				owner: ownerOf('main'),
+				deleted: provider.deleted,
+				log,
+			}, {
+				main: undefined,
+				owner: 'none',
+				deleted: [],
+				log: ['willSend other none'],
+			});
+		});
+
+		test('a send of a slot neither starts nor ends the grid\'s follow of an overlapping send of the main window', async () => {
+			const mainChat: IChat = { ...stubChat, resource: URI.parse('test:///chat/main'), title: constObservable('main') };
+			const nextChat: IChat = { ...stubChat, resource: URI.parse('test:///chat/next'), title: constObservable('next') };
+			const chats = observableValue<readonly IChat[]>('chats', [mainChat]);
+			const shown = stubSession({ sessionId: 'shown', providerId: 'test', chats, mainChat: constObservable(mainChat), capabilities: constObservable({ supportsMultipleChats: true }) });
+			const mainSend = new DeferredPromise<void>();
+			const provider = disposables.add(new class extends DraftsProvider {
+				override getSessions(): ISession[] { return [shown]; }
+				override async sendRequest(sessionId: string): Promise<ISession> {
+					if (sessionId === shown.sessionId) {
+						await mainSend.p;
+						return shown;
+					}
+					return super.sendRequest(sessionId);
+				}
+			}([draft('a1')]));
+			const { service, view } = createSessionsManagementService(listed, disposables, provider);
+			await view.openSession(shown.resource);
+			const slot = disposables.add(service.createNewSessionSlot());
+			slot.createNewSession(folder);
+
+			const sendingInMain = service.sendRequest(shown, mainChat, { query: 'main' });
+			const slotSent = Event.toPromise(Event.filter(service.onDidSendRequest, event => event.session.sessionId === 'a1'));
+			await service.sendNewChatRequest(slot.newSession.get()!, { query: 'slot', background: true });
+			await slotSent;
+			chats.set([mainChat, nextChat], undefined);
+			const activeChat = activeChatOf(view)?.resource.toString();
+			mainSend.complete();
+			await sendingInMain;
+
+			assert.strictEqual(activeChat, nextChat.resource.toString());
+		});
+
+		test('trackNewSessionRequestEnd follows a background request of a slot through its replacement to its end, also after the slot is gone', async () => {
+			const provider = disposables.add(new PreparingProvider([draft('a1'), draft('b1')]));
+			provider.onSend = sessionId => { throw new Error(`${sessionId} failed`); };
+			const { service, notifications } = createSessionsManagementService(listed, disposables, provider);
+			const slot = service.createNewSessionSlot();
+			const other = disposables.add(service.createNewSessionSlot());
+			const sent = slot.createNewSession(folder);
+			other.createNewSession(folder);
+			const ends: string[] = [];
+			const tracking = disposables.add(trackNewSessionRequestEnd(service, slot, sent, event => ends.push(`${event.session.sessionId} started=${event.started} error=${event.error instanceof Error ? event.error.message : undefined}`)));
+
+			const otherEnded = Event.toPromise(Event.filter(service.onDidEndNewSessionRequest, event => event.owner === other));
+			await service.sendNewChatRequest(other.newSession.get()!, { query: 'other', background: true });
+			await otherEnded;
+			const ended = Event.toPromise(Event.filter(service.onDidEndNewSessionRequest, event => event.owner === slot));
+			await service.sendNewChatRequest(sent, { query: 'hi', background: true });
+			slot.dispose();
+			await ended;
+			tracking.dispose();
+
+			assert.deepStrictEqual({ ends, notifications }, { ends: ['a1-prepared started=false error=a1-prepared failed'], notifications: [] });
+		});
+
+		test('reports once that a slot\'s request was sent, the first time its provider forwards a response for it, in the session it was sent in, and forwards each response to the caller\'s own callback', async () => {
+			const response = upcastPartial<IChatResponseModel>({});
+			const provider = disposables.add(new class extends PreparingProvider {
+				override async sendRequest(sessionId: string, _chatResource?: URI, options?: ISendRequestOptions): Promise<ISession> {
+					options?.onDidCreateResponse?.(undefined, 'queued');
+					options?.onDidCreateResponse?.(response, 'sent');
+					options?.onDidCreateResponse?.(response, 'sent');
+					return super.sendRequest(sessionId);
+				}
+			}([draft('a1'), draft('b1')]));
+			const { service } = createSessionsManagementService(listed, disposables, provider);
+			const slot = disposables.add(service.createNewSessionSlot());
+			const log: string[] = [];
+			disposables.add(service.onDidDispatchNewSessionRequest(event => log.push(`sent ${event.session.sessionId} ${event.owner === slot ? 'slot' : 'other'}`)));
+			disposables.add(service.onDidEndNewSessionRequest(event => log.push(`end ${event.session.sessionId}`)));
+			const ownResponses: string[] = [];
+			const options: Parameters<ISessionsManagementService['sendNewChatRequest']>[1] = { query: 'background', background: true, onDidCreateResponse: (sent, kind) => ownResponses.push(`${kind} ${!!sent}`) };
+			const sentWithOwnOptions: boolean[] = [];
+			disposables.add(service.onDidSendRequest(event => sentWithOwnOptions.push(event.options === options)));
+
+			const ended = Event.toPromise(Event.filter(service.onDidEndNewSessionRequest, event => event.owner === slot));
+			await service.sendNewChatRequest(slot.createNewSession(folder), options);
+			await ended;
+			await service.sendNewChatRequest(slot.createNewSession(folder), { query: 'foreground' });
+			const unowned = draft('unowned');
+			provider.created.push(unowned);
+			const unownedSent = Event.toPromise(Event.filter(service.onDidSendRequest, event => event.session.sessionId === 'unowned-prepared'));
+			await service.sendNewChatRequest(unowned, { query: 'unowned', background: true });
+			await unownedSent;
+
+			assert.deepStrictEqual({ log, ownResponses, sentWithOwnOptions }, {
+				log: ['sent a1-prepared slot', 'end a1-prepared', 'sent b1-prepared slot', 'end b1-prepared'],
+				ownResponses: ['queued false', 'sent true', 'sent true'],
+				sentWithOwnOptions: [true, false, false],
+			});
+		});
+
+		test('openNewSession creates the draft of the given slot without navigating or changing the main composer\'s draft', async () => {
+			const provider = disposables.add(new DraftsProvider([draft('main'), draft('a1')]));
+			const { service, view } = createSessionsManagementService(listed, disposables, provider);
+			service.createNewSession(folder);
+			const slot = disposables.add(service.createNewSessionSlot());
+			const navigationRequest = view.navigationRequest.get();
+
+			const result = await view.openNewSession({ folderUri: folder, draftSlot: slot });
+
+			assert.deepStrictEqual({
+				result: result.session?.sessionId,
+				slot: slot.newSession.get()?.sessionId,
+				main: service.newSession.get()?.sessionId,
+				navigated: view.navigationRequest.get() !== navigationRequest,
+			}, {
+				result: 'a1',
+				slot: 'a1',
+				main: 'main',
+				navigated: false,
+			});
 		});
 	});
 
