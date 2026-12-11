@@ -10,6 +10,7 @@ import { readUsageInfoMeta as readVSCodeUsage, type UsageInfoMeta as VSCodeUsage
 import { readCopilotContextUsage, readCopilotUsageDetail } from './copilotd/copilotdMetadataReader.js';
 
 export { compactAutoModeResolved, compactContextAttribution, createLocalModelTurnExecutionMeta, isAiCreditsStatus, readChatUsage, readLocalModelTurnExecution, withChatUsage, type AiCreditsStatus, type IAgentChatUsage } from './vscode/agentUsageMeta.js';
+export { withCopilotUsageInfo } from './copilotd/copilotdMetadataReader.js';
 
 export interface IAgentLatestModelCall {
 	readonly cost?: number;

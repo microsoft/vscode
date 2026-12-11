@@ -12,7 +12,7 @@ import { readAgentToolOutputDelta } from '../../common/meta/agentToolCallMeta.js
 import { readAgentContextUsage } from '../../common/meta/agentUsageMeta.js';
 import { readAgentMessagePresentation } from '../../common/meta/agentMessageMeta.js';
 import { hasAgentMetadata } from '../../common/meta/metadata.js';
-import { readCopilotContextUsage, readCopilotErrorDetail, readCopilotToolOrigin, readCopilotToolOutputDelta, readCopilotUsageDetail, withCopilotToolPreferences } from '../../common/meta/copilotd/copilotdMetadataReader.js';
+import { readCopilotContextUsage, readCopilotErrorDetail, readCopilotToolOrigin, readCopilotToolOutputDelta, readCopilotUsageDetail, withCopilotToolPreferences, withCopilotUsageInfo } from '../../common/meta/copilotd/copilotdMetadataReader.js';
 import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, MessageAttachmentKind, MessageKind, readUsageInfoMeta, withMessageRequestHiddenFromTranscript, type Message } from '../../common/state/sessionState.js';
 
 suite('Copilot metadata', () => {
@@ -120,6 +120,27 @@ suite('Copilot metadata', () => {
 		assert.deepStrictEqual({ detail: readAttachmentDetail(attachment), meta: attachment._meta }, {
 			detail: { type: 'selection', raw: detail, text: 'captured', url: undefined },
 			meta: { opaque: false, browserView: { url: 'https://example.com' }, 'copilot.attachmentDetail': detail },
+		});
+	});
+
+	test('context usage round trips through session metadata without losing other keys', () => {
+		const usage = { currentTokens: 10, tokenLimit: 100, messagesLength: 2, conversationTokens: 5 };
+		assert.deepStrictEqual({
+			written: withCopilotUsageInfo(undefined, usage),
+			preserved: withCopilotUsageInfo({ opaque: true }, usage),
+			updated: withCopilotUsageInfo({ 'copilot.usageInfo': { currentTokens: 1, tokenLimit: 10, messagesLength: 1 } }, usage),
+			cleared: withCopilotUsageInfo({ 'copilot.usageInfo': usage, opaque: true }, undefined),
+			clearedLast: withCopilotUsageInfo({ 'copilot.usageInfo': usage }, undefined),
+			unchanged: withCopilotUsageInfo({ opaque: true }, undefined),
+			readBack: readCopilotContextUsage({ _meta: withCopilotUsageInfo(undefined, usage) }),
+		}, {
+			written: { 'copilot.usageInfo': usage },
+			preserved: { opaque: true, 'copilot.usageInfo': usage },
+			updated: { 'copilot.usageInfo': usage },
+			cleared: { opaque: true },
+			clearedLast: undefined,
+			unchanged: { opaque: true },
+			readBack: usage,
 		});
 	});
 

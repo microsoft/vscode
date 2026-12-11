@@ -5,7 +5,7 @@
 
 import type { Message, MessageAttachment, ToolDefinition, UsageInfo } from '../../state/protocol/state.js';
 import type { CopilotErrorDetail, CopilotToolAvailability, CopilotToolDefer, CopilotUsageDetail } from './generated/copilotdMetadata.js';
-import { isBoolean, isNumber, isObject, isString } from '../../../../../base/common/types.js';
+import { hasKey, isBoolean, isNumber, isObject, isString } from '../../../../../base/common/types.js';
 import { hasAgentMetadata } from '../metadata.js';
 
 interface IMetadataSource {
@@ -145,6 +145,22 @@ export function readCopilotContextUsage(source: IMetadataSource): IAgentContextU
 		}
 	}
 	return { currentTokens, tokenLimit, messagesLength, ...optional };
+}
+
+export function withCopilotUsageInfo(meta: Record<string, unknown> | undefined, usageInfo: IAgentContextUsage | Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+	if (usageInfo) {
+		return { ...meta, 'copilot.usageInfo': { ...usageInfo } };
+	}
+	if (!meta || !hasKey(meta, { 'copilot.usageInfo': true })) {
+		return meta;
+	}
+	const rest: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(meta)) {
+		if (key !== 'copilot.usageInfo') {
+			rest[key] = value;
+		}
+	}
+	return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
 export interface IAgentToolOrigin {
