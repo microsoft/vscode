@@ -115,7 +115,7 @@ import { IRequestLogger } from '../../platform/requestLogger/common/requestLogge
 import { NullRequestLogger } from '../../platform/requestLogger/node/nullRequestLogger';
 import { ISimulationTestContext, NulSimulationTestContext } from '../../platform/simulationTestContext/common/simulationTestContext';
 import { ISnippyService, NullSnippyService } from '../../platform/snippy/common/snippyService';
-import { ExposureEventName, ExposureGate, isExposureGate, NullExposureGate, toExposureValue, UnsetExposure } from '../../platform/telemetry/common/experimentExposure';
+import { ExposureEventName, ExposureGate, toExposureValue, UnsetExposure } from '../../platform/telemetry/common/experimentExposure';
 import { IExperimentationService, IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../../platform/telemetry/common/nullExperimentationService';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties, TelemetryTrustedValue } from '../../platform/telemetry/common/telemetry';
 import { eventPropertiesToSimpleObject } from '../../platform/telemetry/common/telemetryData';
@@ -729,11 +729,6 @@ class NullEndpointProvider implements IEndpointProvider {
 	async getEmbeddingsEndpoint(): Promise<never> { throw new Error('not implemented'); }
 }
 
-interface IExposureGeneration {
-	readonly includeUnset: boolean;
-	readonly reported: Set<string>;
-}
-
 export class SimpleExperimentationService extends Disposable implements IExposureReportingExperimentationService {
 
 	declare readonly _serviceBrand: undefined;
@@ -745,7 +740,8 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 	private readonly waitFor: Promise<void>;
 	private readonly resolveWaitFor: () => void;
 
-	private _exposures: IExposureGeneration | undefined;
+	/** The flags reported since the current update turned exposures on. */
+	private _exposures: Set<string> | undefined;
 
 	constructor(
 		waitForTreatmentVariables: boolean | undefined,
@@ -785,17 +781,15 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 		return (name, value) => this._reportExposure(exposures, name, value);
 	}
 
-	private _reportExposure(exposures: IExposureGeneration | undefined, name: string, value: boolean | number | string | undefined): void {
-		if (!exposures || exposures !== this._exposures || isExposureGate(name) || exposures.reported.has(name)) {
+	private _reportExposure(exposures: Set<string> | undefined, name: string, value: boolean | number | string | undefined): void {
+		if (!exposures || exposures !== this._exposures || name === ExposureGate || exposures.has(name)) {
 			return;
 		}
-		exposures.reported.add(name);
+		exposures.add(name);
 		try {
-			const exposure = value === undefined || value === null ? (exposures.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
+			const exposure = value === undefined || value === null ? UnsetExposure : toExposureValue(value);
 			if (!exposure) {
-				if (value !== undefined && value !== null) {
-					this._logService.debug(`Skipped ${ExposureEventName} for "${name}": its value cannot be stringified`);
-				}
+				this._logService.debug(`Skipped ${ExposureEventName} for "${name}": its value cannot be stringified`);
 				return;
 			}
 			this._telemetryService.sendGHTelemetryEvent(ExposureEventName, {
@@ -829,9 +823,7 @@ export class SimpleExperimentationService extends Disposable implements IExposur
 				changedVariables.push(key);
 			}
 		}
-		this._exposures = variables[ExposureGate] === true
-			? { includeUnset: variables[NullExposureGate] === true, reported: new Set() }
-			: undefined;
+		this._exposures = variables[ExposureGate] === true ? new Set() : undefined;
 		if (changedVariables.length > 0) {
 			this._onDidTreatmentsChange.fire({ affectedTreatmentVariables: changedVariables });
 			this._configurationService.updateExperimentBasedConfiguration(changedVariables);

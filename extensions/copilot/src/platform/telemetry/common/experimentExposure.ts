@@ -10,7 +10,7 @@ import { ITelemetryService, TelemetryEventProperties, TelemetryTrustedValue } fr
 
 export const ExposureEventName = 'exp_exposure';
 export const ExposureGate = 'copilotexpexposureevents';
-export const NullExposureGate = 'copilotexpnullexposureevents';
+export const AssignmentContextProperty = 'abexp.assignmentcontext';
 
 export interface IExposureValue {
 	readonly value: string;
@@ -18,10 +18,6 @@ export interface IExposureValue {
 }
 
 export const UnsetExposure: IExposureValue = { value: 'null', valueType: 'null' };
-
-export function isExposureGate(name: string): boolean {
-	return name === ExposureGate || name === NullExposureGate;
-}
 
 export function toExposureValue(value: unknown): IExposureValue | undefined {
 	switch (typeof value) {
@@ -40,10 +36,9 @@ export function toExposureValue(value: unknown): IExposureValue | undefined {
 	}
 }
 
-/** The exposure gates, assignment context and tracking ID of a read, or of a snapshot that is read later. */
+/** The assignment context and tracking ID of a read, or of a snapshot that is read later. */
 export interface IExposureScope {
 	readonly assignmentContext: string;
-	readonly includeUnset: boolean;
 	readonly trackingId: string | undefined;
 }
 
@@ -55,13 +50,17 @@ interface IExperimentExposure {
 
 const MaxAssignmentContexts = 8;
 const MaxExposuresPerAssignmentContext = 4096;
+const MaxPendingExposures = 1024;
 
 /**
- * Sends `exp_exposure` once per tracking ID, assignment context, flag and value.
- * A read without a tracking ID or assignment context is dropped, not sent later.
+ * Sends `exp_exposure` once per tracking ID, assignment context, flag and value; an unset flag is sent as null.
+ * A read made before the tracking ID and assignment context are known is kept by flag name, and sent with the flag's
+ * value at the time they are.
  */
 export class ExperimentExposureLogger {
 	private readonly _reported = new LRUCache<string, Set<string>>(MaxAssignmentContexts);
+	/** The flags read before the tracking ID or assignment context was known, with the tracking ID they were read with. */
+	private readonly _pending = new Map<string, string | undefined>();
 	private _trackingId: string | undefined;
 
 	/**
@@ -75,12 +74,18 @@ export class ExperimentExposureLogger {
 		private readonly _getAssignmentContext: () => string,
 	) { }
 
-	createScope(includeUnset: boolean): IExposureScope {
-		return { assignmentContext: this._getAssignmentContext(), includeUnset, trackingId: this._getTrackingId() };
+	createScope(): IExposureScope {
+		return { assignmentContext: this._getAssignmentContext(), trackingId: this._getTrackingId() };
 	}
 
 	report(scope: IExposureScope | undefined, flag: string, value: boolean | number | string | undefined): void {
-		if (!scope?.trackingId || !scope.assignmentContext || isExposureGate(flag)) {
+		if (!scope || flag === ExposureGate) {
+			return;
+		}
+		if (!scope.trackingId || !scope.assignmentContext) {
+			if (this._pending.size < MaxPendingExposures || this._pending.has(flag)) {
+				this._pending.set(flag, scope.trackingId);
+			}
 			return;
 		}
 		try {
@@ -88,16 +93,38 @@ export class ExperimentExposureLogger {
 			if (this._getTrackingId() !== scope.trackingId) {
 				return;
 			}
-			const exposure = value === undefined || value === null ? (scope.includeUnset ? UnsetExposure : undefined) : toExposureValue(value);
+			const exposure = value === undefined || value === null ? UnsetExposure : toExposureValue(value);
 			if (!exposure) {
-				if (value !== undefined && value !== null) {
-					this._logService.debug(`Skipped ${ExposureEventName} for "${flag}": its value cannot be stringified`);
-				}
+				this._logService.debug(`Skipped ${ExposureEventName} for "${flag}": its value cannot be stringified`);
 				return;
 			}
 			this._send(scope.trackingId, { flag, exposure, assignmentContext: scope.assignmentContext });
 		} catch (error) {
 			this._logService.error(error, `Failed to report ${ExposureEventName} for "${flag}"`);
+		}
+	}
+
+	/**
+	 * Sends the pending reads with the flags' current values once the tracking ID and assignment context are known,
+	 * if the gate is on then. A read made with another account's tracking ID is dropped.
+	 */
+	flush(read: (flag: string) => boolean | number | string | undefined): void {
+		if (this._pending.size === 0) {
+			return;
+		}
+		const scope = this.createScope();
+		if (!scope.trackingId || !scope.assignmentContext) {
+			return;
+		}
+		const pending = [...this._pending];
+		this._pending.clear();
+		if (read(ExposureGate) !== true) {
+			return;
+		}
+		for (const [flag, trackingId] of pending) {
+			if (!trackingId || trackingId === scope.trackingId) {
+				this.report(scope, flag, read(flag));
+			}
 		}
 	}
 
@@ -133,9 +160,9 @@ function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryServic
 	/* __GDPR__
 		"exp_exposure" : {
 			"owner": "siddharth-ramesh",
-			"comment": "Sent when an ExP treatment variable controls Copilot's behavior, once per account, assignment context, flag and value. The exposure event of triggered experiment scorecards.",
+			"comment": "Sent when Copilot reads an ExP treatment variable, once per account, assignment context, flag and value. The exposure event of triggered experiment scorecards.",
 			"flag": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The treatment variable that was read." },
-			"flag_value": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The value that was read, as a string, or null when it is unset. Named value in the GitHub copy." },
+			"flag_value": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The value that was read, as a string, or null when it is unset. The GitHub copy of the event names it value." },
 			"value_type": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The type of the value: bool, number, string, json or null." },
 			"trigger": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "How the exposure was logged. Always automatic." },
 			"sdk": { "classification": "SystemMetaData", "purpose": "FeatureInsight", "comment": "The component that logged the exposure." },
@@ -151,10 +178,11 @@ function sendExperimentExposureTelemetry(telemetryService: Pick<ITelemetryServic
 		sdk: 'copilot-chat',
 		sdk_version: packageJson.version,
 		surface: 'vscode',
-		'abexp.assignmentcontext': new TelemetryTrustedValue(exposure.assignmentContext),
+		[AssignmentContextProperty]: new TelemetryTrustedValue(exposure.assignmentContext),
 	};
 	const value = new TelemetryTrustedValue(exposure.exposure.value);
+	// The GitHub copy uses `value` from the cross-SDK exposure schema. 1DS collapses a property bag that has a
+	// `value` key into that one value, so the Microsoft copy names it `flag_value`.
 	telemetryService.sendTelemetryEvent(ExposureEventName, { github: true, microsoft: false }, { ...properties, value });
-	// 1DS collapses a property bag that has a `value` key into that one value, so the Microsoft copy renames it.
 	telemetryService.sendTelemetryEvent(ExposureEventName, { github: false, microsoft: true }, { ...properties, flag_value: value });
 }

@@ -495,7 +495,23 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		]);
 	});
 
-	it('drops a read made before sign-in settled instead of sending it once it has', () => {
+	it('sends a read made before the assignment context arrived once it does, once', async () => {
+		const { config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+		read('copilotchat.a', 'treatment');
+		expect(exposures()).toEqual([]);
+
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		await Promise.resolve();
+		expect(exposures()).toEqual([
+			['copilotchat.a', 'ctx-a;', 'github', 'a'],
+			['copilotchat.a', 'ctx-a;', 'microsoft', 'a'],
+		]);
+
+		read('copilotchat.a', 'treatment');
+		expect(exposures()).toHaveLength(2);
+	});
+
+	it('sends a read made before sign-in settled once it has', async () => {
 		const { tokens, config, read, exposures } = exposingService(undefined, 'unknown');
 		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
 		read('copilotchat.a', 'treatment');
@@ -505,14 +521,14 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
 		expect(exposures()).toEqual([]);
 
-		read('copilotchat.a', 'treatment');
+		await Promise.resolve();
 		expect(exposures()).toEqual([
 			['copilotchat.a', 'ctx-a;', 'github', 'a'],
 			['copilotchat.a', 'ctx-a;', 'microsoft', 'a'],
 		]);
 	});
 
-	it('drops reads made before the telemetry senders have a new token\'s tracking ID, and sends later reads with it', async () => {
+	it('sends reads made before the telemetry senders have a new token\'s tracking ID once they have it', async () => {
 		const { tokens, config, read, exposures } = exposingService(undefined, 'signedIn', await contextWithCachedUserInfo());
 		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx;');
 		read('copilotchat.a', 'treatment');
@@ -522,15 +538,46 @@ describe('MicrosoftExperimentationService endpoint routing', () => {
 		tokens.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=a', individual: false, endpoints: undefined }));
 		expect(exposures()).toEqual([]);
 
-		read('copilotchat.b', 'treatment');
-		read('copilotchat.a', 'treatment');
+		await Promise.resolve();
 		expect(config()).toBe(delegate);
 		expect(exposures()).toEqual([
-			['copilotchat.b', 'ctx;', 'github', 'a'],
-			['copilotchat.b', 'ctx;', 'microsoft', 'a'],
 			['copilotchat.a', 'ctx;', 'github', 'a'],
 			['copilotchat.a', 'ctx;', 'microsoft', 'a'],
+			['copilotchat.b', 'ctx;', 'github', 'a'],
+			['copilotchat.b', 'ctx;', 'microsoft', 'a'],
 		]);
+	});
+
+	for (const account of ['a', 'b']) {
+		it(`${account === 'a' ? 'sends' : 'drops'} a read made while the delegate is replaced when the new assignment context arrives for ${account === 'a' ? 'the same' : 'another'} account`, async () => {
+			const { tokens, config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+			const delegate = config();
+			tokens.copilotToken = new CopilotToken(createTestExtendedTokenInfo({ token: 'tid=a', endpoints: { exp: 'https://exp.business.githubcopilot.com' } }));
+			expect(config()).not.toBe(delegate);
+			read('copilotchat.a', 'treatment');
+
+			tokens.copilotToken = userToken(account);
+			config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-new;');
+			await Promise.resolve();
+			expect(exposures()).toEqual(account === 'a' ? [
+				['copilotchat.a', 'ctx-new;', 'github', 'a'],
+				['copilotchat.a', 'ctx-new;', 'microsoft', 'a'],
+			] : []);
+		});
+	}
+
+	it('does not send pending reads if the gate is off once they can be sent', async () => {
+		const { config, read, exposures } = exposingService(userToken('a'), 'signedIn');
+		read('copilotchat.a', 'treatment');
+
+		treatments.set('/vscode/copilotexpexposureevents', false);
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		await Promise.resolve();
+		treatments.set('/vscode/copilotexpexposureevents', true);
+		config().telemetry.setSharedProperty('abexp.assignmentcontext', 'ctx-a;');
+		await Promise.resolve();
+		expect(exposures()).toEqual([]);
 	});
 
 	for (const [contextA, contextB] of [['ctx-a;', 'ctx-b;'], ['ctx;', 'ctx;']]) {

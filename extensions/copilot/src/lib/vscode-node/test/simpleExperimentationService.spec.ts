@@ -254,7 +254,7 @@ describe('SimpleExperimentationService', () => {
 			const telemetry = new RecordingTelemetryService();
 			const service = createService(false, telemetry);
 
-			service.updateTreatmentVariables({ 'feature-a': true, copilotexpnullexposureevents: true });
+			service.updateTreatmentVariables({ 'feature-a': true });
 			service.getTreatmentVariable('feature-a');
 			service.getTreatmentVariable('missing');
 			service.updateTreatmentVariables({ 'feature-a': true, copilotexpexposureevents: false });
@@ -323,23 +323,18 @@ describe('SimpleExperimentationService', () => {
 			service.dispose();
 		});
 
-		it('should never emit for the gates themselves', () => {
-			const { telemetry, service } = setup({ copilotexpnullexposureevents: true });
+		it('should never emit for the gate itself', () => {
+			const { telemetry, service } = setup();
 
 			expect(service.getTreatmentVariable<boolean>('copilotexpexposureevents')).toBe(true);
-			expect(service.getTreatmentVariable<boolean>('copilotexpnullexposureevents')).toBe(true);
 
 			expect(telemetry.events).toEqual([]);
 			service.dispose();
 		});
 
-		it('should emit unset reads as null only when the null gate is on', () => {
+		it('should emit unset reads as null', () => {
 			const { telemetry, service } = setup();
 
-			expect(service.getTreatmentVariable('missing')).toBeUndefined();
-			expect(telemetry.events).toEqual([]);
-
-			service.updateTreatmentVariables({ ...enabled, copilotexpnullexposureevents: true });
 			expect(service.getTreatmentVariable('missing')).toBeUndefined();
 			service.getTreatmentVariable('missing');
 

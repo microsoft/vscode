@@ -6,6 +6,7 @@
 import { IDisposable } from 'monaco-editor';
 import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStore';
 import { ICAPIClientService } from '../../endpoint/common/capiClient';
+import { AssignmentContextProperty, ExposureEventName } from './experimentExposure';
 import { BaseGHTelemetrySender } from './ghTelemetrySender';
 import { BaseMsftTelemetrySender } from './msftTelemetrySender';
 import { ITelemetryService, TelemetryDestination, TelemetryEventMeasurements, TelemetryEventProperties, TelemetryTrustedValue } from './telemetry';
@@ -113,8 +114,9 @@ export class BaseTelemetryService implements ITelemetryService {
 	}
 
 	sendTelemetryEvent(eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties | undefined, measurements?: TelemetryEventMeasurements | undefined): void {
-		// An event's own property wins, e.g. the assignment context that `exp_exposure` read its value from.
-		properties = { ...this._sharedProperties, ...properties };
+		// `exp_exposure` keeps the assignment context its value was read from, which can differ from the current one.
+		const ownAssignmentContext = eventName === ExposureEventName ? properties?.[AssignmentContextProperty] : undefined;
+		properties = ownAssignmentContext ? { ...properties, ...this._sharedProperties, [AssignmentContextProperty]: ownAssignmentContext } : { ...properties, ...this._sharedProperties };
 		if (destination.github) {
 			this._ghTelemetrySender.sendTelemetryEvent(this._getEventName(eventName, destination.github), properties, measurements);
 		}

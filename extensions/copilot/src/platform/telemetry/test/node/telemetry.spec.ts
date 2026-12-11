@@ -479,7 +479,7 @@ suite('GitHub Telemetry Sender', function () {
 });
 
 suite('BaseTelemetryService', function () {
-	test('an event property overrides a shared property', () => {
+	test('only exp_exposure overrides the shared assignment context', () => {
 		const tokenStore = new CopilotTokenStore();
 		const sent: [string, unknown][] = [];
 		const record = (eventName: string, properties?: TelemetryEventProperties) => { sent.push([eventName, properties?.['abexp.assignmentcontext']]); };
@@ -490,8 +490,9 @@ suite('BaseTelemetryService', function () {
 
 		service.sendTelemetryEvent('shared', { github: false, microsoft: true });
 		service.sendTelemetryEvent('own', { github: false, microsoft: true }, { 'abexp.assignmentcontext': 'read;' });
+		service.sendTelemetryEvent('exp_exposure', { github: false, microsoft: true }, { 'abexp.assignmentcontext': 'read;' });
 
-		expect(sent).toEqual([['shared', new TelemetryTrustedValue('current;')], ['own', 'read;']]);
+		expect(sent).toEqual([['shared', new TelemetryTrustedValue('current;')], ['own', new TelemetryTrustedValue('current;')], ['exp_exposure', 'read;']]);
 		tokenStore.dispose();
 	});
 });

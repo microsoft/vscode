@@ -8,7 +8,7 @@ import type { IExperimentationService as ITASExperimentationService } from 'vsco
 import { DisposableStore } from '../../../../util/vs/base/common/lifecycle';
 import { IInstantiationService } from '../../../../util/vs/platform/instantiation/common/instantiation';
 import { ICopilotTokenStore } from '../../../authentication/common/copilotTokenStore';
-import { IConfigurationService } from '../../../configuration/common/configurationService';
+import { ConfigKey, IConfigurationService } from '../../../configuration/common/configurationService';
 import { packageJson } from '../../../env/common/packagejson';
 import { IVSCodeExtensionContext } from '../../../extContext/common/extensionContext';
 import { ILogService } from '../../../log/common/logService';
@@ -51,6 +51,10 @@ class ExposingExperimentationService extends BaseExperimentationService {
 		super(() => new MapTASService(treatments), extensionContext, tokenStore, configurationService, logService);
 		this.enableExposureEvents(logger);
 	}
+
+	override flushExposures(): void {
+		super.flushExposures();
+	}
 }
 
 class RecordingLogService extends TestLogService {
@@ -88,7 +92,7 @@ describe('BaseExperimentationService exp_exposure', () => {
 		const service = store.add(accessor.get(IInstantiationService).createInstance(ExposingExperimentationService, variables, logger));
 		const set = (name: string, value: Treatment | undefined) => value === undefined ? variables.delete(`/vscode/${name}`) : variables.set(`/vscode/${name}`, value);
 		const exposures = () => sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties.value_type]);
-		return { service, state, set, sent, exposures, logService };
+		return { service, configurationService: accessor.get(IConfigurationService), state, set, sent, exposures, logService };
 	}
 
 	it('sends the exposure schema to GitHub, and to Microsoft with value renamed', () => {
@@ -129,24 +133,36 @@ describe('BaseExperimentationService exp_exposure', () => {
 		]);
 	});
 
-	it('drops reads without a tracking ID or an assignment context instead of sending them later', () => {
-		const { service, state, exposures } = setup({ copilotexpexposureevents: true, 'a': true });
+	it('keeps reads made before the tracking ID and assignment context are known, and sends each once with its value when they are', async () => {
+		const { service, state, set, exposures } = setup({ 'a': 'control', 'b': 1 });
 
-		state.trackingId = undefined;
-		service.getTreatmentVariable('a');
-		state.trackingId = TrackingId;
 		state.assignmentContext = '';
 		service.getTreatmentVariable('a');
+		state.assignmentContext = ContextA;
+		state.trackingId = undefined;
+		service.getTreatmentVariable('b');
+		state.trackingId = TrackingId;
+		state.assignmentContext = '';
+		service.createExposureReporter()('c', undefined);
+		set('a', 'treatment');
+		set('copilotexpexposureevents', true);
 		expect(exposures()).toEqual([]);
 
 		state.assignmentContext = ContextA;
+		service.flushExposures();
+		await Promise.resolve();
+		expect(exposures()).toEqual([
+			['a', 'treatment', 'string'],
+			['b', '1', 'number'],
+			['c', 'null', 'null'],
+		]);
+
 		service.getTreatmentVariable('a');
-		service.getTreatmentVariable('a');
-		expect(exposures()).toEqual([['a', 'true', 'bool']]);
+		expect(exposures()).toHaveLength(3);
 	});
 
-	it('does not send unless the gate is exactly true, and never for the gates', () => {
-		const { service, set, sent } = setup({ 'a': true, copilotexpnullexposureevents: true });
+	it('does not send unless the gate is exactly true, and never for the gate', () => {
+		const { service, set, sent } = setup({ 'a': true });
 
 		service.getTreatmentVariable('a');
 		service.getTreatmentVariable('missing');
@@ -154,20 +170,35 @@ describe('BaseExperimentationService exp_exposure', () => {
 		service.getTreatmentVariable('a');
 		set('copilotexpexposureevents', true);
 		service.getTreatmentVariable('copilotexpexposureevents');
-		service.getTreatmentVariable('copilotexpnullexposureevents');
 
 		expect(sent).toEqual([]);
 	});
 
-	it('sends unset reads as null only when the null gate is on', () => {
-		const { service, set, exposures } = setup({ copilotexpexposureevents: true });
+	it('sends unset reads as null', () => {
+		const { service, exposures } = setup({ copilotexpexposureevents: true });
 
-		service.getTreatmentVariable('missing');
-		set('copilotexpnullexposureevents', true);
 		service.getTreatmentVariable('missing');
 		service.getTreatmentVariable('missing');
 
 		expect(exposures()).toEqual([['missing', 'null', 'null']]);
+	});
+
+	it('sends one exposure per experiment-based setting, under the name that assigned it or else its first name', () => {
+		const key = ConfigKey.GitHubMcpEnabled;
+		const control = setup({ copilotexpexposureevents: true });
+		const treatment = setup({ copilotexpexposureevents: true, [`copilotchat.config.${key.id}`]: true });
+		const alias = setup({ copilotexpexposureevents: true, [`config.${key.fullyQualifiedId}`]: true });
+
+		for (const { configurationService, service } of [control, treatment, alias]) {
+			configurationService.getExperimentBasedConfig(key, service);
+			configurationService.getExperimentBasedConfig(key, service);
+		}
+
+		expect([control.exposures(), treatment.exposures(), alias.exposures()]).toEqual([
+			[[`copilotchat.config.${key.id}`, 'null', 'null']],
+			[[`copilotchat.config.${key.id}`, 'true', 'bool']],
+			[[`config.${key.fullyQualifiedId}`, 'true', 'bool']],
+		]);
 	});
 
 	it('sends once per assignment context, flag and value, and again when the context, value or account changes', () => {
@@ -220,7 +251,7 @@ describe('BaseExperimentationService exp_exposure', () => {
 		expect(sent.filter(e => e.destination.microsoft).map(e => [e.properties.flag, e.properties.flag_value, e.properties['abexp.assignmentcontext']])).toEqual([['a', '1', ContextA]]);
 	});
 
-	it('reports a snapshot only for the account it was taken for, even with the same assignment context', () => {
+	it('reports a snapshot taken for an account only for that account, and one taken before sign-in for the signed-in account', () => {
 		const sends: string[][] = [];
 		const { service, state } = setup({ copilotexpexposureevents: true, 'a': 1, 'b': 2, 'c': 3 }, (_eventName: string, destination: TelemetryDestination, properties?: TelemetryEventProperties) => {
 			const unwrap = (value: unknown) => value instanceof TelemetryTrustedValue ? String(value.value) : String(value);
@@ -240,8 +271,12 @@ describe('BaseExperimentationService exp_exposure', () => {
 		reportForA('a', 1);
 
 		expect(sends).toEqual([
+			['github', 'c', ContextA, 'tid-2'],
+			['microsoft', 'c', ContextA, 'tid-2'],
 			['github', 'a', ContextA, 'tid-2'],
 			['microsoft', 'a', ContextA, 'tid-2'],
+			['github', 'c', ContextA, TrackingId],
+			['microsoft', 'c', ContextA, TrackingId],
 			['github', 'a', ContextA, TrackingId],
 			['microsoft', 'a', ContextA, TrackingId],
 		]);

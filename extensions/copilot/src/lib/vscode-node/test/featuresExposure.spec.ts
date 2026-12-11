@@ -72,8 +72,8 @@ describe('Features exposure reporting', () => {
 		]);
 	});
 
-	it('should expose only the unset flag that is read when the null gate is on', async () => {
-		const { features, exposures } = setup({ copilotexpnullexposureevents: true });
+	it('should expose only the unset flag that is read, as null', async () => {
+		const { features, exposures } = setup({});
 
 		const snapshot = await features.updateExPValuesAndAssignments();
 		expect(exposures()).toEqual([]);

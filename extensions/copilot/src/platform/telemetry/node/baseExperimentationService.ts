@@ -13,7 +13,7 @@ import { ICopilotTokenStore } from '../../authentication/common/copilotTokenStor
 import { IConfigurationService } from '../../configuration/common/configurationService';
 import { IVSCodeExtensionContext } from '../../extContext/common/extensionContext';
 import { ILogService } from '../../log/common/logService';
-import { ExperimentExposureLogger, ExposureGate, IExposureScope, isExposureGate, NullExposureGate } from '../common/experimentExposure';
+import { ExperimentExposureLogger, ExposureGate, IExposureScope } from '../common/experimentExposure';
 import { IExposureReportingExperimentationService, TreatmentExposureReporter, TreatmentsChangeEvent } from '../common/nullExperimentationService';
 
 /**
@@ -300,8 +300,8 @@ export class BaseExperimentationService extends Disposable implements IExposureR
 
 	getTreatmentVariable<T extends boolean | number | string>(name: string): T | undefined {
 		const result = this.peekTreatmentVariable<T>(name);
-		if (this._exposureLogger && !isExposureGate(name)) {
-			this._exposureLogger.report(this._getExposureScope(), name, result);
+		if (name !== ExposureGate) {
+			this._reportExposure(this._getExposureScope(), name, result);
 		}
 		return result;
 	}
@@ -314,14 +314,34 @@ export class BaseExperimentationService extends Disposable implements IExposureR
 
 	createExposureReporter(): TreatmentExposureReporter {
 		const scope = this._getExposureScope();
-		return (name, value) => this._exposureLogger?.report(scope, name, value);
+		return (name, value) => this._reportExposure(scope, name, value);
+	}
+
+	/** Sends the reads kept until the tracking ID and assignment context were known. */
+	protected flushExposures(): void {
+		// Deferred so that the listeners that update the tracking ID and assignment context run first.
+		queueMicrotask(() => {
+			if (!this._store.isDisposed) {
+				this._exposureLogger?.flush(name => this._readTreatmentVariable(name));
+			}
+		});
+	}
+
+	private _reportExposure(scope: IExposureScope | undefined, name: string, value: boolean | number | string | undefined): void {
+		if (this._exposureLogger) {
+			this._exposureLogger.report(scope, name, value);
+			// A snapshot taken before they were known can be reported after.
+			this._exposureLogger.flush(flag => this._readTreatmentVariable(flag));
+		}
 	}
 
 	private _getExposureScope(): IExposureScope | undefined {
-		if (!this._exposureLogger || this._readTreatmentVariable(ExposureGate) !== true) {
+		const scope = this._exposureLogger?.createScope();
+		// Without a tracking ID or assignment context the read is kept, and the gate checked, until both are known.
+		if (scope?.trackingId && scope.assignmentContext && this._readTreatmentVariable(ExposureGate) !== true) {
 			return undefined;
 		}
-		return this._exposureLogger.createScope(this._readTreatmentVariable(NullExposureGate) === true);
+		return scope;
 	}
 
 	/**

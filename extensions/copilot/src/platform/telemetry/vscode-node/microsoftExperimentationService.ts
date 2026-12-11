@@ -328,7 +328,10 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 				targetPopulation,
 				// Wrapped per generation so a superseded delegate's in-flight fetch cannot write
 				// telemetry (e.g. overwrite `abexp.assignmentcontext`) after being replaced.
-				telemetry: new RevocableExpTelemetry(telemetryService, gate, context => { assignmentContext = context; }),
+				telemetry: new RevocableExpTelemetry(telemetryService, gate, context => {
+					assignmentContext = context;
+					self?.flushExposures();
+				}),
 				memento: wrappedMemento,
 				filterProviders: [
 					new GitHubAccountFilterProvider(userInfoStore, logService),
@@ -360,7 +363,9 @@ export class MicrosoftExperimentationService extends BaseExperimentationService 
 		let senderTrackingId = copilotTokenStore.copilotToken?.getTokenValue('tid');
 		this._register(copilotTokenStore.onDidStoreUpdate(() => {
 			senderTrackingId = copilotTokenStore.copilotToken?.getTokenValue('tid') || senderTrackingId;
+			this.flushExposures();
 		}));
+		this._register(copilotTokenStore.onDidChangeAuthenticationState(() => this.flushExposures()));
 		this.enableExposureEvents(new ExperimentExposureLogger(telemetryService, logService, () => {
 			const trackingId = copilotTokenStore.authenticationState === 'signedIn' ? copilotTokenStore.copilotToken?.getTokenValue('tid') : undefined;
 			return trackingId && trackingId === senderTrackingId ? trackingId : undefined;
