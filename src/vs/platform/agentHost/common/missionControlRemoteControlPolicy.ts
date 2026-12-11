@@ -125,20 +125,20 @@ export function evaluateRemoteControlPolicy(
 			return 'requireSSOUnsatisfied';
 		}
 
+		if (auth?.enterpriseHost) {
+			const authSlug = tenantSlugFromGheComHost(auth.enterpriseHost);
+			if (authSlug && allowedDomains.some(domain => tenantSlugFromGheComHost(domain) === authSlug)) {
+				return 'allowed';
+			}
+			return 'requireSSOUnsatisfied';
+		}
+
 		const userOrgs = auth?.organizations ?? [];
 		const orgMatched = allowedOrgs.some(required =>
 			userOrgs.some(org => org.toLowerCase() === required.toLowerCase())
 		);
 		if (orgMatched) {
 			return 'allowed';
-		}
-
-		const authSlug = auth?.enterpriseHost ? tenantSlugFromGheComHost(auth.enterpriseHost) : undefined;
-		if (authSlug) {
-			const domainMatched = allowedDomains.some(domain => tenantSlugFromGheComHost(domain) === authSlug);
-			if (domainMatched) {
-				return 'allowed';
-			}
 		}
 
 		return 'requireSSOUnsatisfied';

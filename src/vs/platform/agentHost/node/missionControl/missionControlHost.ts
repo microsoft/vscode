@@ -4,9 +4,10 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hostname } from 'os';
-import { RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
+import { raceCancellation, raceTimeout, RunOnceScheduler } from '../../../../base/common/async.js';
+import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
-import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { URI } from '../../../../base/common/uri.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -299,7 +300,10 @@ export class MissionControlHost extends Disposable {
 	private _publishedPolicy: GitHubEnvironmentsHostPolicyState | undefined;
 	private _publishedPolicyToken: string | undefined;
 	private _policyRefreshGeneration = 0;
-	private readonly _policyRefreshQueue = new Sequencer();
+	private readonly _policyRefreshCts = this._register(new MutableDisposable<CancellationTokenSource>());
+	private readonly _policyRefreshScheduler = this._register(new RunOnceScheduler(() => {
+		void this.refreshAdvertisedPolicy();
+	}, 15 * 60 * 1000));
 
 	constructor(
 		private readonly _options: IMissionControlHostOptions,
@@ -398,6 +402,9 @@ export class MissionControlHost extends Disposable {
 		}));
 
 		this._register(toDisposable(() => this._publishPolicy(undefined)));
+		this._register(this.environment.onDidWithdrawForPolicy(() => {
+			void this.refreshAdvertisedPolicy();
+		}));
 		this._register(this._authenticationService.onDidChangeAuthToken(event => {
 			if (event.resource === this._gitHubEndpoints.getCopilotResource().resource) {
 				void this.refreshAdvertisedPolicy();
@@ -407,12 +414,22 @@ export class MissionControlHost extends Disposable {
 			void this.refreshAdvertisedPolicy();
 		}));
 		if (this._copilotApiService.onDidRefreshCopilotUser) {
-			this._register(this._copilotApiService.onDidRefreshCopilotUser(() => {
+			this._register(this._copilotApiService.onDidRefreshCopilotUser(event => {
+				const currentToken = this._getCurrentCopilotToken();
+				if (!currentToken || event.githubToken !== currentToken) {
+					return;
+				}
+				if (event.context === undefined) {
+					// Invalidation (e.g. 401/403): clear advertised state and supersede pending refreshes without refetching.
+					this._policyRefreshGeneration++;
+					this._policyRefreshCts.clear();
+					this._publishPolicy(undefined);
+					return;
+				}
 				void this.refreshAdvertisedPolicy();
 			}));
 		}
-		const copilotResource = this._gitHubEndpoints.getCopilotResource();
-		if (this._authenticationService.getAuthToken({ resource: copilotResource.resource, scopes: copilotResource.scopes_supported })) {
+		if (this._getCurrentCopilotToken()) {
 			void this.refreshAdvertisedPolicy();
 		}
 	}
@@ -479,11 +496,17 @@ export class MissionControlHost extends Disposable {
 		return provider.getRemoteControlManagedSettings(credential);
 	}
 
+	private _getCurrentCopilotToken(): string | undefined {
+		const copilotResource = this._gitHubEndpoints.getCopilotResource();
+		return this._authenticationService.getAuthToken({ resource: copilotResource.resource, scopes: copilotResource.scopes_supported });
+	}
+
 	private async _readRemoteControlAuth(credential: string): Promise<IRemoteControlAuthContext> {
-		const organizations = await this._copilotApiService.resolveOrganizationLogins?.(credential);
+		const enterpriseHost = this._gitHubEndpoints.getEnterpriseHost?.();
+		const organizations = enterpriseHost ? undefined : await this._copilotApiService.resolveOrganizationLogins?.(credential);
 		return {
 			organizations,
-			enterpriseHost: this._gitHubEndpoints.getEnterpriseHost?.(),
+			enterpriseHost,
 		};
 	}
 
@@ -492,43 +515,66 @@ export class MissionControlHost extends Disposable {
 	 * `requireSSO` approximation) and publishes it as a root transient value so connected workbench
 	 * windows can reflect it in the GitHub Environments UI.
 	 */
-	refreshAdvertisedPolicy(): Promise<void> {
+	async refreshAdvertisedPolicy(): Promise<void> {
 		const generation = ++this._policyRefreshGeneration;
-		return this._policyRefreshQueue.queue(async () => {
-			if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
+		const cts = new CancellationTokenSource();
+		this._policyRefreshCts.value = cts;
+		this._policyRefreshScheduler.cancel();
+
+		if (this._store.isDisposed) {
+			return;
+		}
+		const token = this._getCurrentCopilotToken();
+		if (token !== this._publishedPolicyToken) {
+			this._publishedPolicyToken = token;
+			this._publishPolicy(undefined);
+		}
+		if (!token) {
+			return;
+		}
+		const provider = this._providerService.getProvider?.('copilotcli');
+		if (!provider?.getRemoteControlManagedSettings) {
+			this._publishPolicy(undefined);
+			return;
+		}
+
+		const policyLookupTimeoutMs = 15_000;
+		const bounded = async <T>(promise: Promise<T>, label: string): Promise<T | undefined> => {
+			const settled = await raceCancellation(
+				raceTimeout(promise.then(value => ({ value })), policyLookupTimeoutMs),
+				cts.token,
+			);
+			if (cts.token.isCancellationRequested || this._store.isDisposed || generation !== this._policyRefreshGeneration) {
+				return undefined;
+			}
+			if (settled === undefined) {
+				throw new Error(`Timed out waiting for ${label}`);
+			}
+			return settled.value;
+		};
+
+		try {
+			const remoteControl = await bounded(provider.getRemoteControlManagedSettings(token), 'remote-control policy');
+			if (cts.token.isCancellationRequested || this._store.isDisposed || generation !== this._policyRefreshGeneration) {
 				return;
 			}
-			const copilotResource = this._gitHubEndpoints.getCopilotResource();
-			const token = this._authenticationService.getAuthToken({ resource: copilotResource.resource, scopes: copilotResource.scopes_supported });
-			if (token !== this._publishedPolicyToken) {
-				this._publishedPolicyToken = token;
-				this._publishPolicy(undefined);
-			}
-			if (!token) {
+			const auth = remoteControl?.mode === 'requireSSO'
+				? await bounded(this._readRemoteControlAuth(token), 'remote-control SSO auth')
+				: undefined;
+			if (cts.token.isCancellationRequested || this._store.isDisposed || generation !== this._policyRefreshGeneration) {
 				return;
 			}
-			const provider = this._providerService.getProvider?.('copilotcli');
-			if (!provider?.getRemoteControlManagedSettings) {
-				this._publishPolicy(undefined);
-				return;
-			}
-			try {
-				const remoteControl = await provider.getRemoteControlManagedSettings(token);
-				if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
-					return;
-				}
-				const auth = remoteControl?.mode === 'requireSSO'
-					? await this._readRemoteControlAuth(token)
-					: undefined;
-				if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
-					return;
-				}
-				this._publishPolicy(evaluateRemoteControlPolicy(remoteControl, auth));
-			} catch (error) {
+			this._publishPolicy(evaluateRemoteControlPolicy(remoteControl, auth));
+		} catch (error) {
+			if (!cts.token.isCancellationRequested && !this._store.isDisposed && generation === this._policyRefreshGeneration) {
 				this._publishPolicy(undefined);
 				this._logService.warn(`[AgentHost] Could not refresh advertised GitHub Environments policy: ${getErrorMessage(error)}`);
 			}
-		});
+		} finally {
+			if (!this._store.isDisposed && generation === this._policyRefreshGeneration && this._getCurrentCopilotToken() === token) {
+				this._policyRefreshScheduler.schedule();
+			}
+		}
 	}
 
 	private _publishPolicy(state: GitHubEnvironmentsHostPolicyState | undefined): void {
