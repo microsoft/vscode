@@ -21,9 +21,12 @@ import { IMenuItem, isIMenuItem, isISubmenuItem, MenuId, MenuRegistry } from '..
 import { ICommandService } from '../../../../../platform/commands/common/commands.js';
 import { ContextKeyValue, IContext, IContextKeyService } from '../../../../../platform/contextkey/common/contextkey.js';
 import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
+import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
 import { MockContextKeyService } from '../../../../../platform/keybinding/test/common/mockKeybindingService.js';
 import { INotificationService } from '../../../../../platform/notification/common/notification.js';
+import { IProductService } from '../../../../../platform/product/common/productService.js';
 import { IRemoteTunnelService, TunnelStates, TunnelStatus } from '../../../../../platform/remoteTunnel/common/remoteTunnel.js';
 import { ISession } from '../../../../services/sessions/common/session.js';
 import { IAgentSession, IMarshalledAgentSessionContext } from '../../../chat/browser/agentSessions/agentSessionsModel.js';
@@ -196,6 +199,7 @@ suite('Continue on', () => {
 			shares,
 			shareable: constObservable(new Set(['my', 'other-host'])),
 		}));
+		instantiationService.stub(IProductService, {});
 		const contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
@@ -235,6 +239,7 @@ suite('Continue on', () => {
 			shares: constObservable(new Map<string, IRemoteGitHubEnvironmentShare>([['tunnel:tunnel-2', { state: 'enabled', environmentId: 'env-3' }]])),
 			shareable: constObservable(new Set<string>()),
 		}));
+		instantiationService.stub(IProductService, {});
 		const contextKeyService = new MockContextKeyService();
 		instantiationService.stub(IContextKeyService, contextKeyService);
 		disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
@@ -248,6 +253,32 @@ suite('Continue on', () => {
 
 		const expected = { providerIds: ['agenthost-tunnel__tunnel-2'], sessionTypes: ['remote-tunnel__tunnel-2-copilotcli'] };
 		assert.deepStrictEqual({ noRemotes, gitHubEnvironment: continuable() }, { noRemotes: expected, gitHubEnvironment: expected });
+	});
+
+	test('does not create the GitHub environment sharing service in server-web, which lacks the GitHub authentication browser bundle', () => {
+		const createsSharingService = (embedderIdentifier: string | undefined) => {
+			let created = false;
+			class SharingService {
+				readonly shares = constObservable(new Map<string, IRemoteGitHubEnvironmentShare>());
+				readonly shareable = constObservable(new Set<string>());
+				constructor() {
+					created = true;
+				}
+			}
+			const instantiationService = disposables.add(new TestInstantiationService(new ServiceCollection([IRemoteGitHubEnvironmentSharingService, new SyncDescriptor(SharingService)])));
+			instantiationService.stub(IProductService, { embedderIdentifier });
+			instantiationService.stub(IAgentHostConnectionsService, upcastPartial<IAgentHostConnectionsService>({ connections: [], onDidChangeConnections: Event.None }));
+			instantiationService.stub(IChatSessionsService, upcastPartial<IChatSessionsService>({ getAllChatSessionContributions: () => [], onDidChangeAvailability: Event.None }));
+			instantiationService.stub(IContextKeyService, new MockContextKeyService());
+			disposables.add(instantiationService.createInstance(ContinuableRemotesContribution));
+			return created;
+		};
+
+		assert.deepStrictEqual({
+			regular: createsSharingService(undefined),
+			vscodeDev: createsSharingService('vscode.dev'),
+			serverWeb: createsSharingService('server-distro'),
+		}, { regular: true, vscodeDev: true, serverWeb: !isWeb });
 	});
 
 	test('targets the session that each menu passes, if it can be continued elsewhere', () => {
