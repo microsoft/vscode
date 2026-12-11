@@ -6,6 +6,7 @@
 import { spawn } from 'child_process';
 import * as os from 'os';
 import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
+import { toErrorMessage } from '../../../../base/common/errorMessage.js';
 import { CancellationError } from '../../../../base/common/errors.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
@@ -182,16 +183,7 @@ export class AcpAgent extends Disposable implements IAgent {
 			disposables.dispose();
 			throw error;
 		}
-		const client = new AcpClient(transport, (level, message) => {
-			const line = `[ACP:${this._config.id}] ${message}`;
-			if (level === 'error') {
-				this._logService.error(line);
-			} else if (level === 'warn') {
-				this._logService.warn(line);
-			} else {
-				this._logService.trace(line);
-			}
-		});
+		const client = new AcpClient(transport, (level, message) => this._logService[level](`[ACP:${this._config.id}] ${message}`));
 		if (disposables.isDisposed) {
 			client.dispose();
 			throw new Error(localize('acp.stopped', "{0} was stopped during startup.", this._displayName));
@@ -219,8 +211,7 @@ export class AcpAgent extends Disposable implements IAgent {
 			return connection;
 		} catch (error) {
 			disposables.dispose();
-			const message = error instanceof Error ? error.message : String(error);
-			throw new Error(localize('acp.startFailed', "Failed to start {0} (`{1}`): {2}", this._displayName, this._config.command, message));
+			throw new Error(localize('acp.startFailed', "Failed to start {0} (`{1}`): {2}", this._displayName, this._config.command, toErrorMessage(error)));
 		}
 	}
 
@@ -402,28 +393,18 @@ export class AcpAgent extends Disposable implements IAgent {
 	/** The most `session/list` pages one discovery pass reads before reporting the catalog truncated. */
 	private static readonly LIST_SESSIONS_MAX_PAGES = 100;
 
-	startChatDiscovery(): Promise<void> {
-		return this._runChatDiscovery();
-	}
-
 	async discoverChat(session: URI): Promise<IAgentDiscoveredChat | undefined> {
 		const acpId = this._acpIdForSession(session);
 		const info = acpId !== undefined ? await this._findListedSession(acpId) : undefined;
 		return info ? this._toDiscoveredChat(info) : undefined;
 	}
 
-	private async _runChatDiscovery(): Promise<void> {
+	async startChatDiscovery(): Promise<void> {
 		const listed = await this._listAllSessions();
 		if (!listed) {
 			return;
 		}
-		const discovered: IAgentDiscoveredChat[] = [];
-		for (const info of listed) {
-			const entry = this._toDiscoveredChat(info);
-			if (entry) {
-				discovered.push(entry);
-			}
-		}
+		const discovered = listed.map(info => this._toDiscoveredChat(info)).filter(entry => entry !== undefined);
 		if (discovered.length > 0) {
 			this._onDidDiscoverChats.fire(discovered);
 		}
@@ -651,7 +632,7 @@ export class AcpAgent extends Disposable implements IAgent {
 
 	private async _setModel(state: IAcpChatState, connection: IAcpConnection, model: ModelSelection): Promise<void> {
 		const option = state.configOptions.find(o => o.category === 'model');
-		const offered = new Set(option ? peerModelValues([option]) : []);
+		const offered = new Set(option ? peerModelChoices([option]).map(choice => choice.value) : []);
 		const id = decodeAcpModelId(model.id, offered) ?? state.defaultModelId;
 		if (!id || option?.currentValue === id) {
 			return;
@@ -965,11 +946,6 @@ function attachmentsToContent(attachments: readonly MessageAttachment[] | undefi
 
 function defaultModel(provider: string): IAgentModelInfo {
 	return { provider, id: ACP_AGENT_DEFAULT_MODEL_ID, name: localize('acp.defaultModel', "Agent Default"), supportsVision: false };
-}
-
-/** The values a peer's model option offers, in order and without repeats, exactly as the peer sent them. */
-function peerModelValues(options: readonly IAcpSessionConfigOption[]): string[] {
-	return peerModelChoices(options).map(choice => choice.value);
 }
 
 function peerModelChoices(options: readonly IAcpSessionConfigOption[]): { readonly value: string; readonly name: string }[] {
