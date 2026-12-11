@@ -50,7 +50,6 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly methodLabel: HTMLElement;
 	private readonly switchPreview: HTMLElement;
 	private readonly sharingSwitch: Switch;
-	private readonly switchDescription: HTMLElement;
 	private readonly status: HTMLElement;
 	private readonly policy: HTMLElement;
 	private readonly policyMessage: HTMLElement;
@@ -63,6 +62,8 @@ export class SegmentedThisComputerSection extends Disposable {
 	private itemsKey: string | undefined;
 	/** Whether a switch turns sharing on and off in place of the options. */
 	private usesSwitch = false;
+	/** Explains the switch in its hover and to screen readers, as the options' details do. */
+	private switchDetail = '';
 	/** Whether the section is shown, as environment details can replace it. */
 	private visible = false;
 
@@ -105,14 +106,12 @@ export class SegmentedThisComputerSection extends Disposable {
 		this.radio.domNode.setAttribute('aria-labelledby', methodLabelId);
 		controls.appendChild(this.radio.domNode);
 		this._register(this.radio.onDidSelect(index => { void this.sharing.selectMethod(this.methods[index]); }));
-		// Takes the place of the options when only GitHub environments are offered; the description below explains it, so it has no hover.
-		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.shareLabel, title: false }));
+		// Takes the place of the options when only GitHub environments are offered. Like the options, it explains the method in its hover.
+		this.sharingSwitch = this._register(new Switch({ ariaLabel: this.shareLabel, title: this.shareLabel }));
 		this.sharingSwitch.domNode.setAttribute('aria-labelledby', methodLabelId);
 		controls.appendChild(this.sharingSwitch.domNode);
 		this._register(this.sharingSwitch.onChange(checked => { void this.sharing.selectMethod(checked ? 'githubEnvironment' : 'off'); }));
 		this.status = dom.append(controls, dom.$('p.remotes-segmented-this-computer-status', { role: 'status' }));
-		this.switchDescription = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-switch-description', { id: generateUuid() }));
-		this.sharingSwitch.domNode.setAttribute('aria-describedby', this.switchDescription.id);
 
 		// A disabled option cannot be focused, so the policy reason and its next step stay outside the options.
 		this.policy = dom.append(this.domNode, dom.$('p.remotes-segmented-this-computer-policy', { id: generateUuid() }));
@@ -150,7 +149,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			localize('segmentedThisComputer.title', "This computer"),
 			...(name ? [localize('segmentedThisComputer.accessibleName', "Sharing name: {0}", name)] : []),
 			this.status.textContent ?? '',
-			...(this.usesSwitch ? [this.switchDescription.textContent ?? ''] : []),
+			...(this.usesSwitch ? [this.switchDetail] : []),
 			...(this.policy.hidden ? [] : [this.getPolicyText()]),
 			this.descriptionText,
 			localize('segmentedThisComputer.accessibleLearnMore', "Learn More: {0}", GITHUB_ENVIRONMENTS_DOCS_URL),
@@ -192,7 +191,6 @@ export class SegmentedThisComputerSection extends Disposable {
 			this.methodLabel.textContent = usesSwitch ? this.shareLabel : this.allowLabel;
 			dom.setVisibility(!usesSwitch, this.radio.domNode);
 			dom.setVisibility(usesSwitch, this.sharingSwitch.domNode);
-			this.switchDescription.hidden = !usesSwitch;
 			if (!usesSwitch) {
 				this.radio.setItems(methods.map(method => this.getItem(method, availability)));
 			}
@@ -201,7 +199,9 @@ export class SegmentedThisComputerSection extends Disposable {
 		this.switchPreview.hidden = !usesSwitch || shown === 'devTunnel';
 		if (usesSwitch) {
 			this.sharingSwitch.checked = shown !== 'off';
-			this.switchDescription.textContent = getSharingSwitchDetail(shown);
+			this.switchDetail = getSharingSwitchDetail(shown);
+			this.sharingSwitch.setAriaLabel(this.shareLabel, this.switchDetail);
+			this.sharingSwitch.domNode.setAttribute('aria-description', this.switchDetail);
 			if (focused) {
 				this.sharingSwitch.domNode.focus();
 			}
