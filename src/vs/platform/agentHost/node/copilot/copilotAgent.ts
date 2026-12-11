@@ -4322,6 +4322,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async addPluginMarketplace(session: URI | undefined, source: string, chat?: URI): Promise<IAgentPluginMarketplace> {
+		// The runtime takes a local marketplace as a path. It would resolve a `file://` URI
+		// as a path relative to its working directory.
+		if (/^file:\/\//i.test(source)) {
+			source = URI.parse(source).fsPath;
+		}
 		const liveSession = this._findPluginOperationSession(session, chat);
 		const result = liveSession
 			? await liveSession.addPluginMarketplace(source)

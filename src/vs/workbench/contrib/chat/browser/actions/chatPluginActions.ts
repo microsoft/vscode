@@ -27,6 +27,7 @@ import { ICustomizationHarnessService } from '../../common/customizationHarnessS
 import { ICustomizationInventory } from '../../common/customizationHarness/customizationHarnessTypes.js';
 import { ICustomizationMarketplace, ICustomizationMarketplaceOperations } from '../../common/customizationHarness/customizationMarketplaceOperations.js';
 import { ICustomizationPluginOperations } from '../../common/customizationHarness/customizationPluginOperations.js';
+import { normalizeMarketplaceSource } from '../../common/plugins/marketplaceReference.js';
 import { parseMarketplaceReference } from '../../common/plugins/pluginMarketplaceService.js';
 import { getPluginInstallUnavailableMessage, waitForInstalledPlugin, whenMarketplacesListed } from '../aiCustomization/customizationHarnessPlugins.js';
 import { InstalledAgentPluginsViewId } from '../chat.js';
@@ -343,9 +344,9 @@ export class ManagePluginMarketplacesAction extends Action2 {
  * until `addMarketplace` succeeds. Resolves `true` once a marketplace was added.
  */
 function promptMarketplaceSource(quickInputService: IQuickInputService, configuredSources: readonly string[], addMarketplace: (source: string) => Promise<void>): Promise<boolean> {
-	const configuredIds = new Set(configuredSources.map(source => parseMarketplaceReference(source)?.canonicalId));
+	const configuredIds = new Set(configuredSources.map(source => parseMarketplaceReference(normalizeMarketplaceSource(source))?.canonicalId));
 	const getError = (value: string) => {
-		const reference = parseMarketplaceReference(value);
+		const reference = parseMarketplaceReference(normalizeMarketplaceSource(value));
 		if (!reference) {
 			return localize('invalidMarketplaceSource', "Enter a valid GitHub repository, Git repository URL, or local repository URI.");
 		}
@@ -374,7 +375,7 @@ function promptMarketplaceSource(quickInputService: IQuickInputService, configur
 			inputBox.busy = true;
 			inputBox.enabled = false;
 			try {
-				await addMarketplace(inputBox.value.trim());
+				await addMarketplace(normalizeMarketplaceSource(inputBox.value));
 				if (!store.isDisposed) {
 					added = true;
 					inputBox.hide();
