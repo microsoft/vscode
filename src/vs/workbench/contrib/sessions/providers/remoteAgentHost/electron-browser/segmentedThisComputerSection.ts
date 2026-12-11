@@ -48,7 +48,6 @@ export class SegmentedThisComputerSection extends Disposable {
 	private readonly rename: Action;
 	private readonly radio: Radio;
 	private readonly methodLabel: HTMLElement;
-	private readonly switchPreview: HTMLElement;
 	private readonly sharingSwitch: Switch;
 	private readonly status: HTMLElement;
 	private readonly policy: HTMLElement;
@@ -97,10 +96,7 @@ export class SegmentedThisComputerSection extends Disposable {
 
 		const controls = dom.append(this.domNode, dom.$('.remotes-segmented-this-computer-controls'));
 		const methodLabelId = generateUuid();
-		// Names the options, or the switch that takes their place, including its Preview tag while it shows.
-		const methodLabelElement = dom.append(controls, dom.$('.remotes-segmented-this-computer-method-label', { id: methodLabelId }));
-		this.methodLabel = dom.append(methodLabelElement, dom.$('span', undefined, this.allowLabel));
-		this.switchPreview = dom.append(methodLabelElement, dom.$('span.remotes-segmented-this-computer-preview', undefined, localize('segmentedThisComputer.preview', "Preview")));
+		this.methodLabel = dom.append(controls, dom.$('.remotes-segmented-this-computer-method-label', { id: methodLabelId }, this.allowLabel));
 		// Choosing a method starts or stops sharing, so arrow keys only move focus.
 		this.radio = this._register(new Radio({ items: [], arrowKeyBehavior: 'focus' }));
 		this.radio.domNode.setAttribute('aria-labelledby', methodLabelId);
@@ -201,8 +197,6 @@ export class SegmentedThisComputerSection extends Disposable {
 				this.radio.setItems(methods.map(method => this.getItem(method, availability)));
 			}
 		}
-		// The Preview tag is for GitHub Environments, which a Dev Tunnel that shares this computer turns the switch on in place of.
-		this.switchPreview.hidden = !usesSwitch || shown === 'devTunnel';
 		if (usesSwitch) {
 			this.sharingSwitch.checked = shown !== 'off';
 			this.switchDetail = getSharingSwitchDetail(shown);
@@ -264,7 +258,7 @@ export class SegmentedThisComputerSection extends Disposable {
 			? { text: localize('segmentedThisComputer.methodOff', "Off"), detail: getOffDetail() }
 			: method === 'devTunnel'
 				? { text: getMethodLabel(method), detail: getDevTunnelsDetail() }
-				: { text: localize('segmentedThisComputer.githubEnvironmentsPreview', "GitHub Environments (Preview)"), detail: getGitHubEnvironmentsDetail(availability, this.sharing.gitHubEnvironmentsHostPolicy) };
+				: { text: getMethodLabel(method), detail: getGitHubEnvironmentsDetail(availability, this.sharing.gitHubEnvironmentsHostPolicy) };
 		return {
 			text,
 			tooltip: detail,

@@ -145,8 +145,8 @@ suite('RemotesEditor', () => {
 				this.state.set(enabled ? 'enabled' : 'disabled', undefined);
 			}
 		}();
+		instantiation.stub(IMissionControlAvailabilityService, { hostPolicy: observableValue('hostPolicy', undefined) });
 		instantiation.stub(IMissionControlSharingService, sharing);
-		instantiation.stub(IMissionControlAvailabilityService, { available: observableValue('available', true) });
 		instantiation.stub(IAgentHostService, new class extends mock<IAgentHostService>() {
 			override async getMissionControlEnvironmentName() { return 'My Workstation (Code - OSS)'; }
 		}());
@@ -316,8 +316,8 @@ suite('RemotesEditor', () => {
 				before: {
 					selected: 'off', status: invitation, failure: undefined, name: 'my-workstation',
 					label: 'Share with other devices', labelsOptions: true,
-					options: [['Off', 'Only this computer'], ['GitHub Environment', 'Preview', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
-					optionNames: ['Off: Only this computer', 'GitHub Environment, Preview: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
+					options: [['Off', 'Only this computer'], ['GitHub Environment', 'VS Code, browser, and Copilot apps'], ['Dev Tunnel', 'VS Code and browser']],
+					optionNames: ['Off: Only this computer', 'GitHub Environment: VS Code, browser, and Copilot apps', 'Dev Tunnel: VS Code and browser'],
 					arrowKeyFocus: 'githubEnvironment',
 					commands: 0,
 				},
@@ -330,7 +330,7 @@ suite('RemotesEditor', () => {
 					'Sharing name: my-workstation',
 					'Share with other devices',
 					'Off: Only this computer',
-					'GitHub Environment, Preview: VS Code, browser, and Copilot apps',
+					'GitHub Environment: VS Code, browser, and Copilot apps',
 					'Dev Tunnel: VS Code and browser (selected)',
 					'Sharing as my-workstation. On another device, sign in with the same account and choose my-workstation.',
 				].join('\n'),
@@ -722,14 +722,14 @@ suite('RemotesEditor', () => {
 			options()[2].click();
 			await timeout(0);
 			assert.deepStrictEqual({ before, after: read(), commands, describedSection: !!container.querySelector('.remotes-this-computer'), accessible: editor.getAccessibilityContent().split('\n\n')[0], optionNames: options().map(button => button.getAttribute('aria-label')) }, {
-				before: { name: 'my-workstation', options: ['Off (selected)', 'GitHub Environments (Preview)', 'Dev Tunnels'], status: 'Remote connections are off.' },
-				after: { name: 'my-workstation', options: ['Off', 'GitHub Environments (Preview)', 'Dev Tunnels (selected)'], status: 'Remote connections are on via Dev Tunnels.' },
+				before: { name: 'my-workstation', options: ['Off (selected)', 'GitHub Environments', 'Dev Tunnels'], status: 'Remote connections are off.' },
+				after: { name: 'my-workstation', options: ['Off', 'GitHub Environments', 'Dev Tunnels (selected)'], status: 'Remote connections are on via Dev Tunnels.' },
 				commands: [TOGGLE_REMOTE_CONNECTIONS_COMMAND_ID],
 				describedSection: false,
 				accessible: 'This computer\nSharing name: my-workstation\nRemote connections are on via Dev Tunnels.\nLocal sessions run directly here. Sharing lets other devices use agents and folders on this computer. Files and tools stay here.\nLearn More: https://aka.ms/vscode-agent-environments',
 				optionNames: [
 					'Off: Sharing through this app is off. Agent tasks keep running on this computer.',
-					'GitHub Environments (Preview): Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
+					'GitHub Environments: Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.',
 					'Dev Tunnels: Connect from VS Code or the browser-based Agents window.',
 				],
 			});
@@ -793,7 +793,7 @@ suite('RemotesEditor', () => {
 			const section = container.querySelector<HTMLElement>('.remotes-segmented-this-computer')!;
 			const policy = section.querySelector<HTMLElement>('.remotes-segmented-this-computer-policy')!;
 			const radio = section.querySelector<HTMLElement>('.monaco-custom-radio')!;
-			const github = [...radio.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === 'GitHub Environments (Preview)')!;
+			const github = [...radio.querySelectorAll<HTMLElement>('.monaco-button')].find(button => button.textContent === 'GitHub Environments')!;
 			const link = policy.querySelector<HTMLElement>('.monaco-link')!;
 			link.focus();
 			link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
@@ -900,15 +900,15 @@ suite('RemotesEditor', () => {
 			const sharingSwitch = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch .monaco-switch' : '.remotes-segmented-this-computer .monaco-switch')!;
 			const radio = container.querySelector<HTMLElement>('.monaco-custom-radio')!;
 			const options = () => [...radio.querySelectorAll<HTMLElement>('.monaco-button')];
-			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments (Preview)': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
+			const segmentedMethods: Record<string, string> = { 'Off': 'off', 'GitHub Environments': 'githubEnvironment', 'Dev Tunnels': 'devTunnel' };
 			const method = (button: HTMLElement | undefined) => button && (button.dataset.sharingMethod ?? segmentedMethods[button.textContent ?? '']);
 			const switchShown = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch')! : sharingSwitch;
-			const switchLabel = container.querySelector<HTMLElement>(describeMethods ? '.remotes-this-computer-switch-label' : '.remotes-segmented-this-computer-method-label')!;
+			const switchLabel = container.querySelector<HTMLElement>(`[id="${sharingSwitch.getAttribute('aria-labelledby')}"]`)!;
 			// The segmented section explains the switch only in its hover and to screen readers, as it does its options.
 			const switchDescription = describeMethods ? container.querySelector<HTMLElement>('.remotes-this-computer-switch-description')! : undefined;
 			const read = () => radio.style.display === 'none' ? {
 				switch: sharingSwitch.getAttribute('aria-checked'),
-				label: [...switchLabel.children].filter(child => !(child as HTMLElement).hidden).map(child => child.textContent).join(' '),
+				label: switchLabel.textContent,
 				description: switchDescription ? switchDescription.hidden ? undefined : switchDescription.textContent : sharingSwitch.getAttribute('aria-description'),
 				focused: dom.isActiveElement(sharingSwitch),
 				triggered: telemetry.triggers.includes(`config.${RemoteConnectionsOfferDevTunnelSettingId}`),
@@ -937,14 +937,13 @@ suite('RemotesEditor', () => {
 			const githubDetail = 'Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.';
 			const devTunnelDetail = 'Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.';
 			const label = 'Share with other devices';
-			const previewLabel = 'Share with other devices Preview';
 			assert.deepStrictEqual({ sharedDevTunnel, stopped, shown, sharingEnvironment, methods: read() }, {
 				sharedDevTunnel: { switch: 'true', label, description: devTunnelDetail, focused: false, triggered: false },
-				stopped: { switch: 'false', label: previewLabel, description: githubDetail, focused: true, triggered: false },
-				shown: { switch: 'false', label: previewLabel, description: githubDetail, focused: true, triggered: true },
+				stopped: { switch: 'false', label, description: githubDetail, focused: true, triggered: false },
+				shown: { switch: 'false', label, description: githubDetail, focused: true, triggered: true },
 				sharingEnvironment: {
-					switch: 'true', label: previewLabel, description: githubDetail, focused: true, triggered: true,
-					accessible: [describeMethods ? 'Share with other devices, Preview: On' : 'Remote connections are on via GitHub Environments.', githubDetail],
+					switch: 'true', label, description: githubDetail, focused: true, triggered: true,
+					accessible: [describeMethods ? 'Share with other devices: On' : 'Remote connections are on via GitHub Environments.', githubDetail],
 				},
 				methods: { switchShown: false, descriptionShown: false, options: 'off, githubEnvironment, devTunnel', focused: 'githubEnvironment' },
 			});

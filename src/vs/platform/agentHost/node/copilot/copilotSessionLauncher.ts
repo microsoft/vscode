@@ -251,10 +251,13 @@ export interface IActiveClientSnapshot {
 	readonly mcpServers: AgentHostMcpServers;
 }
 
+type CopilotToolSearchConfig = NonNullable<NonNullable<CreateSessionOptions['tools']>['search']>;
+
 /** The data-only, tool-dependent initialization payload passed unchanged to the SDK. */
 type CopilotClientToolSessionConfig = Readonly<{
 	systemMessage: NonNullable<CreateSessionOptions['systemMessage']>;
-	tools: Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'search' | 'excludedTools'>>;
+	/** `search` is absent when the launch leaves tool search at the runtime default. */
+	tools: Pick<NonNullable<CreateSessionOptions['tools']>, 'search'> & Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'excludedTools'>>;
 	agents: Required<Pick<NonNullable<CreateSessionOptions['agents']>, 'definitions'>>;
 }>;
 
@@ -1713,13 +1716,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
+		const indexedSearchEnabled = plan.workspace?.kind !== 'virtual' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
 			...catalogInstallationFeatureFlags,
 			CONNECTORS: copilotConnectorsEnabled,
 			MCP_SKILLS: this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsEnabledConfigKey) !== false,
-			TGREP: plan.workspace?.kind !== 'virtual',
+			TGREP: indexedSearchEnabled,
 			CONTENT_EXCLUSION: true,
 			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
 			// Keep it off until Blackbird is ready for that load.
@@ -1898,9 +1902,15 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		// APIs accept: the runtime sends a model source's model every tool, and has no tool limit of its own for it.
 		const modelSourceLaunch = model !== undefined && isModelSourceModelId(model.id);
 		const deferThreshold = modelSourceLaunch ? OPENAI_COMPATIBLE_MAX_TOOLS : TOOL_SEARCH_DEFER_THRESHOLD;
-		const resolveToolSearch = (names: ReadonlySet<string>): NonNullable<NonNullable<CreateSessionOptions['tools']>['search']> =>
-			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : { enabled: false };
-		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
+		// A launch without any client tools (a detached or background resume, an automation, a non-VS Code client) has no
+		// Search Tools choice to honor, so it leaves `tools.search` unset and the runtime keeps its own default rather than
+		// sending every MCP and runtime tool eagerly. The decision is fixed at launch, so later client tool updates that
+		// do not add `toolSearch` still hot-swap instead of relaunching.
+		const toolSearchExcludedByModel = !filterClientToolNames(new Set([CLIENT_TOOL_SEARCH_REFERENCE_NAME]), availableTools, excludedTools).has(CLIENT_TOOL_SEARCH_REFERENCE_NAME);
+		const inactiveToolSearch: CopilotToolSearchConfig | undefined = plan.snapshot.tools.length === 0 && !toolSearchExcludedByModel ? undefined : { enabled: false };
+		const resolveToolSearch = (names: ReadonlySet<string>): CopilotToolSearchConfig | undefined =>
+			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : inactiveToolSearch;
+		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools))?.enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
 		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
@@ -1937,7 +1947,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				getSetting: key => this._configurationService.getRootValue(copilotCliConfigSchema, key),
 				hasClientTool: name => names.has(name) && !hostToolNames.has(name),
 				workspaceless: plan.workspaceless === true,
-				toolSearchActive: toolSearch.enabled === true,
+				toolSearchActive: toolSearch?.enabled === true,
 			};
 			const systemMessage = promptOverrides.systemPrompt !== undefined
 				? fullSystemPrompt(promptOverrides.systemPrompt)
@@ -1946,7 +1956,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				tools: promptOverrides.tools,
 				sessionConfig: {
 					tools: {
-						search: toolSearch,
+						...(toolSearch ? { search: toolSearch } : {}),
 						excludedTools: trustedNames.has(SEMANTIC_SEARCH_TOOL_NAME)
 							? configuredSdkExcludedTools
 							: [...new Set([...configuredSdkExcludedTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`])],
@@ -1965,14 +1975,15 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			};
 		};
 		const toolConfiguration = resolveToolConfiguration(plan.snapshot.tools, runtime.createClientSdkTools(toolSearchActive, hostToolNames, withheldClientToolNames));
+		const resolvedToolSearch = toolConfiguration.sessionConfig.tools.search;
 		// Subagents inherit this decision whatever their own model is, so an eager tool set can exceed a smaller subagent context.
-		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${toolConfiguration.sessionConfig.tools.search.enabled
-			? 'enabled'
-			: `disabled, so every tool is sent eagerly to this session and its subagents: ${plan.snapshot.tools.length === 0
-				? 'no client tools were provided at launch'
-				: 'the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`}`);
+		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${!resolvedToolSearch
+			? 'left at the runtime default: no client tools were provided at launch'
+			: resolvedToolSearch.enabled
+				? 'enabled'
+				: 'disabled, so every tool is sent eagerly to this session and its subagents: the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`);
 		runtime.configureClientTools?.({
-			toolSearchActive: toolConfiguration.sessionConfig.tools.search.enabled === true,
+			toolSearchActive: resolvedToolSearch?.enabled === true,
 			hostToolNames,
 			withheldToolNames: withheldClientToolNames,
 			sessionConfig: toolConfiguration.sessionConfig,
