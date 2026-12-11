@@ -132,6 +132,7 @@ export class RemoteGitHubEnvironmentSharingService extends Disposable implements
 		this._enabled = derived(this, reader => {
 			this._gate.read(reader);
 			availabilityService.available.read(reader);
+			availabilityService.hostPolicy?.read(reader);
 			return this._environmentService.enabled;
 		});
 		const connectionsChanged = observableSignalFromEvent(this, this._remoteAgentHostService.onDidChangeConnections);

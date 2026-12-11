@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { hostname } from 'os';
-import { RunOnceScheduler } from '../../../../base/common/async.js';
+import { RunOnceScheduler, Sequencer } from '../../../../base/common/async.js';
 import { getErrorMessage } from '../../../../base/common/errors.js';
 import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../../base/common/lifecycle.js';
 import { Schemas } from '../../../../base/common/network.js';
@@ -48,10 +48,12 @@ import { isObject } from '../../../../base/common/types.js';
 import { ActionType } from '../../common/state/sessionActions.js';
 import { AgentHostAhpJsonlLoggingEnvVar, AhpJsonlLogger, AhpJsonlLogRetention, isAhpJsonlLoggingEnabled } from '../../common/ahpJsonlLogger.js';
 import { MISSION_CONTROL_AHP_LOG_ID, MissionControlUseLocalCredentialsConfigKey } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, GITHUB_ENVIRONMENTS_POLICY_KEY, type GitHubEnvironmentsHostPolicyState, type IGitHubEnvironmentsHostPolicyV1, type IRemoteControlAuthContext } from '../../common/missionControlRemoteControlPolicy.js';
 import { IAgentHostChatOwnershipService } from '../agentHostChatOwnershipService.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { AgentHostAhpJsonlLoggingEnabledConfigKey, platformRootSchema } from '../../common/agentHostSchema.js';
 import { localProcessPathStyle } from '../../common/agentHostPathStyle.js';
+import { ICopilotApiService } from '../shared/copilotApiService.js';
 
 interface IMissionControlHostOptions {
 	readonly hostLaunchKind: AgentHostLaunchKind;
@@ -294,6 +296,10 @@ export class MissionControlHost extends Disposable {
 	private _projectRoots: () => readonly string[] = () => [];
 	/** The current environment mirror's task archive sync. */
 	private _archiveSync: MissionControlTaskArchiveSync | undefined;
+	private _publishedPolicy: GitHubEnvironmentsHostPolicyState | undefined;
+	private _publishedPolicyToken: string | undefined;
+	private _policyRefreshGeneration = 0;
+	private readonly _policyRefreshQueue = new Sequencer();
 
 	constructor(
 		private readonly _options: IMissionControlHostOptions,
@@ -309,11 +315,13 @@ export class MissionControlHost extends Disposable {
 		@ITelemetryService private readonly _telemetryService: ITelemetryService,
 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
 		@IAgentHostChatOwnershipService private readonly _chatOwnership: IAgentHostChatOwnershipService,
-		@IAgentConfigurationService configurationService: IAgentConfigurationService,
+		@IAgentConfigurationService private readonly _configurationService: IAgentConfigurationService,
 		@IAgentHostAuthenticationService private readonly _authenticationService: IAgentHostAuthenticationService,
 		@IAgentHostCompletions private readonly _completions: IAgentHostCompletions,
+		@ICopilotApiService private readonly _copilotApiService: ICopilotApiService,
 	) {
 		super();
+		const configurationService = this._configurationService;
 		this._ahpLogDirectory = URI.joinPath(environmentService.logsHome, 'ahp');
 		const bootstrapLoggingEnabled = isAhpJsonlLoggingEnabled(productService.quality, process.env[AgentHostAhpJsonlLoggingEnvVar]);
 		let ahpLoggingEnabled = bootstrapLoggingEnabled;
@@ -370,6 +378,7 @@ export class MissionControlHost extends Disposable {
 			},
 			getSessionCount: () => this._agentService.getSessionCount(),
 			getRemoteControlPolicy: credential => this._readRemoteControlPolicy(credential),
+			getRemoteControlAuth: credential => this._readRemoteControlAuth(credential),
 			isDisabledByAccountPolicy: (apiBase, accountId, credential) => accountPolicy.isGitHubEnvironmentDisabled(apiBase, accountId, credential),
 			onReady: environmentId => {
 				this._logService.info(`[AgentHost] Mission Control ready; environmentId=${environmentId}`);
@@ -387,6 +396,25 @@ export class MissionControlHost extends Disposable {
 				isEnabled: () => ahpLoggingEnabled,
 			}),
 		}));
+
+		this._register(toDisposable(() => this._publishPolicy(undefined)));
+		this._register(this._authenticationService.onDidChangeAuthToken(event => {
+			if (event.resource === this._gitHubEndpoints.getCopilotResource().resource) {
+				void this.refreshAdvertisedPolicy();
+			}
+		}));
+		this._register(this._gitHubEndpoints.onDidChange(() => {
+			void this.refreshAdvertisedPolicy();
+		}));
+		if (this._copilotApiService.onDidRefreshCopilotUser) {
+			this._register(this._copilotApiService.onDidRefreshCopilotUser(() => {
+				void this.refreshAdvertisedPolicy();
+			}));
+		}
+		const copilotResource = this._gitHubEndpoints.getCopilotResource();
+		if (this._authenticationService.getAuthToken({ resource: copilotResource.resource, scopes: copilotResource.scopes_supported })) {
+			void this.refreshAdvertisedPolicy();
+		}
 	}
 
 	private _reportOperation(event: IConnectionDiagnosticEvent): void {
@@ -449,6 +477,68 @@ export class MissionControlHost extends Disposable {
 			throw new Error('Copilot runtime cannot read remote-control policy');
 		}
 		return provider.getRemoteControlManagedSettings(credential);
+	}
+
+	private async _readRemoteControlAuth(credential: string): Promise<IRemoteControlAuthContext> {
+		const organizations = await this._copilotApiService.resolveOrganizationLogins?.(credential);
+		return {
+			organizations,
+			enterpriseHost: this._gitHubEndpoints.getEnterpriseHost?.(),
+		};
+	}
+
+	/**
+	 * Evaluates the current Copilot account's `remoteControl` policy (including the client-side
+	 * `requireSSO` approximation) and publishes it as a root transient value so connected workbench
+	 * windows can reflect it in the GitHub Environments UI.
+	 */
+	refreshAdvertisedPolicy(): Promise<void> {
+		const generation = ++this._policyRefreshGeneration;
+		return this._policyRefreshQueue.queue(async () => {
+			if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
+				return;
+			}
+			const copilotResource = this._gitHubEndpoints.getCopilotResource();
+			const token = this._authenticationService.getAuthToken({ resource: copilotResource.resource, scopes: copilotResource.scopes_supported });
+			if (token !== this._publishedPolicyToken) {
+				this._publishedPolicyToken = token;
+				this._publishPolicy(undefined);
+			}
+			if (!token) {
+				return;
+			}
+			const provider = this._providerService.getProvider?.('copilotcli');
+			if (!provider?.getRemoteControlManagedSettings) {
+				this._publishPolicy(undefined);
+				return;
+			}
+			try {
+				const remoteControl = await provider.getRemoteControlManagedSettings(token);
+				if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
+					return;
+				}
+				const auth = remoteControl?.mode === 'requireSSO'
+					? await this._readRemoteControlAuth(token)
+					: undefined;
+				if (this._store.isDisposed || generation !== this._policyRefreshGeneration) {
+					return;
+				}
+				this._publishPolicy(evaluateRemoteControlPolicy(remoteControl, auth));
+			} catch (error) {
+				this._publishPolicy(undefined);
+				this._logService.warn(`[AgentHost] Could not refresh advertised GitHub Environments policy: ${getErrorMessage(error)}`);
+			}
+		});
+	}
+
+	private _publishPolicy(state: GitHubEnvironmentsHostPolicyState | undefined): void {
+		if (state === this._publishedPolicy) {
+			return;
+		}
+		this._publishedPolicy = state;
+		this._configurationService.publishRootTransientValues?.({
+			[GITHUB_ENVIRONMENTS_POLICY_KEY]: state === undefined ? null : { schemaVersion: 1, state } satisfies IGitHubEnvironmentsHostPolicyV1,
+		});
 	}
 
 	private _attachRelay(relay: MissionControlProtocolServer, roots: readonly string[], getRoots: () => readonly string[], getProjects: () => readonly string[], defaultDirectory?: string): IDisposable {

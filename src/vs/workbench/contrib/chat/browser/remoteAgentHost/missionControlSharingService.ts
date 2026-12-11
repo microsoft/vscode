@@ -20,6 +20,7 @@ import { IAgentHostService } from '../../../../../platform/agentHost/common/agen
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../../../../platform/agentHost/common/connectionTelemetry.js';
 import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlPolicyDisabledErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { isGitHubEnvironmentsHostPolicyDenied } from '../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { FileOperationResult, FileSystemProviderErrorCode, IFileService, toFileOperationResult, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -51,7 +52,11 @@ export class MissionControlSharingService extends Disposable implements IMission
 	readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 	readonly environmentName = observableValue<string | undefined>(this, undefined);
 	private readonly _enabledValue = observableValue<boolean>(this, false);
-	readonly enabled: IObservable<boolean> = derived(this, reader => this._enabledValue.read(reader) && this._availabilityService.available.read(reader) !== false);
+	readonly enabled: IObservable<boolean> = derived(this, reader =>
+		this._enabledValue.read(reader)
+		&& this._availabilityService.available.read(reader) !== false
+		&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.read(reader))
+	);
 	/** The user's choice to share, as remembered across restarts. */
 	private get _enabled(): boolean { return this._enabledValue.get(); }
 	private set _enabled(enabled: boolean) { this._enabledValue.set(enabled, undefined); }
@@ -102,6 +107,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 		this._enabled = this._sharesThisComputer() && this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true && this._storage.getBoolean(sharingStorageKey, StorageScope.APPLICATION, false);
 		this._register(autorun(reader => {
 			this._availabilityService.available.read(reader);
+			this._availabilityService.hostPolicy?.read(reader);
 			this._generation++;
 			this._update.schedule();
 		}));
@@ -363,7 +369,9 @@ export class MissionControlSharingService extends Disposable implements IMission
 		const token = enablement ? cancelOnDispose(enablement) : CancellationToken.None;
 		while (!this._store.isDisposed && !token.isCancellationRequested && enablement === this._enablement.value) {
 			const available = this._availabilityService.available.get();
-			if (available === false || available !== undefined && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
+			if (available === false
+				|| isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.get())
+				|| available !== undefined && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
 				await this._withdraw();
 				return;
 			}
