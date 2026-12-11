@@ -43,6 +43,8 @@ import { InstructionBreakpoint } from '../common/debugModel.js';
 import { getUriFromSource } from '../common/debugSource.js';
 import { isUriString, sourcesEqual } from '../common/debugUtils.js';
 import { IEditorService } from '../../../services/editor/common/editorService.js';
+import { EditorsOrder } from '../../../common/editor.js';
+import { DisassemblyViewInput } from '../common/disassemblyViewInput.js';
 import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 import { IMenu, IMenuService, MenuId } from '../../../../platform/actions/common/actions.js';
@@ -967,6 +969,7 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 	static readonly ID = 'workbench.contrib.disassemblyView';
 
 	private readonly _onDidActiveEditorChangeListener: IDisposable;
+	private readonly _onDidEndSessionListener: IDisposable;
 	private _onDidChangeModelLanguage: IDisposable | undefined;
 	private _languageSupportsDisassembleRequest: IContextKey<boolean> | undefined;
 
@@ -1002,10 +1005,18 @@ export class DisassemblyViewContribution implements IWorkbenchContribution {
 
 		onDidActiveEditorChangeListener();
 		this._onDidActiveEditorChangeListener = editorService.onDidActiveEditorChange(onDidActiveEditorChangeListener);
+
+		// Disassembly is only meaningful while debugging, so close it once the last session ends (but not on restart)
+		this._onDidEndSessionListener = debugService.onDidEndSession(({ restart }) => {
+			if (!restart && debugService.getModel().getSessions().length === 0) {
+				editorService.closeEditors(editorService.getEditors(EditorsOrder.SEQUENTIAL).filter(({ editor }) => editor instanceof DisassemblyViewInput));
+			}
+		});
 	}
 
 	dispose(): void {
 		this._onDidActiveEditorChangeListener.dispose();
+		this._onDidEndSessionListener.dispose();
 		this._onDidChangeModelLanguage?.dispose();
 	}
 }
