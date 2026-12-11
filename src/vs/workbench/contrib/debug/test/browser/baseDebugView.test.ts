@@ -119,6 +119,11 @@ suite('Debug - Base Debug View', () => {
 		assert.strictEqual(container.className, 'container value');
 		assert.strictEqual(container.textContent, 'render \n me');
 
+		const highlights = [{ start: 9, end: 11 }];
+		container = $('.container');
+		store.add(renderer.renderValue(container, 'render\r\n\nme', { singleLine: true, highlights }));
+		assert.deepStrictEqual([container.textContent, container.querySelector('.highlight')?.textContent, highlights], ['render\u23CE\u23CEme', 'me', [{ start: 9, end: 11 }]]);
+
 		const expression = new Expression('console');
 		expression.value = 'Object';
 		container = $('.container');
