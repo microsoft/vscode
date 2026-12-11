@@ -626,6 +626,7 @@ suite('SessionPermissionManager', () => {
 			{ id: 'allow-session-rules:["Shell(grep needle file)","Shell(git log)"]', label: 'Allow Exact Command in this Session', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(grep *)","Shell(git log *)"]', label: 'Always Allow Commands `grep …`, `git log …`', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(grep needle file)","Shell(git log)"]', label: 'Always Allow Exact Command', kind: 'approve', group: 1 },
+			{ id: 'allow-session-rules:["Shell"]', label: 'Allow All Commands in this Session', kind: 'approve', group: 3 },
 			{ id: 'skip', label: 'Skip', kind: 'deny', group: 2 },
 		]);
 	});
@@ -639,6 +640,7 @@ suite('SessionPermissionManager', () => {
 			{ id: 'allow-session-rules:["Shell(My-Cmdlet -Flag)"]', label: 'Allow Exact Command in this Session', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(My-Cmdlet *)"]', label: 'Always Allow `My-Cmdlet …`', kind: 'approve', group: 1 },
 			{ id: 'allow-always-rules:["Shell(My-Cmdlet -Flag)"]', label: 'Always Allow Exact Command', kind: 'approve', group: 1 },
+			{ id: 'allow-session-rules:["Shell"]', label: 'Allow All Commands in this Session', kind: 'approve', group: 3 },
 			{ id: 'skip', label: 'Skip', kind: 'deny', group: 2 },
 		]);
 	});
@@ -674,7 +676,7 @@ suite('SessionPermissionManager', () => {
 			offered: {
 				manual: [
 					'allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-session-rules:["Shell(my-command --flag)"]',
-					'allow-always-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command --flag)"]', 'skip',
+					'allow-always-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command --flag)"]', 'allow-session-rules:["Shell"]', 'skip',
 				],
 				required: [
 					'allow-once', grant, 'allow-session-rules:["Shell(my-command --flag)","Shell(git status)"]',
@@ -709,7 +711,7 @@ suite('SessionPermissionManager', () => {
 	test('exact shell grants are omitted when a sub-command contains a wildcard', () => {
 		configService.updateRootConfig({ [AgentHostTerminalIgnoreDefaultAutoApproveRulesConfigKey]: true });
 		const action = permissions.createToolReadyAction(confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command *.txt', shellLanguage: 'bash' }), sessionUri, 'turn');
-		assert.deepStrictEqual(action.options?.map(option => option.id), ['allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command *)"]', 'skip']);
+		assert.deepStrictEqual(action.options?.map(option => option.id), ['allow-once', 'allow-session-rules:["Shell(my-command *)"]', 'allow-always-rules:["Shell(my-command *)"]', 'allow-session-rules:["Shell"]', 'skip']);
 	});
 
 	test('asked shell sub-commands and command lines offer only one-time approval', () => {
@@ -720,6 +722,31 @@ suite('SessionPermissionManager', () => {
 			return permissions.createToolReadyAction(confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand, shellLanguage: 'bash' }), sessionUri, 'turn').options?.map(option => option.id);
 		});
 		assert.deepStrictEqual(options, [['allow-once', 'skip'], ['allow-once', 'skip']]);
+	});
+
+	test('Allow All Commands in this Session approves later shell commands, except asked, unsafe and disabled ones', async () => {
+		const allowAll = 'allow-session-rules:["Shell"]';
+		setPermissionRules([], [], ['Shell(asked *)']);
+		const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command --flag', shellLanguage: 'bash' });
+		const offers = (fields: Partial<IAgentToolPendingConfirmationSignal>) => permissions.createToolReadyAction({ ...signal, ...fields }, sessionUri, 'turn').options?.some(option => option.id === allowAll);
+		const offered = { manual: offers({}), reviewerRequired: offers({ requiresUserConfirmation: true }) };
+		const commands = ['my-command --flag', 'rm file.txt && other --test', 'asked now', 'FOO=bar my-command'];
+		const evaluate = () => Promise.all(commands.map(command => permissions.getAutoApproval(shellEvent(command, 'bash'), sessionUri)));
+		const before = await evaluate();
+		startConfirmation(signal);
+		confirmToolCall(signal.chat.toString(), signal.state.toolCallId, allowAll);
+		const after = await evaluate();
+		configService.updateRootConfig({ [AgentHostTerminalAutoApproveEnabledConfigKey]: false });
+		const disabled = await permissions.getAutoApproval(shellEvent('my-command --flag', 'bash'), sessionUri);
+
+		const Setting = ToolCallConfirmationReason.Setting;
+		assert.deepStrictEqual({ offered, before, after, disabled, session: manager.getSessionState(sessionUri)?.config?.values[SessionConfigKey.Permissions] }, {
+			offered: { manual: true, reviewerRequired: false },
+			before: [undefined, undefined, undefined, undefined],
+			after: [Setting, Setting, undefined, undefined],
+			disabled: undefined,
+			session: { allow: ['Shell'], deny: [], ask: ['Shell(asked *)'] },
+		});
 	});
 
 	test('Always shell prefix and exact grants write root permissions and preserve ask rules', async () => {
@@ -2421,6 +2448,13 @@ suite('SessionPermissionManager', () => {
 				inline: ['allow-once', 'skip'],
 				unscoped: ['allow-once', 'allow-session-rules:["Shell(git status)"]', 'allow-always-rules:["Shell(git status)"]', 'skip'],
 			});
+		});
+
+		test('does not offer Allow All Commands in this Session, since every shell command is confirmed here', () => {
+			createInlineSession(URI.file(join(workDir, 'src', 'inline.ts')).toString());
+			const signal = confirmationSignal({ permissionKind: AgentPermissionKind.Shell, shellCommand: 'my-command --flag', shellLanguage: 'bash' });
+			const offers = (session: string) => permissions.createToolReadyAction(signal, session, 'turn').options?.some(option => option.id === 'allow-session-rules:["Shell"]');
+			assert.deepStrictEqual({ inline: offers(inlineSessionUri), unscoped: offers(sessionUri) }, { inline: false, unscoped: true });
 		});
 
 		test('requires confirmation for shell commands that would otherwise auto-approve', async () => {

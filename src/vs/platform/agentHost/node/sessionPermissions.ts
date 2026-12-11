@@ -89,9 +89,14 @@ const SANDBOX_CONFIRMATION_OPTIONS: readonly ConfirmationOption[] = [
 ];
 const SANDBOX_BYPASS_META_KEY = 'agentHost.sandboxBypass';
 
-function permissionGrantOption(label: string, rules: readonly string[], scope: PermissionGrantScope = PermissionGrantScope.Session): ConfirmationOption {
-	return { id: permissionGrantOptionId(scope, rules), label, kind: ConfirmationOptionKind.Approve, group: 1 };
+function permissionGrantOption(label: string, rules: readonly string[], scope: PermissionGrantScope = PermissionGrantScope.Session, group = 1): ConfirmationOption {
+	return { id: permissionGrantOptionId(scope, rules), label, kind: ConfirmationOptionKind.Approve, group };
 }
+
+/** The bare rule that allows every shell command. Ask rules, unsafe sub-commands and unapproved redirect targets still confirm. */
+const ALLOW_ALL_COMMANDS_RULE = 'Shell';
+/** Sets the session-wide shell grant apart from the scoped grants (group 1) and from Skip (group 2). */
+const ALLOW_ALL_COMMANDS_GROUP = 3;
 
 const HOME_DIR = URI.file(homedir());
 
@@ -1066,7 +1071,8 @@ export class SessionPermissionManager extends Disposable {
 				// When one of them has no exact rule, or the surface confirms every shell command whatever the rules (inline chat),
 				// the prompt offers what it would without the reviewer. So does a command that only a file redirect keeps from
 				// approval: no saved shell rule approves its destination.
-				const defaultApproved = e.requiresUserConfirmation && !this._getSurfaceEditScope(sessionKey)
+				const confirmsEveryShellCommand = !!this._getSurfaceEditScope(sessionKey);
+				const defaultApproved = e.requiresUserConfirmation && !confirmsEveryShellCommand
 					? [...new Set(this._commandAutoApprover.evaluate(commandLine, { ...shellOptions, defaultRules: {} }).unapprovedSubCommands
 						?.filter(command => !unapproved.includes(command)))]
 					: [];
@@ -1090,6 +1096,11 @@ export class SessionPermissionManager extends Disposable {
 						alwaysOptions.push(permissionGrantOption(localize('sessionPermissions.alwaysAllowExactCommand', "Always Allow Exact Command"), exactRules, PermissionGrantScope.Host));
 					}
 					options.push(...alwaysOptions);
+					// Offered only where it would have approved this command: a reviewer's requirement is not waived
+					// wholesale, and inline chat confirms every shell command whatever the rules.
+					if (unapproved.length && !e.requiresUserConfirmation && !confirmsEveryShellCommand) {
+						options.push(permissionGrantOption(localize('sessionPermissions.allowAllCommands', "Allow All Commands in this Session"), [ALLOW_ALL_COMMANDS_RULE], PermissionGrantScope.Session, ALLOW_ALL_COMMANDS_GROUP));
+					}
 				}
 			}
 		} else if (e.permissionKind === AgentPermissionKind.Url && e.permissionUrl) {
