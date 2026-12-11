@@ -247,11 +247,14 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 		const supportUrl = getManagedSupportUrl(this._managedSettingsService);
 		this._policyFooterSupportUrl = { url: supportUrl };
 		const label = supportUrl ? getOrganizationSupportActionLabel() : localize('remoteConnections.viewSetting', "View Setting");
+		const requireSSOUnsatisfied = this._sharing.gitHubEnvironmentsHostPolicy === 'requireSSOUnsatisfied';
 		return {
 			...options,
-			footerText: supportUrl
-				? localize('remoteConnections.policyFooterWithSupport', "GitHub Environments is disabled by your organization. {0}", label)
-				: localize('remoteConnections.policyFooter', "GitHub Environments is disabled by your organization. Contact your administrator. {0}", label),
+			footerText: requireSSOUnsatisfied
+				? localize('remoteConnections.requireSSOFooter', "GitHub Environments requires an account in an organization approved by your administrator. {0}", label)
+				: supportUrl
+					? localize('remoteConnections.policyFooterWithSupport', "GitHub Environments is disabled by your organization. {0}", label)
+					: localize('remoteConnections.policyFooter', "GitHub Environments is disabled by your organization. Contact your administrator. {0}", label),
 			footerAction: supportUrl
 				? toAction({
 					id: 'remoteConnections.organizationSupport',
@@ -351,7 +354,7 @@ export class RemoteConnectionsActionViewItem extends BaseActionViewItem {
 					run: () => this._selectConnectionMethod('githubEnvironment'),
 				}),
 				labelIcon: environments === 'policyDisabled' ? Codicon.briefcase : compact ? undefined : Codicon.github,
-				...explain(getGitHubEnvironmentsDetail(environments)),
+				...explain(getGitHubEnvironmentsDetail(environments, this._sharing.gitHubEnvironmentsHostPolicy)),
 				badge: localize('remoteConnections.preview', "Preview"),
 				className: 'remote-connections-preview',
 			});
