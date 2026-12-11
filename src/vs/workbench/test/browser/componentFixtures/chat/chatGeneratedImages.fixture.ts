@@ -371,7 +371,7 @@ async function renderImageLoadingLifecycle(context: ComponentFixtureContext): Pr
 	}, true));
 	const [imageWidth, imageHeight] = imageShapes[input.imageShape];
 	const sampleImage = input.sampleImage
-		? encodeBase64(VSBuffer.wrap(new Uint8Array(await readFixtureBinaryResource(fixtureResourceUri('src/vs/workbench/test/browser/componentFixtures/chat/media/generated-image.png')))))
+		? encodeBase64(VSBuffer.wrap(new Uint8Array(await readFixtureBinaryResource(fixtureResourceUri(new URL('./media/generated-image.png', import.meta.url))))))
 		: undefined;
 	const image = sampleImage
 		? input.imageShape === 'Square' ? sampleImage : await cropImage(sampleImage, imageWidth, imageHeight)

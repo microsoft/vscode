@@ -165,6 +165,11 @@ export class RemotesEditor extends EditorPane {
 		return !!this.configurationService.getValue<boolean>(REMOTE_ENVIRONMENTS_SHARING_METHOD_DESCRIPTIONS_SETTING);
 	}
 
+	/** Whether the This Computer section shows a sharing switch in place of the sharing options, for the help to describe. */
+	usesSharingSwitch(): boolean {
+		return !!this.thisComputer.value?.usesSharingSwitch();
+	}
+
 	getAccessibilityContent(): string {
 		if (this.widget.value?.detailsVisible.get()) {
 			return this.widget.value.getAccessibilityContent();

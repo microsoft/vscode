@@ -100,6 +100,7 @@ import {
 	readAgentHostOTelPolicySettings,
 	type IAgentHostDebugLogsChunk,
 	type IAgentImportSessionOptions,
+	type IAgentModelResponseParams,
 } from '../common/agentService.js';
 import type { AgentChatMoveDestination } from '../common/agentHostChatMove.js';
 import type { IRemoteWatchHandle } from '../common/agentHostFileSystemProvider.js';
@@ -112,7 +113,7 @@ import type { InvokeChangesetOperationParams, InvokeChangesetOperationResult } f
 import type { FetchAutomationRunsParams, FetchAutomationRunsResult, ListAutomationTriggerDefinitionsParams, ListAutomationTriggerDefinitionsResult, RunAutomationParams, RunAutomationResult } from '../common/state/protocol/channels-automation/commands.js';
 import type { CreateResourceWatchParams, CreateResourceWatchResult, ResourceCopyParams, ResourceCopyResult, ResourceDeleteParams, ResourceDeleteResult, ResourceListResult, ResourceMkdirParams, ResourceMkdirResult, ResourceMoveParams, ResourceMoveResult, ResourceReadResult, ResourceResolveParams, ResourceResolveResult, ResourceWriteParams, ResourceWriteResult } from '../common/state/sessionProtocol.js';
 import type { ActionEnvelope, ChatAction, ClientAnnotationsAction, ClientAutomationAction, ClientAutomationRunAction, ClientChangesetAction, ClientModelSourceAction, INotification, IRootConfigChangedAction, SessionAction, TerminalAction } from '../common/state/sessionActions.js';
-import { readSessionMultiRootMetadata, type ComponentToState, type RootState, type StateComponents } from '../common/state/sessionState.js';
+import { readSessionMultiRootMetadata, type ComponentToState, type ModelResponseState, type RootState, type StateComponents } from '../common/state/sessionState.js';
 
 const LOG_PREFIX = '[AgentHost:renderer]';
 
@@ -528,6 +529,10 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		return this._requireClient().openTcpConnection(target);
 	}
 
+	createModelResponse(params: IAgentModelResponseParams, token: CancellationToken, onDidChange?: (state: ModelResponseState) => void): Promise<ModelResponseState> {
+		return this._requireClient().createModelResponse(params, token, onDidChange);
+	}
+
 	setAuthenticationPending(pending: boolean): void {
 		if (this._authenticationSettled) {
 			return;
@@ -840,6 +845,8 @@ export class LocalAgentHostServiceClient extends Disposable implements IAgentHos
 		const client = await this._getPluginManagementClient();
 		return client.setPluginEnabled!(provider, plugin, enabled, scope, session, chat);
 	}
+
+	get setSessionMcpServerEnabled() { return this._protocolClient?.setSessionMcpServerEnabled; }
 
 	listAgentExtensions(session?: URI, chat?: URI): Promise<IAgentExtensionInventory> {
 		return this._getManagementService().listAgentExtensions(session, chat);

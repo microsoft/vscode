@@ -13,6 +13,7 @@ import { IAgentHostService } from '../../../../platform/agentHost/common/agentSe
 import { getConnectionDiagnosticError } from '../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { ConnectionTelemetryErrorClassification, getConnectionTelemetryError, IConnectionTelemetryError, toConnectionTelemetryError } from '../../../../platform/agentHost/common/connectionTelemetry.js';
 import { AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentSharingFailureReason, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend } from '../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { isGitHubEnvironmentsHostPolicyDenied, type GitHubEnvironmentsHostPolicyState } from '../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { ConfigurationTarget, IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { FileSystemProviderErrorCode } from '../../../../platform/files/common/files.js';
 import { INotificationService, NotificationMessage } from '../../../../platform/notification/common/notification.js';
@@ -57,7 +58,7 @@ export const RemoteConnectionsCompactMenuSettingId = 'chat.remoteConnections.com
 /** Shows how many other devices are connected on the Remote Connections button while this computer is shared. */
 export const RemoteConnectionsShowConnectedDevicesSettingId = 'chat.remoteConnections.showConnectedDevices';
 
-/** Offers Dev Tunnel as a connection method next to GitHub Environment, see {@link RemoteConnectionsSharing.offersDevTunnel}. */
+/** Offers Dev Tunnel as a connection method next to GitHub Environment, otherwise sharing is a switch, see {@link RemoteConnectionsSharing.usesSharingSwitch}. */
 export const RemoteConnectionsOfferDevTunnelSettingId = 'chat.remoteConnections.offerDevTunnel';
 
 /** Whether GitHub Environments can be chosen, is shown disabled by organization policy, or is not offered. */
@@ -122,7 +123,7 @@ function toRemoteConnectionsToggleFailure(result: unknown): IRemoteConnectionsTo
 	};
 }
 
-type RemoteConnectionsSelectionResult = 'applied' | 'unchanged' | 'unavailable' | 'disabled' | 'failed';
+type RemoteConnectionsSelectionResult = 'applied' | 'unchanged' | 'disabled' | 'failed';
 
 interface IRemoteConnectionsSelectionOutcome {
 	readonly result: RemoteConnectionsSelectionResult;
@@ -170,7 +171,7 @@ type RemoteConnectionsSelectMethodClassification = ConnectionTelemetryErrorClass
 	method: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The chosen connection method: off, devTunnel, or githubEnvironment.' };
 	previousMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer before the choice, or off.' };
 	activeMethod: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'The connection method sharing or starting to share this computer after the choice was applied, or off, e.g. when sign-in was canceled or failed.' };
-	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, unavailable, disabled by settings or policy, or failed, including a start that completed without sharing.' };
+	result: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether the choice was applied, already in effect, disabled by settings or policy, or failed, including a start that completed without sharing.' };
 	gitHubEnvironments: { classification: 'SystemMetaData'; purpose: 'FeatureInsight'; comment: 'Whether GitHub Environments could be chosen when the method was chosen: enabled, policyDisabled, or unavailable.' };
 	failureReason?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted reason when the choice failed, e.g. signInRequired, fileSystemRoot, connection, settingsUpdate, or unknown; canceled when sign-in was canceled. Never error text.' };
 	fileErrorCode?: { classification: 'SystemMetaData'; purpose: 'PerformanceAndHealth'; comment: 'Allowlisted file system error code, e.g. NoPermissions or Unknown, when a file system root or project folder to share could not be read.' };
@@ -186,10 +187,20 @@ export function getDevTunnelsDetail(): string {
 	return localize('remoteConnections.devTunnel.detail', "Connect from VS Code or the browser-based Agents window.");
 }
 
-export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability): string {
-	return availability === 'policyDisabled'
-		? localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.")
-		: localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+export function getGitHubEnvironmentsDetail(availability: GitHubEnvironmentsAvailability, hostPolicy?: GitHubEnvironmentsHostPolicyState): string {
+	if (availability === 'policyDisabled') {
+		return hostPolicy === 'requireSSOUnsatisfied'
+			? localize('remoteConnections.githubEnvironment.requireSSOUnsatisfied', "Requires an account in an organization approved by your administrator to enable GitHub Environments.")
+			: localize('remoteConnections.githubEnvironment.policyDisabled', "Disabled by your organization. Contact your administrator to enable GitHub Environments.");
+	}
+	return localize('remoteConnections.githubEnvironment.detail', "Connect from VS Code, the browser-based Agents window, or supported Copilot clients. Make this computer discoverable through your GitHub account.");
+}
+
+/** Explains the switch that shares this computer, see {@link RemoteConnectionsSharing.usesSharingSwitch}, given the method that shares it or is being chosen. */
+export function getSharingSwitchDetail(method: RemoteConnectionsMethod): string {
+	return method === 'devTunnel'
+		? localize('remoteConnections.switch.devTunnelDetail', "Shared through a Dev Tunnel. Turning this off stops it. Turning it on again shares as a GitHub environment.")
+		: localize('remoteConnections.switch.githubEnvironmentDetail', "Share as a GitHub environment. Connect from VS Code, the browser-based Agents window, or supported Copilot clients.");
 }
 
 export interface IRemoteConnectionsStateSource {
@@ -398,7 +409,7 @@ export class RemoteConnectionsSharing extends Disposable {
 			}
 		}));
 		this._register(autorun(reader => {
-			this._availabilityService.available.read(reader);
+			this._availabilityService.hostPolicy.read(reader);
 			this._missionControlSharingService.nextToDevTunnel.read(reader);
 			this._missionControlSharingService.state.read(reader);
 			this._onDidChange.fire();
@@ -450,44 +461,45 @@ export class RemoteConnectionsSharing extends Disposable {
 
 	/**
 	 * The connection method this computer is shared or would be shared with: the configured one, or GitHub Environment when
-	 * Dev Tunnel isn't offered.
+	 * the {@link usesSharingSwitch sharing switch} shares it, unless a Dev Tunnel shares it or is being chosen.
 	 */
 	get nameMethod(): Exclude<RemoteConnectionsMethod, 'off'> {
-		return this.usesGitHubEnvironment || !this.offersDevTunnel() ? 'githubEnvironment' : 'devTunnel';
+		return this.usesGitHubEnvironment || this.usesSharingSwitch() && (this.pendingMethod ?? this.activeMethod) !== 'devTunnel' ? 'githubEnvironment' : 'devTunnel';
+	}
+
+	get gitHubEnvironmentsHostPolicy(): GitHubEnvironmentsHostPolicyState | undefined {
+		return this._availabilityService.hostPolicy.get();
 	}
 
 	get gitHubEnvironmentsAvailability(): GitHubEnvironmentsAvailability {
-		if (!this._availabilityService.available.get()) {
-			return 'unavailable';
-		}
-		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false) {
+		if (this._configurationService.inspect<boolean>(GitHubEnvironmentsEnabledSettingId).policyValue === false
+			|| isGitHubEnvironmentsHostPolicyDenied(this.gitHubEnvironmentsHostPolicy)) {
 			return 'policyDisabled';
 		}
 		return this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true ? 'enabled' : 'unavailable';
 	}
 
 	/**
-	 * Whether to offer Dev Tunnel as a connection method. Where GitHub Environments can be chosen,
-	 * {@link RemoteConnectionsOfferDevTunnelSettingId} can leave it out of the Agents window's Remote Connections menu and
-	 * the Remote Environments editor, since Open in Editor shares a Dev Tunnel next to the GitHub environment when one is
-	 * needed. It is still offered while it shares this computer or is being chosen. Surfaces that show the methods or the
-	 * sharing name call {@link logOfferDevTunnelExperimentTrigger} as they do.
+	 * Whether to show a switch that shares this computer as a GitHub environment instead of a choice of connection methods.
+	 * Where GitHub Environments can be chosen, {@link RemoteConnectionsOfferDevTunnelSettingId} can leave Dev Tunnel out of
+	 * the Agents window's Remote Connections menu and the Remote Environments editor, since Open in Editor shares a Dev Tunnel
+	 * next to the GitHub environment when one is needed. A Dev Tunnel that shares this computer turns the switch on, and
+	 * turning it off stops the Dev Tunnel. Surfaces that show the methods or the sharing name call
+	 * {@link logOfferDevTunnelExperimentTrigger} as they do.
 	 */
-	offersDevTunnel(): boolean {
-		return this._alwaysOffersDevTunnel() || this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) !== false;
+	usesSharingSwitch(): boolean {
+		return this._mayUseSharingSwitch() && this._configurationService.getValue<boolean>(RemoteConnectionsOfferDevTunnelSettingId) === false;
 	}
 
-	/** Logs the experiment trigger if {@link offersDevTunnel} depends on the experiment, to call as the methods or the sharing name are shown. */
+	/** Logs the experiment trigger if {@link usesSharingSwitch} depends on the experiment, to call as the methods or the sharing name are shown. */
 	logOfferDevTunnelExperimentTrigger(): void {
-		if (!this._alwaysOffersDevTunnel()) {
+		if (this._mayUseSharingSwitch()) {
 			logUnconfiguredSettingExperimentTrigger(this._telemetryService, this._configurationService, RemoteConnectionsOfferDevTunnelSettingId);
 		}
 	}
 
-	private _alwaysOffersDevTunnel(): boolean {
-		// Until the Dev Tunnel state is known, sharing through a Dev Tunnel reads as off.
-		return this._source === 'chatInput' || this.activeMethod === 'devTunnel' || this.pendingMethod === 'devTunnel' || this.gitHubEnvironmentsAvailability !== 'enabled'
-			|| !this.usesGitHubEnvironment && !this._state.isDevTunnelStateLoaded;
+	private _mayUseSharingSwitch(): boolean {
+		return this._source !== 'chatInput' && this.gitHubEnvironmentsAvailability === 'enabled';
 	}
 
 	/**
@@ -536,7 +548,7 @@ export class RemoteConnectionsSharing extends Disposable {
 		if (outcome.failure?.failureReason === 'canceled') {
 			return 'canceled';
 		}
-		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled' || outcome.result === 'unavailable'
+		const error = errorMessage ?? outcome.errorMessage ?? (outcome.result === 'failed' || outcome.result === 'disabled'
 			? localize('remoteConnections.setupFailed', "Couldn't change sharing. Check your settings and try again.") : undefined);
 		return error ? { method, backend: outcome.backend ?? backend, message: error, activeMethod, notified: !notStarted } : undefined;
 	}
@@ -559,11 +571,7 @@ export class RemoteConnectionsSharing extends Disposable {
 	}
 
 	private async _applyMethod(method: RemoteConnectionsMethod, enabled: boolean): Promise<IRemoteConnectionsSelectionOutcome> {
-		if (method === 'githubEnvironment' && !this._availabilityService.available.get()) {
-			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.unavailable', "GitHub Environments are currently unavailable.")));
-			return { result: 'unavailable' };
-		}
-		if (method === 'githubEnvironment' && this._configurationService.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) !== true) {
+		if (method === 'githubEnvironment' && this.gitHubEnvironmentsAvailability !== 'enabled') {
 			this._notificationService.error(new Error(localize('remoteConnections.githubEnvironment.disabled', "Sharing through GitHub Environments is disabled by your settings or your organization.")));
 			return { result: 'disabled' };
 		}

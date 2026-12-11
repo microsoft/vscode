@@ -69,9 +69,12 @@ import { aiCustomizationManagementSectionRegistry } from '../../../../../workben
 import { Menus } from '../../../../../workbench/contrib/sessions/browser/menus.js';
 import { SESSIONS_SIDEBAR_CUSTOMIZATIONS_CATEGORIES_SETTING, SessionsSidebarCustomizationsCategories } from '../../../../../workbench/contrib/sessions/common/sessionConfig.js';
 import { IWorkbenchLayoutService } from '../../../../../workbench/services/layout/browser/layoutService.js';
-import { IsPhoneLayoutContext, SessionIdContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { DesktopLayoutContext, IsPhoneLayoutContext, SessionIdContext } from '../../../../../workbench/contrib/sessions/common/contextkeys.js';
+import { IsAuxiliaryWindowContext, IsSessionsWindowContext } from '../../../../../workbench/common/contextkeys.js';
 import { ChatAgentLocation, ChatConfiguration } from '../../../../../workbench/contrib/chat/common/constants.js';
 import { IActiveChatSessionService } from '../../../../../workbench/contrib/chat/common/activeChatSessionService.js';
+import { ThemeIcon } from '../../../../../base/common/themables.js';
+import { MCP_SERVERS_PANEL_ENABLED_SETTING, OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID } from '../../../customizationsPanel/common/customizationsPanelConstants.js';
 
 suite('Customizations toolbar', () => {
 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -315,6 +318,52 @@ suite('Customizations toolbar', () => {
 			label: 'Extensions',
 			section: AICustomizationManagementSection.Extensions,
 		}]);
+	});
+
+	test('the chat input button opens the MCP Servers panel where it can open and is turned on, and the Customizations modal elsewhere', () => {
+		disposables.add(new CustomizationsToolbarContribution(
+			new class extends mock<IActionViewItemService>() {
+				override register() { return toDisposable(() => { }); }
+			},
+			new class extends mock<IInstantiationService>() { },
+			new class extends mock<ICustomizationHarnessService>() {
+				override readonly activeHarness = constObservable('copilot');
+				override readonly availableHarnesses = constObservable<readonly IHarnessDescriptor[]>([]);
+				override getActiveDescriptor() { return upcastPartial<IHarnessDescriptor>({ hiddenSections: [] }); }
+			},
+			disposables.add(new MockContextKeyService()),
+			disposables.add(new InMemoryStorageService()),
+		));
+		const offered = (values: { auxiliaryWindow?: boolean; phone?: boolean; hiddenFromChatInput?: boolean; panelOff?: boolean }) => {
+			const keys = new Map<string, unknown>([
+				[`config.${MCP_SERVERS_PANEL_ENABLED_SETTING}`, !values.panelOff],
+				[ChatContextKeys.enabled.key, true],
+				[ChatContextKeys.location.key, ChatAgentLocation.Chat],
+				[`config.${ChatConfiguration.ChatCustomizationsShowInChatInput}`, !values.hiddenFromChatInput],
+				[IsSessionsWindowContext.key, true],
+				[IsAuxiliaryWindowContext.key, !!values.auxiliaryWindow],
+				[DesktopLayoutContext.key, !values.phone],
+				[IsPhoneLayoutContext.key, !!values.phone],
+			]);
+			const context: IContext = { getValue: <T>(key: string) => keys.get(key) as T | undefined };
+			return MenuRegistry.getMenuItems(MenuId.ChatExecute).filter(isIMenuItem)
+				.filter(item => ['sessions.openCustomizationsAtLocation', OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID].includes(item.command.id) && item.when?.evaluate(context))
+				.map(item => `${item.command.id} ${ThemeIcon.isThemeIcon(item.command.icon) ? item.command.icon.id : ''}`);
+		};
+
+		assert.deepStrictEqual({
+			mainWindow: offered({}),
+			panelOff: offered({ panelOff: true }),
+			auxiliaryWindow: offered({ auxiliaryWindow: true }),
+			phone: offered({ phone: true }),
+			hiddenFromChatInput: offered({ hiddenFromChatInput: true }),
+		}, {
+			mainWindow: ['sessions.mcpServersPanel.open tools'],
+			panelOff: ['sessions.openCustomizationsAtLocation extensions'],
+			auxiliaryWindow: ['sessions.openCustomizationsAtLocation extensions'],
+			phone: [],
+			hiddenFromChatInput: [],
+		});
 	});
 
 	test('opens the Extensions section with Extensions: Manage Extensions..., with the command ID and keybinding of the Extensions view in editor windows, where the sidebar offers it', () => {

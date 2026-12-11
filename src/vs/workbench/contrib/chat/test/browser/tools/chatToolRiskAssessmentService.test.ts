@@ -18,10 +18,9 @@ suite('ChatToolRiskAssessmentService', () => {
 
 	test('sends only the terminal command to the risk prompt', async () => {
 		let request: IChatUtilityModelRequest | undefined;
-		const languageModelsService = new class extends mock<ILanguageModelsService>() {
-			override async selectLanguageModels() { return ['test-model']; }
-		}();
+		const languageModelsService = new class extends mock<ILanguageModelsService>() { }();
 		const utilityModelService = new class extends mock<IChatUtilityModelService>() {
+			override async selectSmallModel() { return 'test-model'; }
 			override async sendRequest(value: IChatUtilityModelRequest) {
 				request = value;
 				return '{"risk":"green","explanation":"Prints text."}';

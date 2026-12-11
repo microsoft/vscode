@@ -7,10 +7,11 @@ installed by the distro.
 
 Bracket-pair guides and view zones require a renderer exposing
 `setBracketGuides` and `setVerticalLayout`; these APIs are not in the initial
-npm `0.0.1` release. Pin `0.0.7` in the distro: it has them and every other API
+npm `0.0.1` release. Pin `0.0.8` in the distro: it has them and every other API
 this integration uses, such as the lines of their own height and the tokens in
-their own font that 0.0.5 added, and the surface drawn at the size the canvas is
-given and `highlightWrappedLines` that 0.0.7 added.
+their own font that 0.0.5 added, the surface drawn at the size the canvas is
+given and `highlightWrappedLines` that 0.0.7 added, and the fixed-height inline
+boxes (`supportsInlineBlocks`) that color swatches need, which 0.0.8 added.
 
 ## Distro setup
 
@@ -18,7 +19,7 @@ In `microsoft/vscode-distro` (checked out as `.build/distro` during product
 builds), add the pinned runtime dependency to `npm/package.json`:
 
 ```json
-"@vscode/editor-view": "0.0.7"
+"@vscode/editor-view": "0.0.8"
 ```
 
 Then refresh that folder's `pnpm-lock.yaml` by running `pnpm install` in `npm/`.
@@ -49,7 +50,8 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   cannot be recovered: make `editorView` validate to `off` in that renderer
   window (`disableEditorView()`), so its editors switch to the DOM renderer in
   place, keeping their view zones, folded regions and widgets, and report the
-  window's first failure; its editors often fail together. User settings are
+  window's first failure; its editors often fail together. That report goes to
+  the logs and error telemetry; no notification is shown. User settings are
   not rewritten; reloading the window tries the renderer again.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
@@ -69,8 +71,8 @@ removing it. To use a published release:
 
 ```sh
 mkdir -p node_modules/@vscode/editor-view
-npm pack @vscode/editor-view@0.0.7 --pack-destination /tmp
-tar -xzf /tmp/vscode-editor-view-0.0.7.tgz -C node_modules/@vscode/editor-view --strip-components=1
+npm pack @vscode/editor-view@0.0.8 --pack-destination /tmp
+tar -xzf /tmp/vscode-editor-view-0.0.8.tgz -C node_modules/@vscode/editor-view --strip-components=1
 ```
 
 To use a local renderer build, run `npm run build` in the package, then link it:
@@ -279,6 +281,15 @@ text in `editor.inlineSuggest.fontFamily` keeps its font in a box. It aligns
 `vertical-align: middle` by the editor's x-height, so text in such a box
 (inlay hints in their own font or size) keeps the editor's font.
 
+With a renderer that also draws inline blocks (`supportsInlineBlocks`), a class
+that is a fixed-size `inline-block` on the baseline (`width`, `height` and
+`line-height` in px), such as the color decorator's swatch, draws as one around
+the white space it covers, like the swatch's non-breaking space: the space
+collapses, the class's content width becomes the box's right padding, the box
+takes its border box's height on a line of its `line-height`, and its side
+margins become empty space. Around other text, and with older renderers, the
+class is an inline box like the others.
+
 Text that a class collapses with `display: none` or `font-size: 0`, such as
 `ghost-text-hidden` on the rest of the line a multi-line suggestion moves,
 becomes collapsed tokens: they take no space, so the text, caret and hit
@@ -374,8 +385,10 @@ and notebook cell scrolled into view acquired a device and filled an atlas of
 its own. After a device loss every editor of the window reports it, and they
 recover onto one new device. A group needs WebGPU: if it fails to give an
 editor a renderer, the window's later editors create devices of their own,
-which can fall back to WebGL2. Packages without `EditorViewGroup` (npm 0.0.1)
-give every editor its own device.
+which can fall back to WebGL2. From 0.0.8 they also do where `navigator.gpu`
+exists but finds no adapter, as in Chromium on Linux; earlier packages fail
+there. Packages without `EditorViewGroup` (npm 0.0.1) give every editor its
+own device.
 
 ## Decorations that follow focus
 

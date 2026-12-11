@@ -334,16 +334,14 @@ suite('AccountPolicyService', () => {
 			policy: policyService.getPolicyValue('PolicySettingF'),
 			source: policyService.getPolicyValueSource('PolicySettingF'),
 			configuration: policyConfiguration.configurationModel.getValue('setting.F'),
-			registeredManagedSettings: nativeManagedSettingsService.registeredManagedSettings,
+			watchedBypassPermissionsMode: nativeManagedSettingsService.registeredManagedSettings[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY],
+			watchedEnabledPlugins: nativeManagedSettingsService.registeredManagedSettings[COPILOT_ENABLED_PLUGINS_KEY],
 		}, {
 			policy: false,
 			source: PolicyValueSource.NativeMdm,
 			configuration: false,
-			registeredManagedSettings: {
-				[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: { type: 'string' },
-				[COPILOT_ENABLED_PLUGINS_KEY]: { type: 'string' },
-				[COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY]: { type: 'boolean' },
-			},
+			watchedBypassPermissionsMode: { type: 'string' },
+			watchedEnabledPlugins: { type: 'string' },
 		});
 	});
 

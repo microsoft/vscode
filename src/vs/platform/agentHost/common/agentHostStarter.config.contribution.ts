@@ -14,6 +14,7 @@ import {
 	AgentHostAhpJsonlLoggingSettingId,
 	AgentHostAgentOrchestrationLimitsSettingId,
 	AgentHostSessionModelOptionsSettingId,
+	AgentHostHandoffsEnabledSettingId,
 	AgentHostAutoAttachPullRequestsSettingId,
 	AgentHostGitTurnCheckpointsSettingId,
 	AgentHostByokModelsEnabledSettingId,
@@ -50,6 +51,7 @@ import {
 	AgentHostAhpJsonlLoggingEnabledConfigKey,
 	AgentHostAgentOrchestrationLimitsConfigKey,
 	AgentHostSessionModelOptionsConfigKey,
+	AgentHostHandoffsEnabledConfigKey,
 	agentHostSessionModelOptionsValues,
 	AgentHostAutoAttachPullRequestsConfigKey,
 	AgentHostGitTurnCheckpointsConfigKey,
@@ -392,6 +394,15 @@ configurationRegistry.registerConfiguration({
 			experiment: { mode: 'auto' },
 			agentHost: { key: AgentHostSessionModelOptionsConfigKey },
 		},
+		[AgentHostHandoffsEnabledSettingId]: {
+			type: 'boolean',
+			description: nls.localize('chat.agentHost.handoffs.enabled', "Controls whether agents in Agent Host chats can offer handoffs that ask you to choose another agent and a follow-up prompt."),
+			default: false,
+			scope: ConfigurationScope.APPLICATION,
+			tags: ['experimental', 'advanced'],
+			experiment: { mode: 'auto' },
+			agentHost: { key: AgentHostHandoffsEnabledConfigKey },
+		},
 		[AgentHostSystemProxyEnabledSettingId]: {
 			type: 'boolean',
 			description: nls.localize('chat.agentHost.systemProxy.enabled', "When enabled, Copilot sessions automatically discover and use the operating system's proxy configuration when no proxy environment variable is set."),
@@ -511,7 +522,7 @@ configurationRegistry.registerConfiguration({
 			policy: {
 				name: 'AcpAgents3PIntegration',
 				category: PolicyCategory.InteractiveSession,
-				minimumVersion: '1.151',
+				minimumVersion: '1.152',
 				value: thirdPartyAgentEnabledValue('acp'),
 				managedSettings: NATIVE_MDM_HARNESS_PERMISSION_DEFINITIONS,
 				localization: {

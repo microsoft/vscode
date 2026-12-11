@@ -90,7 +90,7 @@ export type CustomizationEnablementResolution =
 		readonly enabled: boolean;
 		readonly workingDirectory: Exclude<WorkingDirectoryState, { kind: 'pending' }>;
 	}
-	| { readonly kind: 'pending'; readonly reason: 'session' | 'workingDirectory' };
+	| { readonly kind: 'pending'; readonly reason: 'session' | 'workingDirectory'; readonly sessionEnabled?: boolean };
 
 export interface ICustomizationEnablementChangeEvent {
 	readonly sessions: readonly string[];
@@ -282,7 +282,8 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		// Once registered, the session's actual folder (including a pending worktree) wins.
 		const workingDirectory = this.getWorkingDirectoryState(session, creationDirectory);
 		if (workingDirectory.kind === 'pending') {
-			return { kind: 'pending', reason: 'workingDirectory' };
+			const sessionEnabled = sessionEnablement.get(this._sessionKey(target));
+			return { kind: 'pending', reason: 'workingDirectory', ...(sessionEnabled !== undefined ? { sessionEnabled } : {}) };
 		}
 
 		const persistentKey = this._persistentKey(target);
@@ -474,11 +475,18 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 					this._queueReplacement(session, target, replacement);
 				}
 			} else {
+				if (replacement.scope === CustomizationEnablementKind.Session && resolution.reason === 'workingDirectory') {
+					this._setSession(session, target, { kind: 'pending' }, replacement.enabled);
+				}
 				this._queueReplacement(session, target, replacement);
 			}
-			return resolution;
+			return this.resolve(session, target);
 		}
 
+		if (replacement.replacementKind === 'scoped' && replacement.scope === CustomizationEnablementKind.Session) {
+			this._setSession(session, target, resolution.workingDirectory, replacement.enabled);
+			return this.resolve(session, target);
+		}
 		const enablement = this._replacementEnablement(resolution.enablement, resolution.workingDirectory, replacement);
 		this._applyReplacement(session, target, enablement, resolution.workingDirectory);
 		return this.resolve(session, target);
@@ -513,7 +521,11 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 				enablement = this._replacementEnablement(enablement, resolution.workingDirectory, scopedReplacement);
 			}
 			const before = this._captureDecisionSnapshot(session, replacement.target);
-			this._applyReplacement(session, replacement.target, enablement, resolution.workingDirectory);
+			if (replacement.enablement === undefined && replacement.scopedReplacements.every(entry => entry.scope === CustomizationEnablementKind.Session)) {
+				this._setSession(session, replacement.target, resolution.workingDirectory, enablement.find(entry => entry.kind === CustomizationEnablementKind.Session)?.enabled);
+			} else {
+				this._applyReplacement(session, replacement.target, enablement, resolution.workingDirectory);
+			}
 			for (const affectedSession of this._getAffectedSessions(session, replacement.target, before)) {
 				affectedSessions.add(affectedSession);
 			}
@@ -678,8 +690,7 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 		this._persist();
 	}
 
-	/** Needs the working-directory state to calculate the lower-scope inherited value before clearing. */
-	private _setSession(session: string, target: ICustomizationEnablementTarget, workingDirectory: Exclude<WorkingDirectoryState, { kind: 'pending' }>, enabled: boolean | undefined): void {
+	private _setSession(session: string, target: ICustomizationEnablementTarget, workingDirectory: WorkingDirectoryState, enabled: boolean | undefined): void {
 		const enablement = this._sessionEnablement.get(session);
 		if (enablement === undefined) {
 			throw new Error(`Session enablement has not been initialized: ${session}`);
@@ -687,7 +698,7 @@ export class AgentHostCustomizationEnablementService extends Disposable implemen
 
 		const inherited = workingDirectory.kind === 'directory'
 			? this._workspaceInheritedEnablement(session, target, workingDirectory.uri)
-			: this._globalEnablement(session, target);
+			: workingDirectory.kind === 'workspaceless' ? this._globalEnablement(session, target) : undefined;
 		const sessionKey = this._sessionKey(target);
 		if (enabled === undefined || enabled === inherited) {
 			enablement.delete(sessionKey);

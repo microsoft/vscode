@@ -12,9 +12,10 @@ import { upcastPartial } from '../../../../../../base/test/common/mock.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../../base/test/common/utils.js';
 import { createModelRouterModelMeta } from '../../../../../../platform/agentHost/common/modelRouter.js';
 import { agentHostConnectionKinds } from '../../../../../../platform/agentHost/test/common/testAgentHostResourceUriMappers.js';
-import { PolicyState, SessionModelInfo } from '../../../../../../platform/agentHost/common/state/sessionState.js';
+import { PolicyState, SessionModelInfo, MODEL_IS_HIDDEN_META_KEY } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import { withAgentModelAutoTierPromotionsMeta, withAgentModelAutoTiersMeta, withAgentModelFusionMeta, withAgentModelRouterRoutesMeta, withAgentModelRouterSwitchingMeta, type IAgentModelAutoTierPromotion, type IAgentModelRouterRoute } from '../../../../../../platform/agentHost/common/meta/agentModelMeta.js';
 import { createLocalModelRowMeta } from '../../../../../../platform/agentHost/common/meta/localModelStatus.js';
+import { withModelHiddenMeta, withModelResponsesCapabilityMeta } from '../../../../../../platform/agentHost/common/meta/agentModelResponsesMeta.js';
 import { withAgentManagedModelDefaults, withAgentModelConfigurationDefaults } from '../../../../../../platform/agentHost/common/meta/agentModelConfigurationMeta.js';
 import { ILanguageModelChatMetadata } from '../../../common/languageModels.js';
 import { encodeAcpModelId } from '../../../../../../platform/agentHost/common/acpModelIds.js';
@@ -107,6 +108,16 @@ suite('AgentHostLanguageModelProvider', () => {
 			observations.push(changes);
 		}
 		assert.deepStrictEqual(observations, [1, 1, 2, 2, 3]);
+	});
+	test('offers no model marked hidden via _meta, and treats a malformed marker as absent', async () => {
+		const provider = createProvider();
+		provider.updateModels([
+			makeModel('gpt-5', withModelResponsesCapabilityMeta(undefined)),
+			makeModel('gpt-4o-mini', withModelHiddenMeta(withModelResponsesCapabilityMeta(undefined))),
+			makeModel('malformed-marker', { [MODEL_IS_HIDDEN_META_KEY]: 'yes' }),
+		]);
+		const models = await provider.provideLanguageModelChatInfo(undefined, CancellationToken.None);
+		assert.deepStrictEqual(models.map(model => model.metadata.id), ['gpt-5', 'malformed-marker']);
 	});
 	test('retains cloud-service models omitted from the host catalog across root updates', async () => {
 		const provider = createProvider();

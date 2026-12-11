@@ -217,7 +217,8 @@ suite('Copilot managed settings projection', () => {
 			serverUnknownKey: isManagedGovernanceActiveInLayers(layer('server', { futureSetting: true })),
 			serverHarnessListOnly: isManagedGovernanceActiveInLayers(layer('server', { vscode: { allowedHarnesses: ['claude'] } })),
 			devicePermissions: isManagedGovernanceActiveInLayers(layer('device', { permissions: { deny: ['shell(rm)'] } })),
-			deviceRuntimeOnlyKey: isManagedGovernanceActiveInLayers(layer('device', { remoteControl: { mode: 'requireSSO' } })),
+			deviceRemoteControl: isManagedGovernanceActiveInLayers(layer('device', { remoteControl: { mode: 'disabled' } })),
+			deviceRuntimeOnlyKey: isManagedGovernanceActiveInLayers(layer('device', { features: { computerUse: false } })),
 			deviceHarnessListOnly: isManagedGovernanceActiveInLayers(layer('device', { vscode: { allowedHarnesses: ['claude'] } })),
 		}, {
 			none: false,
@@ -225,6 +226,7 @@ suite('Copilot managed settings projection', () => {
 			serverUnknownKey: true,
 			serverHarnessListOnly: false,
 			devicePermissions: true,
+			deviceRemoteControl: true,
 			deviceRuntimeOnlyKey: false,
 			deviceHarnessListOnly: false,
 		});

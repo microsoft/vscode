@@ -89,6 +89,9 @@ export const COPILOT_ALLOW_MANAGED_HOOKS_ONLY_KEY = 'allowManagedHooksOnly';
 /** Managed-settings transport control that requires a fresh server fetch on startup. */
 export const COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY = 'forceRemoteSettingsRefresh';
 
+/** Managed setting that can disable GitHub environment sharing, discovery, and connections. */
+export const COPILOT_REMOTE_CONTROL_MODE_KEY = 'remoteControl.mode';
+
 /** Enterprise escape hatch for automatic Copilot harness routing in VS Code. */
 export const COPILOT_TEMPORARY_DEFAULT_TO_LOCAL_HARNESS_KEY = 'vscode.temporaryDefaultToLocalHarness';
 
@@ -583,6 +586,7 @@ const DEVICE_GOVERNANCE_KEYS: ReadonlySet<string> = new Set([
 	COPILOT_EXTRA_MARKETPLACES_KEY,
 	COPILOT_MODEL_DEFAULT_MODE_KEY,
 	COPILOT_MODEL_KEY,
+	COPILOT_REMOTE_CONTROL_MODE_KEY,
 	COPILOT_STRICT_PLUGIN_ONLY_CUSTOMIZATION_KEY,
 	COPILOT_TOP_LEVEL_MODEL_KEY,
 	COPILOT_OTEL_CAPTURE_CONTENT_KEY,
@@ -868,7 +872,8 @@ export function pickManagedSettings(nativeMdm: ManagedSettingsData | undefined, 
 			}
 			if (existing) {
 				existing.contributions.push({ channel, value });
-				if (((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
+				if ((key === COPILOT_REMOTE_CONTROL_MODE_KEY && value === 'disabled' && existing.value !== 'disabled')
+					|| ((key === COPILOT_SANDBOX_ENABLED_KEY || key === COPILOT_SANDBOX_MCP_SERVERS_KEY || key === COPILOT_SANDBOX_LSP_SERVERS_KEY) && value === true && existing.value !== true)
 					|| ((key === COPILOT_SANDBOX_ALLOW_BYPASS_KEY || key === COPILOT_SANDBOX_ALLOW_OUTBOUND_KEY || key === COPILOT_SANDBOX_ALLOW_LOCAL_NETWORK_KEY || key === COPILOT_SANDBOX_ALLOW_DEV_TOOL_ACCESS_KEY || key === COPILOT_SANDBOX_AUTH_GIT_KEY || key === COPILOT_SANDBOX_AUTH_GH_KEY) && value === false && existing.value !== false)) {
 					existing.value = value;
 					existing.source = channel;

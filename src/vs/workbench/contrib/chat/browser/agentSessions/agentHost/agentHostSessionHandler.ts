@@ -8005,15 +8005,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins). An agent
-				// selected elsewhere (another client, or the host) still applies unless this composer
-				// changed its agent too, so the local edit is published with the new agent.
-				const syncedAgent = draftState.synced?.agent?.uri;
-				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
-					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
-					draftState.applyRemote(remoteDraft);
-					if (mode) {
-						inputModel.setState({ mode });
+				// Publish the pending local edit with incoming selections, unless this composer changed them too.
+				if (remoteDraft) {
+					const syncedAgent = draftState.synced?.agent?.uri;
+					const takeAgent = remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent;
+					const takeModel = !modelChanged && remoteDraft.model !== undefined && !equals(remoteDraft.model, draftState.synced?.model);
+					if (takeAgent || takeModel) {
+						const remote = this._draftToInputState(sessionResource, remoteDraft);
+						const mode = takeAgent ? remote?.mode : undefined;
+						const model = takeModel ? remote?.selectedModel : undefined;
+						if (mode || model) {
+							const selection = {
+								...(mode ? { mode } : {}),
+								...(model ? {
+									selectedModel: { identifier: model.identifier, metadata: model.metadata },
+									modelConfiguration: model.modelConfiguration,
+									modelConfigurationIsTransient: false,
+								} : {}),
+							};
+							draftState.applyRemote(remoteDraft);
+							if (syncedInputState) {
+								syncedInputState = { ...syncedInputState, ...selection };
+							}
+							inputModel.setState(selection);
+						}
 					}
 				}
 				return;

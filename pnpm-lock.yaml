@@ -387,8 +387,8 @@ importers:
         specifier: 0.4.6
         version: 0.4.6
       undici:
-        specifier: ^7.30.2
-        version: 7.30.2
+        specifier: ^7.30.5
+        version: 7.30.5
       vscode-oniguruma:
         specifier: 1.7.0
         version: 1.7.0
@@ -490,11 +490,11 @@ importers:
         specifier: npm:typescript@7.1.0-dev.20261105.1
         version: typescript@7.1.0-dev.20261105.1
       '@vscode/component-explorer':
-        specifier: ^0.2.1-161
-        version: 0.2.1-161
+        specifier: ^0.2.1-219
+        version: 0.2.1-219
       '@vscode/component-explorer-cli':
-        specifier: ^0.2.1-163
-        version: 0.2.1-163(playwright@1.61.1)(typanion@3.14.0)
+        specifier: ^0.2.1-220
+        version: 0.2.1-220(playwright@1.61.1)(typanion@3.14.0)
       '@vscode/gulp-electron':
         specifier: ^1.43.0
         version: 1.43.1
@@ -895,8 +895,8 @@ importers:
         specifier: ^10.2.6
         version: 10.2.6
       undici:
-        specifier: ^7.30.2
-        version: 7.30.2
+        specifier: ^7.30.5
+        version: 7.30.5
       vscode-tas-client:
         specifier: ^0.3.3
         version: 0.3.3
@@ -3570,7 +3570,6 @@ packages:
 
   '@fluentui/react-virtualizer@9.0.0-alpha.100':
     resolution: {integrity: sha512-e7u3SP2Smv5+9Adey+pOerGmHq2D6Nd0ek/iWbc/o0CKX5QMeHwbUlZAbVVsrX/vwIeeZ3+qJMt+UH3hHI+wdw==}
-    deprecated: Deprecating react-virtualizer in Fluent core - migrating to fluentui-contrib repo for stable release
     peerDependencies:
       '@types/react': '>=16.14.0 <19.0.0'
       '@types/react-dom': '>=16.9.0 <19.0.0'
@@ -5511,15 +5510,15 @@ packages:
   '@vscode/codicons@0.0.46-54':
     resolution: {integrity: sha512-TscdbBK+qTBVd2e3VWm5rlnlm0zG4PR8UpCeMaxBln62mgxYe7bkw8xn1neJPxzKw589qKBeHb8E/PCG9ul3BA==}
 
-  '@vscode/component-explorer-cli@0.2.1-163':
-    resolution: {integrity: sha512-tfyMKIcLBNAFtGIeIO7dbkTtPbBdPmJIVx8+7q4qgcKUK5CW4XFgbgTbJdl9JOCSEYP8NvqSdx2PtqX0+y33EQ==}
+  '@vscode/component-explorer-cli@0.2.1-220':
+    resolution: {integrity: sha512-saXV1FfQlamXSz9h8pjHgtSj52AJ454ZRC5csyenWmd5uQMiZ6Hox39qsGpemgwbk1L4kWOmaOGR3N6PQECXbA==}
     hasBin: true
     peerDependencies:
       playwright: '>=1.40.0'
       vite: '>=5.0.0'
 
-  '@vscode/component-explorer@0.2.1-161':
-    resolution: {integrity: sha512-uu77irXrCz+WB/A8Pt9liKu7VZd+QAICfzeFInAgfOzGN1nFud4J7V9pb1A7uwNmAgIIcL6tX0MNpC4p8KuINg==}
+  '@vscode/component-explorer@0.2.1-219':
+    resolution: {integrity: sha512-/Zk23zIwovOLy+K8go7TfxzEJ544dNLGT0/KSaAamJx2dGVr7LtN8/ti0/PoIWqdZUfNR91/42BofXqWfVgS/Q==}
 
   '@vscode/copilot-api@0.5.2':
     resolution: {integrity: sha512-U+2jyi0/Hpum2ZnED47cVFKgx5+p+thRhOPDKc1+t2PVAzsKlr3aJPKxMeMLOIXGWyLuQcng5BuFvj1vxD1d8w==}
@@ -11386,8 +11385,8 @@ packages:
   undici-types@7.18.2:
     resolution: {integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==}
 
-  undici@7.30.2:
-    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
   union-value@1.0.1:
@@ -12610,7 +12609,7 @@ snapshots:
       semver: 7.8.5
       sumchecker: 3.0.1
     optionalDependencies:
-      undici: 7.30.2
+      undici: 7.30.5
     transitivePeerDependencies:
       - supports-color
 
@@ -14145,7 +14144,7 @@ snapshots:
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.4
+      '@jridgewell/sourcemap-codec': 1.5.5
       '@jridgewell/trace-mapping': 0.3.31
 
   '@jridgewell/remapping@2.3.5':
@@ -15915,22 +15914,24 @@ snapshots:
 
   '@vscode/codicons@0.0.46-54': {}
 
-  '@vscode/component-explorer-cli@0.2.1-163(playwright@1.61.1)(typanion@3.14.0)':
+  '@vscode/component-explorer-cli@0.2.1-220(playwright@1.61.1)(typanion@3.14.0)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.32.2(zod@4.6.7)
       clipanion: 4.0.0-rc.4(typanion@3.14.0)
-      express: 5.2.1
       istanbul-lib-coverage: 3.2.2
       playwright: 1.61.1
       v8-to-istanbul: 9.3.0
       vite-plugin-istanbul: 7.2.1
+      ws: 8.23.1
       zod: 4.6.7
     transitivePeerDependencies:
       - '@cfworker/json-schema'
+      - bufferutil
       - supports-color
       - typanion
+      - utf-8-validate
 
-  '@vscode/component-explorer@0.2.1-161':
+  '@vscode/component-explorer@0.2.1-219':
     dependencies:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
@@ -16157,7 +16158,7 @@ snapshots:
       http-proxy-agent: 7.0.2
       https-proxy-agent: 7.0.6
       socks-proxy-agent: 8.0.5
-      undici: 7.30.2
+      undici: 7.30.5
     optionalDependencies:
       '@vscode/windows-ca-certs': 0.3.4
     transitivePeerDependencies:
@@ -19640,7 +19641,7 @@ snapshots:
       saxes: 6.0.0
       symbol-tree: 3.2.4
       tough-cookie: 6.0.0
-      undici: 7.30.2
+      undici: 7.30.5
       w3c-xmlserializer: 5.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
@@ -22682,7 +22683,7 @@ snapshots:
 
   undici-types@7.18.2: {}
 
-  undici@7.30.2: {}
+  undici@7.30.5: {}
 
   union-value@1.0.1:
     dependencies:

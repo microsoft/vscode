@@ -44,7 +44,7 @@ import { ITelemetryService, TelemetryLevel } from '../../../telemetry/common/tel
 import { NullTelemetryServiceShape } from '../../../telemetry/common/telemetryUtils.js';
 import { CapturingTelemetryService as PlatformCapturingTelemetryService, TestDataTelemetryService } from '../../../telemetry/test/common/testTelemetryService.js';
 import { getTelemetryChatSessionId } from '../../common/agentTelemetryCorrelation.js';
-import { AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
+import { AgentApprovalRequirement, AgentSession, AgentExtensionConsentOption, type AgentCanvasOpenResult, type IAgentCanvasOpenRequest, COPILOT_CLI_AGENT_PROVIDER_ID, fixedChatOwnerRef, type IAgentChatOwnerRef, SubagentChatSignal, type AgentSignal, type IAgentActionSignal, type IAgentNextActionPredictionChange, type IAgentPermissionResponseContext, type IAgentTelemetryContext, type IAgentToolPendingConfirmationSignal } from '../../common/agent.js';
 import { AgentHostClientType } from '../../common/agentHostClientInfo.js';
 import { AgentHostClientConnectionKind, AgentHostLaunchKind, AgentHostTransportKind, createUnknownAgentHostClientTelemetryContext, type IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { AgentHostProviderTiming } from '../../common/agentHostProviderTiming.js';
@@ -7989,7 +7989,7 @@ suite('CopilotAgentSession', () => {
 		);
 	});
 
-	test('logs indexed search events without sensitive error details', async () => {
+	test('logs indexed search events without sensitive error details, and incremental progress only at trace', async () => {
 		const logService = new CapturingLogService();
 		const { mockSession } = await createAgentSession(disposables, { logService });
 
@@ -8001,12 +8001,16 @@ suite('CopilotAgentSession', () => {
 			warmStart: true,
 			errorMessage: '/private/repository failed to index',
 		});
+		mockSession.fire('session.indexed_search', { kind: 'incremental', phase: 'updated', totalChangeCount: 3 });
 
+		const indexedSearch = (entries: readonly { message: string }[]) => entries.filter(t => t.message.includes('session.indexed_search')).map(t => t.message);
 		assert.deepStrictEqual({
-			indexedSearch: logService.traces.filter(t => t.message.includes('session.indexed_search')).map(t => t.message),
+			info: indexedSearch(logService.infos),
+			trace: indexedSearch(logService.traces),
 			unhandled: logService.traces.filter(t => t.message.includes('Unhandled SDK event')).map(t => t.message),
 		}, {
-			indexedSearch: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			info: ['[Copilot:test-session-1] session.indexed_search: {"kind":"startup","outcome":"failed","startupDurationMs":42,"forcedByEnv":false,"warmStart":true}'],
+			trace: ['[Copilot:test-session-1] session.indexed_search: {"kind":"incremental","phase":"updated","totalChangeCount":3}'],
 			unhandled: [],
 		});
 	});
@@ -13694,6 +13698,43 @@ suite('CopilotAgentSession', () => {
 
 			assert.deepStrictEqual(getTurnOutline(signals), ['error']);
 		});
+
+		test('fails a turn that ends without an answer after a static-context block', async () => {
+			// Recorded from a Fusion Keep Going run: the blocked phase was committed empty with no `session.error`.
+			const blocked: SessionEventPayload<'session.warning'>['data'] = {
+				warningType: 'compaction_static_context_blocked',
+				message: 'Static system messages and tool definitions exceed the model\'s usable context budget. Reduce static context or switch to a larger-context model.',
+			};
+			const run = async (options: { readonly answer?: string; readonly taskComplete?: boolean; readonly agentId?: string }) => {
+				const { session, mockSession, signals } = await createAgentSession(disposables);
+				await session.send('hello', undefined, 'turn-1');
+				mockSession.fire('user.message', { content: 'hello', messageId: 'message-1', turnId: '0' } as SessionEventPayload<'user.message'>['data']);
+				mockSession.fire('session.warning', blocked, options.agentId ? { agentId: options.agentId } : undefined);
+				if (options.answer) {
+					mockSession.fire('assistant.message', { messageId: 'reply', content: options.answer } as SessionEventPayload<'assistant.message'>['data']);
+				}
+				if (options.taskComplete) {
+					mockSession.fire('tool.execution_start', { toolCallId: 'tc-task-complete', toolName: 'task_complete', arguments: { summary: 'Done.' } } as SessionEventPayload<'tool.execution_start'>['data']);
+					mockSession.fire('tool.execution_complete', { toolCallId: 'tc-task-complete', success: true, result: { content: 'Done.' } } as SessionEventPayload<'tool.execution_complete'>['data']);
+					mockSession.fire('session.task_complete', { summary: 'Done.', success: true, outcome: 'completed' });
+				}
+				mockSession.fire('session.idle', {} as SessionEventPayload<'session.idle'>['data']);
+				await timeout(0);
+				return getTurnOutline(signals);
+			};
+
+			assert.deepStrictEqual({
+				unanswered: await run({}),
+				recovered: await run({ answer: 'ok' }),
+				recoveredByTaskComplete: await run({ taskComplete: true }),
+				subagentOnly: await run({ agentId: 'agent-1' }),
+			}, {
+				unanswered: ['error'],
+				recovered: ['markdown turn-1', 'complete turn-1'],
+				recoveredByTaskComplete: ['markdown turn-1', 'complete turn-1'],
+				subagentOnly: ['complete turn-1'],
+			});
+		});
 	});
 
 	for (const restored of [false, true]) {
@@ -16092,8 +16133,8 @@ suite('CopilotAgentSession', () => {
 				]);
 				assert.ok(confirmation.kind === 'pending_confirmation');
 				session.respondToPermissionRequest(toolCallId, false);
-				assert.deepStrictEqual({ requiresUserConfirmation: confirmation.requiresUserConfirmation, result: await pending }, {
-					requiresUserConfirmation: true,
+				assert.deepStrictEqual({ approvalRequirement: confirmation.approvalRequirement, result: await pending }, {
+					approvalRequirement: AgentApprovalRequirement.AssistedReview,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
 			});
@@ -16386,11 +16427,11 @@ suite('CopilotAgentSession', () => {
 				const pending = runtime.handlePermissionRequest(request, { sessionId: session.sessionId, promptRequest });
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managed: signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(request.toolCallId, false),
 					result: await pending,
 				}, {
-					managed: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				});
@@ -16429,7 +16470,7 @@ suite('CopilotAgentSession', () => {
 
 			await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.strictEqual(signals.length, 1);
-			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].managedApprovalRequired, true);
+			assert.strictEqual(signals[0].kind === 'pending_confirmation' && signals[0].approvalRequirement, AgentApprovalRequirement.Managed);
 			assert.ok(session.respondToPermissionRequest('tc-managed', true));
 			assert.strictEqual((await resultPromise).kind, 'approve-once');
 		});
@@ -16459,11 +16500,11 @@ suite('CopilotAgentSession', () => {
 
 				await waitForSignal(signal => signal.kind === 'pending_confirmation');
 				assert.deepStrictEqual({
-					managedApprovalRequired: signals[0].kind === 'pending_confirmation' ? signals[0].managedApprovalRequired : undefined,
+					approvalRequirement: signals[0].kind === 'pending_confirmation' ? signals[0].approvalRequirement : undefined,
 					responded: session.respondToPermissionRequest(toolCallId, false),
 					result: await resultPromise,
 				}, {
-					managedApprovalRequired: true,
+					approvalRequirement: AgentApprovalRequirement.Managed,
 					responded: true,
 					result: { kind: 'reject', feedback: 'The user denied permission.' },
 				}, testCase.name);
@@ -16487,7 +16528,7 @@ suite('CopilotAgentSession', () => {
 				promptRequest: { ...request, assistedApproval: { recommendation: 'requireApproval', reason: 'Ask before reading files.' } },
 			});
 			const confirmation = await Promise.race([
-				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.requiresUserConfirmation === true),
+				waitForSignal(signal => signal.kind === 'pending_confirmation' && signal.approvalRequirement === AgentApprovalRequirement.AssistedReview),
 				pending,
 			]);
 			assert.ok(confirmation.kind === 'pending_confirmation');
@@ -16609,10 +16650,10 @@ suite('CopilotAgentSession', () => {
 			}, { sessionId: session.sessionId, promptRequest: permissionEvent.promptRequest });
 			const confirmation = await waitForSignal(signal => signal.kind === 'pending_confirmation');
 			assert.deepStrictEqual(confirmation.kind === 'pending_confirmation' ? {
-				requiresUserConfirmation: confirmation.requiresUserConfirmation,
+				approvalRequirement: confirmation.approvalRequirement,
 				riskAssessment: confirmation.state.riskAssessment,
 			} : undefined, {
-				requiresUserConfirmation: true,
+				approvalRequirement: AgentApprovalRequirement.AssistedReview,
 				riskAssessment: {
 					kind: ToolCallRiskAssessmentKind.Judge,
 					status: ToolCallRiskAssessmentStatus.Complete,
@@ -19423,6 +19464,35 @@ suite('CopilotAgentSession', () => {
 				...sandbox,
 				[AgentHostSandboxKey.UserConfiguredPaths]: { deniedPaths: ['C:\\src3\\'] },
 			}));
+		});
+
+		test('per-request sandbox: grants local additional working directories as readwritePaths', async () => {
+			const results = [];
+			for (const options of [
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b'), URI.file('/repo-c'), URI.parse('vscode-vfs://host/virtual')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], workspaceless: true },
+				{ workingDirectory: URI.parse('vscode-vfs://host/workspace'), additionalDirectories: [URI.file('/repo-b')] },
+				{ workingDirectory: URI.file('/workspace'), additionalDirectories: [URI.file('/repo-b')], sandboxPolicy: { enabled: true, readwritePaths: ['/managed'] } },
+			]) {
+				let launchReadwrite: string[] | undefined;
+				const { session, mockSession } = await createAgentSession(disposables, {
+					platform: 'darwin',
+					rootValues: { [AgentHostSandboxConfigKey.Sandbox]: { [AgentHostSandboxKey.Enabled]: AgentSandboxEnabledValue.On } },
+					...options,
+					duringLaunch: runtime => { launchReadwrite = runtime.getLaunchSandboxConfig(false)?.userPolicy?.filesystem?.readwritePaths; },
+				});
+				await session.send('hello', undefined, 'turn-1');
+				results.push({
+					launch: launchReadwrite,
+					turn: (mockSession.sandboxConfigUpdates.at(-1) as SandboxConfig | undefined)?.userPolicy?.filesystem?.readwritePaths,
+				});
+			}
+			assert.deepStrictEqual(results, [
+				{ launch: ['/repo-b', '/repo-c'], turn: ['/repo-b', '/repo-c'] },
+				{ launch: undefined, turn: undefined },
+				{ launch: undefined, turn: undefined },
+				{ launch: ['/managed'], turn: ['/managed'] },
+			]);
 		});
 
 		test('per-request sandbox: explicitly disabled when the sandbox setting is off', async () => {
@@ -40497,6 +40567,36 @@ Use the attached image as context.
 					notifications: ['notifications/tools/list_changed'], removed: [],
 					calls: [{ accountId: 'session-account', refreshCatalog: true }, { accountId: 'session-account', refreshCatalog: true }],
 					disconnected: 0, restart: false, pending: false,
+				});
+			});
+
+			test('keeps Connectors that the inventory omits, settled as stopped unless they failed', async () => {
+				const { session, mockSession } = await createAgentSession(disposables, { rootValues });
+				const connectors = [['mail', 'Work Mail'], ['chat', 'Team Chat'], ['docs', 'Docs']];
+				mockSession.onConnectorReconcile = async () => {
+					mockSession.connectorStatus = {
+						...mockSession.connectorStatus,
+						catalog: { revision: 1, refreshedAtMs: 1, connectors: connectors.map(([name, displayName]) => ({ name, displayName, status: 'error' as const, runtimeServerIds: [`connector-${name}`] })) },
+						runtimeServers: connectors.map(([name]) => ({ connectorName: name, runtimeServerId: `connector-${name}`, status: 'not_configured' as const })),
+					};
+					mockSession.mcpListResult = { servers: [] };
+				};
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-mail', status: 'not_configured' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-chat', status: 'failed', error: 'boom' });
+				mockSession.fire('session.mcp_server_status_changed', { serverName: 'connector-docs', status: 'pending' });
+				const reported = session.topLevelMcpCustomizations().map(server => `${server.name} ${server.state.kind}`);
+
+				session.markConnectorConfigurationChanged();
+				await session.refreshConnectors();
+
+				assert.deepStrictEqual({
+					reported,
+					afterRefresh: session.topLevelMcpCustomizations().map(server => `${server.name} ${readMcpServerDisplayName(server)} ${server.state.kind}`),
+				}, {
+					reported: [`connector-mail ${McpServerStatus.Stopped}`, `connector-chat ${McpServerStatus.Error}`, `connector-docs ${McpServerStatus.Starting}`],
+					afterRefresh: [`connector-mail Work Mail ${McpServerStatus.Stopped}`, `connector-chat Team Chat ${McpServerStatus.Error}`, `connector-docs Docs ${McpServerStatus.Stopped}`],
 				});
 			});
 

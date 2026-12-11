@@ -758,6 +758,9 @@ export const AgentHostSessionModelOptionsConfigKey = 'sessionModelOptions';
 export const agentHostSessionModelOptionsValues = ['off', 'inline', 'tool'] as const;
 export type AgentHostSessionModelOptions = typeof agentHostSessionModelOptionsValues[number];
 
+/** Root config key controlling the host-provided `request_agent_handoff` tool. */
+export const AgentHostHandoffsEnabledConfigKey = 'handoffsEnabled';
+
 /** Root config key forwarded from the renderer for the artifact tools and their instruction. */
 export const AgentHostArtifactToolsConfigKey = 'artifactTools';
 export const AgentHostChatResourcesConfigKey = 'chatResources';
@@ -1264,6 +1267,12 @@ export const platformRootSchema = createSchema({
 			localize('agentHost.config.sessionModelOptions.tool', "Agents can also choose a reasoning effort and context size, and list the models and their options with `list_models`."),
 		],
 		default: 'off',
+	}),
+	[AgentHostHandoffsEnabledConfigKey]: schemaProperty<boolean>({
+		type: 'boolean',
+		title: localize('agentHost.config.handoffs.title', "Agent Handoffs"),
+		description: localize('agentHost.config.handoffs.description', "Whether agents can offer user-confirmed handoffs to another agent with a follow-up prompt."),
+		default: false,
 	}),
 	[AgentHostArtifactToolsConfigKey]: schemaProperty<boolean>({
 		type: 'boolean',
