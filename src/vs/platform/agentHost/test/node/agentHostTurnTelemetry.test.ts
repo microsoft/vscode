@@ -441,6 +441,8 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 		fire(chatToolCallReady('acp-turn', 'tool', 'run'), root);
 		fire(chatToolCallComplete('acp-turn', 'tool', { success: true, pastTenseMessage: 'ran' }), root);
 		fire(chatTurnComplete('acp-turn', 1), root);
+		startTurn('acp-failed', 'hello', privateModel, root);
+		fire({ type: ActionType.ChatError, turnId: 'acp-failed', duration: 1, part: createErrorResponsePart({ errorType: 'acpError', message: 'Failed to start CANARY-agent (`/opt/CANARY/bin`): model "CANARY-model" is not offered' }) }, root);
 
 		const completed = completedEvents()[0].data as Record<string, unknown>;
 		assert.strictEqual(completed.provider, 'acp');
@@ -449,7 +451,7 @@ suite('AgentSideEffects — turn tracker telemetry', () => {
 			eventName: event.eventName,
 			data: Object.fromEntries(Object.entries(event.data ?? {}).map(([key, value]) => [key, value instanceof TelemetryTrustedValue ? value.value : value])),
 		})));
-		assert.deepStrictEqual({ leaked: serialized.includes('CANARY'), tools: telemetry.events.some(event => event.eventName === 'agentHost.toolInvoked') }, { leaked: false, tools: true });
+		assert.deepStrictEqual({ leaked: serialized.includes('CANARY'), tools: telemetry.events.some(event => event.eventName === 'agentHost.toolInvoked'), failures: failedEvents().length }, { leaked: false, tools: true, failures: 1 });
 	});
 
 	test('keeps admission context independent across concurrent chats and sessions', async () => {
