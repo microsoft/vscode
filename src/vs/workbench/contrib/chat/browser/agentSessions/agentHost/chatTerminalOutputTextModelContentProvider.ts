@@ -16,7 +16,7 @@ import { ITextModelService, type ITextModelContentProvider } from '../../../../.
 import type { ITextModel } from '../../../../../../editor/common/model.js';
 import { IAgentHostConnectionsService } from '../../../../../../platform/agentHost/common/agentHostConnectionsService.js';
 import type { IAgentSubscription } from '../../../../../../platform/agentHost/common/state/agentSubscription.js';
-import { ActionType, type StateAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
+import { ActionType, type WireStateAction } from '../../../../../../platform/agentHost/common/state/sessionActions.js';
 import { StateComponents } from '../../../../../../platform/agentHost/common/state/sessionState.js';
 import type { TerminalState } from '../../../../../../platform/agentHost/common/state/protocol/state.js';
 import { createDecorator } from '../../../../../../platform/instantiation/common/instantiation.js';
@@ -97,7 +97,7 @@ function appendModel(model: ITextModel, value: string): void {
 class TerminalTextModelSynchronizer {
 	private _lastPartIndex = -1;
 	private _lastPartContentLength = 0;
-	private _pendingAction: StateAction | undefined;
+	private _pendingAction: WireStateAction | undefined;
 	private _requiresReconcile = false;
 
 	constructor(
@@ -107,7 +107,7 @@ class TerminalTextModelSynchronizer {
 		this._updateCursor(state);
 	}
 
-	beginAction(action: StateAction): void {
+	beginAction(action: WireStateAction): void {
 		this._pendingAction = action;
 	}
 

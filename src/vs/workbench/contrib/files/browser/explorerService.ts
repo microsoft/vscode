@@ -359,6 +359,12 @@ export class ExplorerService implements IExplorerService {
 		try {
 			await this.view.setEditable(stat, isEditing);
 		} catch {
+			// The view could not show the input box, for example because the parent of the item is no longer in the tree.
+			// Cancel the edit session, otherwise the explorer keeps ignoring opened files and file changes until a reload.
+			const editableData = isEditing ? this.getEditableData(stat) : undefined;
+			if (editableData) {
+				await editableData.onFinish(stat.name, false);
+			}
 			return;
 		}
 

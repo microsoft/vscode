@@ -753,6 +753,12 @@ export interface ICodeEditor extends editorCommon.IEditor {
 	 */
 	readonly onMouseUp: Event<IEditorMouseEvent>;
 	/**
+	 * Fired when a left-button selection gesture ends on release, including outside the editor.
+	 * @internal
+	 * @event
+	 */
+	readonly onDidEndMouseSelection: Event<void>;
+	/**
 	 * An event emitted on a "mousedown".
 	 * @event
 	 */

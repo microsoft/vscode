@@ -28,10 +28,11 @@ import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPrediction
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
+import type { CreateModelResponseParams } from './state/sessionProtocol.js';
 import { subagentChatUri, type ChatUriFormat } from './agentHostChatMinting.js';
 import { ProtectedResourceMetadata, type AnnotationsSummary, type BackgroundWork, type Changeset, type ChatInteractivity, type ChatOrigin, type ConfigSchema, type MessageAttachment, type ModelSelection, type AgentSelection, type SessionActiveClient, type SessionOrigin, type ToolCallPendingConfirmationState, type ToolDefinition, ChangesSummary } from './state/protocol/state.js';
-import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams } from './state/sessionActions.js';
-import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
+import type { ActionOrigin, AuthRequiredParams, SessionAction, ChatAction, ProgressParams, ModelResponseDeltaAction, ModelResponsePartAction, ModelResponseReasoningAction } from './state/sessionActions.js';
+import { AHP_CHAT_SCHEME, ChatInputResponseKind, ChatOriginKind, SessionStatus, type AgentCapabilities, type ClientPluginCustomization, type Customization, type ErrorInfo, type ISessionFolderPickerDecision, type Message, type ModelResponseCompletedLifecycleState, type PendingMessage, type ChatInputAnswer, type SessionMeta, type ToolCallResult, type Turn, type PolicyState, type IModelRoutedInfo } from './state/sessionState.js';
 import type { IAgentDecisionsRequest, IAgentDecisionsResult } from './agentDecisions.js';
 import type { IModelRouterSituation } from './modelRouterSituation.js';
 
@@ -1818,6 +1819,28 @@ export interface IAgentModelSource {
 	readonly draining?: boolean;
 }
 
+/** A model response (AHP `createModelResponse`) as an agent runs it: the host has resolved its provider and channel. */
+export type IAgentModelResponseRequest = Omit<CreateModelResponseParams, 'channel' | 'provider' | '_meta'>;
+
+/** The streaming actions an agent produces for a model response; the host owns its lifecycle. */
+export type AgentModelResponseOutputAction = ModelResponsePartAction | ModelResponseDeltaAction | ModelResponseReasoningAction;
+
+/** The agent can't run a model response as asked; the host rejects `createModelResponse` with `InvalidParams`. */
+export class AgentModelResponseInvalidError extends Error {
+	readonly code = 'modelResponseInvalid';
+}
+
+/**
+ * A model response failed with an `ErrorInfo.errorType` the protocol defines as well known, such as `rateLimited` or
+ * `invalidToolCall`.
+ */
+export class AgentModelResponseError extends Error {
+	constructor(message: string, readonly errorType: string) {
+		super(message);
+		this.name = 'AgentModelResponseError';
+	}
+}
+
 /** A tool-free completion outside any chat. */
 export interface IAgentCompletionRequest {
 	/** Replaces the agent's system prompt. */
@@ -2469,6 +2492,32 @@ export interface IAgent {
 	 * with {@link setModelSources}.
 	 */
 	whenModelSourceIdle?(id: string, token: CancellationToken): Promise<void>;
+
+	/**
+	 * Optional model selection this agent recommends for small, fast utility
+	 * requests (published via `AgentInfo._meta['x-utilityModel']`).
+	 */
+	readonly utilityModel?: IObservable<ModelSelection | undefined>;
+
+	/**
+	 * Checks what only the agent knows about a model response on one of its models with
+	 * `_meta['x-modelResponses']`, before the host reserves its channel. The host has already checked the
+	 * extension's message and tool rules.
+	 *
+	 * @throws {@link AgentModelResponseInvalidError} when the agent can't run the response as asked, for example a
+	 * `required` tool mode it can't enforce.
+	 */
+	validateModelResponse?(request: IAgentModelResponseRequest): void;
+
+	/**
+	 * Runs one model call outside any chat (`x-createModelResponse`) on a model with
+	 * `_meta['x-modelResponses']`, with `credentials` or else the host's account. Adds nothing of its own
+	 * to the call and runs no tools: tool calls come back as parts. Streams output through `onAction`, and resolves
+	 * with the completed lifecycle once the model stops. Cancelling `token` stops the call.
+	 *
+	 * @throws {@link AgentModelResponseError} or any other error, which the host reports as the failed lifecycle.
+	 */
+	runModelResponse?(request: IAgentModelResponseRequest, credentials: IAgentHostCredentialSource | undefined, onAction: (action: AgentModelResponseOutputAction) => void, token: CancellationToken): Promise<ModelResponseCompletedLifecycleState>;
 
 	/**
 	 * Runs one tool-free completion on `model`, a model of a registered model

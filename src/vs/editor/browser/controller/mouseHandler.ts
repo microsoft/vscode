@@ -135,7 +135,7 @@ export class MouseHandler extends ViewEventHandler {
 		// See https://github.com/microsoft/vscode/issues/146486 for repro steps.
 		// To compensate for that, we simply register here a `pointerup` listener and just communicate it.
 		this._register(dom.addDisposableListener(this.viewHelper.viewDomNode, dom.EventType.POINTER_UP, (e: PointerEvent) => {
-			this._mouseDownOperation.onPointerUp();
+			this._mouseDownOperation.onPointerUp(e);
 		}));
 		this._register(mouseEvents.onMouseDown(this.viewHelper.viewDomNode, (e) => this._onMouseDown(e, capturePointerId)));
 		this._setupMouseWheelZoomListener();
@@ -488,7 +488,7 @@ class MouseDownOperation extends Disposable {
 				pointerId,
 				e.buttons,
 				(e) => this._onMouseDownThenMove(e),
-				(browserEvent?: MouseEvent | KeyboardEvent) => {
+				browserEvent => {
 					const position = this._findMousePosition(this._lastMouseEvent!, false);
 
 					if (dom.isKeyboardEvent(browserEvent)) {
@@ -502,6 +502,10 @@ class MouseDownOperation extends Disposable {
 					}
 
 					this._stop();
+					// A Shift-click without a drag applies its selection in the drop handler.
+					if (e.shiftKey && this._lastMouseEvent === e) {
+						this._emitMouseSelectionEndIfReleased(e, pointerId, browserEvent);
+					}
 				}
 			);
 
@@ -518,8 +522,17 @@ class MouseDownOperation extends Disposable {
 				pointerId,
 				e.buttons,
 				(e) => this._onMouseDownThenMove(e),
-				() => this._stop()
+				release => {
+					this._stop();
+					this._emitMouseSelectionEndIfReleased(e, pointerId, release);
+				}
 			);
+		}
+	}
+
+	private _emitMouseSelectionEndIfReleased(start: EditorMouseEvent, pointerId: number, release: PointerEvent | KeyboardEvent | undefined): void {
+		if (start.leftButton && dom.isPointerEvent(release) && release.pointerId === pointerId && (release.buttons & 1) === 0) {
+			this._viewController.emitMouseSelectionEnd();
 		}
 	}
 
@@ -533,8 +546,8 @@ class MouseDownOperation extends Disposable {
 		this._mouseMoveMonitor.stopMonitoring();
 	}
 
-	public onPointerUp(): void {
-		this._mouseMoveMonitor.stopMonitoring();
+	public onPointerUp(e: PointerEvent): void {
+		this._mouseMoveMonitor.stopMonitoring(e);
 	}
 
 	public onCursorStateChanged(e: viewEvents.ViewCursorStateChangedEvent): void {

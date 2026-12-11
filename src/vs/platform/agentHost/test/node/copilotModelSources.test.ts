@@ -5,13 +5,17 @@
 
 import assert from 'assert';
 import type { AssistantMessageEvent, CopilotClient, CreateSessionOptions, MessageOptions, SessionEvent, SessionEventHandler } from '@microsoft/copilot-sdk';
-import { DeferredPromise } from '../../../../base/common/async.js';
+import { DeferredPromise, timeout } from '../../../../base/common/async.js';
 import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
 import { Event } from '../../../../base/common/event.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 import { NullLogService } from '../../../log/common/log.js';
 import { BYOK_ENDPOINTS_MODEL_SOURCE_FORMAT, type IByokEndpointsDefinition } from '../../common/byokModelSource.js';
-import { AgentCompletionRequestError, type IAgentModelSource } from '../../common/agent.js';
+import { AgentCompletionRequestError, AgentModelResponseError, AgentModelResponseInvalidError, type AgentModelResponseOutputAction, type IAgentModelResponseRequest, type IAgentModelSource } from '../../common/agent.js';
+import { ModelResponseActionType } from '../../common/state/sessionActions.js';
+import { ModelToolMode } from '../../common/state/sessionProtocol.js';
+import { ModelInputPartKind, ModelMessageRole, ModelResponseLifecycleStatus, ModelStopReason, ResponsePartKind, ToolResultContentType } from '../../common/state/sessionState.js';
+import { validateCopilotModelResponse } from '../../node/copilot/copilotModelResponses.js';
 import { AGENT_HOST_COPILOT_CLIENT_NAME } from '../../node/copilot/copilotManagedSettings.js';
 import { CopilotCompletionSessions } from '../../node/copilot/copilotCompletionSessions.js';
 import { MODEL_ROUTER_MODEL_SOURCE_FORMAT } from '../../common/modelRouter.js';
@@ -142,6 +146,8 @@ suite('CopilotCompletionSessions', () => {
 		readonly mcpServers?: readonly string[];
 		/** Whether the client restarts while the session serves the prompt, which ends its runtime. */
 		readonly restartDuringRun?: boolean;
+		/** Holds `importConversation` open until it settles. */
+		readonly importing?: Promise<void>;
 	}
 
 	function setup(run: IRun) {
@@ -149,7 +155,9 @@ suite('CopilotCompletionSessions', () => {
 		let config: CreateSessionOptions | undefined;
 		let restarted = false;
 		const handlers = new Set<SessionEventHandler>();
+		const imported: unknown[] = [];
 		const sent = new DeferredPromise<void>();
+		const importStarted = new DeferredPromise<void>();
 		const aborted = new DeferredPromise<void>();
 		const session = {
 			on(handler: SessionEventHandler) {
@@ -184,6 +192,35 @@ suite('CopilotCompletionSessions', () => {
 					throw new Error('Connection closed');
 				}
 				calls.push('disconnect');
+			},
+			rpc: {
+				history: {
+					async importConversation(request: { events: readonly { type: string }[] }) {
+						calls.push(`import ${request.events.map(event => event.type).join(', ')}`);
+						importStarted.complete();
+						await run.importing;
+						imported.push(...request.events);
+						// The runtime may emit imported records too; they are not the model's output.
+						for (const event of request.events) {
+							handlers.forEach(handler => handler(event as SessionEvent));
+						}
+					},
+				},
+				async sendMessages(request: { messages: readonly unknown[]; wait?: boolean }) {
+					calls.push(`sendMessages ${request.messages.length}${request.wait ? ' and wait' : ''}`);
+					sent.complete();
+					for (const event of run.events ?? []) {
+						handlers.forEach(handler => handler(event as SessionEvent));
+					}
+					if (run.hang) {
+						await aborted.p;
+						throw new Error('The requested run was aborted before completion.');
+					}
+					if (run.error) {
+						throw run.error;
+					}
+					return { messageIds: [] };
+				},
 			},
 		};
 		const client = {
@@ -225,7 +262,7 @@ suite('CopilotCompletionSessions', () => {
 		};
 		const completions = disposables.add(new CopilotCompletionSessions(async () => { await run.clientStarted; return restarted ? replacement : client; }, resolveModel, '/copilot-home', new NullLogService()));
 		const settled = Event.toPromise(completions.onDidSettle);
-		return { completions, calls, settled, sent: sent.p, config: () => config };
+		return { completions, calls, settled, sent: sent.p, importStarted: importStarted.p, config: () => config, imported };
 	}
 
 	test('runs a completion in a session that can only call the model, hidden until it is deleted', async () => {
@@ -426,6 +463,225 @@ suite('CopilotCompletionSessions', () => {
 		}, {
 			error: { message: 'Forbidden', model: 'gpt-4o-mini', statusCode: 403, serviceRequestId: 'service-1', gitHubRequestId: 'github-1' },
 			lookups: 2,
+		});
+	});
+	suite('model responses', () => {
+
+		const tools = [{ name: 'search', description: 'Searches issues', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } }];
+		const request: IAgentModelResponseRequest = {
+			model: { id: 'gpt-4o-mini', config: { thinkingLevel: 'low' } },
+			tools,
+			messages: [
+				{ role: ModelMessageRole.System, parts: [{ kind: ModelInputPartKind.Text, text: 'Be brief.' }] },
+				{ role: ModelMessageRole.System, parts: [{ kind: ModelInputPartKind.Text, text: 'Answer in English.' }] },
+				{ role: ModelMessageRole.User, parts: [{ kind: ModelInputPartKind.Text, text: 'Title this.' }, { kind: ModelInputPartKind.Data, data: 'aW1n', contentType: 'image/png' }] },
+				{
+					role: ModelMessageRole.Assistant, continuation: 'opaque', parts: [
+						{ kind: ResponsePartKind.Reasoning, id: 'r0', content: 'Look it up' },
+						{ kind: ResponsePartKind.Markdown, id: 'm0', content: 'Let me ' },
+						{ kind: ResponsePartKind.Markdown, id: 'm1', content: 'search.' },
+						{ kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_1', toolName: 'search', input: { query: 'flaky' } } },
+					],
+				},
+				{
+					role: ModelMessageRole.User, parts: [
+						{ kind: ModelInputPartKind.ToolResult, toolCallId: 'call_1', content: [{ type: ToolResultContentType.Text, text: 'Found 2' }, { type: ToolResultContentType.EmbeddedResource, data: 'eyJvayI6dHJ1ZX0=', contentType: 'application/json' }] },
+						{ kind: ModelInputPartKind.Text, text: 'Now title it.' },
+					],
+				},
+			],
+		};
+
+		/** Reasoning timing comes from the clock; only its presence matters. */
+		function normalize(actions: readonly AgentModelResponseOutputAction[]): unknown[] {
+			return actions.map(action => {
+				if (action.type === ModelResponseActionType.Part && action.part.kind === ResponsePartKind.Reasoning && action.part.startedAt !== undefined) {
+					return { ...action, part: { ...action.part, startedAt: 'recorded' } };
+				}
+				if (action.type === ModelResponseActionType.Reasoning && action.duration !== undefined) {
+					return { ...action, duration: 'recorded' };
+				}
+				return action;
+			});
+		}
+
+		test('imports the conversation and runs one turn over it, streaming only that turn\'s output', async () => {
+			const { completions, calls, settled, config, imported } = setup({
+				events: [
+					{ type: 'assistant.turn_start', data: {} },
+					{ type: 'assistant.reasoning_delta', data: { reasoningId: 'r1', deltaContent: 'Short' } },
+					{ type: 'assistant.reasoning', data: { reasoningId: 'r1', content: 'Short' } },
+					{ type: 'assistant.message_delta', data: { messageId: 'm1', deltaContent: 'Fix ' } },
+					{ type: 'assistant.message_delta', data: { messageId: 'm1', deltaContent: 'flaky test' } },
+					{ type: 'assistant.message', data: { messageId: 'm1', content: 'Fix flaky test' } },
+					{ type: 'assistant.usage', data: { model: 'gpt-4o-mini', inputTokens: 30, outputTokens: 3, finishReason: 'stop' } },
+				] as Partial<SessionEvent>[],
+			});
+			const actions: AgentModelResponseOutputAction[] = [];
+			const lifecycle = await completions.runModelResponse('gh-token', request, action => actions.push(action), new CancellationTokenSource().token);
+			await settled;
+			const { systemMessage, model: sessionModel, inference, github, tools: sessionTools } = config()!;
+			assert.deepStrictEqual({
+				lifecycle,
+				actions: normalize(actions),
+				session: { systemMessage, model: sessionModel, inference, github, tools: sessionTools },
+				// The imported assistant message gets a fresh ID.
+				imported: imported.map(event => (event as { type: string }).type === 'assistant.message' ? { ...event as object, data: { ...(event as { data: object }).data, messageId: 'id' } } : event),
+				calls,
+			}, {
+				lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.EndTurn, usage: { inputTokens: 30, outputTokens: 3, model: 'gpt-4o-mini' } },
+				actions: [
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Reasoning, id: 'r1', content: '', startedAt: 'recorded' } },
+					{ type: ModelResponseActionType.Reasoning, partId: 'r1', content: 'Short' },
+					{ type: ModelResponseActionType.Reasoning, partId: 'r1', content: '', duration: 'recorded' },
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.Markdown, id: 'm1', content: '' } },
+					{ type: ModelResponseActionType.Delta, partId: 'm1', content: 'Fix ' },
+					{ type: ModelResponseActionType.Delta, partId: 'm1', content: 'flaky test' },
+				],
+				session: {
+					// The system messages replace the system prompt; the host adds nothing.
+					systemMessage: { mode: 'replace', content: 'Be brief.\n\nAnswer in English.' },
+					model: 'gpt-4o-mini',
+					// The client's thinking level, and nothing of the host's.
+					inference: { reasoningEffort: 'low' },
+					github: { token: 'gh-token', telemetryEnabled: false },
+					// Declarations only: the runtime returns their calls instead of running them.
+					tools: {
+						definitions: [{ name: 'search', description: 'Searches issues', parameters: tools[0].inputSchema, defer: 'never', overridesBuiltInTool: true, skipPermission: true }],
+						availableTools: ['search'],
+					},
+				},
+				imported: [
+					{ type: 'user.message', data: { content: 'Title this.', attachments: [{ type: 'blob', mimeType: 'image/png', displayName: 'attachment-1', data: 'aW1n' }] } },
+					// Reasoning and the continuation can't be imported: the call runs on portable history.
+					{ type: 'assistant.message', data: { messageId: 'id', content: 'Let me search.', toolRequests: [{ name: 'search', toolCallId: 'call_1', arguments: { query: 'flaky' } }] } },
+					{ type: 'tool.execution_start', data: { toolCallId: 'call_1', toolName: 'search', arguments: { query: 'flaky' } } },
+					{ type: 'tool.execution_complete', data: { toolCallId: 'call_1', success: true, result: { content: 'Found 2\n\n{"ok":true}' } } },
+					{ type: 'user.message', data: { content: 'Now title it.' } },
+				],
+				calls: ['create', 'import user.message, assistant.message, tool.execution_start, tool.execution_complete, user.message', 'sendMessages 0 and wait', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('returns the model\'s tool calls, and aborts the turn before the runtime waits for their results', async () => {
+			const { completions, calls, settled } = setup({
+				hang: true,
+				events: [
+					{ type: 'assistant.turn_start', data: {} },
+					{ type: 'assistant.message', data: { messageId: 'm2', content: '', toolRequests: [{ toolCallId: 'call_2', name: 'search', arguments: { query: 'label:bug' } }, { toolCallId: 'call_3', name: 'search' }] } },
+					{ type: 'assistant.usage', data: { model: 'gpt-4o-mini', inputTokens: 40, outputTokens: 12, finishReason: 'tool_calls' } },
+					{ type: 'external_tool.requested', data: { toolCallId: 'call_2', toolName: 'search' } },
+				] as Partial<SessionEvent>[],
+			});
+			const actions: AgentModelResponseOutputAction[] = [];
+			const lifecycle = await completions.runModelResponse(undefined, request, action => actions.push(action), new CancellationTokenSource().token);
+			await settled;
+			assert.deepStrictEqual({ lifecycle, actions, calls: calls.slice(2) }, {
+				lifecycle: { status: ModelResponseLifecycleStatus.Completed, reason: ModelStopReason.ToolCalls, usage: { inputTokens: 40, outputTokens: 12, model: 'gpt-4o-mini' } },
+				actions: [
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_2', toolName: 'search', input: { query: 'label:bug' } } } },
+					// A call without arguments has an empty object as its input.
+					{ type: ModelResponseActionType.Part, part: { kind: ResponsePartKind.ToolCall, toolCall: { toolCallId: 'call_3', toolName: 'search', input: {} } } },
+				],
+				calls: ['sendMessages 0 and wait', 'abort', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('fails with invalidToolCall when the model calls a tool it wasn\'t offered, before the runtime answers it', async () => {
+			const { completions, calls, settled } = setup({
+				hang: true,
+				events: [
+					{ type: 'assistant.turn_start', data: {} },
+					{ type: 'assistant.message', data: { messageId: 'm3', content: '', toolRequests: [{ toolCallId: 'call_4', name: 'delete_repo', arguments: {} }] } },
+				] as Partial<SessionEvent>[],
+			});
+			const error = await completions.runModelResponse(undefined, { ...request, toolMode: ModelToolMode.Auto }, () => { }, new CancellationTokenSource().token).then(() => undefined, err => err);
+			await settled;
+			assert.deepStrictEqual({ error: error instanceof AgentModelResponseError ? error.errorType : error, calls: calls.slice(2) }, {
+				error: 'invalidToolCall',
+				calls: ['sendMessages 0 and wait', 'abort', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('cancellation aborts the turn and still deletes its session', async () => {
+			const { completions, calls, settled, sent } = setup({ hang: true });
+			const cts = new CancellationTokenSource();
+			const response = completions.runModelResponse(undefined, request, () => { }, cts.token).then(() => 'completed', err => err.name);
+			await sent;
+			cts.cancel();
+			const outcome = await response;
+			await settled;
+			cts.dispose();
+			assert.deepStrictEqual({ outcome, calls: calls.slice(2) }, {
+				outcome: 'Canceled',
+				calls: ['sendMessages 0 and wait', 'abort', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('cancellation while importing the conversation sends no model call', async () => {
+			const importing = new DeferredPromise<void>();
+			const { completions, calls, settled, importStarted } = setup({ importing: importing.p });
+			const cts = new CancellationTokenSource();
+			const response = completions.runModelResponse(undefined, request, () => { }, cts.token).then(() => 'completed', err => err.name);
+			await importStarted;
+			cts.cancel();
+			const outcome = await response;
+			importing.complete();
+			await settled;
+			await timeout(0);
+			cts.dispose();
+			assert.deepStrictEqual({ outcome, calls: calls.slice(2) }, {
+				outcome: 'Canceled',
+				calls: ['abort', 'disconnect', 'delete the session'],
+			});
+		});
+
+		test('a runtime error before the turn starts keeps its type, such as a rate limit', async () => {
+			const { completions, settled } = setup({
+				events: [{ type: 'session.error', data: { errorType: 'rate_limit', statusCode: 429, message: 'Too many requests' } }] as Partial<SessionEvent>[],
+				error: new Error('Request failed'),
+			});
+			const error = await completions.runModelResponse(undefined, request, () => { }, new CancellationTokenSource().token).then(() => undefined, err => err);
+			await settled;
+			assert.deepStrictEqual(error instanceof AgentModelResponseError ? { errorType: error.errorType, message: error.message } : error, { errorType: 'rateLimited', message: 'Too many requests' });
+		});
+
+		test('offers no tools with toolMode none, and rejects what the runtime can\'t run', async () => {
+			const { completions, settled, config } = setup({ events: [] });
+			await completions.runModelResponse(undefined, { ...request, toolMode: ModelToolMode.None }, () => { }, new CancellationTokenSource().token);
+			await settled;
+			const reject = (invalid: IAgentModelResponseRequest) => {
+				try {
+					validateCopilotModelResponse(invalid);
+					return 'accepted';
+				} catch (error) {
+					return error instanceof AgentModelResponseInvalidError ? 'rejected' : error;
+				}
+			};
+			const binaryResult = request.messages.map(message => message.role === ModelMessageRole.User && message.parts[0].kind === ModelInputPartKind.ToolResult
+				? { ...message, parts: [{ ...message.parts[0], content: [{ type: ToolResultContentType.EmbeddedResource, data: 'aW1n', contentType: 'image/png' }] }] }
+				: message) as IAgentModelResponseRequest['messages'];
+			assert.deepStrictEqual({
+				tools: config()!.tools,
+				valid: reject(request),
+				// The runtime has no per-request tool choice to make the model call a tool.
+				required: reject({ ...request, toolMode: ModelToolMode.Required }),
+				// Imported tool results are text only.
+				binaryToolResult: reject({ ...request, messages: binaryResult }),
+				// The runtime runs no turn without a user message (github/copilot-agent-runtime#36669).
+				noUserMessage: reject({ ...request, messages: request.messages.slice(0, 2) }),
+				// `maxOutputTokens` is a hint; the runtime can't cap a Copilot model's output, so it's ignored.
+				maxOutputTokens: reject({ ...request, maxOutputTokens: 32 }),
+				unsupportedConfig: reject({ ...request, model: { id: 'gpt-4o-mini', config: { contextSize: 128000 } } }),
+			}, {
+				tools: { definitions: [], availableTools: [] },
+				valid: 'accepted',
+				required: 'rejected',
+				binaryToolResult: 'rejected',
+				noUserMessage: 'rejected',
+				maxOutputTokens: 'accepted',
+				unsupportedConfig: 'rejected',
+			});
 		});
 	});
 });

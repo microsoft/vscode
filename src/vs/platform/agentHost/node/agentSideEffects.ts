@@ -5,6 +5,7 @@
 
 import { getTelemetryChatSessionId } from '../common/agentTelemetryCorrelation.js';
 import { readUsageInfoMeta } from '../common/meta/agentUsageMeta.js';
+import { withAgentUtilityModelMeta } from '../common/meta/agentModelResponsesMeta.js';
 import { getErrorCode, getErrorMessage } from '../../../base/common/errors.js';
 import { isThenable, RunOnceScheduler } from '../../../base/common/async.js';
 import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
@@ -620,7 +621,9 @@ export class AgentSideEffects extends Disposable {
 			const d = a.getDescriptor();
 			const protectedResources = a.getProtectedResources(reader);
 			const models = reader ? a.models.read(reader) : a.models.get();
+			const utilityModel = reader ? a.utilityModel?.read(reader) : a.utilityModel?.get();
 			const customizations = a.getCustomizations?.();
+			const agentMeta = withAgentUtilityModelMeta(undefined, utilityModel);
 			return {
 				provider: d.provider, displayName: d.displayName, description: d.description, models: models.map(m => ({
 					id: m.id,
@@ -638,6 +641,7 @@ export class AgentSideEffects extends Disposable {
 				customizations: customizations?.length ? [...customizations] : undefined,
 				protectedResources: protectedResources.length > 0 ? protectedResources : undefined,
 				capabilities: d.capabilities ? { ...d.capabilities } : undefined,
+				...(agentMeta ? { _meta: agentMeta } : {}),
 			};
 		});
 		if (equals(this._lastAgentInfos, infos)) {

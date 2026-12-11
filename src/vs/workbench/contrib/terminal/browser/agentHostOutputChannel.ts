@@ -7,7 +7,7 @@ import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable } from '../../../../base/common/lifecycle.js';
 import { URI } from '../../../../base/common/uri.js';
 import { IAgentConnection } from '../../../../platform/agentHost/common/agentService.js';
-import { ActionType, type StateAction } from '../../../../platform/agentHost/common/state/sessionActions.js';
+import { ActionType, type WireStateAction } from '../../../../platform/agentHost/common/state/sessionActions.js';
 import { TerminalLifecycleStatus, type TerminalState } from '../../../../platform/agentHost/common/state/protocol/state.js';
 import { StateComponents } from '../../../../platform/agentHost/common/state/sessionState.js';
 import { AGENT_HOST_TERMINAL_MAX_CONTENT_LENGTH, AGENT_HOST_TERMINAL_TRIMMED_CONTENT_LENGTH } from '../../../../platform/agentHost/common/terminalConstants.js';
@@ -54,7 +54,7 @@ export class AgentHostOutputChannel extends Disposable implements IChatTerminalO
 		super();
 		const subscription = this._register(connection.getSubscription(StateComponents.Terminal, terminalUri, 'AgentHostOutputChannel')).object;
 		// Data is appended as each action announces it; state changes without an action, such as snapshots, rebuild the output.
-		let pendingAction: StateAction | undefined;
+		let pendingAction: WireStateAction | undefined;
 		this._register(subscription.onWillApplyAction(envelope => pendingAction = envelope.action));
 		this._register(subscription.onDidChange(state => {
 			const action = pendingAction;
@@ -68,7 +68,7 @@ export class AgentHostOutputChannel extends Disposable implements IChatTerminalO
 		}
 	}
 
-	private _acceptState(state: TerminalState, action: StateAction | undefined): void {
+	private _acceptState(state: TerminalState, action: WireStateAction | undefined): void {
 		switch (action?.type) {
 			case ActionType.TerminalData:
 				this._append(action.data);
