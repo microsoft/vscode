@@ -126,7 +126,7 @@ import { AGENT_HOST_TITLE_SOURCE_AUTO, SESSION_CUSTOM_TITLE_KEY, SESSION_CUSTOM_
 import { IAgentHostCompletions } from '../agentHostCompletions.js';
 import { IAgentHostGitService, META_DIFF_BASE_BRANCH } from '../../common/agentHostGitService.js';
 import { withMcpServerLogsChannels, applyMcpServerEnablement, applyMcpServerRuntimeStates, buildMcpTopLevelCustomizationId, findDiscoveredPluginMcpServer, getMcpServerCustomizations, mergeMcpServerCustomizations, type IMcpServerRuntimeState } from '../shared/mcpCustomizationController.js';
-import { readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { readMcpServerConnectorName, readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
 import { AgentHostGitHubMcpServerEnabledSettingId } from '../../common/agentService.js';
 import { readCustomizationDiscoveryMeta, withCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { IAgentHostCustomizationEnablementService } from '../agentHostCustomizationEnablementService.js';
@@ -140,6 +140,7 @@ import { AgentHostExtensionApiServer, IAgentHostExtensionApiCaller, IAgentHostEx
 import { IByokLmProxyService } from './byokLmProxyService.js';
 import { detachedWorktreeRecordUri, IAgentHostWorktreeIsolation, type IAgentHostWorktreeResumeService, SessionWorkingDirectoryMissingError } from '../shared/worktreeIsolation.js';
 import { buildSessionEventLogFromTurns, IMPORTED_TOOL_CALLS_DB_KEY, IMPORTED_TURN_DURATIONS_DB_KEY, serializeImportedToolCalls, serializeImportedTurnDurations } from './buildSessionEvents.js';
+import { CopilotNextActionPredictionHub, nextActionPredictionOptions } from './copilotNextActionPrediction.js';
 import { CopilotAgentSession, CopilotProjectExtensionRevocationError, createCanvasConsentExpiredError, type ICopilotCanvasHandoff, type ICopilotWorkingDirectoryChangeTransaction } from './copilotAgentSession.js';
 import { CopilotSandboxCertificate } from './copilotSandboxCertificate.js';
 import { readCopilotSessionMetadataEvents, toCopilotSessionMetadataEvent } from './copilotSessionMetadataEvents.js';
@@ -1065,7 +1066,7 @@ export function rebaseUnder(uri: URI, fromDir: URI, toDir: URI): URI | undefined
 class CopilotChatEntry extends Disposable {
 	constructor(
 		readonly chatSession: CopilotAgentSession,
-		activeClient: ActiveClient,
+		private readonly _activeClient: ActiveClient,
 		/** The chat's own customization anchor set, held so its discovery stays live as long as the chat is. */
 		anchor: IReference<CustomizationAnchor> | undefined,
 		onMcpNotification: Emitter<IMcpNotification>,
@@ -1084,7 +1085,15 @@ class CopilotChatEntry extends Disposable {
 		this._register(chatSession.onDidRejectModelSourceCredential(onDidRejectModelSourceCredential));
 		this._register(chatSession.onDidChangeRuntimePlugins(() => this._onDidChangeRuntimePlugins()));
 		this._register(chatSession.onDidReloadRuntimeContributions(() => this._onDidReloadRuntimeContributions()));
-		this._register(autorun(reader => activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+		this._register(autorun(reader => _activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+	}
+
+	override dispose(): void {
+		// Read before the session's MCP inventory is disposed, so the session keeps its Connectors after this chat.
+		if (!this._store.isDisposed && isAgentChatDefaultChat({ resource: this.chatSession.resourceUri, owner: this.chatSession.ownerRef })) {
+			this._activeClient.retainConnectorMcpServers(this.chatSession.topLevelMcpCustomizations());
+		}
+		super.dispose();
 	}
 
 	/** Applies a runtime plugin change the session reported before this entry subscribed. */
@@ -1453,6 +1462,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 	 */
 	private readonly _onMcpNotification = this._register(new Emitter<IMcpNotification>());
 	readonly onMcpNotification = this._onMcpNotification.event;
+	readonly nextActionPrediction = this._register(new CopilotNextActionPredictionHub());
 	private readonly _mcpServerLogSubscriptions = this._register(new DisposableMap<symbol, DisposableStore>());
 	private readonly _models = observableValue<readonly IAgentModelInfo[]>(this, []);
 	readonly models = this._models;
@@ -1970,6 +1980,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 		}));
 		this._updateModelRouterCatalog();
 		this._register(this._configurationService.onDidRootConfigChange(() => this._updateModelRouterCatalog()));
+		// A released chat asks for Next Action Prediction as its resume will, from the user's settings of now. The setting
+		// starts off on each host start until a client mirrors it, so a kept reply restored meanwhile waits for it.
+		const syncNextActionPrediction = () => this.nextActionPrediction.setEnabled(nextActionPredictionOptions(key => this._configurationService.getRootValue(platformRootSchema, key)).enabled === true);
+		syncNextActionPrediction();
+		this._register(this._configurationService.onDidRootConfigChange(syncNextActionPrediction));
 		// On-device model settings are read live at dispatch. The opt-in is pushed too,
 		// so the dispatch gate closes at once; the handler itself changes at the next client start.
 		this._register(this._configurationService.onDidRootConfigChange(() => {
@@ -9763,7 +9778,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	getInheritedChatConfig(config: Readonly<Record<string, unknown>>): Record<string, unknown> | undefined {
 		const inherited: Record<string, unknown> = {};
-		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions]) {
+		for (const key of [SessionConfigKey.AutoApprove, SessionConfigKey.Permissions, SessionConfigKey.SandboxSource]) {
 			if (config[key] !== undefined) {
 				inherited[key] = config[key];
 			}
@@ -11306,6 +11321,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			if (target && target !== early?.launch.session) {
 				await this._destroyLiveSession(target, true);
 			}
+			this.nextActionPrediction.forgetChat(chat);
 			const scoped = this._scopedClients.get(chatKey);
 			if (scoped) {
 				await scoped.stop();
@@ -12357,6 +12373,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 				resource: identity.resource,
 				rawSessionId: launchPlan.sessionId,
 				onDidSessionProgress: this._onDidChatProgress,
+				nextActionPrediction: this.nextActionPrediction,
 				onSessionEvent: event => {
 					if (this._onDidChatSessionEvent.hasListeners()) {
 						const metadata = toCopilotSessionMetadataEvent(chatChannelUri, event);
@@ -12455,15 +12472,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * The single source of runtime-owned top-level MCP entries for a session: the live SDK session's servers, or the
-	 * configured root servers before one exists. Read on demand so whole-list publications never use a stale copy.
+	 * configured root servers and the last live chat's retained Connector servers before or between live chats. Read
+	 * on demand so whole-list publications never use a stale copy of a live session.
 	 */
 	private _topLevelMcpServers(session: URI): ITopLevelMcpServers {
 		const sessionChat = this._findSessionChat(session);
 		if (sessionChat) {
 			return { customizations: sessionChat.topLevelMcpCustomizations(), owners: sessionChat.mcpServerOwners?.() };
 		}
-		const configured = this._activeClients.get(session)?.configuredMcpServers() ?? {};
-		return { customizations: this._rootMcpCustomizations(AgentSession.id(session), configured) };
+		const client = this._activeClients.get(session);
+		const root = this._rootMcpCustomizations(AgentSession.id(session), client?.configuredMcpServers() ?? {});
+		const rootNames = new Set(root.map(server => server.name));
+		return { customizations: [...root, ...(client?.retainedConnectorMcpServers.filter(server => !rootNames.has(server.name)) ?? [])] };
 	}
 
 	private _rootMcpCustomizations(sessionId: string, mcpServers: AgentHostMcpServers, additionalServerNames: Iterable<string> = []): McpServerCustomization[] {
@@ -14875,6 +14895,28 @@ class ActiveClient extends Disposable {
 	private readonly _knownChats = new Set<string>();
 
 	private readonly _preferredClientByChat = new Map<string, string>();
+
+	/**
+	 * Connector-owned MCP servers the session's last live default chat published. Copilot Connectors are discovered
+	 * only by a live SDK session, so these stay published while the session has none (for example once an unclaimed
+	 * pre-warmed chat expires) instead of disappearing from whole-list publications.
+	 */
+	private _retainedConnectorMcpServers: readonly McpServerCustomization[] = [];
+
+	get retainedConnectorMcpServers(): readonly McpServerCustomization[] {
+		return this._retainedConnectorMcpServers;
+	}
+
+	/** Retains the Connector-owned servers of a live default chat that is going away, settled as stopped. */
+	retainConnectorMcpServers(customizations: readonly Customization[]): void {
+		this._retainedConnectorMcpServers = customizations.flatMap(customization => {
+			if (customization.type !== CustomizationType.McpServer || readMcpServerConnectorName(customization) === undefined) {
+				return [];
+			}
+			const { channel: _channel, children: _children, ...retained } = customization;
+			return [{ ...retained, state: { kind: McpServerStatus.Stopped } }];
+		});
+	}
 
 	constructor(
 		private readonly _sessionUri: URI,

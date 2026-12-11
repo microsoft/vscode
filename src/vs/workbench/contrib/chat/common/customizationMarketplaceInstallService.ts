@@ -30,6 +30,8 @@ export interface IRecordedCustomizationMarketplaceResource {
 	readonly state: RecordedCustomizationMarketplaceInstallState;
 	/** Provider-owned durable installation identity, when available. */
 	readonly installationId?: string;
+	/** Set when the provider knows of no catalog entry for the installation, such as a server the user configured by hand. */
+	readonly uncatalogued?: boolean;
 }
 
 export interface ICustomizationMarketplaceInstallProvider {

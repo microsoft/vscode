@@ -274,6 +274,13 @@ suite('Automation dialog creation', () => {
 		const nameInput = container.querySelector<HTMLInputElement>('.automation-form-input-host input')!;
 		return {
 			result, saveButton, cancelButton, nameInput, container, providers, actionWidgetService, sessionHostService, quickInputService,
+			/** The end date calendar, which opens beside its button rather than inside the dialog. */
+			getCalendar: () => {
+				const calendar = instantiationService.get(IContextViewService).getContextViewElement().querySelector<HTMLElement>('.scheduled-chat-time-popup');
+				assert.ok(calendar);
+				return calendar;
+			},
+			hideCalendar: () => instantiationService.get(IContextViewService).hideContextView(),
 			getInputEditorOptions: () => inputCreations.flatMap(spy => spy.getCalls())
 				.filter(call => call.args[0] === ChatInputPart)
 				.map(call => (call.args[2] as IChatInputPartOptions).inputEditorOptions),
@@ -3458,7 +3465,7 @@ suite('Automation dialog creation', () => {
 		const dialog = openDialog();
 		dialog.setPrompt('Review changes');
 		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
-		chooseCalendarDate(dialog.quickInputService.widgets.at(-1)!);
+		chooseCalendarDate(dialog.getCalendar());
 		await timeout(0);
 		dialog.saveButton.click();
 		const result = await dialog.result;
@@ -3475,6 +3482,25 @@ suite('Automation dialog creation', () => {
 		}, {
 			conditions: buildAutomationDisableConditions(expected),
 			kind: 'update', patch: { conditions: undefined, enabled: undefined },
+		});
+	});
+
+	test('on a phone, the end date calendar opens in Quick Input, which docks it there, and its selection is saved', async () => {
+		const now = new Date(2030, 4, 15, 12);
+		const clock = sinon.useFakeTimers({ now: now.getTime(), toFake: ['Date'] });
+		disposables.add(toDisposable(() => clock.restore()));
+		const dialog = openDialog({ phoneNavigation: () => Disposable.None });
+		dialog.container.classList.add('phone-layout');
+		disposables.add(toDisposable(() => dialog.container.classList.remove('phone-layout')));
+		dialog.setPrompt('Review changes');
+		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
+		const [calendar] = dialog.quickInputService.widgets;
+		chooseCalendarDate(calendar.content);
+		await timeout(0);
+		dialog.saveButton.click();
+		const result = await dialog.result;
+		assert.deepStrictEqual({ title: calendar.title, conditions: result?.value.disableConditions }, {
+			title: 'End Date', conditions: buildAutomationDisableConditions(new Date(now.getFullYear(), now.getMonth() + 1, 15, 9, 30).toISOString()),
 		});
 	});
 
@@ -3508,9 +3534,7 @@ suite('Automation dialog creation', () => {
 		dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!.click();
 		const button = dialog.container.querySelector<HTMLElement>('#automation-end-date')!;
 		button.click();
-		const widget = dialog.quickInputService.widgets.at(-1)!.widget;
-		assert.ok(DOM.isHTMLElement(widget));
-		widget.querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button')[1].click();
+		dialog.getCalendar().querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button')[1].click();
 		await timeout(0);
 		const focused = document.activeElement === button;
 		dialog.saveButton.click();
@@ -3526,9 +3550,7 @@ suite('Automation dialog creation', () => {
 		const dialog = openDialog();
 		dialog.container.querySelector<HTMLElement>('.automation-advanced-disclosure')!.click();
 		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
-		const picker = dialog.quickInputService.widgets.at(-1)!;
-		assert.ok(DOM.isHTMLElement(picker.widget));
-		const widget = picker.widget;
+		const widget = dialog.getCalendar();
 		const press = (target: HTMLElement, key: string, keyCode: number, shiftKey = false) => {
 			const event = new KeyboardEvent('keydown', { key, keyCode, shiftKey, bubbles: true, cancelable: true });
 			target.dispatchEvent(event);
@@ -3545,7 +3567,7 @@ suite('Automation dialog creation', () => {
 		const tab = press(time, 'Tab', 9);
 		const shiftTab = press(time, 'Tab', 9, true);
 		const focusStayedInPicker = widget.contains(document.activeElement);
-		picker.hide();
+		widget.querySelectorAll<HTMLElement>('.scheduled-chat-time-actions .monaco-button')[1].click();
 		await timeout(0);
 		dialog.cancelButton.click();
 		await dialog.result;
@@ -3562,7 +3584,7 @@ suite('Automation dialog creation', () => {
 			dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
 			const target = field === 'name' ? dialog.nameInput : dialog.container.querySelector('textarea')!;
 			target.focus();
-			dialog.quickInputService.widgets.at(-1)!.hide();
+			dialog.hideCalendar();
 			await timeout(0);
 			const retainedFocus = document.activeElement === target;
 			dialog.cancelButton.click();
@@ -3575,7 +3597,7 @@ suite('Automation dialog creation', () => {
 		const dialog = openDialog({}, cloudConfiguration());
 		dialog.setPrompt('Review changes');
 		dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
-		chooseCalendarDate(dialog.quickInputService.widgets.at(-1)!);
+		chooseCalendarDate(dialog.getCalendar());
 		await timeout(0);
 		const duration = dialog.container.querySelector<HTMLElement>('.automation-duration-settings')!;
 		await dialog.setCloud(true);
@@ -3610,7 +3632,7 @@ suite('Automation dialog creation', () => {
 				dialog.container.querySelector<HTMLElement>('[aria-label="Clear End Date"]')!.click();
 			} else if (action === 'change') {
 				dialog.container.querySelector<HTMLElement>('#automation-end-date')!.click();
-				chooseCalendarDate(dialog.quickInputService.widgets.at(-1)!);
+				chooseCalendarDate(dialog.getCalendar());
 				await timeout(0);
 			}
 			dialog.saveButton.click();
@@ -4094,24 +4116,7 @@ class RecordingQuickTree extends mock<IQuickTree<IQuickTreeItem>>() {
 	}
 }
 
-function createDateTimeQuickWidget(): IQuickWidget {
-	const hideEmitter = new Emitter<IQuickInputHideEvent>();
-	const container = DOM.append(document.body, DOM.$('.quick-input-widget'));
-	const picker = upcastPartial<IQuickWidget>({
-		onDidHide: hideEmitter.event,
-		show: () => {
-			assert.ok(DOM.isHTMLElement(picker.widget));
-			container.appendChild(picker.widget);
-		},
-		hide: () => hideEmitter.fire({ reason: QuickInputHideReason.Gesture }),
-		dispose: () => { container.remove(); hideEmitter.dispose(); },
-	});
-	return picker;
-}
-
-function chooseCalendarDate(picker: IQuickWidget): void {
-	const widget = picker.widget;
-	assert.ok(DOM.isHTMLElement(widget));
+function chooseCalendarDate(widget: HTMLElement): void {
 	widget.querySelectorAll<HTMLElement>('.scheduled-chat-calendar-header .monaco-button')[1].click();
 	Array.from(widget.querySelectorAll<HTMLElement>('[role="gridcell"]')).find(cell => cell.textContent === '15')!.click();
 	const time = widget.querySelector('select')!;
@@ -4121,13 +4126,22 @@ function chooseCalendarDate(picker: IQuickWidget): void {
 }
 
 class RecordingQuickInputService extends mock<IQuickInputService>() {
-	widgets: IQuickWidget[] = [];
-	override createQuickWidget(): IQuickWidget {
-		const picker = createDateTimeQuickWidget();
-		this.widgets.push(picker);
-		return picker;
-	}
 	trees: RecordingQuickTree[] = [];
+	/** The custom content shown through quick widgets, with the title it was shown under. */
+	widgets: { readonly title: string | undefined; readonly content: HTMLElement }[] = [];
+	override createQuickWidget(): IQuickWidget {
+		const onDidHide = new Emitter<IQuickInputHideEvent>();
+		const widget = upcastPartial<IQuickWidget>({
+			onDidHide: onDidHide.event,
+			show: () => {
+				assert.ok(DOM.isHTMLElement(widget.widget));
+				this.widgets.push({ title: widget.title, content: widget.widget });
+			},
+			hide: () => onDidHide.fire({ reason: QuickInputHideReason.Gesture }),
+			dispose: () => onDidHide.dispose(),
+		});
+		return widget;
+	}
 	override createQuickTree<T extends IQuickTreeItem>(): IQuickTree<T> {
 		const tree = new RecordingQuickTree();
 		this.trees.push(tree);

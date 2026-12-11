@@ -9,7 +9,7 @@ import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabe
 import { Codicon } from '../../../../../../base/common/codicons.js';
 import { IAction, toAction } from '../../../../../../base/common/actions.js';
 import { Disposable, DisposableStore, IDisposable } from '../../../../../../base/common/lifecycle.js';
-import { autorun, IObservable, observableSignal } from '../../../../../../base/common/observable.js';
+import { autorun, IObservable, IReader, observableSignal } from '../../../../../../base/common/observable.js';
 import { ThemeIcon } from '../../../../../../base/common/themables.js';
 import { URI } from '../../../../../../base/common/uri.js';
 import { localize } from '../../../../../../nls.js';
@@ -250,12 +250,11 @@ export class PermissionPicker extends Disposable {
 			}));
 		}
 
-		const isResolving = this._delegate.isResolving;
-		if (isResolving) {
+		if (this._delegate.isResolving) {
 			this._renderDisposables.add(autorun(reader => {
-				const resolving = isResolving.read(reader);
-				slot.classList.toggle('resolving', resolving);
-				trigger.setAttribute('aria-disabled', resolving ? 'true' : 'false');
+				const disabled = this._isTriggerDisabled(reader);
+				slot.classList.toggle('resolving', disabled);
+				trigger.ariaDisabled = String(disabled);
 			}));
 		}
 		this._renderDisposables.add(autorun(reader => {
@@ -407,7 +406,7 @@ export class PermissionPicker extends Disposable {
 	}
 
 	protected _showPicker(): void {
-		if (!this._triggerElement || this.actionWidgetService.isVisible || this._isResolving()) {
+		if (!this._triggerElement || this.actionWidgetService.isVisible || this._isTriggerDisabled()) {
 			return;
 		}
 
@@ -501,8 +500,12 @@ export class PermissionPicker extends Disposable {
 		return disposables;
 	}
 
-	protected _isResolving(): boolean {
-		return this._delegate.isResolving?.get() ?? false;
+	protected _isTriggerDisabled(reader?: IReader): boolean {
+		return this._isResolving(reader);
+	}
+
+	private _isResolving(reader?: IReader): boolean {
+		return this._delegate.isResolving?.read(reader) ?? false;
 	}
 
 	protected _isPolicyRestricted(): boolean {

@@ -20,6 +20,7 @@ import { IAgentHostService } from '../../../../../platform/agentHost/common/agen
 import { getConnectionDiagnosticError } from '../../../../../platform/agentHost/common/connectionDiagnostics.js';
 import { getConnectionTelemetryError } from '../../../../../platform/agentHost/common/connectionTelemetry.js';
 import { AgentHostDefaultCloneDirectorySettingId, AgentHostRemoteConnectionsBackend, AgentHostRemoteConnectionsSettingId, GitHubEnvironmentSharingError, GitHubEnvironmentsEnabledSettingId, IMissionControlAvailabilityService, IMissionControlSharingService, isGitHubEnvironmentBackend, MissionControlOwnerMismatchErrorCode, MissionControlPolicyDisabledErrorCode, MissionControlUseLocalCredentialsSettingId } from '../../../../../platform/agentHost/common/missionControlEnvironment.js';
+import { isGitHubEnvironmentsHostPolicyDenied } from '../../../../../platform/agentHost/common/missionControlRemoteControlPolicy.js';
 import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 import { IDefaultAccountService } from '../../../../../platform/defaultAccount/common/defaultAccount.js';
 import { FileOperationResult, FileSystemProviderErrorCode, IFileService, toFileOperationResult, toFileSystemProviderErrorCode } from '../../../../../platform/files/common/files.js';
@@ -33,6 +34,7 @@ import { IChatEntitlementService } from '../../../../services/chat/common/chatEn
 import { getGitHubEnvironmentAuthentication, getGitHubEnvironmentSessions } from './gitHubEnvironmentAccount.js';
 
 const sharingStorageKey = 'agentHost.missionControl.sharing';
+const sharingNextToDevTunnelStorageKey = 'agentHost.missionControl.sharingNextToDevTunnel';
 const gitDefaultCloneDirectorySetting = 'git.defaultCloneDirectory';
 const environmentNameStorageKey = 'agentHost.missionControl.environmentName';
 const missionControlDisableRepositoryMetadata = 'chat.agentHost.experimentalMissionControl.disableRepositoryMetadata';
@@ -50,10 +52,18 @@ export class MissionControlSharingService extends Disposable implements IMission
 	readonly state = observableValue<'disabled' | 'connecting' | 'enabled'>(this, 'disabled');
 	readonly environmentName = observableValue<string | undefined>(this, undefined);
 	private readonly _enabledValue = observableValue<boolean>(this, false);
-	readonly enabled: IObservable<boolean> = derived(this, reader => this._enabledValue.read(reader) && this._availabilityService.available.read(reader) !== false);
+	readonly enabled: IObservable<boolean> = derived(this, reader =>
+		this._enabledValue.read(reader)
+		&& this._availabilityService.available.read(reader) !== false
+		&& !isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.read(reader))
+	);
 	/** The user's choice to share, as remembered across restarts. */
 	private get _enabled(): boolean { return this._enabledValue.get(); }
 	private set _enabled(enabled: boolean) { this._enabledValue.set(enabled, undefined); }
+	private readonly _nextToDevTunnelValue = observableValue<boolean>(this, false);
+	readonly nextToDevTunnel: IObservable<boolean> = this._nextToDevTunnelValue;
+	/** The Remote Connections method last seen, to tell when GitHub Environments becomes the method. */
+	private _method: AgentHostRemoteConnectionsBackend;
 	private _configured = false;
 	private _generation = 0;
 	private _accountId: string | undefined;
@@ -89,19 +99,30 @@ export class MissionControlSharingService extends Disposable implements IMission
 	) {
 		super();
 		this.environmentName.set(this._storage.get(environmentNameStorageKey, StorageScope.APPLICATION), undefined);
+		this._method = this._configuration.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId);
 		if (!this._agentHost.configureMissionControl) {
 			return;
 		}
-		this._enabled = this._usesMissionControl() && this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true && this._storage.getBoolean(sharingStorageKey, StorageScope.APPLICATION, false);
+		this._nextToDevTunnelValue.set(this._readNextToDevTunnel(), undefined);
+		this._enabled = this._sharesThisComputer() && this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) === true && this._storage.getBoolean(sharingStorageKey, StorageScope.APPLICATION, false);
 		this._register(autorun(reader => {
 			this._availabilityService.available.read(reader);
+			this._availabilityService.hostPolicy?.read(reader);
 			this._generation++;
 			this._update.schedule();
 		}));
 		this._register(this._configuration.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId)
-				|| e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
-				void this.setEnabled(false).catch(error => this._reportWithdrawalError(error));
+			const disablesGitHubEnvironments = e.affectsConfiguration(GitHubEnvironmentsEnabledSettingId) && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId);
+			if (e.affectsConfiguration(AgentHostRemoteConnectionsSettingId) || disablesGitHubEnvironments) {
+				const previous = this._method;
+				this._method = this._configuration.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId);
+				if (!disablesGitHubEnvironments && this._enabled && !isGitHubEnvironmentBackend(previous) && this._usesMissionControl()) {
+					// A GitHub environment shared next to the Dev Tunnel stays shared as GitHub Environments become the method.
+					// This doesn't depend on the stored flag, which another window can clear before this window reads the method.
+					this._setNextToDevTunnel(false);
+				} else if (disablesGitHubEnvironments || isGitHubEnvironmentBackend(previous) || this._usesMissionControl()) {
+					void this.setEnabled(false).catch(error => this._reportWithdrawalError(error));
+				}
 			} else if (e.affectsConfiguration(MissionControlUseLocalCredentialsSettingId)) {
 				void this._withdraw().catch(error => this._reportWithdrawalError(error));
 				this._update.schedule();
@@ -120,6 +141,13 @@ export class MissionControlSharingService extends Disposable implements IMission
 				if (!enabled) {
 					void this._withdraw().catch(error => this._reportWithdrawalError(error));
 				}
+				this._update.schedule();
+			}
+		}));
+		this._register(this._storage.onDidChangeValue(StorageScope.APPLICATION, sharingNextToDevTunnelStorageKey, this._store)(e => {
+			if (e.external) {
+				// The sharing key withdraws the environment; this only follows how it is shared.
+				this._nextToDevTunnelValue.set(this._readNextToDevTunnel(), undefined);
 				this._update.schedule();
 			}
 		}));
@@ -199,10 +227,12 @@ export class MissionControlSharingService extends Disposable implements IMission
 		this._update.schedule();
 	}
 
-	async setEnabled(enabled: boolean): Promise<void> {
-		if (enabled && !this._canShare()) {
+	async setEnabled(enabled: boolean, options?: { readonly nextToDevTunnel?: boolean }): Promise<void> {
+		const nextToDevTunnel = enabled && !!options?.nextToDevTunnel && !this._usesMissionControl();
+		if (enabled && !this._canShare(nextToDevTunnel || this._usesMissionControl())) {
 			throw new GitHubEnvironmentSharingError(localize('missionControlSharing.unavailable', "GitHub environment sharing is unavailable."), 'unavailable');
 		}
+		this._setNextToDevTunnel(nextToDevTunnel);
 		this._enabled = enabled;
 		this._generation++;
 		this._update.cancel();
@@ -252,13 +282,27 @@ export class MissionControlSharingService extends Disposable implements IMission
 		}
 	}
 
-	private _canShare(): boolean {
-		return !!this._availabilityService.available.get() && !!this._agentHost.configureMissionControl && this._usesMissionControl()
+	private _canShare(sharesThisComputer = this._sharesThisComputer()): boolean {
+		return !!this._availabilityService.available.get() && !!this._agentHost.configureMissionControl && sharesThisComputer
 			&& this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId) && !this._entitlement.sentiment.hidden;
 	}
 
 	private _usesMissionControl(): boolean {
 		return isGitHubEnvironmentBackend(this._configuration.getValue<AgentHostRemoteConnectionsBackend>(AgentHostRemoteConnectionsSettingId));
+	}
+
+	/** Whether this computer is shared as a GitHub environment, either as the Remote Connections method or next to its Dev Tunnel. */
+	private _sharesThisComputer(): boolean {
+		return this._usesMissionControl() || this._nextToDevTunnelValue.get();
+	}
+
+	private _readNextToDevTunnel(): boolean {
+		return !this._usesMissionControl() && this._storage.getBoolean(sharingNextToDevTunnelStorageKey, StorageScope.APPLICATION, false);
+	}
+
+	private _setNextToDevTunnel(nextToDevTunnel: boolean): void {
+		this._nextToDevTunnelValue.set(nextToDevTunnel, undefined);
+		this._storage.store(sharingNextToDevTunnelStorageKey, nextToDevTunnel, StorageScope.APPLICATION, StorageTarget.MACHINE);
 	}
 
 	private _reportWithdrawalError(error: Error): void {
@@ -325,7 +369,9 @@ export class MissionControlSharingService extends Disposable implements IMission
 		const token = enablement ? cancelOnDispose(enablement) : CancellationToken.None;
 		while (!this._store.isDisposed && !token.isCancellationRequested && enablement === this._enablement.value) {
 			const available = this._availabilityService.available.get();
-			if (available === false || available !== undefined && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
+			if (available === false
+				|| isGitHubEnvironmentsHostPolicyDenied(this._availabilityService.hostPolicy?.get())
+				|| available !== undefined && !this._configuration.getValue<boolean>(GitHubEnvironmentsEnabledSettingId)) {
 				await this._withdraw();
 				return;
 			}
@@ -358,6 +404,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 				}
 				if (enablement) {
 					this._enabled = false;
+					this._setNextToDevTunnel(false);
 					this._storage.store(sharingStorageKey, false, StorageScope.APPLICATION, StorageTarget.MACHINE);
 				}
 				await this._withdraw().catch(withdrawalError => this._reportWithdrawalError(withdrawalError));
@@ -373,7 +420,7 @@ export class MissionControlSharingService extends Disposable implements IMission
 	private async _configureOnce(interactive: boolean): Promise<void> {
 		const generation = this._generation;
 		const available = this._availabilityService.available.get();
-		if (!available || !this._enabled || !this._usesMissionControl() || this._entitlement.sentiment.hidden) {
+		if (!available || !this._enabled || !this._sharesThisComputer() || this._entitlement.sentiment.hidden) {
 			return;
 		}
 		if (!this._configured) {

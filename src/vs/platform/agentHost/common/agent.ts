@@ -24,6 +24,8 @@ import type { AgentPermissionDecisionSource } from './meta/agentPermissionRespon
 import type { IPolicyHelperState } from './meta/agentPolicyHelperMeta.js';
 import type { IChatSurfaceMeta } from './meta/agentChatSurfaceMeta.js';
 import type { IAgentChatUsage } from './meta/agentUsageMeta.js';
+import type { INextActionSuggestionTake } from './meta/agentNextActionPredictionMeta.js';
+import type { AgentHostNextActionPredictionInput, IAgentHostNextActionPredictionPresence, IAgentHostNextActionPredictionReport, IAgentHostNextActionReportedSession, IAgentHostNextActionPredictionSnapshot } from './agentHostNextActionPrediction.js';
 import type { IMcpServerConfiguration } from '../../mcp/common/mcpPlatformTypes.js';
 import type { AuthenticateTarget, ResolveSessionConfigResult, SessionConfigCompletionsResult } from './state/protocol/commands.js';
 import type { CanvasState } from './state/protocol/channels-canvas/state.js';
@@ -1987,6 +1989,28 @@ export const enum AgentPermissionKind {
 }
 
 /**
+ * Why a pending confirmation restricts the host's own auto-approval. When
+ * several apply, the provider reports the most restrictive one.
+ */
+export const enum AgentApprovalRequirement {
+	/**
+	 * Organization policy requires a person to confirm. No host rule or
+	 * default approves it, and the prompt offers no persistent grants.
+	 * Copilot reports it for the runtime's managed Shell, Read, Edit and
+	 * Domain selector asks, and for leaving an enforced sandbox.
+	 */
+	Managed = 'managed',
+	/**
+	 * Copilot's Assisted permissions reviewer asked for confirmation. Allow All
+	 * and implicit host defaults do not approve it, except the read defaults
+	 * that Manual permissions apply silently (working directory, attachments
+	 * and the inline chat target), so Assisted is never stricter than Manual
+	 * for those reads. Otherwise only an allow rule the user saved approves it.
+	 */
+	AssistedReview = 'assistedReview',
+}
+
+/**
  * A tool has finished collecting parameters and needs the host to decide
  * whether it should run (or, mid-execution, re-confirm). The host applies
  * auto-approval logic over {@link permissionKind} / {@link permissionPath}
@@ -2027,12 +2051,10 @@ export interface IAgentToolPendingConfirmationSignal {
 	/** Host-only runtime classification that the outstanding shell work is read-only. */
 	readonly shellReadOnly?: true;
 	/**
-	 * Host-only flag requiring the client to show a confirmation instead of applying host auto-approval.
-	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
+	 * Host-only restriction on host auto-approval, and its reason. Absent when
+	 * the host's normal rules and defaults apply.
 	 */
-	readonly managedApprovalRequired?: boolean;
-	/** Host-only requirement for an explicit user decision instead of host auto-approval; only an allow rule the user saved may stand in for it. */
-	readonly requiresUserConfirmation?: true;
+	readonly approvalRequirement?: AgentApprovalRequirement;
 	/**
 	 * Host-only flag indicating that the runtime requested sandbox escalation.
 	 */
@@ -2370,6 +2392,25 @@ export interface IAgentChatWorkingDirectoryOptions {
 	readonly replaceSessionWorkspace?: boolean;
 	/** The chat's other folders, which it keeps after its new working directory. */
 	readonly additionalDirectories?: readonly URI[];
+}
+
+/** `kept` marks the reply a chat keeps after its runtime session was released. */
+export type IAgentNextActionPredictionChange = Omit<IAgentHostNextActionPredictionSnapshot, 'session'> & { readonly kept?: true };
+
+export interface IAgentNextActionPrediction {
+	readonly onDidChange: Event<IAgentNextActionPredictionChange>;
+	snapshots(): readonly IAgentNextActionPredictionChange[];
+	report(chat: URI, report: IAgentHostNextActionPredictionReport): void;
+	updatePresence(clientId: string, presence: readonly IAgentHostNextActionPredictionPresence[]): void;
+	updateInput(chat: URI, clientId: string, input: AgentHostNextActionPredictionInput): void;
+	reportSessions(read: () => Promise<readonly IAgentHostNextActionReportedSession[]>): void;
+	clientDisconnected(clientId: string): void;
+	/** Offers a chat's kept reply again after the host restarted. */
+	restoreKept?(kept: IAgentNextActionPredictionChange): void;
+	/** Drops what it keeps of a chat no runtime session runs, once the host evicted the chat. */
+	forgetReleased?(chat: URI): void;
+	/** The suggestion the user took for the message of a turn the host is about to send. */
+	attribute?(turnId: string, take: INextActionSuggestionTake): void;
 }
 
 export interface IAgent {
@@ -2893,6 +2934,8 @@ export interface IAgent {
 
 	/** Optional notification stream paired with {@link handleMcpRequest}. */
 	readonly onMcpNotification?: Event<IMcpNotification>;
+
+	readonly nextActionPrediction?: IAgentNextActionPrediction;
 
 	// ---- Provider lifecycle -------------------------------------------------
 

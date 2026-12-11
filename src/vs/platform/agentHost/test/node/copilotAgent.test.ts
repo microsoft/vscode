@@ -144,7 +144,7 @@ import { IAgentHostCheckpointService, NULL_CHECKPOINT_SERVICE } from '../../comm
 import { IAgentHostReviewService, NULL_REVIEW_SERVICE } from '../../common/agentHostReviewService.js';
 import { getCopilotHomePath, ICopilotHomeService } from '../../../environment/common/copilotHome.js';
 import { TestCopilotHomeService } from '../../../environment/test/common/testCopilotHomeService.js';
-import { readMcpServerControllingSetting, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
+import { readMcpServerConnectorName, readMcpServerControllingSetting, readMcpServerDisplayName, readMcpServerSource, readMcpServerSourcePlugin } from '../../common/meta/mcpCustomizationMeta.js';
 import { readCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { COMPUTER_USE_AVAILABILITY_KEY, COMPUTER_USE_STATUS_KEY, COMPUTER_USE_TURN_ON_REQUEST_KEY } from '../../common/computerUse.js';
 import { readComputerUseAvailability, readComputerUseStatus } from '../../common/meta/computerUse.js';
@@ -4520,6 +4520,7 @@ suite('CopilotAgent', () => {
 			SessionConfigKey.Mode,
 			SessionConfigKey.Permissions,
 			SessionConfigKey.SandboxEnabled,
+			SessionConfigKey.SandboxSource,
 		].sort());
 	});
 
@@ -4612,7 +4613,7 @@ suite('CopilotAgent', () => {
 
 	test('host harness governance ignores device keys VS Code does not read', async () => {
 		const client = new TestCopilotClient([]);
-		const device = { remoteControl: { mode: 'requireSSO' } };
+		const device = { features: { computerUse: false } };
 		const server = { permissions: { deny: ['shell(rm)'] } };
 		let governed = false;
 		client.resolveManagedSettings = async () => ({
@@ -4961,6 +4962,18 @@ suite('CopilotAgent', () => {
 			fork: agent.getInheritedChatConfig(restored.values)?.sandboxEnabled,
 			mutable: restored.schema.properties.sandboxEnabled.sessionMutable,
 		}, { fresh: undefined, restored: 'off', fork: undefined, mutable: true });
+	});
+
+	test('sandboxSource survives config resolution and is inherited by independent sessions', async () => {
+		const agent = createTestAgent(disposables);
+		afterTest(() => disposeAgent(agent));
+		const resolved = await agent.resolveChatConfig({ config: { sandboxSource: 'src-parent', sandboxEnabled: 'off', autoApprove: 'default' } });
+		const inherited = agent.getInheritedChatConfig(resolved.values);
+		assert.deepStrictEqual({
+			resolvedSource: resolved.values.sandboxSource,
+			inheritedSource: inherited?.sandboxSource,
+			inheritedEnabled: inherited?.sandboxEnabled,
+		}, { resolvedSource: 'src-parent', inheritedSource: 'src-parent', inheritedEnabled: undefined });
 	});
 
 	test('sandbox session labels use restored backings and follow actual peer and descendant transfers', async () => {
@@ -25815,6 +25828,56 @@ suite('CopilotAgent', () => {
 			assert.deepStrictEqual({ accountSource: expected.find(server => server.name === 'account-server')?.source, afterSync, afterRemoval, afterReadd, afterReplacement: snapshot(publications.at(-1) ?? []) }, {
 				accountSource: 'account',
 				afterSync: expected, afterRemoval: expected.filter(server => server.name !== 'slack-gh'), afterReadd: expected, afterReplacement: expected,
+			});
+		});
+
+		test('whole-list customization publishes keep the last live default chat\'s Connector servers, stopped, after it goes away', async () => {
+			const workspace = URI.file('/workspace');
+			const { agent, instantiationService, stateManager } = createTestAgentContext(disposables, {
+				fileService: createInMemoryFileService(disposables, Schemas.file),
+				sessionDataService: disposables.add(new TestSessionDataService()),
+				rootConfig: { [AgentHostGitHubMcpServerEnabledConfigKey]: false },
+			});
+			afterTest(() => disposeAgent(agent));
+			const sessionUri = AgentSession.uri('copilotcli', 'test-session-1');
+			await provisionSession(agent, { session: sessionUri, workingDirectories: [workspace] });
+			stateManager.createSession({
+				resource: sessionUri.toString(), provider: 'copilotcli', title: 'Test', status: SessionStatus.Idle,
+				createdAt: new Date().toISOString(), modifiedAt: new Date().toISOString(), workingDirectories: [workspace.toString()],
+				defaultChat: buildDefaultChatUri(sessionUri.toString()),
+			});
+			const publications: Customization[][] = [];
+			disposables.add(agent.onDidChatProgress(signal => {
+				if (signal.kind === 'action' && signal.resource.toString() === sessionUri.toString()) {
+					stateManager.dispatchServerAction(sessionUri.toString(), signal.action as SessionAction);
+					if (signal.action.type === ActionType.SessionCustomizationsChanged) {
+						publications.push(signal.action.customizations);
+					}
+				}
+			}));
+			const activeClient = agent['_getOrCreateActiveClient'](sessionUri, workspace);
+			const { session } = createAgentSessionThroughAgent(agent, instantiationService, { workingDirectory: workspace });
+			agent['_registerLiveChat'](URI.parse(buildDefaultChatUri(sessionUri)), session, activeClient);
+			await session['_setCopilotConnectorServers']({ servers: new Map([['connector-mail', { connectorName: 'mail', displayName: 'Work Mail' }]]), authorizationRequired: false });
+			session['_applyMcpServerList']([
+				{ name: 'connector-mail', status: 'connected', source: 'managed' },
+				{ name: 'user-server', status: 'connected', source: 'user' },
+			]);
+			const snapshot = (customizations: readonly Customization[]) => customizations
+				.filter(item => item.type === CustomizationType.McpServer)
+				.map(item => ({ name: item.name, connector: readMcpServerConnectorName(item), displayName: readMcpServerDisplayName(item), state: item.state.kind, hasChannel: !!item.channel }));
+			await activeClient.pluginController.sync('client', []);
+			const live = snapshot(publications.at(-1) ?? []);
+
+			await agent['_destroyLiveSession'](session);
+			await activeClient.pluginController.sync('another-client', []);
+
+			assert.deepStrictEqual({ live, afterDestroy: snapshot(publications.at(-1) ?? []) }, {
+				live: [
+					{ name: 'connector-mail', connector: 'mail', displayName: 'Work Mail', state: McpServerStatus.Starting, hasChannel: false },
+					{ name: 'user-server', connector: undefined, displayName: undefined, state: McpServerStatus.Starting, hasChannel: false },
+				],
+				afterDestroy: [{ name: 'connector-mail', connector: 'mail', displayName: 'Work Mail', state: McpServerStatus.Stopped, hasChannel: false }],
 			});
 		});
 

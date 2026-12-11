@@ -39,6 +39,7 @@ export const enum AgentSystemNotificationKind {
 	ModelRouterDecisionDetail = 'modelRouterDecisionDetail',
 	/** Something a user-configured hook did, or that happened to it; see {@link IAgentSystemNotificationHookMeta}. */
 	Hook = 'hook',
+	AutomaticAnswer = 'automaticAnswer',
 }
 
 /** What happened to a hook a {@link AgentSystemNotificationKind.Hook} notification reports. */
@@ -75,9 +76,10 @@ const modelRouterDecisionActions: ReadonlySet<string> = new Set<ModelRouterDecis
 /**
  * Why a model router did what it did with a turn. `carriedOn` and `wentBack` go by the earlier turn the
  * message carries on with, and `noAnswer` by nothing, so the routes' wording decided none of the three.
+ * `movedUp` is a message that carries on with work on a low-cost model and clearly fits a route on a costlier one.
  */
-export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable';
-const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable']);
+export type ModelRouterDecisionReason = 'freshPick' | 'noClearFit' | 'noAnswer' | 'carriedOn' | 'wentBack' | 'newWork' | 'sameRouteWon' | 'noRouteWon' | 'routeUnavailable' | 'chatTooLong' | 'movedUp';
+const modelRouterDecisionReasons: ReadonlySet<string> = new Set<ModelRouterDecisionReason>(['freshPick', 'noClearFit', 'noAnswer', 'carriedOn', 'wentBack', 'newWork', 'sameRouteWon', 'noRouteWon', 'routeUnavailable', 'chatTooLong', 'movedUp']);
 
 /** How well a route matched a message on its own, whatever the router then did with the turn. */
 export interface IAgentModelRouterDecisionMatch {
@@ -231,6 +233,7 @@ const knownKinds: ReadonlySet<string> = new Set<string>([
 	AgentSystemNotificationKind.ModelRouterSuggestion,
 	AgentSystemNotificationKind.ModelRouterDecisionDetail,
 	AgentSystemNotificationKind.Hook,
+	AgentSystemNotificationKind.AutomaticAnswer,
 ]);
 
 interface IHasSystemNotificationMeta {

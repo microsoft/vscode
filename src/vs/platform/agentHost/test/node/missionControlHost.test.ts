@@ -6,6 +6,7 @@
 import assert from 'assert';
 import sinon from 'sinon';
 import { hostname } from 'os';
+import { DeferredPromise } from '../../../../base/common/async.js';
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { toDisposable } from '../../../../base/common/lifecycle.js';
 import { StopWatch } from '../../../../base/common/stopwatch.js';
@@ -42,6 +43,8 @@ import { ProtocolServerHandler, type IProtocolServerConfig } from '../../node/pr
 import { AhpJsonlLogger, AhpJsonlLogRetention } from '../../common/ahpJsonlLogger.js';
 import { IFileService } from '../../../files/common/files.js';
 import { MISSION_CONTROL_AHP_LOG_ID, MissionControlUseLocalCredentialsConfigKey } from '../../common/missionControlEnvironment.js';
+import { evaluateRemoteControlPolicy, GITHUB_ENVIRONMENTS_POLICY_KEY, readGitHubEnvironmentsHostPolicy, tenantSlugFromGheComHost } from '../../common/missionControlRemoteControlPolicy.js';
+import { ICopilotApiService } from '../../node/shared/copilotApiService.js';
 import { createTestChatOwnershipService } from './chatOwnershipTestUtils.js';
 import { IAgentHostChatOwnershipService } from '../../node/agentHostChatOwnershipService.js';
 import { AgentHostAuthenticationService, IAgentHostAuthenticationService } from '../../node/agentHostAuthenticationService.js';
@@ -96,7 +99,7 @@ suite('Mission Control host integration', () => {
 		assert.strictEqual(formatMissionControlEnvironmentName(product, 'build.local'), 'build.local (VS Code Insiders)');
 	});
 
-	function createHost(instantiation = store.add(new TestInstantiationService()), stateManager?: AgentHostStateManager, providers?: IAgentHostProviderService, agentService?: IAgentService, quality: IProductService['quality'] = 'stable', sessionDataService?: ISessionDataService) {
+	function createHost(instantiation = store.add(new TestInstantiationService()), stateManager?: AgentHostStateManager, providers?: IAgentHostProviderService, agentService?: IAgentService, quality: IProductService['quality'] = 'stable', sessionDataService?: ISessionDataService, copilotApiService?: ICopilotApiService) {
 		const counts = { requests: 0, handlers: 0 };
 		const events: { eventName: string; data: ITelemetryData | undefined }[] = [];
 		const rootConfigChanged = store.add(new Emitter<void>());
@@ -163,6 +166,7 @@ suite('Mission Control host integration', () => {
 		}));
 		instantiation.stub(IAgentHostAuthenticationService, authentication);
 		instantiation.stub(IFileService, new class extends mock<IFileService>() { }());
+		instantiation.stub(ICopilotApiService, copilotApiService ?? new class extends mock<ICopilotApiService>() { }());
 		instantiation.stub(ITelemetryService, new class extends mock<ITelemetryService>() {
 			override publicLog2(eventName: string, data?: ITelemetryData): void {
 				events.push({ eventName, data });
@@ -1073,6 +1077,187 @@ suite('Mission Control host integration', () => {
 				plan: { readOnly: true, requiresChannel: true },
 				approval: { readOnly: false, requiresChannel: true },
 			},
+		});
+	});
+
+	test('evaluates remoteControl requireSSO policy against org membership and GHE.com domains', () => {
+		assert.deepStrictEqual({
+			unmanaged: evaluateRemoteControlPolicy(undefined, undefined),
+			enabled: evaluateRemoteControlPolicy({ mode: 'enabled' }, undefined),
+			disabled: evaluateRemoteControlPolicy({ mode: 'disabled' }, { organizations: ['octo'] }),
+			unknownMode: evaluateRemoteControlPolicy({ mode: 'mystery' }, { organizations: ['octo'] }),
+			emptyRequireSSO: evaluateRemoteControlPolicy({ mode: 'requireSSO' }, { organizations: ['octo'] }),
+			orgMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'] },
+				{ organizations: ['other', 'octoorg'] },
+			),
+			orgMissed: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'] },
+				{ organizations: ['other'] },
+			),
+			gheMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['https://OctoCorp.ghe.com/'] },
+				{ enterpriseHost: 'octocorp.ghe.com' },
+			),
+			gheApiMatched: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['octocorp'] },
+				{ enterpriseHost: 'https://api.octocorp.ghe.com' },
+			),
+			gheMissed: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubEnterpriseCloudDomains: ['octocorp.ghe.com'] },
+				{ enterpriseHost: 'other.ghe.com' },
+			),
+			gheDoesNotMatchDotComOrgs: evaluateRemoteControlPolicy(
+				{ mode: 'requireSSO', githubDotComOrganizations: ['OctoOrg'], githubEnterpriseCloudDomains: ['octocorp.ghe.com'] },
+				{ enterpriseHost: 'unapproved.ghe.com', organizations: ['OctoOrg'] },
+			),
+			slugs: [
+				tenantSlugFromGheComHost('https://octocorp.ghe.com'),
+				tenantSlugFromGheComHost('api.octocorp.ghe.com'),
+				tenantSlugFromGheComHost('octocorp'),
+				tenantSlugFromGheComHost('github.com'),
+			],
+		}, {
+			unmanaged: 'allowed',
+			enabled: 'allowed',
+			disabled: 'disabled',
+			unknownMode: 'allowed',
+			emptyRequireSSO: 'requireSSOUnsatisfied',
+			orgMatched: 'allowed',
+			orgMissed: 'requireSSOUnsatisfied',
+			gheMatched: 'allowed',
+			gheApiMatched: 'allowed',
+			gheMissed: 'requireSSOUnsatisfied',
+			gheDoesNotMatchDotComOrgs: 'requireSSOUnsatisfied',
+			slugs: ['octocorp', 'octocorp', 'octocorp', undefined],
+		});
+	});
+
+	test('publishes evaluated GitHub Environments remoteControl policy to root transient config', async () => {
+		let remoteControl: Record<string, unknown> | undefined = { mode: 'requireSSO', githubDotComOrganizations: ['approved-org'] };
+		let organizations: readonly string[] = ['other-org'];
+		const instantiation = store.add(new TestInstantiationService());
+		let shouldFail = false;
+		const copilotProvider = new class extends mock<IAgent>() {
+			override getProtectedResources() {
+				return [{ resource: 'https://api.github.com', scopes_supported: ['read:user'] }];
+			}
+			override async authenticate(): Promise<boolean> { return true; }
+			override async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
+				if (shouldFail) {
+					throw new Error('failClosed');
+				}
+				return remoteControl;
+			}
+		}();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProvider(id: string): IAgent | undefined {
+				return id === 'copilotcli' ? copilotProvider : undefined;
+			}
+		}();
+		const copilotApi = new class extends mock<ICopilotApiService>() {
+			override async resolveOrganizationLogins(): Promise<readonly string[] | undefined> {
+				return organizations;
+			}
+		}();
+		const { host, authentication, rootValues } = createHost(instantiation, undefined, providers, undefined, 'stable', undefined, copilotApi);
+
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_test', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const denied = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		organizations = ['approved-org'];
+		await host.refreshAdvertisedPolicy();
+		const allowed = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		remoteControl = { mode: 'disabled' };
+		await host.refreshAdvertisedPolicy();
+		const disabled = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		shouldFail = true;
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_other_account', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const clearedOnFailure = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		assert.deepStrictEqual({ denied, allowed, disabled, clearedOnFailure }, {
+			denied: 'requireSSOUnsatisfied',
+			allowed: 'allowed',
+			disabled: 'disabled',
+			clearedOnFailure: undefined,
+		});
+	});
+
+	test('clears advertised policy without refetch loop on invalidation and supersedes stalled lookups', async () => {
+		const refreshed = store.add(new Emitter<{ readonly githubToken: string; readonly context: undefined }>());
+		let lookupCount = 0;
+		let stallNextLookup = false;
+		const stalledLookup = new DeferredPromise<readonly string[] | undefined>();
+		const instantiation = store.add(new TestInstantiationService());
+		const copilotProvider = new class extends mock<IAgent>() {
+			override getProtectedResources() {
+				return [{ resource: 'https://api.github.com', scopes_supported: ['read:user'] }];
+			}
+			override async authenticate(): Promise<boolean> { return true; }
+			override async getRemoteControlManagedSettings(): Promise<Record<string, unknown> | undefined> {
+				return { mode: 'requireSSO', githubDotComOrganizations: ['approved-org'] };
+			}
+		}();
+		const providers = new class extends mock<IAgentHostProviderService>() {
+			override getProvider(id: string): IAgent | undefined {
+				return id === 'copilotcli' ? copilotProvider : undefined;
+			}
+		}();
+		const copilotApi = new class extends mock<ICopilotApiService>() {
+			override readonly onDidRefreshCopilotUser = refreshed.event;
+			override async resolveOrganizationLogins(): Promise<readonly string[] | undefined> {
+				lookupCount++;
+				if (stallNextLookup) {
+					return stalledLookup.p;
+				}
+				return ['approved-org'];
+			}
+		}();
+		const { host, authentication, rootValues } = createHost(instantiation, undefined, providers, undefined, 'stable', undefined, copilotApi);
+
+		await authentication.authenticate({ resource: 'https://api.github.com', token: 'gho_a', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const initial = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		const lookupsAfterInitial = lookupCount;
+
+		// Unrelated token invalidation leaves the current advertisement intact.
+		refreshed.fire({ githubToken: 'gho_other', context: undefined });
+		const afterUnrelated = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		// Current token invalidation clears the advertisement without triggering a refetch.
+		refreshed.fire({ githubToken: 'gho_a', context: undefined });
+		const afterInvalidation = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		const lookupsAfterInvalidation = lookupCount;
+
+		// A stalled lookup does not block sign-out from clearing the advertised state immediately.
+		await host.refreshAdvertisedPolicy();
+		stallNextLookup = true;
+		const pending = host.refreshAdvertisedPolicy();
+		await authentication.authenticate({ resource: 'https://api.github.com', token: '', scopes: ['read:user'] }, [copilotProvider]);
+		await host.refreshAdvertisedPolicy();
+		const afterSignOutWhileStalled = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+		await stalledLookup.complete(['approved-org']);
+		await pending;
+		const afterStalledResolves = readGitHubEnvironmentsHostPolicy(rootValues[GITHUB_ENVIRONMENTS_POLICY_KEY]);
+
+		assert.deepStrictEqual({
+			initial,
+			afterUnrelated,
+			afterInvalidation,
+			refetchedOnInvalidation: lookupsAfterInvalidation > lookupsAfterInitial,
+			afterSignOutWhileStalled,
+			afterStalledResolves,
+		}, {
+			initial: 'allowed',
+			afterUnrelated: 'allowed',
+			afterInvalidation: undefined,
+			refetchedOnInvalidation: false,
+			afterSignOutWhileStalled: undefined,
+			afterStalledResolves: undefined,
 		});
 	});
 });

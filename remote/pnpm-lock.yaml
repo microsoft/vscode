@@ -229,8 +229,8 @@ importers:
         specifier: ^1.4.6
         version: 1.4.6
       '@vscode/proxy-agent':
-        specifier: ^0.46.0
-        version: 0.46.0
+        specifier: ^0.47.0
+        version: 0.47.0
       '@vscode/ripgrep-universal':
         specifier: ^1.18.0
         version: 1.18.0
@@ -610,8 +610,8 @@ packages:
   '@vscode/native-watchdog@1.4.6':
     resolution: {integrity: sha512-C2hsQFVYF2hBv7sa7OztRBimrMsEofGNh/lYs7MIPpKdhyJpYSpDb5iu/bilgLqSO61PLBCJ5xw6iFI21LI+9Q==}
 
-  '@vscode/proxy-agent@0.46.0':
-    resolution: {integrity: sha512-d0xcQk+gYcZtkdKz3FL4XLdVEA1VPa2XsHvRFtChx5rSPHY0OGajwhrbhZw2gp0+KhUvyD6dRNvDyge6FUVSrg==}
+  '@vscode/proxy-agent@0.47.0':
+    resolution: {integrity: sha512-TEIpPCMoJ76sguNFW62d3b+8KPyU00UqZQhQDUQ7vk23Nbc5TJkIGfkpJXxnDmu72WdWnHylO3wUg4bNHXfUgA==}
     engines: {node: '>=22.15.0'}
 
   '@vscode/ripgrep-universal@1.18.0':
@@ -967,8 +967,8 @@ packages:
   tunnel-agent@0.6.0:
     resolution: {integrity: sha512-McnNiV1l8RYeY8tBgEpuodCC1mLUdbSN+CYBL7kJsJNInOP8UjDDEwdk6Mw60vdLLrr5NHKZhMAOSrR2NZuQ+w==}
 
-  undici@7.30.2:
-    resolution: {integrity: sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==}
+  undici@7.30.5:
+    resolution: {integrity: sha512-i3Q7zyqV+qOwVSWUtILr0mXTQt0oUevFobbyCKiQ2MZKgYufbel4+RtdTcfvFt89g0kIaLkTzuYsNZNrUNnwHA==}
     engines: {node: '>=20.18.1'}
 
   universalify@2.0.1:
@@ -1192,7 +1192,7 @@ snapshots:
 
   '@vscode/native-watchdog@1.4.6': {}
 
-  '@vscode/proxy-agent@0.46.0':
+  '@vscode/proxy-agent@0.47.0':
     dependencies:
       '@tootallnate/once': 3.0.1
       agent-base: 7.1.1
@@ -1200,7 +1200,7 @@ snapshots:
       http-proxy-agent: 7.0.0
       https-proxy-agent: 7.0.2
       socks-proxy-agent: 8.0.4
-      undici: 7.30.2
+      undici: 7.30.5
     optionalDependencies:
       '@vscode/windows-ca-certs': 0.3.4
     transitivePeerDependencies:
@@ -1562,7 +1562,7 @@ snapshots:
     dependencies:
       safe-buffer: 5.2.1
 
-  undici@7.30.2: {}
+  undici@7.30.5: {}
 
   universalify@2.0.1: {}
 

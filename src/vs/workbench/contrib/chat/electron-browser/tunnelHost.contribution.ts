@@ -85,6 +85,7 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 	private _status: TunnelStatus = { type: 'uninitialized' };
 	private _hasReceivedMode = false;
 	private _hasReceivedStatus = false;
+	private _hasLoadedMode = false;
 
 	constructor(
 		@IContextKeyService contextKeyService: IContextKeyService,
@@ -101,7 +102,9 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		this._register(autorun(reader => {
 			this.missionControlSharingService.state.read(reader);
 			this.missionControlSharingService.enabled.read(reader);
+			this.missionControlSharingService.nextToDevTunnel.read(reader);
 			void this._enforceSharingBackend();
+			void this._enforceNextToDevTunnel();
 			this._updateSharingContext();
 		}));
 		this._register(this.configurationService.onDidChangeConfiguration(e => {
@@ -117,8 +120,10 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		}));
 		this._register(this.remoteTunnelService.onDidChangeMode(mode => {
 			this._hasReceivedMode = true;
+			this._hasLoadedMode = true;
 			this._mode = mode;
 			void this._enforceSharingBackend();
+			void this._enforceNextToDevTunnel();
 			this._updateSharingContext();
 		}));
 
@@ -143,7 +148,9 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 		if (!this._hasReceivedStatus) {
 			this._status = status;
 		}
+		this._hasLoadedMode = true;
 		void this._enforceSharingBackend();
+		void this._enforceNextToDevTunnel();
 		this._updateSharingContext();
 	}
 
@@ -172,6 +179,31 @@ export class TunnelHostContribution extends Disposable implements IWorkbenchCont
 
 	private _shouldStopDevTunnel(): boolean {
 		return this._mode.active && this._usesGitHubEnvironment() && (!this._mode.secondary || !this.missionControlSharingService.enabled.get());
+	}
+
+	/**
+	 * A GitHub environment shared next to the Dev Tunnel turns off with it. Choosing GitHub Environments changes the
+	 * method before it stops the tunnel, which keeps the GitHub environment.
+	 */
+	private async _enforceNextToDevTunnel(): Promise<void> {
+		if (!this._shouldWithdrawGitHubEnvironment()) {
+			return;
+		}
+		// Another window may have chosen GitHub Environments, keeping the GitHub environment, before this window read the setting.
+		try {
+			await this.configurationService.reloadConfiguration(ConfigurationTarget.USER);
+		} catch (error) {
+			this.logService.warn('Failed to reload the sharing method before withdrawing the GitHub environment', error);
+		}
+		if (!this._store.isDisposed && this._shouldWithdrawGitHubEnvironment()) {
+			void this.missionControlSharingService.setEnabled(false).catch(error => {
+				this.logService.error('Failed to withdraw the GitHub environment shared next to the Dev Tunnel', error);
+			});
+		}
+	}
+
+	private _shouldWithdrawGitHubEnvironment(): boolean {
+		return this._hasLoadedMode && !this._mode.active && !this._usesGitHubEnvironment() && this.missionControlSharingService.nextToDevTunnel.get();
 	}
 
 	/**
@@ -273,7 +305,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
 			scope: ConfigurationScope.APPLICATION,
 			tags: ['experimental'],
 			experiment: { mode: 'auto' },
-			description: localize('chat.remoteConnections.offerDevTunnel', "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. Dev Tunnel is still offered while it shares this computer."),
+			description: localize('chat.remoteConnections.offerDevTunnel', "Controls whether the Agents window's Remote Connections menu and the Remote Environments editor offer Dev Tunnel as a connection method when GitHub Environments can be chosen. When off, they show a switch that shares this computer as a GitHub environment, and turning it off also stops a Dev Tunnel that shares this computer."),
 		},
 	},
 });

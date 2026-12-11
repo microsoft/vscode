@@ -55,6 +55,7 @@ import { CancellationToken } from '../../../../base/common/cancellation.js';
 import { URI } from '../../../../base/common/uri.js';
 import { CustomizationCountWidget } from '../../../../workbench/contrib/sessions/browser/customizationCountWidget.js';
 import { IAgentHostCustomizationService } from '../../../../workbench/contrib/chat/browser/agentSessions/agentHost/agentHostCustomizationService.js';
+import { CustomizationsPanelAvailableContext, OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID } from '../../customizationsPanel/common/customizationsPanelConstants.js';
 
 /**
  * Per-section context key indicating whether the active harness exposes
@@ -392,6 +393,7 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				await openCustomizationOverviewPage(editorService, harnessService, activeChatSessionService, workspaceService, { migration: !!hint }, resource);
 			}
 		}));
+		const chatInputWhen = ContextKeyExpr.and(ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.inQuickChat.negate(), ChatContextKeys.currentlyEditing.negate());
 		for (const menu of [Menus.SidebarCustomizationsEntryPoint, MenuId.ChatExecute]) {
 			const sidebar = menu === Menus.SidebarCustomizationsEntryPoint;
 			const input = menu === MenuId.ChatExecute;
@@ -405,14 +407,25 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				},
 				group: 'navigation',
 				order: input ? -12 : 6,
+				// Where the Customizations panel can open, the chat input button opens it instead (registered below).
 				when: input
-					? ContextKeyExpr.and(when, ChatContextKeys.location.isEqualTo(ChatAgentLocation.Chat), ChatContextKeys.inQuickChat.negate(), ChatContextKeys.currentlyEditing.negate())
+					? ContextKeyExpr.and(when, chatInputWhen, CustomizationsPanelAvailableContext.negate())
 					: when,
 			}));
 			this._register(actionViewItemService.register(menu, openCustomizations, (action, options, scopedInstantiationService) => action instanceof MenuItemAction
 				? scopedInstantiationService.createInstance(SessionsCustomizationsActionViewItemFactory).create(action, options, input ? 'chatInput' : sidebar ? 'sidebar' : 'chatToolbar')
 				: undefined, undefined));
 		}
+		this._register(MenuRegistry.appendMenuItem(MenuId.ChatExecute, {
+			command: {
+				id: OPEN_CUSTOMIZATIONS_PANEL_COMMAND_ID,
+				title: localize('mcpServersPanelEntryPoint', "MCP Servers"),
+				icon: Codicon.tools,
+			},
+			group: 'navigation',
+			order: -12,
+			when: ContextKeyExpr.and(ChatContextKeys.enabled, ChatCustomizationsInChatInputContext, chatInputWhen, CustomizationsPanelAvailableContext),
+		}));
 
 		// Per-section visibility context keys, kept in sync with the active
 		// harness's `hiddenSections`. Each customization action's menu entry

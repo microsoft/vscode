@@ -7,7 +7,7 @@ import { isMessageHiddenFromTranscript, isMessageRequestHiddenFromTranscript, re
 import { withoutAgentMessageDelegationMeta } from '../../../../../../platform/agentHost/common/meta/agentMessageDelegationMeta.js';
 import { readUsageInfoMeta, readAgentContextUsage, readChatUsage } from '../../../../../../platform/agentHost/common/meta/agentUsageMeta.js';
 import { status } from '../../../../../../base/browser/ui/aria/aria.js';
-import { Delayer, disposableTimeout, raceCancellation, raceCancellationError } from '../../../../../../base/common/async.js';
+import { Delayer, disposableTimeout, raceCancellation, raceCancellationError, RunOnceScheduler } from '../../../../../../base/common/async.js';
 import { decodeBase64, encodeBase64, VSBuffer } from '../../../../../../base/common/buffer.js';
 import { CancellationToken, CancellationTokenSource } from '../../../../../../base/common/cancellation.js';
 import { CancellationError, getErrorCode, getErrorMessage, isCancellationError } from '../../../../../../base/common/errors.js';
@@ -158,6 +158,7 @@ import { ChatMode } from '../../../common/chatModes.js';
 import { CHAT_SUBAGENT_RESOURCE_QUERY_PARAM, ChatAgentLocation, ChatConfiguration, ChatModeKind, getAgentHostSessionResource } from '../../../common/constants.js';
 import { readAgentCustomizationMeta } from '../../../../../../platform/agentHost/common/meta/agentCustomizationMeta.js';
 import { normalizeAgentHostApprovalConfig } from '../../../common/agentHostConfigPolicy.js';
+import { AgentHostSandboxSource } from '../../../../../services/agentHost/common/agentHostSandboxSource.js';
 import { IChatEditingService } from '../../../common/editing/chatEditingService.js';
 import { IChatSessionReviewPreferencesService } from '../../../common/editing/chatSessionReviewPreferences.js';
 import { HIDE_AUTO_EXPLAINABILITY_TREATMENT } from '../../../common/chatAutoModeExplainability.js';
@@ -204,6 +205,7 @@ import { toolDataToDefinition } from './agentHostToolUtils.js';
 import { IAgentHostUntitledProvisionalSessionService } from './agentHostUntitledProvisionalSessionService.js';
 import { IAgentHostImportConversation, IAgentHostImportConversationStore } from './agentHostImportConversationStore.js';
 import { activeTurnToProgress, appendToolOutput, BOOLEAN_TRUE_OPTION_ID, canOwnSubagentChat, chatUsageToSessionCost, completedToolCallToEditParts, completedToolCallToSerialized, containsAutomaticReplyAnswer, convertProtocolAnswers, createInputRequestCarousel, createShellAuthenticationCarousel, getShellAuthenticationAnswer, createInputRequestPlanReview, finalizeToolInvocation, formatTurnResponseDetails, getAgentHostActivityProgressId, getElicitationInputRequestPresentation, getTerminalContent, isEmptyFormInputRequest, isModelRouterDecisionPart, isModelRouterPickSettled, previousModelRouted, readModelRouterDecision, isSubagentTool, makeAhpTerminalToolSessionId, messageAttachmentsToVariableData, messageToRequestOrigin, messageToRequestSource, messageToVariableData, parseAhpTerminalToolSessionId, reasoningPartToThinking, rewriteAgentHostLinkTarget, shouldObserveSubagentChat, stringOrMarkdownToString, systemNotificationToChatPart, toolCallAuthenticationServer, toolCallStateToInvocation, toolCallStateToPreparedInvocation, toolCallStateToStreamingInvocation, toolCallToResponseMarkdown, turnsToHistory, turnToResponseDetails, turnToResultMetadata, updateRunningToolSpecificData, updateStreamingToolInvocation, usageInfoToAutoModeResolution, usageInfoToChatUsage, usageInfoToQuotas, type IAgentHostToolInvocationOptions, type ITurnModelInfo, type TurnModelLookup } from './stateToProgressAdapter.js';
+import { ChatQuestionCarouselData } from '../../../common/model/chatProgressTypes/chatQuestionCarouselData.js';
 import { isCopilotHydraFusionModelId } from '../../../../../../platform/agentHost/common/copilotCliConfig.js';
 import { getFusionAutoModeTierLabel } from '../../../../../../platform/agentHost/common/autoModeTiers.js';
 import { getFusionTierLabel } from '../../widget/input/modelPicker/modelPickerPresentation.js';
@@ -211,6 +213,8 @@ import { findSameModel } from '../../widget/input/chatInputModelUtils.js';
 import { autoAuthenticateMcpServer, agentHostMcpServerId, modelRequiresAgentAuthentication } from './agentHostAuth.js';
 import { AgentHostSubagentProgress, isUnstartedSubagent } from './agentHostSubagentProgress.js';
 import { ICanvasOwner } from '../../../../../common/canvasReference.js';
+import { AgentHostNextActionPrediction, shipsAgentHostNextActionPrediction } from './agentHostNextActionPrediction.js';
+import { readNextActionSuggestion, withNextActionSuggestion, type INextActionSuggestionTake } from '../../../../../../platform/agentHost/common/meta/agentNextActionPredictionMeta.js';
 export { toolDataToDefinition };
 
 /**
@@ -516,6 +520,8 @@ function getSubagentTiming(state: ISessionWithDefaultChat): { startedAt: number 
 	const endedAt = ends.length > 0 ? Math.max(...ends) : undefined;
 	return { startedAt, duration: endedAt !== undefined ? Math.max(0, endedAt - startedAt) : undefined };
 }
+
+const NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS = 400;
 
 function requestMessage(text: string, attachments: readonly MessageAttachment[] | undefined, metadata: Record<string, unknown> | undefined, isSystemInitiated: boolean | undefined, origin?: IChatAgentRequest['agentHostMessageOrigin']): Message {
 	return {
@@ -1465,7 +1471,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	static readonly QUEUED_TURN_HANDOFF_MS = 10_000;
 
 	private readonly _activeSessions = new ResourceMap<AgentHostChatSession>();
+	private readonly _sandboxSource: AgentHostSandboxSource;
 	private readonly _chatURIsBySessionResource = new ResourceMap<string>();
+	private readonly _nextActionPrediction: AgentHostNextActionPrediction | undefined;
+	private readonly _nextActionPredictionBindings = this._register(new DisposableResourceMap());
 	/** Per-session subscription to chat model pending request changes. */
 	private readonly _pendingMessageSubscriptions = this._register(new DisposableResourceMap());
 	private readonly _remotePendingMessageProjections = new ResourceSet();
@@ -1663,6 +1672,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 	) {
 		super();
 		this._config = config;
+		this._sandboxSource = this._instantiationService.createInstance(AgentHostSandboxSource);
 		const workingSetEnabled = observableConfigValue(ChatConfiguration.EditorWorkingSetEnabled, false, this._configurationService);
 		const reviewEnabled = derived(reader => workingSetEnabled.read(reader) && reviewPreferences.keepUndoEnabled.read(reader));
 		this._register(autorun(reader => {
@@ -1675,6 +1685,10 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			this._canvases = { provider, available: config.supportsCanvasPresentation };
 		}
 		this._localModels = this._register(this._instantiationService.createInstance(AgentHostLocalModelSupport, config.connection, config.sessionType));
+		// Only the Copilot runtime predicts, on the host's custom channels.
+		this._nextActionPrediction = isCopilotAgentHostProvider(config.provider) && config.connection.subscribeCustomChannel && shipsAgentHostNextActionPrediction()
+			? this._register(this._instantiationService.createInstance(AgentHostNextActionPrediction, config.connection))
+			: undefined;
 
 		const readHideAutoExplainability = () => assignmentService.getTreatment<boolean>(HIDE_AUTO_EXPLAINABILITY_TREATMENT)
 			.then(hidden => this._hideAutoExplainability.set(hidden === true, undefined))
@@ -2220,6 +2234,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					this._surfacedMcpAuthServers.delete(sessionResource);
 					const chatURI = this._chatURIsBySessionResource.get(sessionResource);
 					this._chatURIsBySessionResource.delete(sessionResource);
+					this._nextActionPredictionBindings.deleteAndDispose(sessionResource);
 					this._releaseChatSessionSubscriptions(resolvedSession.toString(), chatURI);
 				},
 				() => {
@@ -2485,6 +2500,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 					...this._config.resolveInitialSessionConfig?.(request.sessionResource),
 					...request.agentHostSessionConfig,
 				};
+				// Creation already recorded the session's sandbox source; replaying draft config on an existing session must not overwrite it.
+				delete sessionConfig[SessionConfigKey.SandboxSource];
 				// A draft is offered the worktree folders before the host knows its folders; the created session may not be
 				for (const key of [SessionConfigKey.WorktreeFolders, SessionConfigKey.WorktreeFolderBranches]) {
 					if (existingState.config && !Object.hasOwn(existingState.config.schema.properties, key)) {
@@ -2717,6 +2734,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		return modeInstructions?.uri ? this._config.connection.resourceUris.toAgentHost(fromAgentHostUri(modeInstructions.uri)).toString() : undefined;
 	}
 
+	/** A pending message's suggestion, decided once when this window queues it: re-syncs must not change the message. */
+	private readonly _nextActionSuggestionByPendingId = new Map<string, INextActionSuggestionTake | null>();
+
+	/** Only a message this window is queueing now is attributed here; one the host already has keeps its own. */
+	private _withNextActionSuggestion(sessionResource: URI, pendingId: string, text: string, known: boolean, metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+		const key = JSON.stringify([sessionResource.toString(), pendingId]);
+		let take = this._nextActionSuggestionByPendingId.get(key);
+		if (take === undefined) {
+			take = readNextActionSuggestion(metadata) ?? (known ? undefined : this._nextActionPrediction?.attributionFor(sessionResource, text)) ?? null;
+			this._nextActionSuggestionByPendingId.set(key, take);
+			if (this._nextActionSuggestionByPendingId.size > 256) {
+				this._nextActionSuggestionByPendingId.delete(this._nextActionSuggestionByPendingId.keys().next().value!);
+			}
+		}
+		return take ? withNextActionSuggestion(metadata, take) : metadata;
+	}
+
 	/**
 	 * Diffs the chat model's pending requests against the protocol state in
 	 * `_clientState` and dispatches Set/Removed/Reordered actions as needed.
@@ -2749,7 +2783,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			const model = this._createModelSelection(p.sendOptions.userSelectedModelId, p.sendOptions.userSelectedModelConfiguration);
 			const previousMessage = previousMessages.get(p.request.id);
 			const isSystemInitiated = p.request.isSystemInitiated ?? p.sendOptions.isSystemInitiated;
-			const metadata = p.sendOptions.metadata ?? previousMessage?._meta;
+			const metadata = this._withNextActionSuggestion(sessionResource, p.request.id, p.request.message.text, isSystemInitiated || !!previousMessage, p.sendOptions.metadata ?? previousMessage?._meta);
 			const roundTripMetadata = previousMessage && previousMessage.text !== p.request.message.text ? withoutAgentMessageDelegationMeta(metadata) : metadata;
 			// Requests projected from another client carry no mode, so they keep the agent the host already has.
 			const modeInfo = p.request.modeInfo ?? p.sendOptions.modeInfo;
@@ -2980,6 +3014,9 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 	private _setChatURI(sessionResource: URI, chatURI: string): void {
 		this._chatURIsBySessionResource.set(sessionResource, chatURI);
+		if (this._nextActionPrediction) {
+			this._nextActionPredictionBindings.set(sessionResource, this._nextActionPrediction.bind(sessionResource, chatURI));
+		}
 	}
 
 	private _getChatURI(sessionResource: URI): string {
@@ -3960,6 +3997,23 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		onFailureStage('prepareTurn');
+		// Ensure this profile's sandboxBySource entry exists on the host (recreating it if missing) before the turn runs.
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				if (pendingSync && typeof pendingSync !== 'string') {
+					await raceCancellationError(pendingSync, cancellationToken);
+					if (this._isInvocationAbandoned(cancellationToken)) {
+						return;
+					}
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before turn', error);
+			}
+		}
 		// Synchronous, so the turn dispatched next observes the current script.
 		this._shellInitSynchronizer.reconcile(session);
 		if (request.acceptedConfirmationData?.some(isResumeTurnConfirmationData)) {
@@ -4067,12 +4121,14 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 
 		// Dispatch session/turnStarted — the server will call sendMessage on
 		// the provider as a side effect.
+		const metadata = request.isSystemInitiated || readNextActionSuggestion(request.metadata) ? request.metadata
+			: withNextActionSuggestion(request.metadata, this._nextActionPrediction?.attributionFor(request.sessionResource, request.message));
 		const turnAction: ChatTurnStartedAction = {
 			type: ActionType.ChatTurnStarted,
 			turnId,
 			startedAt: new Date().toISOString(),
 			message: withMessageHiddenFromTranscript({
-				...requestMessage(request.message, messageAttachments, request.metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
+				...requestMessage(request.message, messageAttachments, metadata, request.isSystemInitiated, request.agentHostMessageOrigin),
 				...(selectedModel ? { model: selectedModel } : {}),
 				...(requestedAgentUri ? { agent: { uri: requestedAgentUri } } : {}),
 			}, request.hideFromTranscript),
@@ -5820,6 +5876,39 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}));
 	}
 
+	/**
+	 * Shares the answers the user types in a carousel with the host as drafts, while the host serves the chat's Next Action
+	 * Prediction. Returns the ids of the questions whose draft the host holds.
+	 */
+	private _syncAnswerDrafts(carousel: ChatQuestionCarouselData, part$: IObservable<InputRequestResponsePart>, store: DisposableStore, opts: IObserveTurnOptions): () => readonly string[] {
+		const requestId = part$.get().request.id;
+		const sent = new Map<string, string>();
+		const pending = new Map<string, string>();
+		const scheduler = store.add(new RunOnceScheduler(() => {
+			for (const [questionId, text] of pending) {
+				if ((sent.get(questionId) ?? '') === text || part$.get().response !== undefined) {
+					continue;
+				}
+				sent.set(questionId, text);
+				this._dispatchAction(opts.backendSession, {
+					type: ActionType.ChatInputAnswerChanged,
+					requestId,
+					questionId,
+					answer: text ? { state: ChatInputAnswerState.Draft, value: { kind: ChatInputAnswerValueKind.Text, value: text } } : undefined,
+				}, opts.chatURI);
+			}
+			pending.clear();
+		}, NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS));
+		carousel.onDidChangeAnswerText = (questionId, text) => {
+			if (part$.get().response === undefined && this._nextActionPrediction?.isServed(opts.sessionResource)) {
+				pending.set(questionId, text);
+				scheduler.schedule();
+			}
+		};
+		store.add(toDisposable(() => carousel.onDidChangeAnswerText = undefined));
+		return () => [...sent].filter(([, text]) => !!text).map(([questionId]) => questionId);
+	}
+
 	private _setupInputRequestPart(
 		part$: IObservable<InputRequestResponsePart>,
 		store: DisposableStore,
@@ -5860,6 +5949,7 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		}
 
 		const carousel = createInputRequestCarousel(inputReq, this._config.connectionAuthority);
+		const draftedQuestions = this._syncAnswerDrafts(carousel, part$, store, opts);
 		opts.sink([carousel]);
 
 		let completedFromServer = false;
@@ -5893,7 +5983,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 				return;
 			}
 			const completed: ChatInputCompletedAction = result.answers
-				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: convertCarouselAnswers(result.answers, inputReq.questions) }
+				// A question with a draft the host holds that the user skipped is skipped, not answered with its draft.
+				? { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Accept, answers: { ...Object.fromEntries(draftedQuestions().map(id => [id, { state: ChatInputAnswerState.Skipped }])), ...convertCarouselAnswers(result.answers, inputReq.questions) } }
 				: { type: ActionType.ChatInputCompleted, requestId: inputReq.id, response: ChatInputResponseKind.Cancel };
 			// The same completions follow cancellation, disposal, and answers submitted for the person.
 			this._config.connection.dispatch(opts.chatURI, carousel.submittedByUser ? withHumanChatInputResponse(completed) : completed);
@@ -7511,6 +7602,25 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		if (this._isInvocationAbandoned(cancellationToken)) {
 			throw new CancellationError();
 		}
+		if (this._config.provider === COPILOT_CLI_AGENT_PROVIDER_ID) {
+			try {
+				const pendingSync = this._sandboxSource.sync(this._config.connection);
+				const sandboxSource = typeof pendingSync === 'string' || pendingSync === undefined
+					? pendingSync
+					: await raceCancellationError(pendingSync, cancellationToken);
+				if (this._isInvocationAbandoned(cancellationToken)) {
+					throw new CancellationError();
+				}
+				if (sandboxSource && !config?.[SessionConfigKey.SandboxSource]) {
+					config = { ...config, [SessionConfigKey.SandboxSource]: sandboxSource };
+				}
+			} catch (error) {
+				if (isCancellationError(error)) {
+					throw error;
+				}
+				this._logService.error('[AgentHost] Failed to sync profile sandbox settings before creating session', error);
+			}
+		}
 		if (config && Object.keys(config).length > 0) {
 			const resolved = await raceCancellationError(this._config.connection.resolveSessionConfig({
 				provider: this._config.provider,
@@ -7843,7 +7953,8 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 		};
 		store.add(autorun(reader => {
 			const state = inputModel.state.read(reader);
-			delayer.trigger(() => syncDraft(state)).catch(() => { /* delayer disposed */ });
+			const delay = this._nextActionPrediction?.isServed(sessionResource) ? NEXT_ACTION_PREDICTION_DRAFT_SYNC_DEBOUNCE_MS : undefined;
+			delayer.trigger(() => syncDraft(state), delay).catch(() => { /* delayer disposed */ });
 		}));
 		store.add(chatSubscription.onDidChange(() => {
 			const remoteDraft = readRemoteDraft();
@@ -7864,15 +7975,30 @@ export class AgentHostSessionHandler extends Disposable implements IChatSessionC
 			);
 			// Compare the applied input, not a potentially lossy protocol round trip.
 			if (modelChanged || !equals(inputContent(syncedInputState), inputContent(localState))) {
-				// The pending outbound debounce will publish the local edit (last writer wins). An agent
-				// selected elsewhere (another client, or the host) still applies unless this composer
-				// changed its agent too, so the local edit is published with the new agent.
-				const syncedAgent = draftState.synced?.agent?.uri;
-				if (remoteDraft && remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent) {
-					const mode = this._draftToInputState(sessionResource, remoteDraft)?.mode;
-					draftState.applyRemote(remoteDraft);
-					if (mode) {
-						inputModel.setState({ mode });
+				// Publish the pending local edit with incoming selections, unless this composer changed them too.
+				if (remoteDraft) {
+					const syncedAgent = draftState.synced?.agent?.uri;
+					const takeAgent = remoteDraft.agent?.uri !== syncedAgent && this._inputStateToDraft(sessionResource, localState)?.agent?.uri === syncedAgent;
+					const takeModel = !modelChanged && remoteDraft.model !== undefined && !equals(remoteDraft.model, draftState.synced?.model);
+					if (takeAgent || takeModel) {
+						const remote = this._draftToInputState(sessionResource, remoteDraft);
+						const mode = takeAgent ? remote?.mode : undefined;
+						const model = takeModel ? remote?.selectedModel : undefined;
+						if (mode || model) {
+							const selection = {
+								...(mode ? { mode } : {}),
+								...(model ? {
+									selectedModel: { identifier: model.identifier, metadata: model.metadata },
+									modelConfiguration: model.modelConfiguration,
+									modelConfigurationIsTransient: false,
+								} : {}),
+							};
+							draftState.applyRemote(remoteDraft);
+							if (syncedInputState) {
+								syncedInputState = { ...syncedInputState, ...selection };
+							}
+							inputModel.setState(selection);
+						}
 					}
 				}
 				return;
