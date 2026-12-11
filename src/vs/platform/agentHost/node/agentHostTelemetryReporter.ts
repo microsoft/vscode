@@ -2041,7 +2041,7 @@ export class AgentHostTelemetryReporter {
 		this._telemetryService.publicLog2<IAgentHostExecutionModeChangedEvent, IAgentHostExecutionModeChangedClassification>('agentHost.executionModeChanged', {
 			...toInitiatorTelemetry(clientContext),
 			...this._copilotTelemetryContext(provider),
-			provider: provider,
+			provider,
 			agentSessionId: AgentSession.id(session),
 			isSubagentSession: isSubagentSession(session),
 			previousMode,
@@ -2060,7 +2060,7 @@ export class AgentHostTelemetryReporter {
 			...toInitiatorTelemetry(clientContext),
 			...this._copilotTelemetryContext(provider),
 			schemaVersion: 1,
-			provider: provider,
+			provider,
 			agentSessionId: AgentSession.id(session),
 			extensionSource,
 		});
@@ -2081,7 +2081,7 @@ export class AgentHostTelemetryReporter {
 		const sessionUri = owner;
 		this._telemetryService.publicLog2<IAgentHostUserMessageSentEvent, IAgentHostUserMessageSentClassification>('agentHost.userMessageSent', {
 			...telemetryContext,
-			provider: provider,
+			provider,
 			isOtelEnabled: this._otelService.enabled,
 			hostLaunchKind: clientContext.hostLaunchKind,
 			initiatorClientId: clientId,
@@ -2119,7 +2119,7 @@ export class AgentHostTelemetryReporter {
 
 	sessionCreated(provider: string | undefined, clientContext: IAgentHostClientTelemetryContext): void {
 		this._telemetryService.publicLog2<AgentHostSessionCreatedEvent, AgentHostSessionCreatedClassification>('agentHost.sessionCreated', {
-			provider: provider,
+			provider,
 			...toInitiatorTelemetry(clientContext),
 		});
 	}

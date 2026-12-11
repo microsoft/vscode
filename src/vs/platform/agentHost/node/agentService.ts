@@ -7151,7 +7151,7 @@ export class AgentService extends Disposable implements IAgentService {
 
 		// Resolve host-owned isolation before provider creation. Providers such as
 		// Codex may schedule eager prewarming from createSession; marking a
-		// worktree session pending first prevents that prewarm from
+		// client-chosen worktree session pending first prevents that prewarm from
 		// materializing in the picked folder before the host creates the worktree.
 		const initializeSideEffects = this._sideEffects.initialize();
 		let sessionConfig = await this._resolveCreatedSessionConfig(provider, config);

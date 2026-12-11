@@ -96,20 +96,22 @@ suite('AcpClient', () => {
 	});
 
 	test('answers agent requests with the handler result, MethodNotFound, or InternalError', async () => {
-		const listeners = [
-			client.onRequest('fs/write_text_file', () => ({ result: null })),
-			client.onRequest('fs/read_text_file', () => { throw new Error('outside workspace'); }),
-		];
+		const permission = { sessionId: 's', toolCall: { toolCallId: 'c' }, options: [] };
+		const cancelled = { outcome: { outcome: 'cancelled' } } as const;
+		const answer = client.onRequest('session/request_permission', () => ({ result: cancelled }));
+		const first = await agent.request('session/request_permission', permission);
+		answer.dispose();
+		const failing = client.onRequest('session/request_permission', () => { throw new Error('outside workspace'); });
 		assert.deepStrictEqual([
-			await agent.request('fs/write_text_file', { sessionId: 's', path: '/w/a.txt', content: 'x' }),
+			first,
 			await agent.request('terminal/create', {}),
-			await agent.request('fs/read_text_file', { sessionId: 's', path: '/etc/hosts' }),
+			await agent.request('session/request_permission', permission),
 		], [
-			null,
+			cancelled,
 			{ error: { code: JsonRpcErrorCode.MethodNotFound, message: 'Method not found: terminal/create' } },
 			{ error: { code: JsonRpcErrorCode.InternalError, message: 'outside workspace' } },
 		]);
-		listeners.forEach(listener => listener.dispose());
+		failing.dispose();
 	});
 
 	test('rejects pending requests when the agent exits or the client is disposed', async () => {

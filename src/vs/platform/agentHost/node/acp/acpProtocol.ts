@@ -302,25 +302,6 @@ export interface IAcpRequestPermissionResult {
 	readonly outcome: { readonly outcome: 'cancelled' } | { readonly outcome: 'selected'; readonly optionId: string };
 }
 
-export interface IAcpReadTextFileParams {
-	readonly sessionId: AcpSessionId;
-	readonly path: string;
-	/** 1-based line to start reading from. */
-	readonly line?: number | null;
-	/** Maximum number of lines to read. */
-	readonly limit?: number | null;
-}
-
-export interface IAcpReadTextFileResult {
-	readonly content: string;
-}
-
-export interface IAcpWriteTextFileParams {
-	readonly sessionId: AcpSessionId;
-	readonly path: string;
-	readonly content: string;
-}
-
 // #endregion
 
 // #region Method maps
@@ -346,8 +327,6 @@ export interface IAcpAgentNotifications {
 /** Requests the agent sends to the client: method → [params, result]. */
 export interface IAcpClientRequests {
 	'session/request_permission': [IAcpRequestPermissionParams, IAcpRequestPermissionResult];
-	'fs/read_text_file': [IAcpReadTextFileParams, IAcpReadTextFileResult];
-	'fs/write_text_file': [IAcpWriteTextFileParams, null];
 }
 
 /** Notifications the agent sends to the client. */

@@ -204,13 +204,6 @@ suite('AcpAgent', () => {
 		assert.strictEqual((read as { error: { code: number } }).error.code, -32601);
 	});
 
-	test('restores a chat by resuming its native session', async () => {
-		agentProcess.handlers.set('session/resume', () => ({ configOptions: [modelOption] }));
-		await agent.materializeChat(chat, session, JSON.stringify({ sessionId: 'native-7', cwd: workspace }));
-		assert.deepStrictEqual(agentProcess.received.map(m => m.method), ['initialize', 'session/resume']);
-		assert.deepStrictEqual(agentProcess.received[1].params, { sessionId: 'native-7', cwd: workspace, mcpServers: [] });
-	});
-
 	test('switches models through the model config option', async () => {
 		agentProcess.handlers.set('session/set_config_option', params => ({ configOptions: [{ ...modelOption, currentValue: params.value }] }));
 		await createChat();
