@@ -1988,6 +1988,28 @@ export const enum AgentPermissionKind {
 }
 
 /**
+ * Why a pending confirmation restricts the host's own auto-approval. When
+ * several apply, the provider reports the most restrictive one.
+ */
+export const enum AgentApprovalRequirement {
+	/**
+	 * Organization policy requires a person to confirm. No host rule or
+	 * default approves it, and the prompt offers no persistent grants.
+	 * Copilot reports it for the runtime's managed Shell, Read, Edit and
+	 * Domain selector asks, and for leaving an enforced sandbox.
+	 */
+	Managed = 'managed',
+	/**
+	 * Copilot's Assisted permissions reviewer asked for confirmation. Allow All
+	 * and implicit host defaults do not approve it, except the read defaults
+	 * that Manual permissions apply silently (working directory, attachments
+	 * and the inline chat target), so Assisted is never stricter than Manual
+	 * for those reads. Otherwise only an allow rule the user saved approves it.
+	 */
+	AssistedReview = 'assistedReview',
+}
+
+/**
  * A tool has finished collecting parameters and needs the host to decide
  * whether it should run (or, mid-execution, re-confirm). The host applies
  * auto-approval logic over {@link permissionKind} / {@link permissionPath}
@@ -2028,12 +2050,10 @@ export interface IAgentToolPendingConfirmationSignal {
 	/** Host-only runtime classification that the outstanding shell work is read-only. */
 	readonly shellReadOnly?: true;
 	/**
-	 * Host-only flag requiring the client to show a confirmation instead of applying host auto-approval.
-	 * The runtime currently sets it for managed Shell, Read, Edit, and Domain selector asks.
+	 * Host-only restriction on host auto-approval, and its reason. Absent when
+	 * the host's normal rules and defaults apply.
 	 */
-	readonly managedApprovalRequired?: boolean;
-	/** Host-only requirement for an explicit user decision instead of host auto-approval; only an allow rule the user saved may stand in for it. */
-	readonly requiresUserConfirmation?: true;
+	readonly approvalRequirement?: AgentApprovalRequirement;
 	/**
 	 * Host-only flag indicating that the runtime requested sandbox escalation.
 	 */

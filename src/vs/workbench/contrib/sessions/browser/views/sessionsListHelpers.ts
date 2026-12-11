@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem } from './sessionsListCommon.js';
+import { SessionsGrouping, SessionsSorting, ISessionSection, ISessionSectionWorkspace, ISessionRepository, ISessionShowMore, SessionListItem, isSessionGroupItem, isSessionSection } from './sessionsListCommon.js';
 import { IDelayedHoverOptions } from '../../../../../base/browser/ui/hover/hover.js';
 import { IDisposable } from '../../../../../base/common/lifecycle.js';
 import { IObservable, IReader } from '../../../../../base/common/observable.js';
@@ -25,6 +25,9 @@ import { InboxNotificationPriority } from '../../common/sessionAttentionService.
 import { InboxPriorityOrder } from '../../common/sessionConfig.js';
 import { getSessionWorkspaceFileName, IRecentSessionWorkspace } from '../../../../services/sessions/common/sessionWorkspaces.js';
 import { getSessionInboxPriority, getSessionInboxSection, SessionInboxSection, sessionInboxSections } from '../../common/sessionInbox.js';
+import { ISessionGroupsService } from '../sessionGroupsService.js';
+import { IColorTheme } from '../../../../../platform/theme/common/themeService.js';
+import { getSessionWorkspaceCssColor } from '../../../../services/sessions/common/sessionWorkspaceAppearance.js';
 
 export const NEW_SESSION_SECTION_ID = 'newSession';
 export const AUTOMATIONS_SECTION_ID = 'automations';
@@ -116,7 +119,7 @@ export function getChatStatusCategory(chat: IChat, reader: IReader | undefined, 
 
 export function getSessionOwnStatusCategory(session: ISession, reader: IReader | undefined, failingCI: ReadonlySet<string> | undefined): NestedStatusCategory {
 	const category = getChatStatusCategory(session.mainChat.read(reader), reader);
-	return category !== NestedStatusCategory.NeedsInput && category !== NestedStatusCategory.Failed && category !== NestedStatusCategory.Working && failingCI?.has(session.sessionId)
+	return category > NestedStatusCategory.PullRequestAttention && failingCI?.has(session.sessionId)
 		? NestedStatusCategory.PullRequestAttention
 		: category;
 }
@@ -151,9 +154,9 @@ export function getNestedStatusSummary(chats: readonly IChat[], reader: IReader 
 
 export function getNestedStatusLabel(category: NestedStatusCategory, count: number): string {
 	switch (category) {
-		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} input needed", count);
+		case NestedStatusCategory.NeedsInput: return localize('nestedStatusNeedsInput', "{0} inputs needed", count);
 		case NestedStatusCategory.Failed: return localize('nestedStatusFailed', "{0} failed", count);
-		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PR needs attention", count);
+		case NestedStatusCategory.PullRequestAttention: return localize('nestedStatusPullRequestAttention', "{0} PRs need attention", count);
 		case NestedStatusCategory.Unread: return localize('nestedStatusUnread', "{0} ready to review", count);
 		case NestedStatusCategory.Working: return localize('nestedStatusWorking', "{0} working", count);
 		case NestedStatusCategory.Idle: return localize('nestedStatusIdle', "{0} idle", count);
@@ -227,6 +230,19 @@ export const ENVIRONMENT_SECTION_PREFIX = 'environment:';
 /** Whether a section lists one workspace, repository, or environment and can be reordered among custom groups. */
 export function isSessionGroupingSection(sectionId: string): boolean {
 	return sectionId.startsWith('workspace:') || sectionId.startsWith(REPOSITORY_SECTION_PREFIX) || sectionId.startsWith(ENVIRONMENT_SECTION_PREFIX);
+}
+
+/** A header's stored color for its child guides, leaving unreadable custom colors to the theme. */
+export function getSessionListHeaderGuideColor(element: SessionListItem, groupsService: ISessionGroupsService, theme: IColorTheme): string | undefined {
+	let color: string | undefined;
+	if (isSessionGroupItem(element) && element.comparison === undefined) {
+		color = element.group.color;
+	} else if (isSessionSection(element)) {
+		color = element.workspace
+			? element.workspace.color
+			: element.id.startsWith('workspace:') || element.id.startsWith(ENVIRONMENT_SECTION_PREFIX) ? groupsService.getSectionAppearance(element.id)?.color : undefined;
+	}
+	return getSessionWorkspaceCssColor(color, theme, undefined, 'none');
 }
 
 /** The {@link SessionSectionTypeContext} value of a section: its grouping kind, or its id for the fixed sections. */

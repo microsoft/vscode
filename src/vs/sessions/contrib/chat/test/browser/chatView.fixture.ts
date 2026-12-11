@@ -237,7 +237,7 @@ async function renderStickyProgress(context: ComponentFixtureContext, options: {
 		configureChatPetFixtureFileRoot(context.disposableStore);
 	}
 	const image = options.image
-		? encodeBase64(VSBuffer.wrap(new Uint8Array(await readFixtureBinaryResource(fixtureResourceUri('src/vs/workbench/test/browser/componentFixtures/chat/media/generated-image.png')))))
+		? encodeBase64(VSBuffer.wrap(new Uint8Array(await readFixtureBinaryResource(fixtureResourceUri(new URL('../../../../../workbench/test/browser/componentFixtures/chat/media/generated-image.png', import.meta.url))))))
 		: undefined;
 	let handle: IChatWidgetFixtureHandle | undefined;
 	await renderChatView(context, !!options.background, {

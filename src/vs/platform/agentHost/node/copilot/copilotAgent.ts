@@ -125,7 +125,7 @@ import { AGENT_HOST_TITLE_SOURCE_AUTO, SESSION_CUSTOM_TITLE_KEY, SESSION_CUSTOM_
 import { IAgentHostCompletions } from '../agentHostCompletions.js';
 import { IAgentHostGitService, META_DIFF_BASE_BRANCH } from '../../common/agentHostGitService.js';
 import { withMcpServerLogsChannels, applyMcpServerEnablement, applyMcpServerRuntimeStates, buildMcpTopLevelCustomizationId, findDiscoveredPluginMcpServer, getMcpServerCustomizations, mergeMcpServerCustomizations, type IMcpServerRuntimeState } from '../shared/mcpCustomizationController.js';
-import { readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
+import { readMcpServerConnectorName, readMcpServerSource, readMcpServerSourcePlugin, withMcpServerControllingSettingMeta, withMcpServerSourceMeta } from '../../common/meta/mcpCustomizationMeta.js';
 import { AgentHostGitHubMcpServerEnabledSettingId } from '../../common/agentService.js';
 import { readCustomizationDiscoveryMeta, withCustomizationDiscoveryMeta } from '../../common/meta/customizationDiscoveryMeta.js';
 import { IAgentHostCustomizationEnablementService } from '../agentHostCustomizationEnablementService.js';
@@ -173,6 +173,7 @@ import { createLocalModelRowMeta } from '../../common/meta/localModelStatus.js';
 import { errorCodeForLog, originsOnlyForLog } from '../../common/logRedaction.js';
 import { withSessionInitiator } from '../../common/meta/agentSessionInitiatorMeta.js';
 import { CopilotAgentStartupConfig } from './copilotAgentStartupConfig.js';
+import { collectIndexedSearchDiagnostics, resolveCopilotCacheHome } from './copilotIndexedSearchDiagnostics.js';
 import { ShellManager } from './copilotShellTools.js';
 import { toRestrictedTelemetryEndpoint } from '../agentHostRestrictedTelemetry.js';
 import { isAgentHostTelemetryService } from '../agentHostTelemetryService.js';
@@ -212,6 +213,20 @@ function setCopilotBuiltinGitHubMcpEnvironment(env: Record<string, string | unde
 	deleteEnvironmentVariable(env, COPILOT_ENABLE_BUILTIN_GITHUB_MCP_ENV_VAR);
 	if (enabled) {
 		env[COPILOT_ENABLE_BUILTIN_GITHUB_MCP_ENV_VAR] = 'true';
+	}
+}
+
+/**
+ * Leaves indexed search (tgrep) to the runtime's size-gated `TGREP` feature flag, or turns it off.
+ * When enabled, an explicit `USE_TGREP` inherited from the environment still applies.
+ */
+function setCopilotIndexedSearchEnvironment(env: Record<string, string | undefined>, enabled: boolean): void {
+	if (enabled) {
+		// Indexed search requires the runtime's bundled search, which `createCopilotCliEnvironment` turns off.
+		deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
+	} else {
+		deleteEnvironmentVariable(env, 'USE_TGREP');
+		env['USE_TGREP'] = 'false';
 	}
 }
 
@@ -1065,7 +1080,7 @@ export function rebaseUnder(uri: URI, fromDir: URI, toDir: URI): URI | undefined
 class CopilotChatEntry extends Disposable {
 	constructor(
 		readonly chatSession: CopilotAgentSession,
-		activeClient: ActiveClient,
+		private readonly _activeClient: ActiveClient,
 		/** The chat's own customization anchor set, held so its discovery stays live as long as the chat is. */
 		anchor: IReference<CustomizationAnchor> | undefined,
 		onMcpNotification: Emitter<IMcpNotification>,
@@ -1084,7 +1099,15 @@ class CopilotChatEntry extends Disposable {
 		this._register(chatSession.onDidRejectModelSourceCredential(onDidRejectModelSourceCredential));
 		this._register(chatSession.onDidChangeRuntimePlugins(() => this._onDidChangeRuntimePlugins()));
 		this._register(chatSession.onDidReloadRuntimeContributions(() => this._onDidReloadRuntimeContributions()));
-		this._register(autorun(reader => activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+		this._register(autorun(reader => _activeClient.pluginController.mcpServerStates.set(chatSession.mcpServerStates.read(reader), undefined)));
+	}
+
+	override dispose(): void {
+		// Read before the session's MCP inventory is disposed, so the session keeps its Connectors after this chat.
+		if (!this._store.isDisposed && isAgentChatDefaultChat({ resource: this.chatSession.resourceUri, owner: this.chatSession.ownerRef })) {
+			this._activeClient.retainConnectorMcpServers(this.chatSession.topLevelMcpCustomizations());
+		}
+		super.dispose();
 	}
 
 	/** Applies a runtime plugin change the session reported before this entry subscribed. */
@@ -2053,6 +2076,10 @@ export class CopilotAgent extends Disposable implements IAgent {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ClaudeAdvisor) === true;
 	}
 
+	private _isIndexedSearchEnabled(): boolean {
+		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
+	}
+
 	private _isExecutionSubagentEnabled(): boolean {
 		return this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ExecutionSubagent) === true;
 	}
@@ -2429,6 +2456,7 @@ export class CopilotAgent extends Disposable implements IAgent {
 			this._isModelRouterEnabled(),
 			this._areClientDecisionsEnabled(),
 			normalizeCopilotPolicyHelperFailureMode(this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.PolicyHelperFailureMode)),
+			this._isIndexedSearchEnabled(),
 		);
 	}
 
@@ -2588,7 +2616,57 @@ export class CopilotAgent extends Disposable implements IAgent {
 		if (this._client) {
 			this._logService.info(`[Copilot] Startup config changed (${changed}), restarting CopilotClient`);
 		}
+		if (current.indexedSearch !== previous.indexedSearch) {
+			this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+				this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
+			);
+		}
 		await this._requestClientRestart(`startup config changed: ${changed}`);
+	}
+
+	/**
+	 * Scoped clients otherwise pick up a changed startup config on their chat's next operation, but an idle runtime
+	 * keeps its indexed-search server and its background maintenance until then. Stops idle scoped clients started
+	 * with a different indexed-search value; busy ones are retried when their turn ends. A chat's live session is torn
+	 * down through its chat sequencer, like {@link _disposeSessionWhenIdle}, so this never races an operation on it.
+	 */
+	private async _stopIdleScopedClientsWithStaleIndexedSearch(): Promise<void> {
+		const isStale = (chatKey: string, scoped: ScopedCopilotClient) => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return !this._shutdownPromise && this._scopedClients.get(chatKey) === scoped && !!startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		};
+		const stop = async (chatKey: string, scoped: ScopedCopilotClient) => {
+			this._logService.info(`[Copilot] Stopping idle scoped runtime for ${chatKey} (indexedSearch=${this._isIndexedSearchEnabled()})`);
+			await scoped.stop();
+			if (this._scopedClients.get(chatKey) === scoped) {
+				this._scopedClients.deleteAndDispose(chatKey);
+			}
+		};
+		await Promise.all([...this._scopedClients].map(async ([chatKey, scoped]) => {
+			if (!isStale(chatKey, scoped)) {
+				return;
+			}
+			const session = this._findChatByUri(chatKey);
+			if (!session) {
+				// No registered session: the chat may be creating or resuming one on this client right now. The chat's next
+				// operation replaces the stale client at its credential boundary instead.
+				return;
+			}
+			if (session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents) {
+				return;
+			}
+			await this._queueChat(session.sessionId, session.sessionId, 'stopStaleIndexedSearchRuntime', async () => {
+				if (!isStale(chatKey, scoped) || session.isDisposed || session.hasActiveTurn || session.hasActiveSubagents || this._findSessionBySdkId(session.sessionId) !== session) {
+					return;
+				}
+				const canvasHandoff = session.takeCanvasProjection();
+				if (canvasHandoff) {
+					this._canvasHandoffs.set(session.chatChannelUri, canvasHandoff);
+				}
+				await this._destroyLiveSession(session, true);
+				await stop(chatKey, scoped);
+			});
+		}));
 	}
 
 	/**
@@ -2691,6 +2769,16 @@ export class CopilotAgent extends Disposable implements IAgent {
 						void this._restartIdleSessionAfterUnconfirmedRevocation(session);
 					}
 				}
+			});
+		}
+		if ([...this._scopedClients.values()].some(scoped => {
+			const startup = scoped.client && this._scopedClientStartup.get(scoped.client);
+			return startup && startup.config.indexedSearch !== this._isIndexedSearchEnabled();
+		})) {
+			queueMicrotask(() => {
+				this._stopIdleScopedClientsWithStaleIndexedSearch().catch(err =>
+					this._logService.error('[Copilot] Failed to stop idle scoped runtimes after an indexed search change', err)
+				);
 			});
 		}
 		if (this._pendingClientRestartReasons.size === 0) {
@@ -6146,10 +6234,11 @@ export class CopilotAgent extends Disposable implements IAgent {
 				delete env['RUBBER_DUCK_AGENT'];
 			}
 
-			// Let the SDK's TGREP feature flag select indexed search for eligible repositories.
-			deleteEnvironmentVariable(env, 'USE_TGREP');
-			deleteEnvironmentVariable(env, 'USE_BUILTIN_RIPGREP');
-			this._logService.info('[Copilot] Enabled repository-size-gated tgrep indexed search');
+			// Let the SDK's TGREP feature flag select indexed search for eligible repositories, unless the user opted out.
+			setCopilotIndexedSearchEnvironment(env, startupConfig.indexedSearch);
+			this._logService.info(startupConfig.indexedSearch
+				? '[Copilot] Enabled repository-size-gated tgrep indexed search'
+				: '[Copilot] Disabled tgrep indexed search');
 
 			// Keep the SDK wrapper and native module paired within the bundled platform
 			// package. Only the runtime executable can be explicitly overridden.
@@ -6663,6 +6752,22 @@ export class CopilotAgent extends Disposable implements IAgent {
 	}
 
 	async collectDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
+		const providerLogsIncluded = await this._collectProviderDebugLogs(session, outputDirectory, chat);
+		let indexedSearchIncluded = false;
+		try {
+			indexedSearchIncluded = await collectIndexedSearchDiagnostics(this._getCopilotCacheHome(), outputDirectory.fsPath);
+		} catch (error) {
+			this._logService.warn(`[Copilot] Failed to collect indexed search diagnostics: ${getErrorMessage(error)}`);
+		}
+		return providerLogsIncluded || indexedSearchIncluded;
+	}
+
+	/** The runtime's `COPILOT_CACHE_HOME`, which holds the indexed-search (tgrep) state. */
+	protected _getCopilotCacheHome(): string {
+		return resolveCopilotCacheHome(process.env, process.platform, os.homedir());
+	}
+
+	private async _collectProviderDebugLogs(session: URI | undefined, outputDirectory: URI, chat?: URI): Promise<boolean> {
 		const sessionTarget = chat ? this._findChatByUri(chat) : session ? this._findSessionChat(session) : undefined;
 		if (sessionTarget) {
 			return sessionTarget.collectDebugLogs(outputDirectory, true);
@@ -12441,15 +12546,18 @@ export class CopilotAgent extends Disposable implements IAgent {
 
 	/**
 	 * The single source of runtime-owned top-level MCP entries for a session: the live SDK session's servers, or the
-	 * configured root servers before one exists. Read on demand so whole-list publications never use a stale copy.
+	 * configured root servers and the last live chat's retained Connector servers before or between live chats. Read
+	 * on demand so whole-list publications never use a stale copy of a live session.
 	 */
 	private _topLevelMcpServers(session: URI): ITopLevelMcpServers {
 		const sessionChat = this._findSessionChat(session);
 		if (sessionChat) {
 			return { customizations: sessionChat.topLevelMcpCustomizations(), owners: sessionChat.mcpServerOwners?.() };
 		}
-		const configured = this._activeClients.get(session)?.configuredMcpServers() ?? {};
-		return { customizations: this._rootMcpCustomizations(AgentSession.id(session), configured) };
+		const client = this._activeClients.get(session);
+		const root = this._rootMcpCustomizations(AgentSession.id(session), client?.configuredMcpServers() ?? {});
+		const rootNames = new Set(root.map(server => server.name));
+		return { customizations: [...root, ...(client?.retainedConnectorMcpServers.filter(server => !rootNames.has(server.name)) ?? [])] };
 	}
 
 	private _rootMcpCustomizations(sessionId: string, mcpServers: AgentHostMcpServers, additionalServerNames: Iterable<string> = []): McpServerCustomization[] {
@@ -12747,17 +12855,27 @@ export class CopilotAgent extends Disposable implements IAgent {
 		// chat-only move (`copilot.sharedCustomizationDirectories` is kept only
 		// for older builds).
 		const customizationDirectory = resolvedWorkingDirectory;
-		// Always create an ActiveClient so the snapshot includes host +
-		// session-discovered customizations, even when no client has
-		// registered an active-client handle yet.
-		const activeClient = this._getOrCreateActiveClient(sessionUri, customizationDirectory);
-		activeClient.pluginController.reanchor(customizationDirectory);
+		// Client tools and customizations are registered on the owning session's
+		// ActiveClient, so resume must read that one: keying it by the SDK
+		// session's own URI would snapshot no client tools and launch without tool search.
+		// Always create it so the snapshot includes host + session-discovered
+		// customizations, even when no client has registered an active-client handle yet.
+		const ownerSession = owner.get();
+		const isDefaultChat = isAgentChatDefaultChat({ resource: sessionUri, owner });
+		const ownerAnchors = isDefaultChat ? undefined : await this._getSessionCustomizationAnchors(ownerSession, this._sessionSettings.get(ownerSession));
+		const activeClient = this._getOrCreateActiveClient(ownerSession, isDefaultChat ? customizationDirectory : ownerAnchors?.directory);
 		// Multi-root: re-attach the non-primary roots so discovery spans every
 		// root on resume. Empty when single-root / gated off. A send-time
 		// snapshot supersedes the persisted restoration seed.
 		const launchWorkingDirectories = this._workingDirectoriesForResume(storedMetadata, workingDirectories) ?? storedMetadata.workingDirectories;
 		const additionalDirectories = this._additionalCustomizationDirectories(launchWorkingDirectories);
-		activeClient.pluginController.setAdditionalDirectories(additionalDirectories);
+		if (isDefaultChat) {
+			// The published view follows the default chat's own folders.
+			activeClient.pluginController.reanchor(customizationDirectory);
+			activeClient.pluginController.setAdditionalDirectories(additionalDirectories);
+		} else if (ownerAnchors?.applyAdditional) {
+			activeClient.pluginController.setAdditionalDirectories(ownerAnchors.additionalDirectories);
+		}
 		// The chat's own anchor set (the published view's), held until its entry holds it.
 		const anchor = await this._acquireChatCustomizationAnchor(activeClient, customizationDirectory, additionalDirectories, storedMetadata.workspaceless === true);
 		try {
@@ -14861,6 +14979,28 @@ class ActiveClient extends Disposable {
 	private readonly _knownChats = new Set<string>();
 
 	private readonly _preferredClientByChat = new Map<string, string>();
+
+	/**
+	 * Connector-owned MCP servers the session's last live default chat published. Copilot Connectors are discovered
+	 * only by a live SDK session, so these stay published while the session has none (for example once an unclaimed
+	 * pre-warmed chat expires) instead of disappearing from whole-list publications.
+	 */
+	private _retainedConnectorMcpServers: readonly McpServerCustomization[] = [];
+
+	get retainedConnectorMcpServers(): readonly McpServerCustomization[] {
+		return this._retainedConnectorMcpServers;
+	}
+
+	/** Retains the Connector-owned servers of a live default chat that is going away, settled as stopped. */
+	retainConnectorMcpServers(customizations: readonly Customization[]): void {
+		this._retainedConnectorMcpServers = customizations.flatMap(customization => {
+			if (customization.type !== CustomizationType.McpServer || readMcpServerConnectorName(customization) === undefined) {
+				return [];
+			}
+			const { channel: _channel, children: _children, ...retained } = customization;
+			return [{ ...retained, state: { kind: McpServerStatus.Stopped } }];
+		});
+	}
 
 	constructor(
 		private readonly _sessionUri: URI,

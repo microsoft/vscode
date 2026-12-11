@@ -28,7 +28,7 @@ import { AGENT_HOST_FILE_SCHEME } from '../../common/agentPluginManager.js';
 import type { IAgentProviderSendStageRecorder } from '../../common/agentHostTelemetry.js';
 import { getByokLmSelectionModelId, isByokLmAgentModelId, resolveByokLmEnablement, type IByokLmModelInfo } from '../../common/agentHostByokLm.js';
 import { LOCAL_MODEL_SENTINEL_PROVIDER_NAME } from '../../common/localModel.js';
-import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema, type AgentHostMcpServers, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
+import { AgentHostAutoApprovePolicyRestrictedConfigKey, AgentHostByokModelsEnabledConfigKey, AgentHostCanvasesEnabledConfigKey, AgentHostHandoffsEnabledConfigKey, AgentHostHooksEnabledConfigKey, AgentHostMcpConnectorsEnabledConfigKey, AgentHostMcpSkillsEnabledConfigKey, AgentHostTelemetryLevelConfigKey, AgentHostWorkspaceTrustConfigKey, agentHostConfigValueToTelemetryLevel, platformRootSchema, type AgentHostMcpServers, type IAgentHostWorkspaceTrust } from '../../common/agentHostSchema.js';
 import { isAgentHostWorkspaceTrusted } from '../../common/agentHostWorkspaceTrust.js';
 import { Promises } from '../../../../base/node/pfs.js';
 import { isWorktreeUnderRepository } from '../../common/worktreePaths.js';
@@ -174,22 +174,27 @@ export function toSdkReasoningEffort(effort: AgentHostReasoningEffort | undefine
  */
 /** The runtime's ExP flag that selects its adaptive Anthropic prompt-cache policy. */
 const ADAPTIVE_PROMPT_CACHE_EXP_FLAG = 'copilot_cli_anthropic_adaptive_prompt_cache_ttl';
-/** The arm that picks a cache lifetime per request and keeps the cache warm while idle. */
-const ADAPTIVE_PROMPT_CACHE_ENABLED_ARM = 'ttl_select_refresh_keepalive';
 /** The runtime's ExP flag that selects its context management variant. */
 const CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG = 'copilot_cli_mai_code_2_rollover_threshold';
+/**
+ * The runtime's ExP flag that starts a due compaction when a run ends. The runtime's catalog default for it
+ * takes precedence over a static feature flag, so it can only be turned on through the assignment.
+ */
+const COMPACTION_AT_RUN_END_EXP_FLAG = 'copilot_cli_compaction_at_run_end';
 
 /**
  * The ExP assignment VS Code supplies for a session. The runtime skips its own
  * ExP fetch when a host supplies one, so host-owned runtime experiments, such
  * as the adaptive prompt cache and context management variant, must be carried here.
  */
-function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCache: boolean, contextManagementVariant: unknown): { assignments?: CopilotExpAssignmentResponse } {
+function toSdkExpAssignments(assignmentContext: unknown, adaptivePromptCacheVariant: unknown, contextManagementVariant: unknown, compactionAtRunEnd: boolean): { assignments?: CopilotExpAssignmentResponse } {
 	const context = typeof assignmentContext === 'string' ? assignmentContext : '';
+	const promptCacheArm = typeof adaptivePromptCacheVariant === 'string' ? adaptivePromptCacheVariant.trim() : '';
 	const variant = typeof contextManagementVariant === 'string' ? contextManagementVariant.trim() : '';
-	const parameters: Record<string, string> = {
-		...(adaptivePromptCache ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: ADAPTIVE_PROMPT_CACHE_ENABLED_ARM } : {}),
+	const parameters: Record<string, string | boolean> = {
+		...(promptCacheArm ? { [ADAPTIVE_PROMPT_CACHE_EXP_FLAG]: promptCacheArm } : {}),
 		...(variant ? { [CONTEXT_MANAGEMENT_VARIANT_EXP_FLAG]: variant } : {}),
+		...(compactionAtRunEnd ? { [COMPACTION_AT_RUN_END_EXP_FLAG]: true } : {}),
 	};
 	const hasParameters = Object.keys(parameters).length > 0;
 	if (!context && !hasParameters) {
@@ -246,10 +251,13 @@ export interface IActiveClientSnapshot {
 	readonly mcpServers: AgentHostMcpServers;
 }
 
+type CopilotToolSearchConfig = NonNullable<NonNullable<CreateSessionOptions['tools']>['search']>;
+
 /** The data-only, tool-dependent initialization payload passed unchanged to the SDK. */
 type CopilotClientToolSessionConfig = Readonly<{
 	systemMessage: NonNullable<CreateSessionOptions['systemMessage']>;
-	tools: Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'search' | 'excludedTools'>>;
+	/** `search` is absent when the launch leaves tool search at the runtime default. */
+	tools: Pick<NonNullable<CreateSessionOptions['tools']>, 'search'> & Required<Pick<NonNullable<CreateSessionOptions['tools']>, 'excludedTools'>>;
 	agents: Required<Pick<NonNullable<CreateSessionOptions['agents']>, 'definitions'>>;
 }>;
 
@@ -1708,13 +1716,14 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		const programmaticToolCallingEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ProgrammaticToolCalling) === true;
 		const codeReviewAgentEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CodeReviewAgent) === true;
 		const hydraFusionHistoryScoringEnabled = this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.HydraFusionHistoryScoring) === true;
+		const indexedSearchEnabled = plan.workspace?.kind !== 'virtual' && this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.IndexedSearch) !== false;
 		// The runtime defaults CONNECTORS on, so the VS Code rollout gate must explicitly disable it.
 		const featureFlags = {
 			AUTO_APPROVAL: true,
 			...catalogInstallationFeatureFlags,
 			CONNECTORS: copilotConnectorsEnabled,
 			MCP_SKILLS: this._configurationService.getRootValue(platformRootSchema, AgentHostMcpSkillsEnabledConfigKey) !== false,
-			TGREP: plan.workspace?.kind !== 'virtual',
+			TGREP: indexedSearchEnabled,
 			CONTENT_EXCLUSION: true,
 			// The runtime defaults this on, enrolling each session's repository in Blackbird's semantic index.
 			// Keep it off until Blackbird is ready for that load.
@@ -1775,7 +1784,8 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			this._logService.info(`[Copilot:${plan.sessionId}] Repository hooks disabled because working directory is not trusted (workspaceTrust: ${workspaceTrust ? `enabled=${workspaceTrust.enabled}, trustedUris=${workspaceTrust.trustedUris.length}` : 'absent'})`);
 		}
 		const customAgentHooksEnabled = areCopilotCustomAgentHooksTrusted(plan, workspaceTrust);
-		const customAgentsPromise = plan.isEphemeral || plan.workspace?.kind === 'virtual' ? Promise.resolve([]) : toSdkCustomAgents(getCopilotCustomAgents(plan.snapshot), this._fileService, availableModelIds, undefined, hooksEnabled && customAgentHooksEnabled);
+		const handoffsEnabled = this._configurationService.getRootValue(platformRootSchema, AgentHostHandoffsEnabledConfigKey) === true;
+		const customAgentsPromise = plan.isEphemeral || plan.workspace?.kind === 'virtual' ? Promise.resolve([]) : toSdkCustomAgents(getCopilotCustomAgents(plan.snapshot), this._fileService, availableModelIds, undefined, hooksEnabled && customAgentHooksEnabled, handoffsEnabled);
 		const byokPromise = this._resolveLaunchByokSessionConfig(plan, runtime.cancellationToken ?? CancellationToken.None);
 		const computerUseToolsPromise = plan.isEphemeral ? Promise.resolve([]) : runtime.createComputerUseActivationTools?.() ?? Promise.resolve([]);
 		const pluginDirectoriesPromise = Promise.all(coalesce((plan.workspace?.kind === 'virtual' ? [] : plugins).map(p => p.pluginDir))
@@ -1892,9 +1902,15 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 		// APIs accept: the runtime sends a model source's model every tool, and has no tool limit of its own for it.
 		const modelSourceLaunch = model !== undefined && isModelSourceModelId(model.id);
 		const deferThreshold = modelSourceLaunch ? OPENAI_COMPATIBLE_MAX_TOOLS : TOOL_SEARCH_DEFER_THRESHOLD;
-		const resolveToolSearch = (names: ReadonlySet<string>): NonNullable<NonNullable<CreateSessionOptions['tools']>['search']> =>
-			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : { enabled: false };
-		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools)).enabled === true;
+		// A launch without any client tools (a detached or background resume, an automation, a non-VS Code client) has no
+		// Search Tools choice to honor, so it leaves `tools.search` unset and the runtime keeps its own default rather than
+		// sending every MCP and runtime tool eagerly. The decision is fixed at launch, so later client tool updates that
+		// do not add `toolSearch` still hot-swap instead of relaunching.
+		const toolSearchExcludedByModel = !filterClientToolNames(new Set([CLIENT_TOOL_SEARCH_REFERENCE_NAME]), availableTools, excludedTools).has(CLIENT_TOOL_SEARCH_REFERENCE_NAME);
+		const inactiveToolSearch: CopilotToolSearchConfig | undefined = plan.snapshot.tools.length === 0 && !toolSearchExcludedByModel ? undefined : { enabled: false };
+		const resolveToolSearch = (names: ReadonlySet<string>): CopilotToolSearchConfig | undefined =>
+			names.has(CLIENT_TOOL_SEARCH_REFERENCE_NAME) ? { enabled: true, deferThreshold } : inactiveToolSearch;
+		const toolSearchActive = resolveToolSearch(filterClientToolNames(trustedClientToolNames(plan.snapshot.tools), availableTools, excludedTools))?.enabled === true;
 		const serverTools = runtime.createServerSdkTools(toolSearchActive);
 		const extensionTools = [...createCopilotExtensionTools(canvasRuntimeEnabled, () => runtime.reloadExtensions(), this._logService), ...runtime.createModelRouterTools?.() ?? []];
 		const bridgedPermissions = this._managedSettingsService.policy.get().permissions;
@@ -1931,7 +1947,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				getSetting: key => this._configurationService.getRootValue(copilotCliConfigSchema, key),
 				hasClientTool: name => names.has(name) && !hostToolNames.has(name),
 				workspaceless: plan.workspaceless === true,
-				toolSearchActive: toolSearch.enabled === true,
+				toolSearchActive: toolSearch?.enabled === true,
 			};
 			const systemMessage = promptOverrides.systemPrompt !== undefined
 				? fullSystemPrompt(promptOverrides.systemPrompt)
@@ -1940,7 +1956,7 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				tools: promptOverrides.tools,
 				sessionConfig: {
 					tools: {
-						search: toolSearch,
+						...(toolSearch ? { search: toolSearch } : {}),
 						excludedTools: trustedNames.has(SEMANTIC_SEARCH_TOOL_NAME)
 							? configuredSdkExcludedTools
 							: [...new Set([...configuredSdkExcludedTools, `builtin:${SEMANTIC_SEARCH_TOOL_NAME}`])],
@@ -1959,14 +1975,15 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 			};
 		};
 		const toolConfiguration = resolveToolConfiguration(plan.snapshot.tools, runtime.createClientSdkTools(toolSearchActive, hostToolNames, withheldClientToolNames));
+		const resolvedToolSearch = toolConfiguration.sessionConfig.tools.search;
 		// Subagents inherit this decision whatever their own model is, so an eager tool set can exceed a smaller subagent context.
-		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${toolConfiguration.sessionConfig.tools.search.enabled
-			? 'enabled'
-			: `disabled, so every tool is sent eagerly to this session and its subagents: ${plan.snapshot.tools.length === 0
-				? 'no client tools were provided at launch'
-				: 'the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`}`);
+		this._logService.info(`[Copilot:${plan.sessionId}] Tool search ${!resolvedToolSearch
+			? 'left at the runtime default: no client tools were provided at launch'
+			: resolvedToolSearch.enabled
+				? 'enabled'
+				: 'disabled, so every tool is sent eagerly to this session and its subagents: the client did not forward its toolSearch tool (Search Tools is off or a tool filter excludes it)'}`);
 		runtime.configureClientTools?.({
-			toolSearchActive: toolConfiguration.sessionConfig.tools.search.enabled === true,
+			toolSearchActive: resolvedToolSearch?.enabled === true,
 			hostToolNames,
 			withheldToolNames: withheldClientToolNames,
 			sessionConfig: toolConfiguration.sessionConfig,
@@ -2041,8 +2058,9 @@ export class CopilotSessionLauncher implements ICopilotSessionLauncher {
 				flags: featureFlags,
 				...toSdkExpAssignments(
 					this._configurationService.getRootConfigValues?.()[CopilotCliVSCodeAssignmentContextKey],
-					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCache) === true,
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.AdaptivePromptCacheVariant),
 					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.ContextManagementVariant),
+					this._configurationService.getRootValue(copilotCliConfigSchema, CopilotCliConfigKey.CompactionAtRunEnd) === true,
 				),
 			},
 			github: {

@@ -217,7 +217,10 @@ suite('Sessions - Session Activity Bar', () => {
 			}
 		});
 
-		const configurationService = new TestConfigurationService({ [SESSION_ACTIVITY_BAR_SETTING]: true, 'workbench.hover.delay': 500 });
+		const configurationService = new TestConfigurationService({
+			[SESSION_ACTIVITY_BAR_SETTING]: true,
+			'workbench.hover.delay': 500,
+		});
 		instantiationService.stub(IConfigurationService, configurationService);
 		const contextKeyService = testStore.add(instantiationService.createInstance(ContextKeyService));
 		instantiationService.stub(IContextKeyService, contextKeyService);

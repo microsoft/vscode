@@ -14,6 +14,7 @@ import { AgentSession, subagentChatTitle } from '../../common/agent.js';
 import { getErrorResponsePart, getTurnError, FileEditKind, MessageAttachmentKind, MessageKind, ResponsePartKind, ToolCallCancellationReason, ToolCallContributorKind, ToolCallStatus, ToolResultContentType, TurnState, buildChatUri, buildSubagentSessionUri, type ResponsePart, type StringOrMarkdown, type ToolCallResponsePart, type ToolResultContent } from '../../common/state/sessionState.js';
 import { appendSdkToolResultContent, getSdkToolResultContent, getSdkToolResultText, mapSessionEvents as mapSessionEventsWithRouting, persistSdkToolResultResources, type IMapSessionEventsOptions } from '../../node/copilot/mapSessionEvents.js';
 import { createCopilotSdkPathMapper, toCopilotWorkspace } from '../../node/copilot/copilotWorkspace.js';
+import { createStaticContextBlockedError } from '../../node/copilot/copilotSdkChatError.js';
 import { toSessionEvents, type ISessionEvent } from './copilotTestEvents.js';
 import { fusionMainPassTestData as mainPass, fusionTestData as fusion, fusionTestEvent as event } from './copilotFusionTestEvents.js';
 import { AgentSystemNotificationKind, readAgentSystemNotificationMeta } from '../../common/meta/agentSystemNotificationMeta.js';
@@ -1328,6 +1329,127 @@ suite('mapSessionEvents — history replay', () => {
 				{ kind: ResponsePartKind.Error },
 				{ kind: ResponsePartKind.Markdown, content: 'Finished response' },
 			],
+		}]);
+	});
+
+	test('restores a request that ended without an answer after a static-context block as that error', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Is this a vscode or runtime issue?' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.error', data: { errorType: 'query', errorCode: 'static_context_blocked', message: 'No response was returned.' } },
+			// Keep Going: the runtime commits the blocked phase's empty result without a `session.error`.
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+			// A request that recovered after a block, for example on another model, is unaffected.
+			{ type: 'user.message', id: 'turn-2', data: { interactionId: 'm2', content: 'Try again' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-3' } },
+			{ type: 'assistant.message', data: { messageId: 'm3', content: 'Answer' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-3' } },
+			// The last request is blocked too and is restored as the block rather than as interrupted.
+			{ type: 'user.message', id: 'turn-3', data: { interactionId: 'm4', content: 'Once more' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-4' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-4' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		const staticContextBlocked = createStaticContextBlockedError().message;
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-1', state: TurnState.Error, errors: ['No response was returned.', staticContextBlocked] },
+			{ id: 'turn-2', state: TurnState.Complete, errors: [] },
+			{ id: 'turn-3', state: TurnState.Error, errors: [staticContextBlocked] },
+		]);
+	});
+
+	test('restores a request that recovered from a static-context block and was then interrupted as interrupted', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: 'Running the build', toolRequests: [{ toolCallId: 'tc-1', name: 'bash' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-1', toolName: 'bash', arguments: {} } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events), {
+			interruptedTurnError: { errorType: 'executionInterrupted', message: 'interrupted' },
+		});
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.errorType] : []),
+		})), [{ state: TurnState.Error, errors: ['executionInterrupted'] }]);
+	});
+
+	test('restores a static-context block as recovered only after root answer text or a task_complete summary', async () => {
+		const blocked = { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' };
+		const events: ISessionEvent[] = [
+			// An empty final message is not an answer.
+			{ type: 'user.message', id: 'turn-empty', data: { interactionId: 'm1', content: 'First' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.message', data: { messageId: 'm2', content: '' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-1' } },
+			// An accepted task_complete summary is an answer.
+			{ type: 'user.message', id: 'turn-task-complete', data: { interactionId: 'm3', content: 'Second' } },
+			{ type: 'session.warning', data: blocked },
+			{ type: 'assistant.turn_start', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', data: { messageId: 'm4', content: '', toolRequests: [{ toolCallId: 'tc-done', name: 'task_complete' }] } },
+			{ type: 'tool.execution_start', data: { toolCallId: 'tc-done', toolName: 'task_complete', arguments: { summary: 'Done.' } } },
+			{ type: 'tool.execution_complete', data: { toolCallId: 'tc-done', success: true, result: { content: 'Done.' } } },
+			{ type: 'session.task_complete', data: { summary: 'Done.', success: true, outcome: 'completed' } },
+			{ type: 'assistant.turn_end', data: { turnId: 'sdk-turn-2' } },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			errors: turn.responseParts.flatMap(part => part.kind === ResponsePartKind.Error ? [part.error.message] : []),
+		})), [
+			{ id: 'turn-empty', state: TurnState.Error, errors: [createStaticContextBlockedError().message] },
+			{ id: 'turn-task-complete', state: TurnState.Complete, errors: [] },
+		]);
+	});
+
+	test('restores a static-context-blocked execution that a retry then answered as one turn keeping the error', async () => {
+		const events: ISessionEvent[] = [
+			{ type: 'user.message', id: 'turn-1', timestamp: '2026-08-11T00:00:00.000Z', data: { interactionId: 'm1', content: 'Keep working' } },
+			{ type: 'session.warning', timestamp: '2026-08-11T00:00:00.050Z', data: { warningType: 'compaction_static_context_blocked', message: 'Static system messages and tool definitions exceed the model\'s usable context budget.' } },
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:00:00.100Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:00:01.000Z', data: { turnId: 'sdk-turn-1' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:00:02.000Z', data: {} },
+			// Keep Going ten minutes later, on a model that fits.
+			{ type: 'assistant.turn_start', timestamp: '2026-08-11T00:10:00.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'assistant.message', timestamp: '2026-08-11T00:10:03.000Z', data: { messageId: 'm2', content: 'Answer' } },
+			{ type: 'assistant.turn_end', timestamp: '2026-08-11T00:10:03.000Z', data: { turnId: 'sdk-turn-2' } },
+			{ type: 'session.idle', timestamp: '2026-08-11T00:10:03.000Z', data: {} },
+		];
+
+		const { turns } = await mapSessionEvents(session, undefined, toSessionEvents(events));
+
+		assert.deepStrictEqual(turns.map(turn => ({
+			id: turn.id,
+			state: turn.state,
+			duration: turn.duration,
+			parts: turn.responseParts.map(part => part.kind === ResponsePartKind.Error ? `error: ${part.error.message}` : part.kind === ResponsePartKind.Markdown ? `markdown: ${part.content}` : part.kind),
+		})), [{
+			id: 'turn-1',
+			state: TurnState.Complete,
+			duration: 5000,
+			parts: [`error: ${createStaticContextBlockedError().message}`, 'markdown: Answer'],
 		}]);
 	});
 

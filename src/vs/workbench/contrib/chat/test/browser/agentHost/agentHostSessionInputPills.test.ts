@@ -786,6 +786,35 @@ suite('AgentHostSessionInputPills', () => {
 		});
 	});
 
+	test('an agent\'s pinned or above-input mode request applies only to the chat that recorded it', async () => {
+		const sessionState = upcastPartial<SessionState>({
+			defaultChat: 'ahp-chat:/main',
+			chats: [
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/main', title: 'Main' }),
+				upcastPartial<SessionState['chats'][number]>({ resource: 'ahp-chat:/11111111-1111-1111-1111-111111111111', title: 'Nested' }),
+			],
+			_meta: withSessionArtifacts(undefined, [
+				{ id: 'main-plan', chat: 'ahp-chat:/main', label: 'Main Plan', uri: 'file:///repo/main-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'nested-plan', chat: 'ahp-chat:/11111111-1111-1111-1111-111111111111', label: 'Nested Plan', uri: 'file:///repo/nested-plan.md', type: SessionArtifactType.File, isArtifact: true, mode: 'aboveInput' },
+				{ id: 'legacy-notes', label: 'Legacy Notes', uri: 'file:///repo/legacy.md', type: SessionArtifactType.File, isArtifact: true, mode: 'pinned' },
+			]),
+		});
+		const config = () => ({ configurationService: new TestConfigurationService({ [ChatResourcesEnabledSettingId]: true }) });
+		const mainHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, config());
+		mainHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		const nestedHarness = createActivityPills(sessionState, undefined, undefined, 'local', undefined, undefined, { ...config(), sessionResource: URI.parse('agent-host-test:/session#11111111-1111-1111-1111-111111111111') });
+		nestedHarness.instantiationService.stub(ITextModelService, upcastPartial<ITextModelService>({ createModelReference: () => Promise.reject(new Error('unreadable')) }));
+		await timeout(0);
+		const stateOf = (h: ReturnType<typeof createActivityPills>) => ({
+			pills: [...h.persistentContent.querySelectorAll<HTMLElement>('.chat-pill-item')].map(pill => pill.textContent),
+			shown: [...h.persistentContent.querySelectorAll('.chat-embedded-resource-title')].map(title => title.textContent),
+		});
+		assert.deepStrictEqual({ main: stateOf(mainHarness), nested: stateOf(nestedHarness) }, {
+			main: { pills: ['legacy.md', 'main-plan.md', 'nested-plan.md'], shown: ['Main Plan'] },
+			nested: { pills: ['nested-plan.md', '2 Artifacts'], shown: ['Nested Plan'] },
+		});
+	});
+
 	test('a recorded resource of an extension\'s file system can show above the chat input, unchanged', async () => {
 		const appLink = 'app-link:/devbox.cdp.link';
 		const harness = createActivityPills(upcastPartial<SessionState>({
