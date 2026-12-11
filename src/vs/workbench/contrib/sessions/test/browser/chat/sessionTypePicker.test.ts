@@ -239,11 +239,11 @@ suite('SessionTypePicker', () => {
 	test('does not report the id or label of a configured ACP agent when it is picked', () => {
 		const events: Record<string, unknown>[] = [];
 		const telemetryService = upcastPartial<ITelemetryService>({ publicLog2: (name: string, data?: unknown) => { events.push({ eventName: name, ...data as object }); } });
-		management.setSessionTypes([sessionType('local', 'agent-host-acp-CANARY', 'CANARY agent'), sessionType('local', 'agent-host-claude', 'Claude')]);
+		management.setSessionTypes([sessionType('local', 'acp-CANARY', 'CANARY agent'), sessionType('local', 'claude', 'Claude')]);
 		const picker = createPicker(disposables, session, management, storage, undefined, undefined, ['local'], { telemetryService });
 		picker.setFolderSource(constObservable(folder));
-		picker.pick({ providerId: 'local', sessionTypeId: 'agent-host-acp-CANARY' });
-		picker.pick({ providerId: 'local', sessionTypeId: 'agent-host-claude' });
+		picker.pick({ providerId: 'local', sessionTypeId: 'acp-CANARY' });
+		picker.pick({ providerId: 'local', sessionTypeId: 'claude' });
 		const picked = events.filter(event => event.eventName === 'newChatPickerClosed');
 		assert.deepStrictEqual({
 			count: picked.length,

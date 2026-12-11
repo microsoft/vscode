@@ -17,6 +17,7 @@ import { TestConfigurationService } from '../../../../../platform/configuration/
 import { ContextKeyService } from '../../../../../platform/contextkey/browser/contextKeyService.js';
 import { KeybindingsRegistry } from '../../../../../platform/keybinding/common/keybindingsRegistry.js';
 import { TestInstantiationService } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
+import { ISessionHost } from '../../../../../workbench/services/sessions/browser/sessionHost.js';
 import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
 import { IChatPetService } from '../../../../../workbench/contrib/chat/browser/chatPetService.js';
@@ -24,6 +25,7 @@ import { ModelPickerActionItem } from '../../../../../workbench/contrib/chat/bro
 import { IChatPhoneInputPresenter } from '../../../../../workbench/contrib/chat/browser/widget/input/chatPhoneInputPresenter.js';
 import { ChatContextKeys } from '../../../../../workbench/contrib/chat/common/actions/chatContextKeys.js';
 import { IChatSessionsService } from '../../../../../workbench/contrib/chat/common/chatSessionsService.js';
+import { ISession } from '../../../../../workbench/services/sessions/common/session.js';
 import { MockChatSessionsService } from '../../../../../workbench/contrib/chat/test/common/mockChatSessionsService.js';
 import { ILanguageModelChatMetadataAndIdentifier } from '../../../../../workbench/contrib/chat/common/languageModels.js';
 import { IChatEntitlementService } from '../../../../../workbench/services/chat/common/chatEntitlementService.js';
@@ -174,6 +176,48 @@ suite('ModelPicker automation toolbar', () => {
 			outsideDialog: false,
 		});
 	});
+
+	for (const { name, sessionType, redacted } of [
+		{ name: 'a configured ACP agent', sessionType: 'acp-CANARY', redacted: true },
+		{ name: 'a built-in agent', sessionType: 'claude', redacted: false },
+	]) {
+		test(`reports the picked model of ${name} ${redacted ? 'without its id or name' : 'with its id and name'}`, () => {
+			const instantiationService = disposables.add(new TestInstantiationService());
+			instantiationService.stub(IChatPhoneInputPresenter, { enabled: constObservable(false) });
+			instantiationService.stub(IChatSessionsService, new MockChatSessionsService());
+			const modelPickers = new NewChatModelPickerService();
+			const model = { identifier: 'CANARY-model-id', metadata: { name: 'CANARY model name' } };
+			instantiationService.stub(ISessionModelSelection, {
+				state: constObservable({ ...EMPTY_MODEL_SELECTION_STATE, currentModel: undefined }),
+				selectModel: () => true,
+			});
+			const events: Record<string, unknown>[] = [];
+			instantiationService.stub(ITelemetryService, { publicLog2: (eventName: string, data?: unknown) => { events.push({ eventName, ...data as object }); } });
+			instantiationService.stub(ISessionHost, { session: constObservable(upcastPartial<ISession>({ sessionType })), chat: constObservable(undefined) });
+			instantiationService.stub(IChatPetService, { unlockAchievement: () => false });
+			instantiationService.stub(INewChatModelPickerService, modelPickers);
+			instantiationService.stub(IWorkspaceTrustManagementService, { onDidChangeTrust: Event.None, workspaceTrustInitialized: Promise.resolve() });
+			instantiationService.stub(IChatEntitlementService, { onDidChangeEntitlement: Event.None, onDidChangeSentiment: Event.None, onDidChangeAnonymous: Event.None });
+			let delegate: { setModel(model: unknown): void } | undefined;
+			instantiationService.stubInstance(ModelPickerActionItem, { render: () => { }, openModelPicker: () => { }, setEnabled: () => { }, isRestrictedMode: () => false, isSetupRequired: () => false, dispose: () => { } });
+			const original = instantiationService.createInstance.bind(instantiationService);
+			instantiationService.createInstance = ((ctor: unknown, ...args: unknown[]) => {
+				if (ctor === ModelPickerActionItem) {
+					delegate = args[1] as typeof delegate;
+				}
+				return (original as (c: unknown, ...a: unknown[]) => unknown)(ctor, ...args);
+			}) as typeof instantiationService.createInstance;
+			disposables.add(instantiationService.createInstance(ModelPicker, constObservable(false)));
+			assert.ok(delegate);
+			delegate.setModel(model);
+			const picked = events.filter(event => event.eventName === 'newChatPickerClosed');
+			assert.deepStrictEqual({ count: picked.length, optionIdAfter: picked[0]?.optionIdAfter, optionLabelAfter: picked[0]?.optionLabelAfter }, {
+				count: 1,
+				optionIdAfter: redacted ? undefined : 'CANARY-model-id',
+				optionLabelAfter: redacted ? undefined : 'CANARY model name',
+			});
+		});
+	}
 
 	test('preserves responsive state and opens the registered model picker from its anchor', () => {
 		const compact = observableValue('compact', false);

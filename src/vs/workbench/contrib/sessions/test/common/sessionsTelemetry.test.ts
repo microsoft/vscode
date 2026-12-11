@@ -34,12 +34,14 @@ suite('sessionsTelemetry helpers', () => {
 
 	test('agent and model IDs of a configured ACP agent are not reported', () => {
 		assert.deepStrictEqual([
+			getSessionsTelemetryAgentId('acp-CANARY'),
 			getSessionsTelemetryAgentId('agent-host-acp-CANARY'),
-			getSessionsTelemetryAgentId('remote-host.example-1234-acp-CANARY'),
+			getSessionsTelemetryAgentId('remote-host.example-1234-claude'),
 			getSessionsTelemetryAgentId('agent-host-claude'),
+			getSessionsTelemetryModelId('acp-CANARY', 'CANARY-model'),
 			getSessionsTelemetryModelId('agent-host-acp-CANARY', 'CANARY-model'),
 			getSessionsTelemetryModelId('agent-host-claude', 'claude-opus-5'),
-		], ['agent-host-acp', 'acp', 'agent-host-claude', undefined, 'claude-opus-5']);
+		], ['acp', 'agent-host-acp', 'claude', 'agent-host-claude', undefined, undefined, 'claude-opus-5']);
 	});
 
 	test('provider IDs are bounded for telemetry', () => {
