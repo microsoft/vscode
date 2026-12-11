@@ -120,35 +120,11 @@ suite('AgentService - chats with their own agent', () => {
 		return { service, copilot, second, catalogDatabase };
 	}
 
-	test('creates the default ACP chat once with its enabled tools before the first real host turn', async () => {
-		const { service } = createService(true);
-		const { configurationService, customizationEnablementService, stateManager } = getTestAgentServiceComposition(service);
-		configurationService.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: true, mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
-		const peers: FakeAcpAgentProcess[] = [];
-		const provider = disposables.add(new AcpAgent({ id: 'fixture', command: 'fixture' }, () => {
-			const peer = disposables.add(new FakeAcpAgentProcess());
-			peers.push(peer);
-			peer.handlers.set('initialize', () => ({ protocolVersion: 1, agentCapabilities: {} }));
-			peer.handlers.set('session/new', () => ({ sessionId: 'native' }));
-			peer.handlers.set('session/prompt', () => ({ stopReason: 'end_turn' }));
-			return peer.transport;
-		}, new NullLogService(), configurationService, customizationEnablementService));
-		registerTestAgentProvider(service, provider);
-		const session = await service.createSession({ legacyChatUris: false, provider: provider.id, workingDirectories: [URI.file('/repo')] });
-		const chat = stateManager.getDefaultChat(session.toString())!;
-		const finished = Event.toPromise(Event.filter(service.onDidAction, e => e.channel === chat && (e.action.type === ActionType.ChatTurnComplete || e.action.type === ActionType.ChatError)));
-		service.dispatchAction(chat, chatTurnStarted('first', 'hello'), 'client', 1);
-		assert.strictEqual((await finished).action.type, ActionType.ChatTurnComplete);
-		const calls = peers.flatMap(peer => peer.received).filter(c => c.method !== 'initialize');
-		assert.deepStrictEqual(calls.map(c => c.method), ['session/new', 'session/prompt']);
-		assert.deepStrictEqual(calls[0].params, { cwd: '/repo', mcpServers: [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
-	});
-
-	for (const scenario of ['minted worktree', 'eager worktree', 'eager folder', 'discarded draft'] as const) {
+	for (const scenario of ['plain folder', 'minted worktree', 'eager worktree', 'eager folder', 'discarded draft'] as const) {
 		test(`binds ACP to the final directory: ${scenario}`, async () => {
 			const { service } = createService(true);
 			const { configurationService, customizationEnablementService, stateManager } = getTestAgentServiceComposition(service);
-			configurationService.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: true });
+			configurationService.updateRootConfig({ [AgentHostAcpEnabledConfigKey]: true, mcpServers: { fixture: { type: 'stdio', command: 'fixture' } } });
 			const repo = URI.file('/repo');
 			const worktree = URI.file('/worktrees/task');
 			const resolving = new DeferredPromise<void>();
@@ -177,13 +153,13 @@ suite('AgentService - chats with their own agent', () => {
 			const provider = disposables.add(new AcpAgent({ id: 'fixture', command: 'fixture' }, () => peer.transport, new NullLogService(), configurationService, customizationEnablementService));
 			registerTestAgentProvider(service, provider);
 			const calls = () => peer.received.filter(call => call.method !== 'initialize');
-			const eager = scenario !== 'minted worktree';
+			const eager = scenario !== 'minted worktree' && scenario !== 'plain folder';
 			const session = await service.createSession({
 				legacyChatUris: false, provider: provider.id, workingDirectories: [repo],
-				config: { [SessionConfigKey.Isolation]: eager ? 'folder' : 'worktree' },
+				config: { [SessionConfigKey.Isolation]: eager || scenario === 'plain folder' ? 'folder' : 'worktree' },
 				_meta: eager ? { 'vscode.isolationPending': true } : undefined,
 			});
-			assert.deepStrictEqual({ lifecycle: stateManager.getSessionState(session.toString())?.lifecycle, calls: calls() }, { lifecycle: SessionLifecycle.Creating, calls: [] });
+			assert.deepStrictEqual({ lifecycle: stateManager.getSessionState(session.toString())?.lifecycle, calls: calls() }, { lifecycle: scenario === 'plain folder' ? SessionLifecycle.Ready : SessionLifecycle.Creating, calls: scenario === 'plain folder' ? calls() : [] });
 			if (scenario === 'discarded draft') {
 				await service.disposeSession(session);
 				assert.deepStrictEqual(calls(), []);
@@ -195,14 +171,14 @@ suite('AgentService - chats with their own agent', () => {
 			const chat = stateManager.getDefaultChat(session.toString())!;
 			const finished = Event.toPromise(Event.filter(service.onDidAction, e => e.channel === chat && (e.action.type === ActionType.ChatTurnComplete || e.action.type === ActionType.ChatError)));
 			service.dispatchAction(chat, chatTurnStarted('first', 'hello'), 'client', 2);
-			if (scenario !== 'eager folder') {
+			if (scenario.endsWith('worktree')) {
 				await Promise.race([resolving.p, finished.then(() => assert.fail('turn ended before worktree resolution'))]);
 				assert.deepStrictEqual(calls(), []);
 				release.complete();
 			}
 			assert.strictEqual((await finished).action.type, ActionType.ChatTurnComplete);
 			assert.deepStrictEqual(calls().map(c => c.method), ['session/new', 'session/prompt']);
-			assert.deepStrictEqual(calls()[0].params, { cwd: (scenario === 'eager folder' ? repo : worktree).fsPath, mcpServers: [] });
+			assert.deepStrictEqual(calls()[0].params, { cwd: (scenario.endsWith('worktree') ? worktree : repo).fsPath, mcpServers: [{ name: 'fixture', command: 'fixture', env: [], args: [] }] });
 		});
 	}
 
