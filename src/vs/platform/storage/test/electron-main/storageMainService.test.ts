@@ -4,20 +4,28 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { deepStrictEqual, notStrictEqual, strictEqual } from 'assert';
+import { timeout } from '../../../../base/common/async.js';
+import { Event } from '../../../../base/common/event.js';
 import { Schemas } from '../../../../base/common/network.js';
 import { joinPath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { generateUuid } from '../../../../base/common/uuid.js';
+import { IChannel } from '../../../../base/parts/ipc/common/ipc.js';
+import { runWithFakedTimers } from '../../../../base/test/common/timeTravelScheduler.js';
+import { IEncryptionService, KnownStorageProvider } from '../../../encryption/common/encryptionService.js';
 import { OPTIONS, parseArgs } from '../../../environment/node/argv.js';
 import { NativeEnvironmentService } from '../../../environment/node/environmentService.js';
 import { FileService } from '../../../files/common/fileService.js';
+import { IRemoteService } from '../../../ipc/common/services.js';
 import { ILifecycleMainService } from '../../../lifecycle/electron-main/lifecycleMainService.js';
 import { NullLogService } from '../../../log/common/log.js';
 import product from '../../../product/common/product.js';
 import { IProductService } from '../../../product/common/productService.js';
+import { BaseSecretStorageService, CROSS_APP_SHARED_SECRET_KEYS } from '../../../secrets/common/secrets.js';
 import { SaveStrategy, StateService } from '../../../state/node/stateService.js';
 import { IS_NEW_KEY, StorageScope } from '../../common/storage.js';
-import { IBaseSerializableStorageRequest, ISerializableCompareAndSwapRequest, ISerializableCompareAndSwapResult, ISerializableUpdateRequest } from '../../common/storageIpc.js';
+import { IBaseSerializableStorageRequest, ISerializableCompareAndSwapRequest, ISerializableCompareAndSwapResult, ISerializableItemsChangeEvent, ISerializableUpdateRequest } from '../../common/storageIpc.js';
+import { RemoteStorageService } from '../../common/storageService.js';
 import { IStorageChangeEvent, IStorageMain, IStorageMainOptions } from '../../electron-main/storageMain.js';
 import { StorageDatabaseChannel } from '../../electron-main/storageIpc.js';
 import { StorageMainService } from '../../electron-main/storageMainService.js';
@@ -246,6 +254,114 @@ suite('StorageMainService', function () {
 			})),
 		});
 	});
+
+	test('storage channel sends changes after a delay, or at once when asked to', () => runWithFakedTimers({}, async () => {
+		const storageMainService = createStorageService();
+		const channel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
+		const profileStorage = disposables.add(storageMainService.profileStorage(inMemoryProfile));
+		const cases: Array<{ readonly name: string; readonly request: IBaseSerializableStorageRequest }> = [
+			{ name: 'application', request: { profile: undefined, workspace: undefined } },
+			{ name: 'applicationShared', request: { profile: undefined, workspace: undefined, applicationShared: true } },
+			{ name: 'profile', request: { profile: inMemoryProfile, workspace: undefined } },
+		];
+
+		const sent: Array<{ readonly name: string; readonly after: number; readonly changed: ISerializableItemsChangeEvent['changed'] }> = [];
+		for (const { name, request } of cases) {
+			const onDidChangeStorage: Event<ISerializableItemsChangeEvent> = channel.listen(undefined, 'onDidChangeStorage', request);
+			await channel.call(undefined, 'getItems', request);
+			await channel.call(undefined, 'flushChangeEvents', request); // what initializing the storage changed is not of interest
+
+			let stored = Date.now();
+			const listener = onDidChangeStorage(e => sent.push({ name, after: Date.now() - stored, changed: e.changed }));
+			const store = (key: string) => {
+				stored = Date.now();
+				const update: ISerializableUpdateRequest = { ...request, insert: [[key, 'value']] };
+				return channel.call(undefined, 'updateItems', update);
+			};
+
+			await store('delayed');
+			await timeout(1000);
+
+			await store('requested');
+			await channel.call(undefined, 'flushChangeEvents', request);
+			await timeout(1000);
+
+			listener.dispose();
+		}
+		await Promise.all([applicationSharedStorage.close(), profileStorage.close()]);
+
+		deepStrictEqual(sent, cases.flatMap(({ name }) => [
+			{ name, after: 100, changed: [['delayed', 'value']] },
+			{ name, after: 0, changed: [['requested', 'value']] },
+		]));
+	}));
+
+	test('a secret stored in one window can be read in another window as soon as it is stored', () => runWithFakedTimers({}, async () => {
+		const storageMainService = createStorageService();
+		const applicationSharedStorage = disposables.add(storageMainService.applicationSharedStorage);
+		const storageChannel = disposables.add(new StorageDatabaseChannel(new NullLogService(), storageMainService));
+		const channel: IChannel = {
+			call: (command, arg) => storageChannel.call(undefined, command, arg),
+			listen: (event, arg) => storageChannel.listen(undefined, event, arg)
+		};
+		const remoteService: IRemoteService = { _serviceBrand: undefined, getChannel: () => channel, registerChannel: () => { } };
+		const environmentService = new NativeEnvironmentService(parseArgs(process.argv, OPTIONS), productService);
+		const defaultProfile: IUserDataProfile = { ...inMemoryProfile, isDefault: true };
+		const encryptionService: IEncryptionService = {
+			_serviceBrand: undefined,
+			encrypt: async value => value,
+			decrypt: async value => value,
+			isEncryptionAvailable: async () => true,
+			getKeyStorageProvider: async () => KnownStorageProvider.basicText,
+			setUsePlainTextEncryption: async () => { }
+		};
+
+		class TestSecretStorageService extends BaseSecretStorageService {
+			protected override useSharedStorage(key: string): boolean {
+				return CROSS_APP_SHARED_SECRET_KEYS.includes(key);
+			}
+		}
+
+		const windows = disposables.add(new DisposableStore());
+		const openWindow = async () => {
+			const storageService = windows.add(new RemoteStorageService(undefined, { defaultProfile, currentProfile: defaultProfile }, remoteService, environmentService));
+			await storageService.initialize();
+			const secretStorageService = windows.add(new TestSecretStorageService(false, storageService, encryptionService, new NullLogService()));
+			await secretStorageService.keys(); // a window reports changes once it has used its secrets
+
+			return secretStorageService;
+		};
+		const windowA = await openWindow();
+		const windowB = await openWindow();
+
+		const changedInWindowB: string[] = [];
+		windows.add(windowB.onDidChangeSecret(key => changedInWindowB.push(key)));
+
+		// No time may pass: a change that is sent after the regular delay comes too late
+		const keys = ['secret', CROSS_APP_SHARED_SECRET_KEYS[0]];
+		const start = Date.now();
+		const steps: Array<{ readonly changed: string[]; readonly value: string | undefined }> = [];
+		for (const key of keys) {
+			await windowA.set(key, 'value');
+			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key) });
+
+			await windowA.delete(key);
+			steps.push({ changed: changedInWindowB.splice(0), value: await windowB.get(key) });
+		}
+		const elapsed = Date.now() - start;
+
+		windows.dispose(); // an open window flushes its storage periodically, which would never end with faked timers
+		await applicationSharedStorage.close();
+
+		deepStrictEqual({ steps, elapsed }, {
+			steps: keys.flatMap(key => [
+				{ changed: [key], value: 'value' },
+				{ changed: [key], value: undefined },
+			]),
+			elapsed: 0
+		});
+	}));
 
 	test('storage closed onWillShutdown', async function () {
 		const lifecycleMainService = new TestLifecycleMainService();

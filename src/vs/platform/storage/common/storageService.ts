@@ -11,7 +11,7 @@ import { IStorage, Storage } from '../../../base/parts/storage/common/storage.js
 import { IEnvironmentService } from '../../environment/common/environment.js';
 import { IRemoteService } from '../../ipc/common/services.js';
 import { AbstractStorageService, isProfileUsingDefaultStorage, StorageScope, WillSaveStateReason } from './storage.js';
-import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
+import { ApplicationStorageDatabaseClient, ApplicationSharedStorageDatabaseClient, IBaseSerializableStorageRequest, ProfileStorageDatabaseClient, WorkspaceStorageDatabaseClient } from './storageIpc.js';
 import { isUserDataProfile, IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
 import { IAnyWorkspaceIdentifier } from '../../workspace/common/workspace.js';
 
@@ -136,6 +136,31 @@ export class RemoteStorageService extends AbstractStorageService {
 				return this.profileStorage;
 			default:
 				return this.workspaceStorage;
+		}
+	}
+
+	override async flushNow(scope: StorageScope): Promise<void> {
+		await super.flushNow(scope);
+
+		// The process that owns the storage collects changes for a while before
+		// it sends them to the other windows. Whoever waits for a write expects
+		// that the other windows can read it, so ask for the changes to be sent now.
+		const request = this.getStorageRequest(scope);
+		if (request) {
+			await this.remoteService.getChannel('storage').call('flushChangeEvents', request);
+		}
+	}
+
+	private getStorageRequest(scope: StorageScope): IBaseSerializableStorageRequest | undefined {
+		switch (scope) {
+			case StorageScope.APPLICATION_SHARED:
+				return { profile: undefined, workspace: undefined, applicationShared: true };
+			case StorageScope.APPLICATION:
+				return { profile: undefined, workspace: undefined };
+			case StorageScope.PROFILE:
+				return { profile: isProfileUsingDefaultStorage(this.profileStorageProfile) ? undefined : this.profileStorageProfile, workspace: undefined };
+			default:
+				return undefined; // workspace storage is not shared with other windows
 		}
 	}
 
