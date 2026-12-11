@@ -1208,4 +1208,86 @@ suite('AsyncDataTree', function () {
 		assert.strictEqual(tree.navigate(model.get('aa.txt')).previous()?.id, 'aa');
 		assert.strictEqual(tree.navigate(model.get('aa.txt')).next()?.id, 'ba');
 	});
+
+	test('forgets the loaded descendants of removed elements, and of collapsed elements that it refreshes', async () => {
+		const container = document.createElement('div');
+		const model = new Model({
+			id: 'root',
+			children: [
+				{ id: 'a', children: [{ id: 'aa', children: [{ id: 'aaa' }] }] },
+				{ id: 'b', children: [{ id: 'ba', children: [{ id: 'baa' }] }] },
+			]
+		});
+		const elements = ['a', 'aa', 'aaa', 'b', 'ba', 'baa'].map(id => model.get(id));
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], new DataSource(), { identityProvider: new IdentityProvider(), collapseByDefault: () => false }));
+		tree.layout(200);
+		const lookUp = (element: Element) => {
+			try {
+				return tree.getNode(element).element.id;
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		};
+		const state = () => ({ rows: Array.from(container.querySelectorAll('.monaco-list-row')).map(row => row.textContent), nodes: elements.map(lookUp) });
+
+		await tree.setInput(model.root);
+		const loaded = state();
+
+		tree.collapse(model.get('a'));
+		model.root.children = [model.get('a')];
+		await tree.updateChildren(model.root);
+		const refreshed = state();
+
+		assert.deepStrictEqual({ loaded, refreshed }, {
+			loaded: { rows: ['a', 'aa', 'aaa', 'b', 'ba', 'baa'], nodes: ['a', 'aa', 'aaa', 'b', 'ba', 'baa'] },
+			refreshed: {
+				rows: ['a'],
+				nodes: ['a', ...['aa', 'aaa', 'b', 'ba', 'baa'].map(id => `TreeError [test] Data tree node not found: ${id}`)],
+			},
+		});
+	});
+
+	test('refreshes an element only after the refresh of an ancestor or descendant that is in progress', async () => {
+		const container = document.createElement('div');
+		const requests: string[] = [];
+		const held = new Map<string, (() => void)[]>();
+		const dataSource: IAsyncDataSource<Element, Element> = {
+			hasChildren: element => !!element.children?.length,
+			getChildren: element => {
+				requests.push(element.id);
+				const resolvers = held.get(element.id);
+				return resolvers ? new Promise(resolve => resolvers.push(() => resolve(element.children ?? []))) : Promise.resolve(element.children ?? []);
+			}
+		};
+		const model = new Model({ id: 'root', children: [{ id: 'a', children: [{ id: 'aa', children: [{ id: 'aaa', children: [{ id: 'aaaa' }] }] }] }] });
+		const tree = store.add(new AsyncDataTree<Element, Element>('test', container, new VirtualDelegate(), [new Renderer()], dataSource, { identityProvider: new IdentityProvider(), collapseByDefault: () => false }));
+		tree.layout(200);
+		await tree.setInput(model.root);
+
+		// Refreshes `first`, whose children load only once `second` is refreshing too
+		const refreshOverlapping = async (first: string, second: string) => {
+			requests.length = 0;
+			held.set(first, []);
+			const refreshes = [tree.updateChildren(model.get(first)), tree.updateChildren(model.get(second))];
+			await timeout(0);
+			const whileFirstRefreshes = [...requests];
+
+			const resolvers = held.get(first)!;
+			held.delete(first);
+			resolvers.forEach(resolve => resolve());
+			await Promise.all(refreshes);
+			return { whileFirstRefreshes, all: [...requests] };
+		};
+
+		// Two levels apart, so that the refreshes overlap only through an element that isn't refreshing
+		const descendantAfterAncestor = await refreshOverlapping('a', 'aaa');
+		const ancestorAfterDescendant = await refreshOverlapping('aaa', 'a');
+		const rows = Array.from(container.querySelectorAll('.monaco-list-row')).map(row => row.textContent);
+
+		assert.deepStrictEqual({ descendantAfterAncestor, ancestorAfterDescendant, rows }, {
+			descendantAfterAncestor: { whileFirstRefreshes: ['a'], all: ['a', 'aa', 'aaa', 'aaa'] },
+			ancestorAfterDescendant: { whileFirstRefreshes: ['aaa'], all: ['aaa', 'a', 'aa', 'aaa'] },
+			rows: ['a', 'aa', 'aaa', 'aaaa'],
+		});
+	});
 });

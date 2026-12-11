@@ -10,7 +10,7 @@ import { RenderIndentGuides, TreeRenderer } from '../../../../browser/ui/tree/ab
 import { ICompressedTreeNode } from '../../../../browser/ui/tree/compressedObjectTreeModel.js';
 import { CompressibleObjectTree, ICompressibleTreeRenderer, ObjectTree } from '../../../../browser/ui/tree/objectTree.js';
 import { ObjectTreeModel } from '../../../../browser/ui/tree/objectTreeModel.js';
-import { ITreeNode, ITreeRenderer, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
+import { IObjectTreeElement, ITreeNode, ITreeRenderer, TreeVisibility } from '../../../../browser/ui/tree/tree.js';
 import { mainWindow } from '../../../../browser/window.js';
 import { timeout } from '../../../../common/async.js';
 import { errorHandler, setUnexpectedErrorHandler } from '../../../../common/errors.js';
@@ -908,6 +908,49 @@ suite('ObjectTree', function () {
 		} finally {
 			tree.dispose();
 		}
+	});
+
+	test('drops the focus and selection of removed descendants, and keeps those of descendants that move to a new parent', function () {
+		const renderer: ITreeRenderer<string, void, HTMLElement> = {
+			templateId: 'default',
+			renderTemplate: container => container,
+			renderElement: (node, _index, templateData) => { templateData.textContent = node.element; },
+			disposeTemplate: () => { },
+		};
+		const replaceChildren = (identityProvider: IIdentityProvider<string> | undefined, children: IObjectTreeElement<string>[]) => {
+			const container = document.createElement('div');
+			container.style.width = '200px';
+			container.style.height = '400px';
+			const tree = new ObjectTree<string>('test', container, new Delegate(), [renderer], {
+				identityProvider,
+				accessibilityProvider: { getAriaLabel: element => element, getWidgetAriaLabel: () => 'test' },
+			});
+
+			try {
+				tree.layout(400);
+				tree.setChildren(null, [{ element: 'a', children: [{ element: 'x' }, { element: 'y' }] }, { element: 'b' }]);
+				tree.setSelection(['x', 'y']);
+				tree.setFocus(['y']);
+				tree.setChildren(null, children);
+				return { rows: describeRenderedRows(container), selection: tree.getSelection(), focus: tree.getFocus() };
+			} finally {
+				tree.dispose();
+			}
+		};
+
+		// Like deleting a folder with selected files
+		const removed = replaceChildren(undefined, [{ element: 'b' }]);
+		// Like regrouping selected elements under a new parent, where they keep their identity
+		const moved = replaceChildren({ getId: element => element }, [{ element: 'c', children: [{ element: 'x' }, { element: 'y' }] }, { element: 'b' }]);
+
+		assert.deepStrictEqual({ removed, moved }, {
+			removed: { rows: ['b 1/1'], selection: [], focus: [] },
+			moved: {
+				rows: ['c 1/2 expanded', '  x 1/2 selected', '  y 2/2 focused selected', 'b 2/2'],
+				selection: ['x', 'y'],
+				focus: ['y'],
+			},
+		});
 	});
 });
 
