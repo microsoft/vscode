@@ -50,11 +50,9 @@ optional node modules, through `resolveAmdNodeModulePath`: from
   cannot be recovered: make `editorView` validate to `off` in that renderer
   window (`disableEditorView()`), so its editors switch to the DOM renderer in
   place, keeping their view zones, folded regions and widgets, and report the
-  window's first failure; its editors often fail together. Unless the package
-  is missing, that first failure also shows a notice that the window's editors
-  render without GPU acceleration until a reload, with **Turn Off GPU
-  Acceleration** and **Don't Show Again**. Only that button rewrites user
-  settings; reloading the window tries the renderer again.
+  window's first failure; its editors often fail together. That report goes to
+  the logs and error telemetry; no notification is shown. User settings are
+  not rewritten; reloading the window tries the renderer again.
 - Older renderer without `setBracketGuides`: ordinary GPU rendering still works
   with bracket guides disabled. Enabling bracket guides reports an unsupported
   package error and returns to DOM rendering instead of hiding the guides.

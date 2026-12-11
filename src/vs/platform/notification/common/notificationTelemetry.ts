@@ -49,7 +49,6 @@ export enum NotificationTelemetryId {
 	WorkingCopySaveParticipants = 'files.workingCopySaveParticipants',
 	FileOperationParticipants = 'files.operationParticipants',
 	UpdateOutdatedBuildReminder = 'update.outdatedBuildReminder',
-	EditorGpuAccelerationFallback = 'editor.gpuAcceleration.fallback',
 	AppleContainerInstall = 'appleContainer.install',
 	AppleContainerInstallResult = 'appleContainer.install.result',
 	AppleContainerInstallError = 'appleContainer.install.error',
