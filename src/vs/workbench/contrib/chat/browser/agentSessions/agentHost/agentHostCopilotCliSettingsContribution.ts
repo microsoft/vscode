@@ -268,7 +268,7 @@ export class AgentHostCopilotCliSettingsContribution extends Disposable implemen
 			},
 			{
 				key: CopilotCliConfigKey.BackgroundCompactionThreshold,
-				computeValue: () => normalizeBackgroundCompactionThreshold(getGlobalConfigurationValue<unknown>(this._configurationService, CopilotSummarizeThresholdSettingId)),
+				computeValue: () => normalizeBackgroundCompactionThreshold(getGlobalConfigurationValue<unknown>(this._configurationService, CopilotSummarizeThresholdSettingId)) ?? 0,
 				registerTriggers: (store, push) => this._pushOnSettingChange(store, push, CopilotSummarizeThresholdSettingId),
 			},
 		];

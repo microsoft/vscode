@@ -42,7 +42,7 @@ import { projectCopilotSandboxPolicy } from './copilotSandboxPolicy.js';
 import { defaultAutoModeTier, getAdvertisedAutoModeTierSupport, getSupportedAutoModeTiers, isAutoAdvertisedAsFusion, isSupportedAutoModeTier, normalizeAutoModeTier, type IAutoModeTierSupport } from '../../common/autoModeTiers.js';
 import { SEMANTIC_SEARCH_TOOL_NAME } from '../../common/semanticSearchConstants.js';
 import type { AgentCustomization, ModelSelection, ToolDefinition } from '../../common/state/protocol/state.js';
-import { ContextSizeConfigKey, ContextTierConfigKey, CopilotReasoningEffortConfigKey, getModelContextSize, modelContextTiers } from '../../common/agentModelConfiguration.js';
+import { ContextSizeConfigKey, ContextTierConfigKey, CopilotReasoningEffortConfigKey, getContextSizeForTier, getModelContextSize, modelContextTiers } from '../../common/agentModelConfiguration.js';
 import type { ActiveClientToolSet } from '../activeClientState.js';
 import { IAgentConfigurationService } from '../agentConfigurationService.js';
 import { IAgentHostManagedSettingsService } from '../agentHostManagedSettingsService.js';
@@ -774,13 +774,11 @@ export function toRuntimeReasoningEffort(model: ModelSelection | undefined, effo
 	return isLocalModelSelectionId(model?.id) && (effort as string | undefined) === 'none' ? toSdkReasoningEffort('minimal') : effort;
 }
 
-/**
- * Resolves the SDK's background compaction field for a launch plan.
- */
+/** Resolves the SDK's background compaction field for a launch plan. */
 function resolveBackgroundCompactionThresholdForPlan(configurationService: Pick<IAgentConfigurationService, 'getRootValue'>, plan: CopilotSessionLaunchPlan, logService: ILogService): { backgroundCompactionThreshold?: number } {
 	const effectivePlan = plan.kind === 'resume' ? plan.fallback : plan;
 	const catalogModel = findBackgroundCompactionCatalogModel(effectivePlan.model?.id, plan);
-	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectivePlan.model, catalogModel, effectivePlan.longContextWindow);
+	const effectiveWindow = resolveBackgroundCompactionEffectiveWindow(effectivePlan.model, catalogModel, effectivePlan.longContextWindow, effectivePlan.freeLongContext);
 	return resolveBackgroundCompactionThreshold(configurationService, plan.sessionId, logService, effectiveWindow);
 }
 
@@ -796,10 +794,23 @@ function findBackgroundCompactionCatalogModel(modelId: string | undefined, plan:
  * Resolves the window an absolute threshold is measured against.
  * Without a selection, the catalog default wins when present, else the model window.
  */
-function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number): number | undefined {
+function resolveBackgroundCompactionEffectiveWindow(model: ModelSelection | undefined, catalogModel: Pick<IAgentModelInfo, 'maxPromptTokens' | 'maxContextWindow' | 'configSchema'> | undefined, longContextWindow?: number, freeLongContext?: boolean): number | undefined {
+	const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
+
+	const tier = getCopilotContextTier(model, longContextWindow, freeLongContext);
+	if (tier !== undefined) {
+		const tierSize = getContextSizeForTier(property, tier);
+		if (typeof tierSize === 'number' && Number.isFinite(tierSize) && tierSize > 0) {
+			return tierSize;
+		}
+
+		if (tier === 'long_context' && typeof longContextWindow === 'number' && Number.isFinite(longContextWindow) && longContextWindow > 0) {
+			return longContextWindow;
+		}
+	}
+
 	let contextSize = getModelContextSize(model);
 	if (contextSize === undefined) {
-		const property = catalogModel?.configSchema?.properties?.[ContextSizeConfigKey];
 		contextSize = typeof property?.default === 'number' && Number.isFinite(property.default) && property.default > 0 ? property.default : undefined;
 	}
 

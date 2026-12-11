@@ -698,6 +698,32 @@ suite('AgentHostCopilotCliSettingsContribution', () => {
 		]);
 	});
 
+	test('forwards 0 when the compaction threshold setting is cleared or invalid', async () => {
+		const { agentHostService, configurationService } = setup(disposables, {});
+		agentHostService.setRootState(makeRootStateWithSchema({
+			[CopilotCliConfigKey.BackgroundCompactionThreshold]: fullSchema[CopilotCliConfigKey.BackgroundCompactionThreshold],
+		}));
+		await flush();
+
+		for (const value of [undefined, 0, 1.5, '0.8']) {
+			await configurationService.setUserConfiguration(CopilotSummarizeThresholdSettingId, value as unknown as number);
+			configurationService.onDidChangeConfigurationEmitter.fire({
+				source: ConfigurationTarget.USER,
+				affectedKeys: new Set([CopilotSummarizeThresholdSettingId]),
+				change: { keys: [CopilotSummarizeThresholdSettingId], overrides: [] },
+				affectsConfiguration: key => key === CopilotSummarizeThresholdSettingId,
+			});
+			await flush();
+		}
+
+		assert.deepStrictEqual(agentHostService.dispatchedActions.map(a => (a.action as IRootConfigChangedAction).config), [
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+			{ [CopilotCliConfigKey.BackgroundCompactionThreshold]: 0 },
+		]);
+	});
+
 	test('forwards search and Explore defaults and subsequent setting changes independently', async () => {
 		const { agentHostService, configurationService } = setup(disposables, {});
 		agentHostService.setRootState(makeRootStateWithSchema({
