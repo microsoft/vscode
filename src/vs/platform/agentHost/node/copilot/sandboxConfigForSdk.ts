@@ -6,6 +6,7 @@
 import { homedir } from 'os';
 import { posix, win32 } from '../../../../base/common/path.js';
 import { OperatingSystem } from '../../../../base/common/platform.js';
+import { normalizePath } from '../../../../base/common/resources.js';
 import { URI } from '../../../../base/common/uri.js';
 import { AgentSandboxEnabledValue, type IAgentSandboxMaskedCredentials, normalizeSandboxFileSystemPath } from '../../../sandbox/common/settings.js';
 import { AgentHostSandboxKey, type ISandboxConfigValue } from '../../common/sandboxConfigSchema.js';
@@ -140,6 +141,7 @@ export function buildSandboxConfigForSdk(
 	attachedPaths?: ISandboxAttachedPaths,
 	extensionHome?: URI,
 	additionalWorkingDirectories?: readonly string[],
+	extraDeniedPaths?: readonly string[],
 ): SandboxConfig | undefined {
 	const enabledRaw = sandbox?.[AgentHostSandboxKey.Enabled];
 	if (enabledRaw !== AgentSandboxEnabledValue.On) {
@@ -148,6 +150,12 @@ export function buildSandboxConfigForSdk(
 
 	const os = toOperatingSystem(platform);
 	const { denied, readonly, readwrite } = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy, additionalWorkingDirectories);
+	for (const path of extraDeniedPaths ?? []) {
+		const p = normalizeSandboxFileSystemPath(path, os);
+		denied.add(p);
+		readonly.delete(p);
+		readwrite.delete(p);
+	}
 	// User denies win over host-generated read grants; existing read/write grants are preserved.
 	for (const path of managedPolicy?.readonlyPaths !== undefined ? [] : extraReadonlyPaths ?? []) {
 		const p = normalizeSandboxFileSystemPath(path, os);
@@ -256,6 +264,92 @@ export function resolveAttachedPathGrants(
 	}
 	const os = toOperatingSystem(platform);
 	return partitionAttachedPaths(os, sandbox, resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy), managedPolicy, attachedPaths);
+}
+
+/**
+ * Checks whether the effective sandbox policy blocks reading `sourceUri` (or its canonical symlink
+ * target). Returns the normalized blocked path for `sourceUri` when blocked, or `undefined` when
+ * readable or when sandboxing is off.
+ *
+ * When a readable root (such as `/var/folders/...` on macOS) itself passes through a symlink, that
+ * root is canonicalized alongside `sourceUri` so legitimate files inside symlinked roots stay
+ * readable while symlinks escaping to a denied or non-allowlisted target are blocked.
+ */
+export async function resolveBlockedSourcePath(
+	platform: NodeJS.Platform,
+	sandbox: ISandboxConfigValue | undefined,
+	managedPolicy: ISessionSandboxPolicy | undefined,
+	attachedPaths: ISandboxAttachedPaths | undefined,
+	sourceUri: URI,
+	resolveRealPath: (path: string) => Promise<string>,
+	extensionHome?: URI,
+): Promise<string | undefined> {
+	if (sandbox?.[AgentHostSandboxKey.Enabled] !== AgentSandboxEnabledValue.On) {
+		return undefined;
+	}
+	const os = toOperatingSystem(platform);
+	const userPaths = resolveUserPaths(sandbox, os, getExtensionSandboxDefaults(platform, extensionHome), managedPolicy);
+	const sourcePath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(sourceUri), platform), os), os);
+
+	const workingDirectories = [
+		...(attachedPaths?.workingDirectory && (sandbox?.[AgentHostSandboxKey.AddCurrentWorkingDirectory] ?? true) ? [attachedPaths.workingDirectory] : []),
+		...attachedPaths?.additionalWorkingDirectories ?? [],
+	].map(path => normalizeSandboxFileSystemPath(path, os));
+	const readableRoots = [...userPaths.readonly, ...userPaths.readwrite, ...workingDirectories];
+	const deniedRoots = [...userPaths.denied];
+
+	if (deniedRoots.some(denied => isEqualOrInside(sourcePath, denied, os))) {
+		return sourcePath;
+	}
+	const lexicalContainingRoots = readableRoots.filter(root => isEqualOrInside(sourcePath, root, os));
+	if (lexicalContainingRoots.length === 0 && managedPolicy?.readonlyPaths !== undefined) {
+		return sourcePath;
+	}
+
+	let canonicalRaw: string;
+	try {
+		canonicalRaw = await resolveRealPath(sourceUri.fsPath);
+	} catch {
+		return sourcePath;
+	}
+	const canonicalPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalRaw)), platform), os), os);
+	const sameAsSource = normalizeComparablePath(canonicalPath, os) === normalizeComparablePath(sourcePath, os);
+
+	if (!sameAsSource && deniedRoots.some(denied => isEqualOrInside(canonicalPath, denied, os))) {
+		return sourcePath;
+	}
+	for (const denied of deniedRoots) {
+		const expandedDenied = expandHomePath(denied, os);
+		try {
+			const canonicalDenied = await resolveRealPath(URI.file(expandedDenied).fsPath);
+			const canonicalDeniedPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalDenied)), platform), os), os);
+			if (isEqualOrInside(canonicalPath, canonicalDeniedPath, os)) {
+				return sourcePath;
+			}
+		} catch {
+			// Denied path may not exist on disk; lexical check above still applies.
+		}
+	}
+
+	if (sameAsSource || managedPolicy?.readonlyPaths === undefined) {
+		return undefined;
+	}
+	if (readableRoots.some(root => isEqualOrInside(canonicalPath, root, os))) {
+		return undefined;
+	}
+	for (const root of lexicalContainingRoots) {
+		const expandedRoot = expandHomePath(root, os);
+		try {
+			const canonicalRoot = await resolveRealPath(URI.file(expandedRoot).fsPath);
+			const canonicalRootPath = normalizePathForPlatform(normalizeSandboxFileSystemPath(toSandboxFileSystemPath(normalizePath(URI.file(canonicalRoot)), platform), os), os);
+			if (isEqualOrInside(canonicalPath, canonicalRootPath, os)) {
+				return undefined;
+			}
+		} catch {
+			// Unresolvable root cannot confirm canonical containment.
+		}
+	}
+	return sourcePath;
 }
 
 interface IResolvedUserPaths {
@@ -370,11 +464,15 @@ function normalizePathForPlatform(path: string, os: OperatingSystem): string {
 	return result;
 }
 
+/** Expands a leading `~` to the Agent Host user's home directory using `os`'s separator. */
+function expandHomePath(value: string, os: OperatingSystem): string {
+	const separator = os === OperatingSystem.Windows ? '\\' : '/';
+	return value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
+}
+
 /** Normalizes a path for comparison under `os`, expanding a leading `~` to the Agent Host user's home. */
 function normalizeComparablePath(value: string, os: OperatingSystem): string {
-	const separator = os === OperatingSystem.Windows ? '\\' : '/';
-	const expanded = value === '~' || value.startsWith(`~${separator}`) ? normalizeSandboxFileSystemPath(homedir(), os) + value.slice(1) : value;
-	const result = normalizePathForPlatform(expanded, os);
+	const result = normalizePathForPlatform(expandHomePath(value, os), os);
 	return os === OperatingSystem.Linux ? result : result.toLowerCase();
 }
 
